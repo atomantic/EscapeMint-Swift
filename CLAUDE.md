@@ -62,7 +62,7 @@ Funds stored as paired files in `Documents/funds/`:
 - `{platform}-{ticker}.json` — fund config (platform, ticker, DCA params, margins, etc.)
 - `{platform}-{ticker}.tsv` — entries (22 columns: date, value, cash, action, shares, dividends, margins, etc.)
 
-Backup JSON format: `{ "version", "backup_date", "exported", "funds", "platforms", "totals_snapshot", "scrape_archives" }` — single-file export of all funds. Decoding tolerates the older `{ version, exported }` shape; the importer ignores test platforms (`test*`, `demo`).
+Backup JSON format: `{ "version", "backup_date", "exported", "funds", "platforms", "totals_snapshot", "scrape_archives" }` — single-file export of all funds. Decoding tolerates the older `{ version, exported }` shape; the importer ignores test platforms (names starting or ending with `test`, or starting with `demo`).
 
 ## Key Conventions
 
