@@ -189,6 +189,10 @@ actor FundStore {
     static let shared = FundStore()
 
     private let fileManager: FileManager
+    /// Root for every automatic safety backup (pre-clear JSON, per-fund copies).
+    /// Always local, never the iCloud container, so a backup survives an iCloud
+    /// wipe and is reachable from the Files app (`UIFileSharingEnabled`).
+    nonisolated let backupsDirectory: URL
     /// True when this store must never consult iCloud (simulator, `-skipICloud`,
     /// `-loadTestData`, or a test store pinned to an explicit directory).
     private let skipICloud: Bool
@@ -313,6 +317,11 @@ actor FundStore {
 
     /// `Documents/funds` (or `tmp/funds` when Documents is unavailable). Pure path
     /// computation — creates nothing — so the cheap initializer can use it.
+    private static func localBackupsDirectory(_ fm: FileManager) -> URL {
+        let root = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        return root.appendingPathComponent("Backups")
+    }
+
     private static func localFallbackDirectory(_ fm: FileManager) -> URL {
         let root = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
         return root.appendingPathComponent("funds")
@@ -360,8 +369,10 @@ actor FundStore {
     /// Unresolved store with injectable iCloud seams. Starts on the local fallback
     /// (`isICloud == false`) without touching the ubiquity container or creating any
     /// directory; call `resolveStorageLocation()` before reading or writing funds.
-    init(fileManager: FileManager, skipICloud: Bool, ubiquityURLProvider: @escaping @Sendable () -> URL?) {
+    init(fileManager: FileManager, skipICloud: Bool, ubiquityURLProvider: @escaping @Sendable () -> URL?,
+         backupsDirectory: URL? = nil) {
         self.fileManager = fileManager
+        self.backupsDirectory = backupsDirectory ?? Self.localBackupsDirectory(fileManager)
         self.skipICloud = skipICloud
         self.ubiquityURLProvider = ubiquityURLProvider
         hasResolvedStorage = false
@@ -372,8 +383,12 @@ actor FundStore {
 
     /// Isolated filesystem seam for recovery tests; never changes the shared store.
     /// The directory is fixed, so the store counts as resolved and never consults iCloud.
-    init(fundsDirectory: URL, isICloud: Bool = false, fileManager: FileManager = .default) {
+    /// `backupsDirectory` defaults to a `Backups` sibling of `fundsDirectory`.
+    init(fundsDirectory: URL, isICloud: Bool = false, fileManager: FileManager = .default,
+         backupsDirectory: URL? = nil) {
         self.fileManager = fileManager
+        self.backupsDirectory = backupsDirectory
+            ?? fundsDirectory.deletingLastPathComponent().appendingPathComponent("Backups")
         skipICloud = true
         ubiquityURLProvider = { nil }
         hasResolvedStorage = true
@@ -1264,15 +1279,12 @@ actor FundStore {
         return backupURL
     }
 
-    /// Export a backup JSON and move it into the user's Documents directory, returning
-    /// the destination URL. Encapsulates the documentDirectory resolution + move that
-    /// the Settings view used to perform with direct FileManager calls.
+    /// Export a backup JSON and move it into the local `Backups` directory, returning
+    /// the destination URL. Never writes to the iCloud container.
     func exportToDocuments() throws -> URL {
         let backupURL = try exportToBackupJSON()
-        guard let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            throw NSError(domain: "FundStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not access Documents directory"])
-        }
-        let dest = docs.appendingPathComponent(backupURL.lastPathComponent)
+        try fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+        let dest = backupsDirectory.appendingPathComponent(backupURL.lastPathComponent)
         try? fileManager.removeItem(at: dest)
         try fileManager.moveItem(at: backupURL, to: dest)
         return dest
@@ -1284,7 +1296,7 @@ actor FundStore {
         resolveStorageLocation()
         try requireSafeFundID(id)
         let fm = fileManager
-        let backupDir = fundsDirectory.deletingLastPathComponent().appendingPathComponent("backups")
+        let backupDir = backupsDirectory
         try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         let timestamp = Self.backupDateFormatter.string(from: Date())

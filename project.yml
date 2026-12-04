@@ -53,6 +53,8 @@ targets:
         NSFaceIDUsageDescription: EscapeMint uses Face ID to protect your portfolio data.
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

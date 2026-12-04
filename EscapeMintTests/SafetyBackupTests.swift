@@ -1,0 +1,88 @@
+import XCTest
+@testable import EscapeMint
+
+/// Issue #153: automatic safety backups must land under the injected local
+/// `Backups` root (never beside the funds directory / iCloud container) and be
+/// restorable via `importFromBackupJSON`.
+@MainActor
+final class SafetyBackupTests: XCTestCase {
+    private var root: URL!
+    private var fundsDir: URL!
+    private var backupsDir: URL!
+
+    override func setUp() {
+        super.setUp()
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EscapeMintSafetyBackupTests-\(UUID().uuidString)")
+        fundsDir = root.appendingPathComponent("icloud/Documents/funds")
+        backupsDir = root.appendingPathComponent("local/Documents/Backups")
+        try? FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: root)
+        super.tearDown()
+    }
+
+    private func seed(_ store: FundStore, _ tickers: [String]) async throws {
+        for t in tickers {
+            try await store.writeFund(FundData(
+                platform: "coinbase", ticker: t,
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [FundEntry(date: "2024-01-01", value: 100)]
+            ))
+        }
+    }
+
+    func testExportToDocumentsWritesUnderBackupsRootAndRoundTrips() async throws {
+        let ids = ["coinbase-btc", "coinbase-eth"]
+        let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        try await seed(store, ["btc", "eth"])
+
+        let url = try await store.exportToDocuments()
+        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
+                       backupsDir.standardizedFileURL.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+
+        // Restore into a fresh store: every fund comes back.
+        let freshFunds = root.appendingPathComponent("fresh/funds")
+        try FileManager.default.createDirectory(at: freshFunds, withIntermediateDirectories: true)
+        let fresh = FundStore(fundsDirectory: freshFunds, backupsDirectory: backupsDir)
+        let count = try await fresh.importFromBackupJSON(url)
+        XCTAssertEqual(count, ids.count)
+        for id in ids {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appendingPathComponent("\(id).json").path), id)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appendingPathComponent("\(id).tsv").path), id)
+        }
+    }
+
+    func testBackupFundWritesUnderBackupsRootEvenInICloudMode() async throws {
+        let store = FundStore(fundsDirectory: fundsDir, isICloud: true, backupsDirectory: backupsDir)
+        try await seed(store, ["btc"])
+
+        let dir = try await store.backupFund(id: "coinbase-btc")
+        XCTAssertEqual(dir.deletingLastPathComponent().standardizedFileURL.path,
+                       backupsDir.standardizedFileURL.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("coinbase-btc.tsv").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("coinbase-btc.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: fundsDir.deletingLastPathComponent().appendingPathComponent("backups").path))
+    }
+
+    func testClearAllDataWithBackupReturnsURLUnderBackups() async throws {
+        let ids = ["coinbase-btc", "coinbase-eth"]
+        let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        try await seed(store, ["btc", "eth"])
+        let dataStore = FundDataStore(store: store)
+
+        let result = try await dataStore.clearAllDataWithBackup()
+        XCTAssertEqual(result.count, ids.count)
+        let url = try XCTUnwrap(result.backupURL)
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "Backups")
+        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
+                       backupsDir.standardizedFileURL.path)
+
+        let restored = try await store.importFromBackupJSON(url)
+        XCTAssertEqual(restored, ids.count)
+    }
+}

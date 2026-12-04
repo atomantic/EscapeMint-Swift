@@ -67,7 +67,7 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Clear", role: .destructive) { clearDataWithBackup() }
             } message: {
-                Text("A backup will be saved automatically before clearing. To restore, you'll need to re-import the backup file.")
+                Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use Import from Backup (.json).")
             }
             .alert("Load Test Data", isPresented: $showLoadTestConfirm) {
                 Button("Cancel", role: .cancel) {}
@@ -499,12 +499,27 @@ struct SettingsView: View {
         }
     }
 
+    private static var backupsLocationDescription: String {
+        #if os(macOS)
+        "the app's Documents/Backups folder (shown in Finder)"
+        #else
+        "Files › On My \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") › EscapeMint › Backups"
+        #endif
+    }
+
     private func clearDataWithBackup() {
         Task {
             do {
-                let backedUp = try await FundDataStore.shared.clearAllDataWithBackup()
+                let result = try await FundDataStore.shared.clearAllDataWithBackup()
                 await refreshStats()
-                showToast(backedUp > 0 ? "Backed up \(backedUp) fund(s), then cleared" : "All data cleared")
+                if let backupURL = result.backupURL {
+                    #if os(macOS)
+                    NSWorkspace.shared.activateFileViewerSelecting([backupURL])
+                    #endif
+                    showToast("Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared")
+                } else {
+                    showToast("All data cleared")
+                }
             } catch {
                 showToast("Backup failed. Data was not cleared.")
             }

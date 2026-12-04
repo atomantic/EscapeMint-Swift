@@ -550,15 +550,17 @@ final class FundDataStore {
     }
 
     /// Back up all funds to Documents (when any exist), delete everything, then reload in-memory
-    /// state. Returns the fund count that was backed up before clearing.
-    func clearAllDataWithBackup() async throws -> Int {
+    /// state. Returns the fund count and the backup file URL (nil when there was
+    /// nothing to back up).
+    func clearAllDataWithBackup() async throws -> (count: Int, backupURL: URL?) {
         let stats = await store.dataStats()
+        var backupURL: URL?
         if stats.fundCount > 0 {
-            _ = try await store.exportToDocuments()
+            backupURL = try await store.exportToDocuments()
         }
         try await store.deleteAllFunds()
         await reload()
-        return stats.fundCount
+        return (stats.fundCount, backupURL)
     }
 
     // MARK: - Mutations (memory first for instant UI, then persist to disk)
@@ -885,12 +887,15 @@ final class FundDataStore {
         guard let fund = fund(byId: fundId) else {
             return (false, "Fund not found")
         }
+        let backupDir: URL
         do {
-            _ = try await store.backupFund(id: fundId)
+            backupDir = try await store.backupFund(id: fundId)
         } catch {
             return (false, "Backup failed: \(error.localizedDescription)")
         }
-        return await operation(fund)
+        let result = await operation(fund)
+        guard result.success else { return result }
+        return (true, "\(result.message). Backup saved in \(backupDir.deletingLastPathComponent().lastPathComponent) folder (\(backupDir.lastPathComponent))")
     }
 
     /// Backup fund, recalculate fund_size for all entries, save to disk.
