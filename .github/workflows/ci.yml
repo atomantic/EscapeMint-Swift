@@ -5,10 +5,17 @@ on:
   push:
     branches: [main]
 
+# Pushes to main always run to completion. Pull request runs are cancelled
+# when a newer push lands on the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: macos-26
     name: Build & Test
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,7 +31,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run iOS tests
+      - name: Select iOS simulator
         run: |
           DEVICE_ID=""
           while IFS= read -r device; do
@@ -39,13 +46,57 @@ jobs:
             exit 1
           fi
 
-          DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
+          echo "IOS_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
 
-          xcodebuild test \
+      - name: Start iOS simulator boot in background
+        run: |
+          # Boot runs while the builds compile; the wait step below blocks
+          # until the simulator is ready.
+          nohup xcrun simctl bootstatus "$IOS_DEVICE_ID" -b \
+            > "$RUNNER_TEMP/simboot.log" 2>&1 &
+
+      - name: Build iOS tests
+        run: |
+          xcodebuild build-for-testing \
             -project EscapeMint.xcodeproj \
             -scheme EscapeMint_iOS \
             -only-testing:EscapeMintTests_iOS \
-            -destination "$DESTINATION" \
+            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
+            -configuration Debug \
+            -derivedDataPath build \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
+      - name: Build macOS tests
+        run: |
+          # macOS is a shipping platform; build + test it so macOS-only
+          # regressions are caught in CI rather than at deploy time.
+          xcodebuild build-for-testing \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_macOS \
+            -only-testing:EscapeMintTests_macOS \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            -derivedDataPath build-macos \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
+      - name: Wait for iOS simulator
+        run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
+
+      - name: Run iOS tests
+        run: |
+          xcodebuild test-without-building \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_iOS \
+            -only-testing:EscapeMintTests_iOS \
+            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
             -configuration Debug \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
@@ -55,9 +106,7 @@ jobs:
 
       - name: Run macOS tests
         run: |
-          # macOS is a shipping platform; build + test it so macOS-only
-          # regressions are caught in CI rather than at deploy time.
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project EscapeMint.xcodeproj \
             -scheme EscapeMint_macOS \
             -only-testing:EscapeMintTests_macOS \
