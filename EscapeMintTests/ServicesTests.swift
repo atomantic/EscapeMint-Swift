@@ -96,22 +96,34 @@ private final class DeferredAuthenticationContextFactory: AuthenticationContextF
 
 final class ServicesTests: XCTestCase {
 
+    /// Isolated auth manager: no Keychain, UserDefaults, Spotlight or widget side effects.
+    @MainActor
+    private func makeAuth(isEnabled: Bool = false) -> AuthManager {
+        AuthManager(isEnabled: isEnabled, contextFactory: DeferredAuthenticationContextFactory(),
+                    persistEnabled: { _ in }, externalAccessChanged: { _ in })
+    }
+
+    /// Isolated DCA manager with a fake center and a scratch UserDefaults suite.
+    @MainActor
+    private func makeDCAManager(isEnabled: Bool = true) -> DCANotificationManager {
+        DCANotificationManager(center: FakeNotificationCenter(), isEnabled: isEnabled,
+                               defaults: makeScratchDefaults())
+    }
+
     // MARK: - AuthManager
 
     @MainActor
     func testAuthManagerDefaultsUnlocked() {
         // When biometric auth is not enabled, the manager should start unlocked
-        let auth = AuthManager.shared
-        let wasEnabled = auth.isEnabled
+        let auth = makeAuth(isEnabled: false)
+        XCTAssertTrue(auth.isUnlocked, "Should be unlocked when auth is disabled")
         auth.setEnabled(false)
         XCTAssertTrue(auth.isUnlocked, "Should be unlocked when auth is disabled")
-        // Restore
-        auth.setEnabled(wasEnabled)
     }
 
     @MainActor
     func testAuthManagerLockRequiresEnabled() {
-        let auth = AuthManager.shared
+        let auth = makeAuth()
         auth.setEnabled(false)
         auth.lock()
         XCTAssertTrue(auth.isUnlocked, "Lock should not work when auth is disabled")
@@ -119,7 +131,7 @@ final class ServicesTests: XCTestCase {
 
     @MainActor
     func testAuthManagerSetEnabledFalseUnlocks() {
-        let auth = AuthManager.shared
+        let auth = makeAuth()
         auth.setEnabled(false)
         XCTAssertTrue(auth.isUnlocked)
         XCTAssertFalse(auth.isEnabled)
@@ -127,7 +139,7 @@ final class ServicesTests: XCTestCase {
 
     @MainActor
     func testAuthManagerBiometryName() {
-        let auth = AuthManager.shared
+        let auth = makeAuth()
         let name = auth.biometryName
         // Should return a non-empty string regardless of hardware
         XCTAssertFalse(name.isEmpty, "biometryName should not be empty")
@@ -214,7 +226,7 @@ final class ServicesTests: XCTestCase {
     /// adjustment so the date is fully determined by the fixed input.
     @MainActor
     func testComputeNextDCADateUsesLastEntryPlusIntervalWhenFuture() {
-        let manager = DCANotificationManager.shared
+        let manager = makeDCAManager()
         // Anchor the last entry well in the future so lastDate + interval is also future
         // (avoids the "<= now → tomorrow" clamp), making the result independent of `now`.
         let cal = Calendar.current
@@ -245,7 +257,7 @@ final class ServicesTests: XCTestCase {
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).
     @MainActor
     func testComputeNextDCADateNoEntriesSchedulesTomorrow() {
-        let manager = DCANotificationManager.shared
+        let manager = makeDCAManager()
         let fund = FundData(
             platform: "test", ticker: "ETH",
             config: FundConfig(fund_type: .crypto, interval_days: 14),
@@ -270,7 +282,7 @@ final class ServicesTests: XCTestCase {
     /// is clamped to tomorrow, NOT to the long-past lastDate + interval.
     @MainActor
     func testComputeNextDCADatePastDueClampsToTomorrow() {
-        let manager = DCANotificationManager.shared
+        let manager = makeDCAManager()
         let fund = FundData(
             platform: "test", ticker: "SOL",
             config: FundConfig(fund_type: .crypto, interval_days: 7),
@@ -294,7 +306,7 @@ final class ServicesTests: XCTestCase {
     /// so the scheduled date must satisfy `nextTradingDay` of the raw future entry date.
     @MainActor
     func testComputeNextDCADateStockAdvancesToTradingDay() {
-        let manager = DCANotificationManager.shared
+        let manager = makeDCAManager()
         // Future entry so the result is lastEntry + interval (not the tomorrow clamp).
         let cal = Calendar.current
         let lastEntryDate = cal.date(byAdding: .day, value: 100, to: Date())!
@@ -331,7 +343,7 @@ final class ServicesTests: XCTestCase {
         // leave the manager in a consistent disabled state without crashing —
         // and must not rely on the in-memory `pendingIdentifiers` array having
         // been populated this session (the bug fixed 2026-04-24).
-        let manager = DCANotificationManager.shared
+        let manager = makeDCAManager()
         await manager.setEnabled(false)
         XCTAssertFalse(manager.isEnabled)
         await manager.setEnabled(false)
@@ -624,7 +636,7 @@ final class ServicesTests: XCTestCase {
         try Data("previous sensitive snapshot".utf8).write(to: fileURL)
 
         WidgetDataProvider.shared.updateSnapshot(
-            store: FundDataStore(), containerURL: dir, externalAccessIsLocked: true
+            store: FundDataStore(store: makeIsolatedFundStore()), containerURL: dir, externalAccessIsLocked: true
         )
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
@@ -643,7 +655,7 @@ final class ServicesTests: XCTestCase {
         )
         let originalData = try JSONEncoder().encode(saved)
         try originalData.write(to: fileURL)
-        let store = FundDataStore()
+        let store = FundDataStore(store: makeIsolatedFundStore())
 
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
         XCTAssertEqual(try Data(contentsOf: fileURL), originalData, "Startup must preserve the complete saved snapshot")

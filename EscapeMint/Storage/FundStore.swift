@@ -339,6 +339,12 @@ actor FundStore {
     /// the main thread while SwiftUI builds the first frame, so this makes no iCloud or
     /// file-system call. The ubiquity lookup happens later in `resolveStorageLocation()`.
     private init() {
+        #if DEBUG
+        // Unit tests must inject `FundStore(fundsDirectory:)` with a temp directory;
+        // the production store would touch the developer's real portfolio.
+        assert(!RuntimeEnvironment.isRunningUnitTests,
+               "FundStore.shared used under XCTest; inject FundStore(fundsDirectory:) instead")
+        #endif
         // Simulator iCloud container directory creation can hang indefinitely.
         // Use local storage for normal simulator runs; pass -useICloudInSimulator
         // when intentionally testing iCloud behavior.

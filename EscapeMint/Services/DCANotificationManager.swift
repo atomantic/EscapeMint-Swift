@@ -84,7 +84,12 @@ final class DCANotificationManager {
     /// fixed list so scheduling assertions don't depend on on-disk data.
     private let fundsProvider: @MainActor () -> [FundData]
 
+    /// Where the "reminders on" preference persists. Tests inject a scratch suite so they
+    /// never change the user's real setting.
+    private let defaults: UserDefaults
+
     private init() {
+        self.defaults = .standard
         self.center = SystemNotificationCenter()
         self.fundsProvider = { FundDataStore.shared.funds }
         self.isEnabled = UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications)
@@ -94,7 +99,9 @@ final class DCANotificationManager {
     /// Production code always uses `shared`, which wires the real system center + store.
     init(center: NotificationScheduling,
          isEnabled: Bool = true,
-         fundsProvider: @escaping @MainActor () -> [FundData] = { [] }) {
+         fundsProvider: @escaping @MainActor () -> [FundData] = { [] },
+         defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.center = center
         self.fundsProvider = fundsProvider
         self.isEnabled = isEnabled
@@ -106,17 +113,17 @@ final class DCANotificationManager {
             if !granted {
                 Self.logger.info("Notification permission denied")
                 isEnabled = false
-                UserDefaults.standard.set(false, forKey: AppStorageKeys.dcaNotifications)
+                defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
                 permissionDeniedMessage = "Enable notifications in System Settings to use DCA reminders."
                 return
             }
             isAuthorized = true
             isEnabled = true
-            UserDefaults.standard.set(true, forKey: AppStorageKeys.dcaNotifications)
+            defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
             await rescheduleAll()
         } else {
             isEnabled = false
-            UserDefaults.standard.set(false, forKey: AppStorageKeys.dcaNotifications)
+            defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
             cancelAll()
         }
     }

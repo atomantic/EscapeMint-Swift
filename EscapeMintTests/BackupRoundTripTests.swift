@@ -8,9 +8,9 @@ import XCTest
 /// known funds, re-import them, and assert field-by-field equality including notes and
 /// every optional numeric field.
 ///
-/// FundStore is a singleton bound to the real funds directory (no injectable dir seam —
-/// see StorageTests for the same constraint), so we use a UNIQUE non-test platform per
-/// run and register teardown cleanup, mirroring `testUpdateHistoryCache*`.
+/// Runs against an isolated `FundStore(fundsDirectory:)` in a temp directory, so the
+/// export/import (which touches EVERY fund in the directory) never reaches real data.
+/// A unique non-test platform per run is still used because import skips test/demo platforms.
 final class BackupRoundTripTests: XCTestCase {
 
     private var store: FundStore!
@@ -18,7 +18,7 @@ final class BackupRoundTripTests: XCTestCase {
 
     override func setUp() {
         super.setUp()
-        store = FundStore.shared
+        store = makeIsolatedFundStore()
         // Non-test platform (importFromBackupJSON skips test/demo platforms), unique per run.
         platform = "bkrt\(UUID().uuidString.prefix(8).lowercased())"
     }

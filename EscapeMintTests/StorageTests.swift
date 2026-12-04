@@ -362,7 +362,7 @@ final class StorageTests: XCTestCase {
     // MARK: - Directory Import
 
     func testDirectoryImportReplacesBothFundFiles() async throws {
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let platform = "dirio-\(UUID().uuidString.prefix(8).lowercased())"
         let original = FundData(
             platform: platform,
@@ -415,7 +415,7 @@ final class StorageTests: XCTestCase {
     }
 
     func testDirectoryImportRejectsConfigWhosePersistedIdDoesNotMatchFilename() async throws {
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let platform = "dirmismatch-\(UUID().uuidString.prefix(8).lowercased())"
         let original = FundData(
             platform: platform,
@@ -457,7 +457,7 @@ final class StorageTests: XCTestCase {
     // MARK: - Backup JSON Import Parsing
 
     func testBackupJSONImportParsingUsesFundStoreBoundary() async throws {
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let platform = "backupio-\(UUID().uuidString.prefix(8).lowercased())"
         let fund = BackupFund(
             id: "\(platform)-btc",
@@ -509,7 +509,7 @@ final class StorageTests: XCTestCase {
         // in `FundStore.importFromBackupJSON` would not have failed it. Now we actually call
         // the production method against temp files with malformed content and verify it
         // throws or returns 0-imported.
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("escapemint-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -652,7 +652,7 @@ final class StorageTests: XCTestCase {
     // MARK: - Backup before replacement / safe backup paths
 
     func testBackupFundPreservesOriginalPairBeforeReplacement() async throws {
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let platform = "backupreplace-\(UUID().uuidString.prefix(8).lowercased())"
         let original = FundData(
             platform: platform,
@@ -692,7 +692,7 @@ final class StorageTests: XCTestCase {
     }
 
     func testBackupImportRejectsUnsafeFundIdWithoutEscapingFundsDirectory() async throws {
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let suffix = UUID().uuidString.prefix(8).lowercased()
         let platform = "safeid-\(suffix)"
         let safeId = "\(platform)-btc"
@@ -838,7 +838,7 @@ final class StorageTests: XCTestCase {
         // Verifies the read-modify-write merge: a fund written with chart_bounds,
         // dollar_decimals, and a populated DCA/cash config must retain all of those after
         // updateHistoryCache patches only the history_cache slot.
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let uniqueId = "storage-test-update-history-cache-\(UUID().uuidString.prefix(8).lowercased())"
         var config = FundConfig(
             fund_type: .stock, status: .closed,
@@ -890,7 +890,7 @@ final class StorageTests: XCTestCase {
         // addFund/recompute can race ahead of writeFund; updateHistoryCache must report
         // "no-op" rather than throw so the caller can skip the in-memory cache patch and
         // avoid suppressing iCloud reloads on a no-op write.
-        let store = FundStore.shared
+        let store = makeIsolatedFundStore()
         let wrote = try await store.updateHistoryCache(
             fundId: "storage-test-missing-fund-\(UUID().uuidString)",
             cache: FundHistoryCache(entryFingerprint: "x", closedMetrics: nil)

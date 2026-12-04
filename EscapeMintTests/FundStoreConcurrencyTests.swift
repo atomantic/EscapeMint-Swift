@@ -11,13 +11,13 @@ import XCTest
 ///   - the on-disk TSV always parses cleanly (no torn/interleaved bytes), and
 ///   - concurrent writes to different funds stay isolated from one another.
 ///
-/// Isolation: every test creates its own uniquely-named funds via `FundStore.shared`
-/// and removes them in a teardown block, so runs never collide with each other or
+/// Isolation: every test runs against its own temp-directory `FundStore` (removed in
+/// teardown) with uniquely-named funds, so runs never collide with each other or
 /// with real user data. `writeFund`/`appendEntry`/`replaceEntries`/`readFundById`
 /// all key off the fund id, and the unique-per-test ids guarantee disjoint files.
 final class FundStoreConcurrencyTests: XCTestCase {
 
-    private let store = FundStore.shared
+    private lazy var store: FundStore = makeIsolatedFundStore()
 
     /// Create a uniquely-named fund (so concurrent test runs never collide) seeded
     /// with a header-only TSV, and register teardown cleanup immediately.
