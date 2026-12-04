@@ -141,6 +141,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var downloadRequests: Int { lock.withLock { $0.downloadRequests } }
         var events: [String] { lock.withLock { $0.events } }
         func storedFund(_ id: String) -> FundData? { lock.withLock { $0.funds[id] } }
+        /// Simulate an edit made elsewhere (another device) by overwriting a stored fund.
+        func overwriteStoredFund(_ fund: FundData) { lock.withLock { $0.funds[fund.id] = fund } }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
         // iCloud lifecycle: this fake is purely local, so it always reports "no iCloud".
@@ -482,7 +484,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         await store.loadIfNeeded()
 
         let revisionBefore = store.revision
-        let versionsBefore = [a.id, b.id].map { store.fundVersion($0) }
+        let versionsBefore = [a.id, b.id].map { store.contentVersion(for: $0) }
         var recomputes = 0
         var invalidations: [String] = []
         store.addRecomputeObserver { _ in recomputes += 1 }
@@ -493,7 +495,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         XCTAssertEqual(fake.readAllCount, readsBefore + 1)
         XCTAssertEqual(store.revision, revisionBefore)
-        XCTAssertEqual([a.id, b.id].map { store.fundVersion($0) }, versionsBefore)
+        XCTAssertEqual([a.id, b.id].map { store.contentVersion(for: $0) }, versionsBefore)
         XCTAssertEqual(recomputes, 0)
         XCTAssertTrue(invalidations.isEmpty)
         XCTAssertEqual(store.loadingPhase, .ready)
@@ -509,7 +511,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         await store.loadIfNeeded()
 
         let revisionBefore = store.revision
-        let versionsBefore = Dictionary(uniqueKeysWithValues: [a, b, c].map { ($0.id, store.fundVersion($0.id)) })
+        let versionsBefore = Dictionary(uniqueKeysWithValues: [a, b, c].map { ($0.id, store.contentVersion(for: $0.id)) })
         var recomputes = 0
         var invalidations: [String] = []
         store.addRecomputeObserver { _ in recomputes += 1 }
@@ -521,9 +523,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         await store.reload()
 
         XCTAssertEqual(invalidations, [b.id])
-        XCTAssertEqual(store.fundVersion(b.id), versionsBefore[b.id]! + 1)
-        XCTAssertEqual(store.fundVersion(a.id), versionsBefore[a.id])
-        XCTAssertEqual(store.fundVersion(c.id), versionsBefore[c.id])
+        XCTAssertEqual(store.contentVersion(for: b.id), versionsBefore[b.id]! + 1)
+        XCTAssertEqual(store.contentVersion(for: a.id), versionsBefore[a.id])
+        XCTAssertEqual(store.contentVersion(for: c.id), versionsBefore[c.id])
         XCTAssertEqual(recomputes, 1)
         XCTAssertEqual(store.revision, revisionBefore + 1)
         XCTAssertEqual(store.fund(byId: b.id)?.entries.count, changed.entries.count)
@@ -629,6 +631,48 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(entryInvalidations, [seeded.id],
                        "config-only edits must invalidate cached presentation for this fund")
         XCTAssertEqual(fake.storedFund(seeded.id)?.config.target_apy, 0.77)
+    }
+
+    /// Issue #152: caches and view tasks key on `contentVersion(for:)`, so every
+    /// committed same-count change must bump it (the entry count alone cannot).
+    func testContentVersionBumpsOnSameCountEntryAndConfigEdits() async throws {
+        let seeded = makeFund(platform: "fakestore", ticker: "ver", entries: sampleEntries())
+        let store = FundDataStore(store: FakeFundStore(seed: [seeded]))
+        await store.loadIfNeeded()
+
+        let v0 = store.contentVersion(for: seeded.id)
+        var edited = sampleEntries()
+        edited[1].value = 1111
+        await store.replaceEntries(fundId: seeded.id, entries: edited)
+        let v1 = store.contentVersion(for: seeded.id)
+        XCTAssertGreaterThan(v1, v0, "same-count replaceEntries must bump the version")
+
+        var config = seeded.config
+        config.target_apy = 0.42
+        await store.updateConfig(fundId: seeded.id, config: config)
+        XCTAssertGreaterThan(store.contentVersion(for: seeded.id), v1,
+                             "a chart-relevant config edit must bump the version")
+    }
+
+    /// Issue #152: a same-count edit arriving through `reload()` (another device)
+    /// must bump that fund's version and drop its cached presentation data.
+    func testReloadWithSameCountChangedEntriesBumpsVersionAndInvalidates() async throws {
+        let seeded = makeFund(platform: "fakestore", ticker: "remote", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [seeded])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+        let before = store.contentVersion(for: seeded.id)
+        var invalidated: [String] = []
+        store.addFundInvalidationObserver { invalidated.append($0) }
+
+        var remote = seeded
+        remote.entries[1].value = 1999
+        fake.overwriteStoredFund(remote)
+        await store.reload()
+
+        XCTAssertGreaterThan(store.contentVersion(for: seeded.id), before)
+        XCTAssertTrue(invalidated.contains(seeded.id), "reload must invalidate caches for refreshed funds")
+        XCTAssertEqual(store.fund(byId: seeded.id)?.entries[1].value, 1999)
     }
 
     /// The first mutation's detached recompute is deliberately stopped immediately

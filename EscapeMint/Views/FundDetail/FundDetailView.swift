@@ -33,11 +33,11 @@ struct FundDetailView: View {
     private var dd: Int { fund?.config.dollarDec ?? 2 }
     private var derivPoints: [DerivativesChartPoint]? {
         guard let fund else { return nil }
-        return cache.cachedDerivPoints(fundId: fund.id, entryCount: fund.entries.count)
+        return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
     }
     private var computedRows: [ComputedEntryRow] {
         guard let fund else { return [] }
-        return cache.cachedRows(fundId: fund.id, entryCount: fund.entries.count) ?? []
+        return cache.cachedRows(fundId: fund.id, version: store.contentVersion(for: fund.id)) ?? []
     }
 
     var body: some View {
@@ -165,8 +165,8 @@ struct FundDetailView: View {
                         .font(.headline).foregroundColor(.textPrimary)
                 }
                 .tint(.textSecondary)
-                .task(id: "\(fund.id)-\(fund.entries.count)-\(store.revision)") {
-                    await viewModel.loadComputedData(fundId: fund.id, entries: fund.entries, config: fund.config)
+                .task(id: "\(fund.id)-\(store.contentVersion(for: fund.id))") {
+                    await viewModel.loadComputedData(fundId: fund.id, version: store.contentVersion(for: fund.id), entries: fund.entries, config: fund.config)
                 }
 
                 // Entries table
@@ -352,11 +352,11 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func standardChartContent(fund: FundData) -> some View {
-        ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
-        PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
-        APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
+        ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+        PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+        APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
         if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-            CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
+            CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
         }
     }
 
@@ -375,8 +375,8 @@ struct FundDetailView: View {
                     DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
                 }
             } else {
-                PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
-                APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
+                PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
             }
         }
         // Remaining rows: 2 columns
@@ -391,9 +391,9 @@ struct FundDetailView: View {
                     DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
                 }
             } else {
-                ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
+                ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
                 if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-                    CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id)
+                    CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
                 }
             }
         }
