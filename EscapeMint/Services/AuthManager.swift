@@ -175,6 +175,11 @@ final class AuthManager {
         guard persistEnabledSetting(enabled) else { return false }
         isUnlocked = !enabled
         syncExternalPortfolioAccess(locked: enabled)
+        if externalAccessChangedOverride == nil {
+            // Spotlight is system-wide on both platforms: wipe it as soon as the lock
+            // turns on, and restore it when the lock turns off.
+            SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: enabled)
+        }
         #if os(iOS)
         if !enabled {
             WidgetDataProvider.shared.updateSnapshot()

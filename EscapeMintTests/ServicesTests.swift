@@ -391,6 +391,49 @@ final class ServicesTests: XCTestCase {
                        "deindexAll deletes the whole funds domain")
     }
 
+    private func makeIsolatedDefaults() -> UserDefaults {
+        let name = "SpotlightTests-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    private func spotlightFund(_ platform: String, _ ticker: String) -> FundData {
+        FundData(platform: platform, ticker: ticker, config: FundConfig(fund_type: .stock, status: .active), entries: [])
+    }
+
+    func testSpotlightIndexerDeletesIdsRemovedSinceLastIndex() {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let a = spotlightFund("robinhood", "A")
+        let b = spotlightFund("robinhood", "B")
+
+        indexer.indexFunds([a, b])
+        XCTAssertTrue(spy.deletedIdentifiers.isEmpty)
+        indexer.indexFunds([a])
+        XCTAssertEqual(spy.deletedIdentifiers, ["robinhood-B"])
+        indexer.indexFunds([])
+        XCTAssertEqual(spy.deletedIdentifiers, ["robinhood-B", "robinhood-A"])
+    }
+
+    func testSpotlightIndexerLockedDeletesDomainAndNeverIndexes() {
+        let spy = SpySearchableIndex()
+        let defaults = makeIsolatedDefaults()
+        let indexer = SpotlightIndexer(index: spy, defaults: defaults)
+        let a = spotlightFund("robinhood", "A")
+
+        indexer.reconcile(funds: [a], locked: true)
+        XCTAssertTrue(spy.indexedItems.isEmpty)
+        XCTAssertEqual(spy.deletedDomains, ["net.shadowpuppet.EscapeMint.funds"])
+
+        // Unlocking re-indexes; a later lock forgets the persisted ids.
+        indexer.reconcile(funds: [a], locked: false)
+        XCTAssertEqual(spy.indexedItems.map(\.uniqueIdentifier), ["robinhood-A"])
+        indexer.reconcile(funds: [a], locked: true)
+        indexer.reconcile(funds: [], locked: false)
+        XCTAssertTrue(spy.deletedIdentifiers.isEmpty, "domain wipe already cleared A; nothing stale remains")
+    }
+
     func testSpotlightIndexerEmptyFundsIndexesNothing() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy)

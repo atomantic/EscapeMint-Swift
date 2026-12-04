@@ -49,7 +49,14 @@ struct FundDetailView: View {
             } else if store.isLoaded {
                 // Fund doesn't exist (was deleted externally)
                 Color.bg.ignoresSafeArea()
-                    .onAppear { dismiss() }
+                    .onAppear {
+                        #if os(macOS)
+                        // dismiss() is a no-op in the split-view detail column.
+                        NotificationCenter.default.postSelectDashboard()
+                        #else
+                        dismiss()
+                        #endif
+                    }
             } else {
                 EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
                     .padding()

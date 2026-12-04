@@ -21,15 +21,50 @@ final class SpotlightIndexer: Sendable {
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "Spotlight")
     private static let domainId = "net.shadowpuppet.EscapeMint.funds"
 
+    private static let indexedIdsKey = "spotlightIndexedFundIds"
+
     private let index: SearchableIndexing
+    nonisolated(unsafe) private let defaults: UserDefaults  // only touched under `lock`
+    /// Serializes reconciliations so an older fund list can never be applied after a newer one.
+    private let lock = NSLock()
 
     /// Default initializer targets the real system index. Tests pass a spy
-    /// conforming to `SearchableIndexing` to assert the items being indexed.
-    init(index: SearchableIndexing = CSSearchableIndex.default()) {
+    /// conforming to `SearchableIndexing` to assert the items being indexed, and an
+    /// isolated `UserDefaults` suite for the persisted id set.
+    init(index: SearchableIndexing = CSSearchableIndex.default(), defaults: UserDefaults = .standard) {
         self.index = index
+        self.defaults = defaults
     }
 
+    /// Single entry point for the post-recompute side effect. While the biometric lock
+    /// is on, nothing may remain searchable system-wide, so the funds domain is wiped
+    /// instead of indexed.
+    func reconcile(funds: [FundData], locked: Bool) {
+        if locked {
+            deindexAll()
+        } else {
+            indexFunds(funds)
+        }
+    }
+
+    /// Reconciles the index with `funds`: identifiers indexed last time but absent now
+    /// (deleted or renamed funds) are removed, then the current set is (re)indexed.
     func indexFunds(_ funds: [FundData]) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let currentIds = Set(funds.map(\.id))
+        let previousIds = Set(defaults.stringArray(forKey: Self.indexedIdsKey) ?? [])
+        let staleIds = previousIds.subtracting(currentIds).sorted()
+        if !staleIds.isEmpty {
+            index.deleteSearchableItems(withIdentifiers: staleIds) { error in
+                if let error {
+                    Self.logger.error("Spotlight stale deindex failed: \(error.localizedDescription)")
+                }
+            }
+        }
+        defaults.set(currentIds.sorted(), forKey: Self.indexedIdsKey)
+
         var items: [CSSearchableItem] = []
 
         for fund in funds {
@@ -63,6 +98,9 @@ final class SpotlightIndexer: Sendable {
     }
 
     func deindexAll() {
+        lock.lock()
+        defer { lock.unlock() }
+        defaults.removeObject(forKey: Self.indexedIdsKey)
         index.deleteSearchableItems(withDomainIdentifiers: [Self.domainId]) { error in
             if let error {
                 Self.logger.error("Spotlight deindex failed: \(error.localizedDescription)")
@@ -71,6 +109,10 @@ final class SpotlightIndexer: Sendable {
     }
 
     func deindexFund(id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let remaining = (defaults.stringArray(forKey: Self.indexedIdsKey) ?? []).filter { $0 != id }
+        defaults.set(remaining, forKey: Self.indexedIdsKey)
         index.deleteSearchableItems(withIdentifiers: [id]) { error in
             if let error {
                 Self.logger.error(
