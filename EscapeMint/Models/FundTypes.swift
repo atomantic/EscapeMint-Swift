@@ -36,7 +36,7 @@ enum EquityInputMethod: String, Codable, CaseIterable {
     case shares_price
 }
 
-struct FundConfig: Codable {
+struct FundConfig: Codable, Equatable {
     // Metadata (prefixed with __ in JSON)
     var fund_id: String?
     var platform: String?
@@ -115,7 +115,7 @@ struct FundConfig: Codable {
     }
 }
 
-struct FundHistoryCache: Codable {
+struct FundHistoryCache: Codable, Equatable {
     var entryFingerprint: String
     var closedMetrics: ClosedFundMetrics?
 }
@@ -158,7 +158,7 @@ struct ChartBounds: Codable, Equatable {
     var isEmpty: Bool { yMin == nil && yMax == nil }
 }
 
-struct FundEntry: Identifiable, Codable {
+struct FundEntry: Identifiable, Codable, Equatable {
     /// Deterministic identity derived from the entry's content so ForEach can diff stable rows
     /// across reloads (iCloud sync, progressive load). Previously `UUID().uuidString`, which
     /// changed on every deserialization and forced SwiftUI to tear down every visible row.
@@ -423,7 +423,7 @@ struct FundSummary {
     }
 }
 
-struct FundData: Identifiable {
+struct FundData: Identifiable, Equatable {
     var id: String {
         if let persistedId = config.fund_id?.trimmingCharacters(in: .whitespacesAndNewlines),
            !persistedId.isEmpty {
@@ -521,7 +521,7 @@ struct FundMetrics {
 }
 
 // Historical performance metrics for closed funds
-struct ClosedFundMetrics: Codable {
+struct ClosedFundMetrics: Codable, Equatable {
     let totalInvestedUsd: Double
     let totalReturnedUsd: Double
     let totalDividendsUsd: Double
