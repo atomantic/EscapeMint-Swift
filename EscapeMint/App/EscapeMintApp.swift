@@ -165,13 +165,17 @@ struct ContentView: View {
             #if os(iOS)
             applyLaunchNavigationArguments()
             #endif
-            // -selectFund <id>: auto-navigate to fund detail after load
+            #if os(macOS)
+            // -selectFund <id>: auto-navigate to fund detail after load. iOS already
+            // handles this in applyLaunchNavigationArguments(); posting again here
+            // would reset the dashboard path and push the fund detail twice.
             if let idx = CommandLine.arguments.firstIndex(of: "-selectFund"),
                idx + 1 < CommandLine.arguments.count {
                 let fundId = CommandLine.arguments[idx + 1]
                 try? await Task.sleep(for: .milliseconds(500))
                 NotificationCenter.default.postSelectFund(id: fundId)
             }
+            #endif
         }
         .onAppear {
             #if os(macOS)
@@ -391,7 +395,6 @@ struct MacContentView: View {
     // state/metrics, so the sidebar reuses that work instead of re-deriving it.
     var activeFunds: [FundData] {
         store.summaries.filter { $0.fund.config.status != .closed }
-            .sorted { getLatestValue($0.fund.entries) > getLatestValue($1.fund.entries) }
             .map { $0.fund }
     }
 

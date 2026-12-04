@@ -51,9 +51,10 @@ struct EditFundView: View {
         _accumulate = State(initialValue: fund.config.accumulate ?? true)
         _manageCash = State(initialValue: fund.config.manage_cash ?? false)
         _marginEnabled = State(initialValue: fund.config.margin_enabled ?? false)
-        _dividendReinvest = State(initialValue: fund.config.dividend_reinvest ?? false)
-        _interestReinvest = State(initialValue: fund.config.interest_reinvest ?? false)
-        _expenseFromFund = State(initialValue: fund.config.expense_from_fund ?? false)
+        // Engine treats a missing flag as on (`!= false`), so default to true here too.
+        _dividendReinvest = State(initialValue: fund.config.dividend_reinvest ?? true)
+        _interestReinvest = State(initialValue: fund.config.interest_reinvest ?? true)
+        _expenseFromFund = State(initialValue: fund.config.expense_from_fund ?? true)
         _dollarDecimals = State(initialValue: fund.config.dollar_decimals.map(String.init) ?? "2")
         _equityInput = State(initialValue: fund.config.effectiveEquityInput)
         _fallbackEnabled = State(initialValue: fund.config.fallbackEnabled)
@@ -189,6 +190,12 @@ struct EditFundView: View {
             if features.supportsMargin {
                 dcaTipToggle("Margin enabled", tip: "Enable margin tracking for this fund", isOn: $marginEnabled)
             }
+        }
+
+        Section("Cash flows") {
+            dcaTipToggle("Reinvest dividends", tip: DCAHelp.dividendReinvest, isOn: $dividendReinvest)
+            dcaTipToggle("Reinvest interest", tip: DCAHelp.interestReinvest, isOn: $interestReinvest)
+            dcaTipToggle("Pay expenses from fund", tip: DCAHelp.expenseFromFund, isOn: $expenseFromFund)
         }
 
         fallbackSection

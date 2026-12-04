@@ -397,11 +397,23 @@ final class FundDataStore {
             }
             return
         }
+        // Incremental: when the disk content matches memory there is nothing to
+        // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
+        let changedIds = isLoaded ? Self.changedFundIds(current: funds, loaded: loaded) : nil
+        if let changedIds, changedIds.isEmpty {
+            if activeReloadGeneration == generation {
+                activeReloadGeneration = nil
+                loadingPhase = .ready
+            }
+            return
+        }
         funds = loaded
         loadedFundCount = loaded.count
-        // Entries re-read from disk may differ — drop cached per-fund metrics.
-        fundMetricsCache.removeAll()
-        for fund in loaded { bumpFundVersion(fund.id) }
+        // Only funds that were added, removed, or changed lose their cached metrics.
+        for id in changedIds ?? Set(loaded.map(\.id)) {
+            fundMetricsCache.removeValue(forKey: id)
+            bumpFundVersion(id)
+        }
         isConfigLoaded = true
         isLoaded = true
         await recomputeWith(loaded, generation: generation)
@@ -409,6 +421,27 @@ final class FundDataStore {
             activeReloadGeneration = nil
             loadingPhase = .ready
         }
+    }
+
+    /// Ids of funds added, removed, or changed between memory and a disk snapshot.
+    /// Identity fields are normalized the way `FundStore.readFundConfig` does
+    /// (platform/ticker live on `FundData`, `fund_id` is always stamped), so a fund
+    /// created in-app compares equal to the same fund re-read from disk.
+    private static func changedFundIds(current: [FundData], loaded: [FundData]) -> Set<String> {
+        func normalized(_ fund: FundData) -> FundData {
+            var f = fund
+            f.config.fund_id = fund.id
+            f.config.platform = nil
+            f.config.ticker = nil
+            return f
+        }
+        let currentById = Dictionary(current.map { ($0.id, normalized($0)) }, uniquingKeysWith: { _, last in last })
+        let loadedById = Dictionary(loaded.map { ($0.id, normalized($0)) }, uniquingKeysWith: { _, last in last })
+        var changed = Set(currentById.keys).symmetricDifference(loadedById.keys)
+        for (id, fund) in loadedById where currentById[id].map({ $0 != fund }) == true {
+            changed.insert(id)
+        }
+        return changed
     }
 
     // MARK: - Accessors
@@ -769,6 +802,42 @@ final class FundDataStore {
             recordDiskError("saving entries", error)
         }
         await recomputeCommittedState(generation: generation)
+    }
+
+    /// Replaces `original` with `updated`, re-resolving the target by identity so a reload
+    /// that shifted rows (e.g. iCloud) can't make the write land on a neighbor.
+    /// Returns false, writing nothing, when the entry is gone or ambiguous.
+    @discardableResult
+    func replaceEntry(fundId: String, original: FundEntry, index: Int, with updated: FundEntry) async -> Bool {
+        guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: { $0 = updated }) else { return false }
+        await replaceEntries(fundId: fundId, entries: entries)
+        return true
+    }
+
+    /// Deletes `original`, re-resolving by identity. Returns false, writing nothing,
+    /// when the entry is gone or ambiguous.
+    @discardableResult
+    func deleteEntry(fundId: String, original: FundEntry, index: Int) async -> Bool {
+        guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: nil) else { return false }
+        await replaceEntries(fundId: fundId, entries: entries)
+        return true
+    }
+
+    /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
+    /// Order: saved index if its id matches, else the single entry with a matching id, else nil.
+    private func resolvedEntries(fundId: String, original: FundEntry, index: Int, mutate: ((inout FundEntry) -> Void)?) -> [FundEntry]? {
+        guard let fund = funds.first(where: { $0.id == fundId }) else { return nil }
+        var entries = fund.entries
+        let target: Int
+        if entries.indices.contains(index), entries[index].id == original.id {
+            target = index
+        } else {
+            let matches = entries.indices.filter { entries[$0].id == original.id }
+            guard matches.count == 1, let only = matches.first else { return nil }
+            target = only
+        }
+        if let mutate { mutate(&entries[target]) } else { entries.remove(at: target) }
+        return entries
     }
 
     func updateConfig(fundId: String, config: FundConfig) async {
