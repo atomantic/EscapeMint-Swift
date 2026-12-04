@@ -18,6 +18,10 @@ final class ICloudSyncMonitor {
     /// observers (which would fire each selector twice per change).
     private var isMonitoring = false
     private var debounceTask: Task<Void, Never>?
+    /// Serializes reloads. A request that arrives mid-reload queues one follow-up
+    /// instead of being dropped, so changes that landed after the running reload read
+    /// its files are still picked up.
+    private let reloads = ReloadCoalescer { await FundDataStore.shared.reload() }
     private var lastWriteDate = Date.distantPast
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "ICloudSync")
 
@@ -82,8 +86,9 @@ final class ICloudSyncMonitor {
     func syncNow() async {
         Self.logger.info("☁️ manual sync triggered")
         isSyncing = true
-        await FundDataStore.shared.reload()
-        isSyncing = false
+        await reloads.request()
+        // Another reload may have started while we waited; it owns the flag then.
+        isSyncing = reloads.isBusy
     }
 
     @objc private func queryDidFinishGathering(_ notification: Notification) {
@@ -123,12 +128,6 @@ final class ICloudSyncMonitor {
         }
     }
 
-    /// True while a `reload()` call is actually in progress. `debounceTask?.cancel()`
-    /// only stops a task that's still sleeping — if it's past the sleep and running
-    /// the reload body, cancel is a no-op and a second scheduled reload would
-    /// execute back-to-back. Gate on this flag to coalesce overlaps.
-    private var isReloadInFlight = false
-
     /// Returns how long reconciliation should remain deferred after a local write.
     /// Kept as a pure calculation so the boundary behavior can be tested without
     /// waiting on a real metadata query or wall-clock timer.
@@ -165,22 +164,53 @@ final class ICloudSyncMonitor {
                 }
             }
 
-            guard !isReloadInFlight else {
-                Self.logger.info("☁️ reload already in flight — coalescing")
-                return
-            }
-
-            isReloadInFlight = true
             isSyncing = true
             Self.logger.info("☁️ reloading from iCloud changes")
-            await FundDataStore.shared.reload()
-            isSyncing = false
-            isReloadInFlight = false
+            await reloads.request()
+            isSyncing = reloads.isBusy
         }
     }
 
     /// Call after local writes to suppress reload from our own iCloud changes
     func markLocalWrite() {
         lastWriteDate = Date()
+    }
+}
+
+/// Runs `reload` one at a time. A request that arrives while a reload is running
+/// sets a single follow-up flag, and the running loop starts one more reload when
+/// the current one finishes. Any number of requests during one run collapse into
+/// one follow-up. The follow-up runs in the loop's own task, so cancelling a
+/// debounce task can't drop it.
+@MainActor
+final class ReloadCoalescer {
+    private let reload: @MainActor () async -> Void
+    private var loopTask: Task<Void, Never>?
+    private var followUpRequested = false
+
+    /// True from the start of a reload until no reload is running or queued.
+    var isBusy: Bool { loopTask != nil }
+
+    init(reload: @escaping @MainActor () async -> Void) {
+        self.reload = reload
+    }
+
+    /// Starts a reload if idle, otherwise queues one follow-up. Returns once the
+    /// loop is idle, including any follow-up it ran.
+    func request() async {
+        if let loopTask {
+            followUpRequested = true
+            await loopTask.value
+            return
+        }
+        let task = Task { @MainActor in
+            repeat {
+                followUpRequested = false
+                await reload()
+            } while followUpRequested
+            loopTask = nil
+        }
+        loopTask = task
+        await task.value
     }
 }
