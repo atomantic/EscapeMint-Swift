@@ -204,7 +204,11 @@ final class FundDataStore {
     private func bootstrapRecomputeObserversIfNeeded() {
         guard !didBootstrapObservers else { return }
         didBootstrapObservers = true
-        if recomputeObservers.isEmpty {
+        // Under XCTest the default observers would fan out (after a 2 s debounce) to
+        // the production singletons — DCA notifications, Spotlight, widget, AuthManager,
+        // and through them `FundDataStore.shared` / the real portfolio. Tests that need
+        // side effects register their own observers.
+        if recomputeObservers.isEmpty, !RuntimeEnvironment.isRunningUnitTests {
             registerDefaultRecomputeObservers()
         }
     }
