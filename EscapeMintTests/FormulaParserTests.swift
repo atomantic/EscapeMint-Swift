@@ -134,4 +134,46 @@ final class FormulaParserTests: XCTestCase {
     func testIsFormulaWhitespaceOnly() {
         XCTAssertFalse(isFormula("   "))
     }
+
+    // MARK: - Form number input (issue #163)
+
+    func testDecimalInputGroupingCommaInEnglish() {
+        XCTAssertEqual(parseDecimalInput("1,000", locale: Locale(identifier: "en_US")), 1000)
+    }
+
+    func testDecimalInputStripsLeadingDollar() {
+        XCTAssertEqual(parseDecimalInput("$500", locale: Locale(identifier: "en_US")), 500)
+    }
+
+    func testDecimalInputCommaAsDecimalInGerman() {
+        XCTAssertEqual(parseDecimalInput("8,5", locale: Locale(identifier: "de_DE")), 8.5)
+    }
+
+    func testDecimalInputDotDecimalInBothLocales() {
+        XCTAssertEqual(parseDecimalInput("8.5", locale: Locale(identifier: "en_US")), 8.5)
+        XCTAssertEqual(parseDecimalInput("8.5", locale: Locale(identifier: "de_DE")), 8.5)
+    }
+
+    func testDecimalInputRejectsNonNumbers() {
+        XCTAssertNil(parseDecimalInput("abc", locale: Locale(identifier: "en_US")))
+        XCTAssertNil(parseDecimalInput("", locale: Locale(identifier: "en_US")))
+        XCTAssertNil(parseDecimalInput("inf", locale: Locale(identifier: "en_US")))
+    }
+
+    func testBlankIsValidButNonNumberIsNot() {
+        XCTAssertTrue(isValidNumericInput("", kind: .decimal))
+        XCTAssertFalse(isValidNumericInput("abc", kind: .decimal))
+        XCTAssertFalse(isValidNumericInput("7.5", kind: .integer))
+        XCTAssertTrue(isValidNumericInput("abc", kind: .text))
+    }
+
+    func testMaxThresholdEnteredAsLossSizeStoresNegativeFraction() {
+        XCTAssertEqual(maxThresholdStored(entered: "25"), -0.25, accuracy: 0.0001)
+        XCTAssertEqual(maxThresholdStored(entered: "-25"), -0.25, accuracy: 0.0001)
+    }
+
+    func testMaxThresholdStoredNegativeDisplaysAsPositiveLossSize() {
+        XCTAssertEqual(maxThresholdDisplay(stored: -0.30), "30")
+        XCTAssertEqual(maxThresholdStored(entered: maxThresholdDisplay(stored: -0.30)), -0.30, accuracy: 0.0001)
+    }
 }

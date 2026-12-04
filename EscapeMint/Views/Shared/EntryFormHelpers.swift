@@ -46,6 +46,60 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
     return (priceStr, "")
 }
 
+// MARK: - Form Number Input
+
+/// What a form text field must contain to be saved.
+enum NumericFieldKind {
+    case decimal   // Double, comma or dot separator, optional leading "$"
+    case integer   // whole number
+    case text      // free text, never invalid
+}
+
+/// Parse a typed amount or percentage. Accepts a leading "$" and, in locales that use a
+/// decimal comma, a single comma as the decimal point ("8,5" -> 8.5). Other commas are
+/// grouping separators ("1,000" -> 1000). Returns nil for anything that is not a number,
+/// including empty text, so callers never silently save 0.
+func parseDecimalInput(_ text: String, locale: Locale = .current) -> Double? {
+    var s = text.trimmingCharacters(in: .whitespaces)
+    if s.hasPrefix("$") { s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces) }
+    guard !s.isEmpty else { return nil }
+    let commaIsDecimal = (locale.decimalSeparator ?? ".") == ","
+    if commaIsDecimal, s.filter({ $0 == "," }).count == 1, !s.contains(".") {
+        s = s.replacingOccurrences(of: ",", with: ".")
+    } else {
+        s = s.replacingOccurrences(of: ",", with: "")
+    }
+    guard let value = Double(s), value.isFinite else { return nil }
+    return value
+}
+
+/// True when the field is blank (the documented default applies) or readable as `kind`.
+func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale = .current) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty { return true }
+    switch kind {
+    case .decimal: return parseDecimalInput(trimmed, locale: locale) != nil
+    case .integer: return Int(trimmed) != nil
+    case .text: return true
+    }
+}
+
+/// Fund identity rule shared by the create and edit forms.
+func isValidFundIdentity(platform: String, ticker: String) -> Bool {
+    let cleanPlatform = platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTicker = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    return !cleanPlatform.isEmpty && !cleanTicker.isEmpty && FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)")
+}
+
+/// Max threshold is stored as a negative fraction (-0.25) but entered as a loss size (25).
+func maxThresholdDisplay(stored: Double?) -> String {
+    formatTrimmedDecimal(abs(stored ?? 0) * 100)
+}
+
+func maxThresholdStored(entered: String) -> Double {
+    -abs(parseDecimalInput(entered) ?? 0) / 100
+}
+
 // MARK: - Number Formatting for Text Fields
 
 /// Format a currency Double for display in text fields — clean, no precision artifacts.
@@ -63,16 +117,22 @@ func cleanShares(_ val: Double?) -> String {
 
 // MARK: - DCA Form Helpers
 
-/// A labeled text field with an info tip tooltip.
+/// A labeled text field with an info tip tooltip. Shows "Not a number" under the
+/// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
-func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0") -> some View {
-    HStack {
-        InfoTipLabel(label: label, tip: tip)
-        Spacer()
-        TextField("", text: text, prompt: Text(placeholder))
-            .multilineTextAlignment(.trailing)
-            .frame(width: 100)
-            .numericKeyboard()
+func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+        HStack {
+            InfoTipLabel(label: label, tip: tip)
+            Spacer()
+            TextField("", text: text, prompt: Text(placeholder))
+                .multilineTextAlignment(.trailing)
+                .frame(width: 100)
+                .numericKeyboard()
+        }
+        if !isValidNumericInput(text.wrappedValue, kind: kind) {
+            Text("Not a number").font(.caption).foregroundStyle(.red)
+        }
     }
 }
 
