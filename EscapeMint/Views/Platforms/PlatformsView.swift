@@ -285,20 +285,26 @@ struct PlatformsView: View {
             return
         }
 
-        if platformInfos.contains(where: { $0.name == cleanName }) {
+        if platformInfos.contains(where: { $0.name == cleanName })
+            || store.pendingFunds.values.contains(where: { $0.platform == cleanName }) {
             renameErrorMessage = "A platform named '\(cleanName)' already exists."
             showRenameError = true
             return
         }
 
+        // A fund still downloading from iCloud can't be renamed yet; renaming the rest
+        // would split the platform once it arrives.
+        if store.pendingFunds.values.contains(where: { $0.platform == oldName }) {
+            renameErrorMessage = "Some funds on '\(oldName)' are still downloading from iCloud. Try again once they finish."
+            showRenameError = true
+            return
+        }
+
         Task {
-            let edits = store.funds
+            let renames = store.funds
                 .filter { $0.platform == oldName }
-                .map { fund in
-                    (oldId: fund.id,
-                     newFund: FundData(platform: cleanName, ticker: fund.ticker, config: fund.config, entries: fund.entries))
-                }
-            await store.renameFunds(edits)
+                .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
+            await store.renameFunds(renames)
             editingPlatform = nil
         }
     }

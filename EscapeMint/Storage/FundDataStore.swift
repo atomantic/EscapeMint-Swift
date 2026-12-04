@@ -45,6 +45,12 @@ final class FundDataStore {
     }
 
     private(set) var funds: [FundData] = []
+    /// Funds whose config is readable but whose TSV is missing, still downloading from
+    /// iCloud, or unreadable (#157). They are held outside `funds` — so no rename, edit,
+    /// delete, or derived state can act on a history that hasn't been read — and join
+    /// `funds` on the first reload that can read their entries. Values are config-only.
+    private(set) var pendingFunds: [String: FundData] = [:]
+    var pendingFundIds: Set<String> { Set(pendingFunds.keys) }
     private(set) var isLoaded = false
     private(set) var loadingPhase: LoadingPhase = .idle
     private(set) var isStartupTakingLonger = false
@@ -317,12 +323,12 @@ final class FundDataStore {
     private func loadEntriesProgressively() async {
         let fundIds = funds.map(\.id)
         let batchSize = max(1, min(12, max(1, fundIds.count / 4)))
-        var pending: [(String, [FundEntry])] = []
+        var pending: [(String, [FundEntry]?)] = []
         pending.reserveCapacity(batchSize)
         var completedCount = 0
         let store = store
 
-        await withTaskGroup(of: (String, [FundEntry]).self) { group in
+        await withTaskGroup(of: (String, [FundEntry]?).self) { group in
             for id in fundIds {
                 group.addTask(priority: .userInitiated) {
                     let entries = store.readFundEntries(id: id)
@@ -349,14 +355,27 @@ final class FundDataStore {
             loadedFundCount = completedCount
             await Task.yield()
         }
+        // Hold back funds whose TSV couldn't be read rather than presenting them as
+        // empty, editable funds (#157). Same rule as `FundDirectorySnapshot` on reload.
+        let unreadableIds = Set(pendingFunds.keys)
+        if !unreadableIds.isEmpty {
+            funds.removeAll { unreadableIds.contains($0.id) }
+            loadedFundCount = funds.count
+            requestICloudDownloads()
+        }
         loadingPhase = .computingPortfolio
         await recompute()
     }
 
-    private func applyLoadedEntries(_ loaded: [(String, [FundEntry])]) {
+    /// Attach streamed entries. A `nil` read marks the fund pending; it stays in
+    /// `funds` (still empty, as every fund is mid-stream) until streaming finishes.
+    private func applyLoadedEntries(_ loaded: [(String, [FundEntry]?)]) {
         for (id, entries) in loaded {
-            if let idx = funds.firstIndex(where: { $0.id == id }) {
+            guard let idx = funds.firstIndex(where: { $0.id == id }) else { continue }
+            if let entries {
                 funds[idx].entries = entries
+            } else {
+                pendingFunds[id] = funds[idx]
             }
         }
     }
@@ -389,7 +408,8 @@ final class FundDataStore {
         let generation = beginMutation()
         activeReloadGeneration = generation
         loadingPhase = .loadingEntries
-        let loaded = await store.readAllFunds()
+        let directory = await store.readFundDirectory()
+        let loaded = directory.funds
 
         // A user mutation or newer reload committed while the actor read was in
         // flight. Never replace that newer authoritative aggregate with this disk
@@ -401,6 +421,10 @@ final class FundDataStore {
             }
             return
         }
+        // Pending funds live outside `funds` and derived state; refresh them before the
+        // no-op check so a fund that is still downloading keeps being reported.
+        pendingFunds = Dictionary(directory.pending.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        if !pendingFunds.isEmpty { requestICloudDownloads() }
         // Incremental: when the disk content matches memory there is nothing to
         // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
         let changedIds = isLoaded ? Self.changedFundIds(current: funds, loaded: loaded) : nil
@@ -604,16 +628,33 @@ final class FundDataStore {
         await recomputeCommittedState(generation: generation)
     }
 
+    /// Metadata-only rename request. It deliberately carries no entries: the rename
+    /// is applied to the live in-memory fund, so the history written is always the
+    /// store's current one and never a caller's stale snapshot (#157).
+    struct FundRename {
+        let oldId: String
+        var platform: String
+        var ticker: String
+        var config: FundConfig
+    }
+
     /// Atomic fund rename: single recompute + disk swap. Convenience wrapper
     /// around `renameFunds` for a single-fund rename.
-    func renameFund(from oldId: String, to newFund: FundData) async {
-        await renameFunds([(oldId, newFund)])
+    func renameFund(from oldId: String, platform: String, ticker: String, config: FundConfig) async {
+        await renameFunds([FundRename(oldId: oldId, platform: platform, ticker: ticker, config: config)])
     }
 
     /// Batch rename: apply N platform/ticker changes with a SINGLE recompute +
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
-    func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async {
+    /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
+    func renameFunds(_ renames: [FundRename]) async {
+        // Resolve against live state with no suspension before the commit below.
+        let edits = renames.compactMap { rename -> (oldId: String, newFund: FundData)? in
+            guard let live = fund(byId: rename.oldId) else { return nil }
+            return (rename.oldId, FundData(platform: rename.platform, ticker: rename.ticker,
+                                           config: rename.config, entries: live.entries))
+        }
         guard !edits.isEmpty else { return }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
@@ -722,6 +763,8 @@ final class FundDataStore {
             .filter { $0.platform == cleanPlatform }
             .map(\.id)
         let snapshot = Self.applyPlatformDeletion(to: funds, platform: cleanPlatform)
+        // The storage delete removes this platform's pending pairs as well.
+        pendingFunds = pendingFunds.filter { $0.value.platform != cleanPlatform }
 
         for id in removedIds {
             forgetFund(id: id)
@@ -793,14 +836,16 @@ final class FundDataStore {
         await recomputeCommittedState(generation: generation)
     }
 
-    func replaceEntries(fundId: String, entries: [FundEntry]) async {
+    /// `allowClearingEntries` is the explicit opt-in for writing an empty history over
+    /// a non-empty one (deleting the last entry); without it the store refuses (#157).
+    func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool = false) async {
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         funds[idx].entries = entries
         bumpFundVersion(fundId)
         do {
-            try await store.replaceEntries(fundId: fundId, entries: entries)
+            try await store.replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)
             ICloudSyncMonitor.shared.markLocalWrite()
         } catch {
             recordDiskError("saving entries", error)
@@ -823,7 +868,8 @@ final class FundDataStore {
     @discardableResult
     func deleteEntry(fundId: String, original: FundEntry, index: Int) async -> Bool {
         guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: nil) else { return false }
-        await replaceEntries(fundId: fundId, entries: entries)
+        // Deleting the only entry is an explicit, user-requested clear.
+        await replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: true)
         return true
     }
 
@@ -851,10 +897,12 @@ final class FundDataStore {
         funds[idx].config = config
         bumpFundVersion(fundId)
         do {
-            // updateConfig returns false when the fund file doesn't exist yet — this happens
+            // updateConfig returns false when the fund pair doesn't exist yet — this happens
             // when an updateConfig races ahead of addFund's initial writeFund. Without a
             // fallback the user's edit would be silently lost. Materialize the latest
-            // in-memory state directly via writeFund so the edit becomes durable.
+            // in-memory state directly via writeFund so the edit becomes durable. It throws
+            // instead when only the config is missing, and writeFund refuses to replace a
+            // non-empty TSV with no entries, so this fallback can't clobber history (#157).
             let wrote = try await store.updateConfig(fundId: fundId, config: config)
             if wrote {
                 ICloudSyncMonitor.shared.markLocalWrite()
@@ -1079,7 +1127,14 @@ final class FundDataStore {
     private var downloadRequestTask: Task<Void, Never>?
 
     func retryStartupDownloads() {
-        guard startupUsesICloud, downloadRequestTask == nil else { return }
+        guard startupUsesICloud else { return }
+        requestICloudDownloads()
+    }
+
+    /// Ask iCloud to download evicted / not-yet-downloaded fund files. Pending funds
+    /// join `funds` on the metadata-query reload that follows a completed download.
+    private func requestICloudDownloads() {
+        guard store.isICloud, downloadRequestTask == nil else { return }
         let store = store
         downloadRequestTask = Task { @MainActor in
             await Task.detached(priority: .utility) {
