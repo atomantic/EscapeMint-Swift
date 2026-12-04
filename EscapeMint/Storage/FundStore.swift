@@ -751,11 +751,43 @@ actor FundStore {
         }
     }
 
+    /// URL of a fund's TSV, throwing when the id is unsafe or the file is missing
+    /// (for example an iCloud-evicted placeholder), so callers surface the failure
+    /// instead of reporting a write that never reached disk.
+    private func existingTSVURL(fundId: String) throws -> URL {
+        try requireSafeFundID(fundId)
+        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
+        guard fileManager.fileExists(atPath: tsvURL.path) else {
+            throw NSError(domain: "FundStore", code: 5, userInfo: [NSLocalizedDescriptionKey: "Fund file not found: \(fundId)"])
+        }
+        return tsvURL
+    }
+
+    /// First line of a TSV (without CR/LF), reading only the leading bytes.
+    private static func firstLine(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { handle.closeFile() }
+        let head = handle.readData(ofLength: 4096)
+        let end = head.firstIndex(where: { $0 == 0x0A }) ?? head.endIndex
+        var line = String(decoding: head[head.startIndex..<end], as: UTF8.self)
+        if line.hasSuffix("\r") { line.removeLast() }
+        return line
+    }
+
     func appendEntry(fundId: String, entry: FundEntry) throws {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
-        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
-        guard fileManager.fileExists(atPath: tsvURL.path) else { return }
+        let tsvURL = try existingTSVURL(fundId: fundId)
+        // `parseTSV` maps rows through the file's own header, so the fast in-place
+        // append is only valid when that header is the canonical one. Legacy headers
+        // (older web exports, bundled fixtures) are normalized by a full rewrite.
+        guard try Self.firstLine(of: tsvURL) == entryHeaders.joined(separator: "\t") else {
+            var entries = parseTSV(try String(contentsOf: tsvURL, encoding: .utf8))
+            entries.append(entry)
+            try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
+            applyCompleteProtection(to: tsvURL)
+            return
+        }
         let line = serializeEntry(entry) + "\n"
         guard let lineData = line.data(using: .utf8) else {
             throw NSError(domain: "FundStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode entry as UTF-8"])
@@ -784,8 +816,9 @@ actor FundStore {
     /// every destination before writing the first row so another mutation cannot
     /// interleave between members of the batch.
     func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) throws {
+        resolveStorageLocation()
         for write in writes {
-            try requireSafeFundID(write.fundId)
+            _ = try existingTSVURL(fundId: write.fundId)
         }
         for write in writes {
             try appendEntry(fundId: write.fundId, entry: write.entry)
@@ -795,8 +828,7 @@ actor FundStore {
     func replaceEntries(fundId: String, entries: [FundEntry]) throws {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
-        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
-        guard fileManager.fileExists(atPath: tsvURL.path) else { return }
+        let tsvURL = try existingTSVURL(fundId: fundId)
         let tsv = buildTSV(entries)
         try tsv.write(to: tsvURL, atomically: true, encoding: .utf8)
         // Re-apply file protection after atomic write (atomic creates a new file via rename)
