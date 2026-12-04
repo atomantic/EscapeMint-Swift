@@ -107,6 +107,9 @@ struct JSONNull: Codable {
 protocol FundStoreProtocol: Sendable {
     nonisolated var isICloud: Bool { get }
 
+    /// Decide where fund files live (iCloud container or local Documents). Must
+    /// complete before any fund file is read or written; see `FundStore`.
+    func resolveStorageLocation() async
     func hasICloudAccount() async -> Bool
     func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool
     func migrateToICloudIfNeeded() async throws
@@ -186,6 +189,16 @@ actor FundStore {
     static let shared = FundStore()
 
     private let fileManager: FileManager
+    /// True when this store must never consult iCloud (simulator, `-skipICloud`,
+    /// `-loadTestData`, or a test store pinned to an explicit directory).
+    private let skipICloud: Bool
+    /// Returns the ubiquity container URL. Production wraps
+    /// `url(forUbiquityContainerIdentifier:)`, which can block for seconds, so it is
+    /// only ever invoked from actor-isolated code (never the main thread).
+    private let ubiquityURLProvider: @Sendable () -> URL?
+    /// Set once `resolveStorageLocation()` has run. Until then `fundsDirectory`
+    /// is the unverified local fallback and no fund file may be touched.
+    private var hasResolvedStorage: Bool
     private static let iCloudContainerId = "iCloud.net.shadowpuppet.EscapeMint"
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "FundStore")
     private static let backupDateFormatter: DateFormatter = {
@@ -194,11 +207,12 @@ actor FundStore {
         return df
     }()
 
-    // Thread-safe directory state. `fundsDirectory` and `isICloud` may flip exactly once
-    // during `retryICloudIfNeeded()`, and the flip happens inside the actor. But view
-    // bodies and nonisolated readers access them off-actor, so the underlying storage is
-    // guarded by a lock rather than `nonisolated(unsafe)`. Computed-property accessors
-    // keep the original call-site syntax unchanged.
+    // Thread-safe directory state. It starts as the unresolved local fallback, is set
+    // once by `resolveStorageLocation()`, and may flip to iCloud once more during
+    // `retryICloudIfNeeded()`. Every change happens inside the actor. But view bodies
+    // and nonisolated readers access it off-actor, so the underlying storage is guarded
+    // by a lock rather than `nonisolated(unsafe)`. Computed-property accessors keep the
+    // original call-site syntax unchanged.
     // Internal (not private) so storage-fallback tests can assert the resolved branch.
     struct DirectoryState: Sendable {
         var fundsDirectory: URL
@@ -270,13 +284,10 @@ actor FundStore {
         // Local fallback: prefer Documents/funds, drop to temp/funds only if Documents
         // is unavailable. Shared by every non-iCloud branch.
         func localFallback() -> URL {
-            if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
-                let funds = docs.appendingPathComponent("funds")
-                createDirectoryLoggingFailure(fm, at: funds)
-                return funds
+            if fm.urls(for: .documentDirectory, in: .userDomainMask).isEmpty {
+                logger.warning("⚠️ documentDirectory unavailable, using temp directory")
             }
-            logger.warning("⚠️ documentDirectory unavailable, using temp directory")
-            let funds = fm.temporaryDirectory.appendingPathComponent("funds")
+            let funds = localFallbackDirectory(fm)
             createDirectoryLoggingFailure(fm, at: funds)
             return funds
         }
@@ -292,19 +303,7 @@ actor FundStore {
             return DirectoryState(fundsDirectory: localFallback(), isICloud: false)
         }
 
-        let funds = iCloudURL.appendingPathComponent("Documents/funds")
-        var iCloudWorks = false
-        do {
-            try fm.createDirectory(at: funds, withIntermediateDirectories: true)
-            // Critical (gotcha #4): a non-nil ubiquity URL only means the entitlement is
-            // configured, not that the directory is usable. Verify by actually listing it.
-            _ = try fm.contentsOfDirectory(at: funds, includingPropertiesForKeys: nil)
-            iCloudWorks = true
-        } catch {
-            // iCloud container exists but isn't accessible (e.g. permission denied)
-            logger.warning("⚠️ iCloud container present but inaccessible: \(error.localizedDescription, privacy: .public)")
-        }
-        if iCloudWorks {
+        if let funds = verifiedICloudFundsDirectory(fm, containerURL: iCloudURL) {
             logger.info("☁️ using iCloud: \(funds.path, privacy: .public)")
             return DirectoryState(fundsDirectory: funds, isICloud: true)
         }
@@ -312,47 +311,110 @@ actor FundStore {
         return DirectoryState(fundsDirectory: localFallback(), isICloud: false)
     }
 
+    /// `Documents/funds` (or `tmp/funds` when Documents is unavailable). Pure path
+    /// computation — creates nothing — so the cheap initializer can use it.
+    private static func localFallbackDirectory(_ fm: FileManager) -> URL {
+        let root = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
+        return root.appendingPathComponent("funds")
+    }
+
+    /// Return the container's `Documents/funds` directory if it can actually be used.
+    ///
+    /// Critical (gotcha #4): a non-nil ubiquity URL only means the entitlement is
+    /// configured, not that the directory is usable. Verify by creating it AND listing it.
+    private static func verifiedICloudFundsDirectory(_ fm: FileManager, containerURL: URL) -> URL? {
+        let funds = containerURL.appendingPathComponent("Documents/funds")
+        do {
+            try fm.createDirectory(at: funds, withIntermediateDirectories: true)
+            _ = try fm.contentsOfDirectory(at: funds, includingPropertiesForKeys: nil)
+            return funds
+        } catch {
+            // iCloud container exists but isn't accessible (e.g. permission denied)
+            logger.warning("⚠️ iCloud container present but inaccessible: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    /// Production store. Deliberately cheap: `FundStore.shared` is first touched from
+    /// the main thread while SwiftUI builds the first frame, so this makes no iCloud or
+    /// file-system call. The ubiquity lookup happens later in `resolveStorageLocation()`.
     private init() {
-        let fm = FileManager.default
         // Simulator iCloud container directory creation can hang indefinitely.
         // Use local storage for normal simulator runs; pass -useICloudInSimulator
         // when intentionally testing iCloud behavior.
-        let state = Self.resolveDirectoryState(
-            fm: fm,
+        self.init(
+            fileManager: .default,
             skipICloud: Self.shouldUseLocalStorageOnly,
-            ubiquityURLProvider: { fm.url(forUbiquityContainerIdentifier: Self.iCloudContainerId) }
+            ubiquityURLProvider: {
+                FileManager.default.url(forUbiquityContainerIdentifier: Self.iCloudContainerId)
+            }
         )
-        fileManager = fm
-        stateLock = OSAllocatedUnfairLock(initialState: state)
+    }
+
+    /// Unresolved store with injectable iCloud seams. Starts on the local fallback
+    /// (`isICloud == false`) without touching the ubiquity container or creating any
+    /// directory; call `resolveStorageLocation()` before reading or writing funds.
+    init(fileManager: FileManager, skipICloud: Bool, ubiquityURLProvider: @escaping @Sendable () -> URL?) {
+        self.fileManager = fileManager
+        self.skipICloud = skipICloud
+        self.ubiquityURLProvider = ubiquityURLProvider
+        hasResolvedStorage = false
+        stateLock = OSAllocatedUnfairLock(initialState: DirectoryState(
+            fundsDirectory: Self.localFallbackDirectory(fileManager), isICloud: false
+        ))
     }
 
     /// Isolated filesystem seam for recovery tests; never changes the shared store.
+    /// The directory is fixed, so the store counts as resolved and never consults iCloud.
     init(fundsDirectory: URL, isICloud: Bool = false, fileManager: FileManager = .default) {
         self.fileManager = fileManager
+        skipICloud = true
+        ubiquityURLProvider = { nil }
+        hasResolvedStorage = true
         stateLock = OSAllocatedUnfairLock(initialState: DirectoryState(
             fundsDirectory: fundsDirectory, isICloud: isICloud
         ))
     }
 
-    /// Retry iCloud resolution if it wasn't available at init (e.g. after system reboot).
-    /// Called during the loading screen before any funds are read.
-    /// Returns true if iCloud became available and the funds directory was switched.
+    /// Resolve the funds directory: look up the ubiquity container, verify it with
+    /// `createDirectory` + `contentsOfDirectory`, and fall back to local Documents.
+    ///
+    /// Apple says `url(forUbiquityContainerIdentifier:)` must not run on the main thread
+    /// because it can block for a long time (first launch, new Apple ID, after a reboot).
+    /// Running it here, on the actor's executor, keeps the first frame and the loading
+    /// screen responsive. It is synchronous inside the actor, so concurrent callers
+    /// queue behind the first one, and only the first call does any work. Every
+    /// actor-isolated method that touches fund files calls this first (directly or via
+    /// the method it delegates to), so none of them can read or write the unresolved
+    /// fallback directory.
+    func resolveStorageLocation() {
+        guard !hasResolvedStorage else { return }
+        let state = Self.resolveDirectoryState(
+            fm: fileManager,
+            skipICloud: skipICloud,
+            ubiquityURLProvider: ubiquityURLProvider
+        )
+        stateLock.withLock { $0 = state }
+        hasResolvedStorage = true
+    }
+
     func hasICloudAccount() -> Bool {
-        guard !Self.shouldUseLocalStorageOnly else { return false }
+        guard !skipICloud else { return false }
         return fileManager.ubiquityIdentityToken != nil
     }
 
+    /// Retry iCloud if resolution fell back to local storage (e.g. after system reboot).
+    /// Returns true if iCloud became available and the funds directory was switched.
     func retryICloudIfNeeded(maxAttempts: Int = 5, delay: Duration = .seconds(1)) async -> Bool {
+        resolveStorageLocation()
         guard !isICloud else { return false }
-        guard !Self.shouldUseLocalStorageOnly else {
+        guard !skipICloud else {
             Self.logger.info("☁️ iCloud disabled for this launch, using local storage")
             return false
         }
 
-        let fm = FileManager.default
-
         // If no iCloud account is signed in at all, don't waste time retrying
-        guard fm.ubiquityIdentityToken != nil else {
+        guard fileManager.ubiquityIdentityToken != nil else {
             Self.logger.info("☁️ no iCloud account, skipping retry")
             return false
         }
@@ -362,21 +424,15 @@ actor FundStore {
             Self.logger.info("☁️ iCloud retry \(attempt)/\(attemptLimit)")
             try? await Task.sleep(for: delay)
 
-            guard let iCloudURL = fm.url(forUbiquityContainerIdentifier: Self.iCloudContainerId) else {
+            guard let iCloudURL = ubiquityURLProvider(),
+                  let funds = Self.verifiedICloudFundsDirectory(fileManager, containerURL: iCloudURL) else {
                 continue
             }
-            let funds = iCloudURL.appendingPathComponent("Documents/funds")
-            do {
-                try fm.createDirectory(at: funds, withIntermediateDirectories: true)
-                _ = try fm.contentsOfDirectory(at: funds, includingPropertiesForKeys: nil)
-                Self.logger.info("☁️ iCloud recovered on attempt \(attempt)")
-                stateLock.withLock { state in
-                    state = DirectoryState(fundsDirectory: funds, isICloud: true)
-                }
-                return true
-            } catch {
-                continue
+            Self.logger.info("☁️ iCloud recovered on attempt \(attempt)")
+            stateLock.withLock { state in
+                state = DirectoryState(fundsDirectory: funds, isICloud: true)
             }
+            return true
         }
         Self.logger.warning("☁️ iCloud unavailable after \(attemptLimit) retries, using local storage")
         return false
@@ -392,6 +448,7 @@ actor FundStore {
     /// changed semantics of chunking it across suspension points. Revisit only if a
     /// portfolio large enough to noticeably stall the actor appears.
     func migrateToICloudIfNeeded() throws {
+        resolveStorageLocation()
         guard isICloud else { return }
         let fm = fileManager
         guard let localDocs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
@@ -446,6 +503,7 @@ actor FundStore {
     }
 
     func readAllFunds() -> [FundData] {
+        resolveStorageLocation()
         let dir = fundsDirectory
         guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
@@ -456,6 +514,8 @@ actor FundStore {
     }
 
     /// Read only JSON configs (no TSV entries) — returns FundData with empty entries for instant sidebar/nav.
+    /// Like the other nonisolated readers it cannot resolve storage itself; callers
+    /// (`FundDataStore.loadIfNeeded`) await `resolveStorageLocation()` first.
     nonisolated func readAllFundConfigs() -> [FundData] {
         let dir = fundsDirectory
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
@@ -473,10 +533,19 @@ actor FundStore {
     /// `nonisolated` `fundsDirectory` and the read-only app bundle, so it does
     /// not need the actor's mutable state. Mirrors the test/demo data the
     /// `-loadTestData` launch argument expects.
+    ///
+    /// Runs before `resolveStorageLocation()`. That is safe only because
+    /// `-loadTestData` forces local-only storage, where resolution picks the same
+    /// local fallback directory the unresolved store already points at. The
+    /// guard keeps an iCloud-capable store from seeding the wrong directory.
     #if DEBUG
     nonisolated func loadTestDataSynchronously() throws {
+        guard skipICloud else {
+            throw NSError(domain: "FundStore", code: 10, userInfo: [NSLocalizedDescriptionKey: "Test data can only be seeded into local-only storage"])
+        }
         let fm = FileManager.default
         let dir = fundsDirectory
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let testFundIds = [
             "coinbasetest-btc", "coinbasetest-cash",
             "robinhoodtest-tqqq", "robinhoodtest-spxl", "robinhoodtest-cash"
@@ -544,6 +613,7 @@ actor FundStore {
     }
 
     func readFundById(_ id: String) -> FundData? {
+        resolveStorageLocation()
         guard Self.isSafeFundID(id) else { return nil }
         let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
         return readFund(tsvURL: tsvURL)
@@ -637,6 +707,7 @@ actor FundStore {
     }
 
     func writeFund(_ fund: FundData) throws {
+        resolveStorageLocation()
         try requireSafeFundID(fund.id)
 
         // Write config with metadata.
@@ -681,6 +752,7 @@ actor FundStore {
     }
 
     func appendEntry(fundId: String, entry: FundEntry) throws {
+        resolveStorageLocation()
         try requireSafeFundID(fundId)
         let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
         guard fileManager.fileExists(atPath: tsvURL.path) else { return }
@@ -721,6 +793,7 @@ actor FundStore {
     }
 
     func replaceEntries(fundId: String, entries: [FundEntry]) throws {
+        resolveStorageLocation()
         try requireSafeFundID(fundId)
         let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
         guard fileManager.fileExists(atPath: tsvURL.path) else { return }
@@ -736,6 +809,7 @@ actor FundStore {
     /// to gate any in-memory state that "shadows" the on-disk config.
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) throws -> Bool {
+        resolveStorageLocation()
         try requireSafeFundID(fundId)
         let configURL = fundsDirectory.appendingPathComponent("\(fundId).json")
         guard fileManager.fileExists(atPath: configURL.path) else { return false }
@@ -766,6 +840,7 @@ actor FundStore {
     /// recompute can race writeFund).
     @discardableResult
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) throws -> Bool {
+        resolveStorageLocation()
         try requireSafeFundID(fundId)
         let configURL = fundsDirectory.appendingPathComponent("\(fundId).json")
         guard fileManager.fileExists(atPath: configURL.path) else { return false }
@@ -780,6 +855,7 @@ actor FundStore {
     }
 
     func deleteFund(id: String) throws {
+        resolveStorageLocation()
         try requireSafeFundID(id)
         try deleteFundFiles(id: id, in: fundsDirectory)
         if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
@@ -788,6 +864,7 @@ actor FundStore {
     }
 
     func deletePlatform(named platform: String) throws -> Int {
+        resolveStorageLocation()
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanPlatform.isEmpty else { return 0 }
 
@@ -804,6 +881,7 @@ actor FundStore {
     }
 
     func deleteAllFunds() throws {
+        resolveStorageLocation()
         try deleteAllFundFiles(in: fundsDirectory)
 
         // When using iCloud, also clear the local Documents/funds/ directory
@@ -878,6 +956,7 @@ actor FundStore {
 
     /// Load bundled test data (5 funds matching the web app's test dataset)
     func loadTestData() throws -> Int {
+        resolveStorageLocation()
         let testFundIds = [
             "coinbasetest-btc",
             "coinbasetest-cash",
@@ -912,6 +991,7 @@ actor FundStore {
     // MARK: - Import
 
     func importFromDirectory(_ sourceDir: URL) throws -> Int {
+        resolveStorageLocation()
         let fm = fileManager
         // Propagate enumeration errors — previously `try?` silently swallowed a security-scope
         // expiry or permission-denied failure, returning 0 with no user-facing indication.
@@ -1004,6 +1084,7 @@ actor FundStore {
     }
 
     func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
+        resolveStorageLocation()
         try fileManager.createDirectory(at: fundsDirectory, withIntermediateDirectories: true)
         let staged = try stageBackupFunds(from: jsonURL)
         var imported = 0
@@ -1026,6 +1107,7 @@ actor FundStore {
     /// until all replacements commit, so neither fallback nor a later migration can
     /// resurrect removed funds. Roll back every changed root on any commit failure.
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
+        resolveStorageLocation()
         let staged = try stageBackupFunds(from: jsonURL)
         let transactionID = UUID().uuidString
         let replacements = deletionDirectories().map { live in
@@ -1103,6 +1185,7 @@ actor FundStore {
 
     /// Export all funds to a single backup JSON file, returning its URL.
     func exportToBackupJSON() throws -> URL {
+        resolveStorageLocation()
         let funds = readAllFunds()
 
         let backupFunds: [BackupFund] = funds.map { fund in
@@ -1160,6 +1243,7 @@ actor FundStore {
     /// Create a timestamped backup of a single fund before a destructive operation.
     /// Returns the backup directory URL for the toast message.
     func backupFund(id: String) throws -> URL {
+        resolveStorageLocation()
         try requireSafeFundID(id)
         let fm = fileManager
         let backupDir = fundsDirectory.deletingLastPathComponent().appendingPathComponent("backups")
@@ -1192,6 +1276,7 @@ actor FundStore {
     }
 
     func dataStats() -> DataStats {
+        resolveStorageLocation()
         let dir = fundsDirectory
         guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
             return DataStats(fundCount: 0, totalBytes: 0)

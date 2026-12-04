@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 /// Coverage for `FundStore.resolveDirectoryState` — the iCloud/local directory selection
@@ -116,7 +117,172 @@ final class StorageFallbackTests: XCTestCase {
     }
 }
 
+// MARK: - Deferred resolution (issue #150)
+
+extension StorageFallbackTests {
+    /// `FundStore.init` must stay cheap: it runs on the main thread the first time a view
+    /// touches the store. No ubiquity lookup, no directory creation, no listing, until
+    /// `resolveStorageLocation()` runs on the actor — off the main thread.
+    @MainActor
+    func testInitTouchesNothingAndResolutionRunsOffMainThread() async {
+        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let localFunds = tempDir.appendingPathComponent("Documents/funds")
+        let counts = DirectoryCallCounts()
+        let fm = CountingFileManager(localDocuments: tempDir.appendingPathComponent("Documents"), counts: counts)
+        let probe = UbiquityProbe()
+
+        let store = FundStore(fileManager: fm, skipICloud: false) {
+            probe.lookup(returning: iCloudRoot)
+        }
+
+        XCTAssertEqual(probe.callCount, 0, "init must not call url(forUbiquityContainerIdentifier:)")
+        XCTAssertEqual(counts.createDirectory, 0, "init must not create directories")
+        XCTAssertEqual(counts.list, 0, "init must not list directories")
+        XCTAssertFalse(store.isICloud, "unresolved store reports local storage")
+        assertSamePath(store.fundsDirectory, localFunds)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: localFunds.path))
+
+        await store.resolveStorageLocation()
+
+        XCTAssertEqual(probe.callCount, 1)
+        XCTAssertEqual(probe.mainThreadCallCount, 0, "the ubiquity lookup must not run on the main thread")
+        XCTAssertTrue(store.isICloud)
+        assertSamePath(store.fundsDirectory, iCloudRoot.appendingPathComponent("Documents/funds"))
+
+        await store.resolveStorageLocation()
+        XCTAssertEqual(probe.callCount, 1, "resolution runs once")
+    }
+
+    /// A store that skips iCloud resolves to local Documents without consulting the provider.
+    func testDeferredResolutionSkippingICloudNeverCallsProvider() async {
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let probe = UbiquityProbe()
+        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let store = FundStore(fileManager: fm, skipICloud: true) { probe.lookup(returning: iCloudRoot) }
+
+        await store.resolveStorageLocation()
+
+        XCTAssertEqual(probe.callCount, 0)
+        XCTAssertFalse(store.isICloud)
+        assertSamePath(store.fundsDirectory, tempDir.appendingPathComponent("Documents/funds"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fundsDirectory.path))
+    }
+
+    /// Actor-isolated reads and writes resolve storage first, so nothing lands in the
+    /// unresolved fallback when iCloud turns out to be available.
+    func testWritesBeforeExplicitResolutionLandInResolvedDirectory() async throws {
+        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let store = FundStore(fileManager: fm, skipICloud: false) { iCloudRoot }
+
+        try await store.writeFund(recoveryFund("broker-asset", value: 42))
+
+        let cloudFunds = iCloudRoot.appendingPathComponent("Documents/funds")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cloudFunds.appendingPathComponent("broker-asset.tsv").path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: tempDir.appendingPathComponent("Documents/funds/broker-asset.tsv").path))
+    }
+
+    /// When the ubiquity lookup stalls, the main actor keeps running: the loading screen
+    /// shows the iCloud phase and the "taking longer" notice appears while it waits.
+    @MainActor
+    func testSlowUbiquityLookupDoesNotBlockMainActor() async throws {
+        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let probe = UbiquityProbe()
+        let release = DispatchSemaphore(value: 0)
+        let store = FundStore(fileManager: fm, skipICloud: false) {
+            // Stand-in for a multi-second iCloud lookup; bounded so a failure can't hang.
+            probe.lookup(returning: iCloudRoot, blockingOn: release, upTo: .seconds(10))
+        }
+        let dataStore = FundDataStore(store: store, startupNoticeDelay: .milliseconds(50),
+                                      downloadRetryInterval: .seconds(60))
+        dataStore.addRecomputeObserver { _ in }
+
+        let loading = Task { await dataStore.loadIfNeeded() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(dataStore.isStartupTakingLonger && probe.callCount == 1), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertTrue(dataStore.isStartupTakingLonger, "startup notice must appear while the lookup is pending")
+        XCTAssertEqual(dataStore.loadingPhase, .checkingICloud)
+        XCTAssertFalse(dataStore.isConfigLoaded)
+        XCTAssertEqual(probe.callCount, 1)
+        XCTAssertEqual(probe.returnCount, 0, "lookup should still be blocked")
+
+        release.signal()
+        await loading.value
+
+        XCTAssertEqual(probe.returnCount, 1)
+        XCTAssertEqual(probe.mainThreadCallCount, 0)
+        XCTAssertTrue(dataStore.isLoaded)
+        XCTAssertTrue(dataStore.startupUsesICloud)
+        XCTAssertFalse(dataStore.isStartupTakingLonger)
+    }
+}
+
+/// Records how a stand-in ubiquity provider is called. Thread-safe because the provider
+/// runs on the storage actor while the test thread reads the counters.
+private final class UbiquityProbe: Sendable {
+    private struct State {
+        var calls = 0
+        var mainThreadCalls = 0
+        var returns = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var callCount: Int { state.withLock { $0.calls } }
+    var mainThreadCallCount: Int { state.withLock { $0.mainThreadCalls } }
+    var returnCount: Int { state.withLock { $0.returns } }
+
+    func lookup(returning url: URL?, blockingOn gate: DispatchSemaphore? = nil,
+                upTo timeout: DispatchTimeInterval = .seconds(0)) -> URL? {
+        let onMain = Thread.isMainThread
+        state.withLock { state in
+            state.calls += 1
+            if onMain { state.mainThreadCalls += 1 }
+        }
+        if let gate { _ = gate.wait(timeout: .now() + timeout) }
+        state.withLock { $0.returns += 1 }
+        return url
+    }
+}
+
 // MARK: - Test doubles
+
+/// Directory-call tallies, kept outside the FileManager so the test can read them after
+/// the FileManager has been handed to the store actor.
+private final class DirectoryCallCounts: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (create: 0, list: 0))
+    var createDirectory: Int { state.withLock { $0.create } }
+    var list: Int { state.withLock { $0.list } }
+    func recordCreate() { state.withLock { $0.create += 1 } }
+    func recordList() { state.withLock { $0.list += 1 } }
+}
+
+/// Counts directory creation and listing so tests can prove the initializer does neither.
+private final class CountingFileManager: LocalDocumentsFileManager {
+    let counts: DirectoryCallCounts
+    init(localDocuments: URL, counts: DirectoryCallCounts) {
+        self.counts = counts
+        super.init(localDocuments: localDocuments)
+    }
+
+    override func createDirectory(at url: URL,
+                                  withIntermediateDirectories createIntermediates: Bool,
+                                  attributes: [FileAttributeKey: Any]? = nil) throws {
+        counts.recordCreate()
+        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+    }
+
+    override func contentsOfDirectory(at url: URL,
+                                      includingPropertiesForKeys keys: [URLResourceKey]?,
+                                      options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
+        counts.recordList()
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
+}
 
 /// FileManager that redirects `.documentDirectory` lookups to a test-controlled location
 /// so the local-fallback branch resolves under the temp dir instead of the real Documents.

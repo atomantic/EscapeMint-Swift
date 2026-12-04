@@ -228,13 +228,17 @@ final class FundDataStore {
 
         loadingPhase = .checkingICloud
 
-        // Initialize FundStore on a background thread — url(forUbiquityContainerIdentifier:)
-        // can block 10+ seconds on first launch with a new Apple ID and MUST NOT run on main thread
+        // Decide where fund files live before touching any of them. Constructing
+        // `FundStore` is cheap and makes no iCloud call; the ubiquity-container lookup
+        // (url(forUbiquityContainerIdentifier:), which can block 10+ seconds on first
+        // launch with a new Apple ID or right after a reboot) runs here, on the storage
+        // actor's executor rather than the main thread. The loading screen stays live
+        // and the delayed "taking longer" notice can still appear while it waits.
         let store = store
-        let isICloud = await Task.detached(priority: .userInitiated) { store.isICloud }.value
+        await store.resolveStorageLocation()
 
-        // If iCloud wasn't available at init (e.g. after reboot), retry before loading
-        if !isICloud {
+        // If iCloud wasn't available yet (e.g. after reboot), retry before loading
+        if !store.isICloud {
             // Keep launch responsive when iCloud is slow to hand back the ubiquity
             // container. Do a short foreground retry, then keep trying after the UI
             // is usable via `scheduleDeferredICloudRecoveryIfNeeded()`.
