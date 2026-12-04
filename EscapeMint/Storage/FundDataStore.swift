@@ -137,8 +137,17 @@ final class FundDataStore {
     }
     private var fundMetricsCache: [String: CachedFundMetrics] = [:]
 
+    /// Monotonic per-fund content version. Changes on every committed mutation of the
+    /// fund (entries, config, rename, reload), so presentation caches and view tasks
+    /// can key on it instead of the entry count, which misses same-count edits.
+    func contentVersion(for fundId: String) -> Int {
+        fundVersions[fundId, default: 0]
+    }
+
+    /// Bump the fund's content version and drop presentation caches keyed on the old one.
     private func bumpFundVersion(_ fundId: String) {
         fundVersions[fundId, default: 0] += 1
+        notifyFundInvalidated(fundId)
     }
 
     /// Audit entries are computed lazily — only when first accessed after a recompute
@@ -171,6 +180,7 @@ final class FundDataStore {
     struct RecomputeContext: Sendable {
         let funds: [FundData]
         let actionableCount: Int
+        let fundVersions: [String: Int]
     }
 
     private var recomputeObservers: [@MainActor (RecomputeContext) -> Void] = []
@@ -590,6 +600,8 @@ final class FundDataStore {
     private func forgetFund(id: String) {
         fundMetricsCache.removeValue(forKey: id)
         fundVersions.removeValue(forKey: id)
+        // The version restarts if this id is re-created; drop caches keyed on it.
+        notifyFundInvalidated(id)
     }
 
     /// Pure helper for rename-snapshot computation. Exposed for tests so the
@@ -717,7 +729,6 @@ final class FundDataStore {
         }
         for fundId in touched {
             bumpFundVersion(fundId)
-            notifyFundInvalidated(fundId)
         }
 
         // Optimistic fast-path: apply updated funds + freshly-computed summaries
@@ -751,7 +762,6 @@ final class FundDataStore {
         defer { finishPersistedMutation() }
         funds[idx].entries = entries
         bumpFundVersion(fundId)
-        notifyFundInvalidated(fundId)
         do {
             try await store.replaceEntries(fundId: fundId, entries: entries)
             ICloudSyncMonitor.shared.markLocalWrite()
@@ -775,14 +785,12 @@ final class FundDataStore {
             let wrote = try await store.updateConfig(fundId: fundId, config: config)
             if wrote {
                 ICloudSyncMonitor.shared.markLocalWrite()
-                notifyFundInvalidated(fundId)
             } else {
                 // Re-read after the suspension: a concurrent delete must not be
                 // recreated, while a concurrent edit should be materialized whole.
                 if let committedFund = funds.first(where: { $0.id == fundId }) {
                     try await store.writeFund(committedFund)
                     ICloudSyncMonitor.shared.markLocalWrite()
-                    notifyFundInvalidated(fundId)
                 }
             }
         } catch {
@@ -988,7 +996,7 @@ final class FundDataStore {
         // debounced services side effects, the macOS dock badge). The store no longer
         // references ChartCache / Services / AppKit directly. Observers own their own
         // debounce + cancellation.
-        let context = RecomputeContext(funds: funds, actionableCount: actionableFunds.count)
+        let context = RecomputeContext(funds: funds, actionableCount: actionableFunds.count, fundVersions: fundVersions)
         for observer in recomputeObservers { observer(context) }
     }
 

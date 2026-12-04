@@ -18,31 +18,29 @@ final class FundDetailViewModel {
 
     /// Compute and cache the entry rows and (for derivatives funds) chart points
     /// for the given fund, skipping any artifact that's already cached for this
-    /// entry count. Heavy work runs on a detached background task; the method is
+    /// content version. Heavy work runs on a detached background task; the method is
     /// cancellation-aware so a fund switch or data change abandons stale work.
-    func loadComputedData(fundId: String, entries: [FundEntry], config: FundConfig) async {
-        let entryCount = entries.count
-
+    func loadComputedData(fundId: String, version: Int, entries: [FundEntry], config: FundConfig) async {
         // Compute entry rows off the main thread (if not already cached).
-        if cache.cachedRows(fundId: fundId, entryCount: entryCount) == nil {
+        if cache.cachedRows(fundId: fundId, version: version) == nil {
             let rows = await Task.detached(priority: .userInitiated) {
                 computeEntryRows(entries: entries, config: config)
             }.value
             guard !Task.isCancelled else { return }
-            cache.cacheRows(rows, fundId: fundId, entryCount: entryCount)
+            cache.cacheRows(rows, fundId: fundId, version: version)
         }
 
         if config.fund_type == .derivatives {
-            if cache.cachedDerivPoints(fundId: fundId, entryCount: entryCount) == nil {
+            if cache.cachedDerivPoints(fundId: fundId, version: version) == nil {
                 let points = await Task.detached(priority: .userInitiated) {
                     computeDerivativesChartData(entries: entries, config: config)
                 }.value
                 guard !Task.isCancelled else { return }
-                cache.cacheDerivPoints(points, fundId: fundId, entryCount: entryCount)
+                cache.cacheDerivPoints(points, fundId: fundId, version: version)
             }
         } else {
             // Clear any stale derivatives points if the fund was reclassified.
-            cache.cacheDerivPoints(nil, fundId: fundId, entryCount: entryCount)
+            cache.cacheDerivPoints(nil, fundId: fundId, version: version)
         }
     }
 }
