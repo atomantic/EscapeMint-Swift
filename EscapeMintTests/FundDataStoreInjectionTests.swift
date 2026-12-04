@@ -104,18 +104,24 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var batchInFlight = false
             var batchWaiters: [CheckedContinuation<Void, Never>] = []
             var downloadRequests = 0
+            /// Ordered log of storage calls, so tests can assert that resolution
+            /// completes before anything reads or writes fund files.
+            var events: [String] = []
         }
         private let lock = OSAllocatedUnfairLock(initialState: State())
         private let batchPersistenceGate: BatchPersistenceGate?
         private let writePersistenceGate: BatchPersistenceGate?
+        private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
         let readGate: DispatchSemaphore?
 
         init(seed: [FundData] = [], batchPersistenceGate: BatchPersistenceGate? = nil,
              writePersistenceGate: BatchPersistenceGate? = nil,
+             resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil) {
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
+            self.resolveGate = resolveGate
             self.cloudEnabled = cloudEnabled
             self.readGate = readGate
             lock.withLock { state in
@@ -133,28 +139,46 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var deleteCount: Int { lock.withLock { $0.deleteCount } }
         var backupCount: Int { lock.withLock { $0.backupCount } }
         var downloadRequests: Int { lock.withLock { $0.downloadRequests } }
+        var events: [String] { lock.withLock { $0.events } }
         func storedFund(_ id: String) -> FundData? { lock.withLock { $0.funds[id] } }
+        private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
         // iCloud lifecycle: this fake is purely local, so it always reports "no iCloud".
         nonisolated var isICloud: Bool { cloudEnabled }
-        nonisolated func requestPendingICloudDownloads() { lock.withLock { $0.downloadRequests += 1 } }
+        nonisolated func requestPendingICloudDownloads() {
+            lock.withLock { state in
+                state.downloadRequests += 1
+                state.events.append("requestDownloads")
+            }
+        }
+        func resolveStorageLocation() async {
+            record("resolve:start")
+            if let resolveGate { await resolveGate.hold() }
+            record("resolve:end")
+        }
         func hasICloudAccount() -> Bool { false }
-        func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool { false }
-        func migrateToICloudIfNeeded() async throws {}
+        func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool {
+            record("retry")
+            return false
+        }
+        func migrateToICloudIfNeeded() async throws { record("migrate") }
 
         // Reads
         nonisolated func readAllFundConfigs() -> [FundData] {
             readGate?.wait()
+            record("readAllFundConfigs")
             return lock.withLock { Array($0.funds.values) }.map {
                 FundData(platform: $0.platform, ticker: $0.ticker, config: $0.config, entries: [])
             }
         }
         nonisolated func readFundEntries(id: String) -> [FundEntry] {
-            lock.withLock { $0.funds[id]?.entries ?? [] }
+            record("readFundEntries")
+            return lock.withLock { $0.funds[id]?.entries ?? [] }
         }
         func readAllFunds() async -> [FundData] {
             lock.withLock { state in
                 state.readAllCount += 1
+                state.events.append("readAllFunds")
                 return Array(state.funds.values)
             }
         }
@@ -162,6 +186,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         // Mutations
         func writeFund(_ fund: FundData) async throws {
             let shouldHold = lock.withLock { state in
+                state.events.append("writeFund")
                 state.funds[fund.id] = fund
                 state.writeCount += 1
                 return state.writeCount == 1 && writePersistenceGate != nil
@@ -173,6 +198,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             for fund in funds { try await writeFund(fund) }
         }
         func appendEntry(fundId: String, entry: FundEntry) async throws {
+            record("appendEntry")
             let shouldHold = lock.withLock { state in
                 guard state.funds[fundId] != nil else { return false }
                 state.funds[fundId]?.entries.append(entry)
@@ -183,6 +209,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             if shouldHold { await batchPersistenceGate?.hold() }
         }
         func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
+            record("appendEntries")
             guard let batchPersistenceGate else {
                 lock.withLock { state in
                     state.batchAppendCallCount += 1
@@ -212,6 +239,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             for waiter in waiters { waiter.resume() }
         }
         func replaceEntries(fundId: String, entries: [FundEntry]) async throws {
+            record("replaceEntries")
             var waitedForBatch = false
             if let batchPersistenceGate {
                 let mustWait = lock.withLock { $0.batchInFlight }
@@ -239,6 +267,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         @discardableResult
         func updateConfig(fundId: String, config: FundConfig) async throws -> Bool {
             lock.withLock { state in
+                state.events.append("updateConfig")
                 guard state.funds[fundId] != nil else { return false }
                 state.funds[fundId]?.config = config
                 return true
@@ -247,6 +276,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         @discardableResult
         func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool {
             lock.withLock { state in
+                state.events.append("updateHistoryCache")
                 guard state.funds[fundId] != nil else { return false }
                 state.funds[fundId]?.config.history_cache = cache
                 return true
@@ -254,6 +284,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         func deleteFund(id: String) async throws {
             lock.withLock { state in
+                state.events.append("deleteFund")
                 if state.funds.removeValue(forKey: id) != nil { state.deleteCount += 1 }
             }
         }
@@ -354,6 +385,36 @@ final class FundDataStoreInjectionTests: XCTestCase {
                                     "summary should be computed from the fake's seeded fund")
         XCTAssertEqual(summary.currentValue, 1200, accuracy: 0.01,
                        "derived state should reflect the fake's streamed entries")
+    }
+
+    /// Issue #150: storage resolution must finish before anything reads or writes
+    /// fund files. While resolution is pending the loading screen shows the iCloud
+    /// phase and the store has touched nothing; afterwards the order is
+    /// resolve → migrate → read configs.
+    func testLoadResolvesStorageBeforeAnyReadOrWrite() async throws {
+        let seeded = makeFund(platform: "fakestore", ticker: "order", entries: sampleEntries())
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [seeded], resolveGate: gate)
+        let store = FundDataStore(store: fake)
+        store.addRecomputeObserver { _ in }
+
+        let loading = Task { await store.loadIfNeeded() }
+        await gate.waitUntilHeld()
+        XCTAssertEqual(store.loadingPhase, .checkingICloud)
+        XCTAssertFalse(store.isConfigLoaded)
+        XCTAssertEqual(fake.events, ["resolve:start"], "nothing may touch storage while resolution is pending")
+
+        await gate.release()
+        await loading.value
+
+        XCTAssertTrue(store.isLoaded)
+        let events = fake.events
+        XCTAssertEqual(Array(events.prefix(2)), ["resolve:start", "resolve:end"])
+        XCTAssertEqual(events.filter { $0.hasPrefix("resolve") }.count, 2, "resolution runs once per load")
+        let migrate = try XCTUnwrap(events.firstIndex(of: "migrate"))
+        let readConfigs = try XCTUnwrap(events.firstIndex(of: "readAllFundConfigs"))
+        XCTAssertLessThan(migrate, readConfigs, "migration must finish before configs are read")
+        XCTAssertNotNil(store.summary(byId: seeded.id))
     }
 
     func testSlowICloudStartupRetriesAndFinishesWhenFilesArrive() async throws {
