@@ -25,6 +25,7 @@ struct EditEntryView: View {
     @State private var fundSizeText: String
     @State private var cashInterest: String
     @State private var isSaving = false
+    @State private var showConflict = false
     @State private var showDeleteConfirm = false
     @State private var showOptional = true
 
@@ -95,6 +96,7 @@ struct EditEntryView: View {
                 Button("Delete", role: .destructive) { deleteEntry() }
                 Button("Cancel", role: .cancel) {}
             }
+            .toast(isPresented: $showConflict, message: "This entry changed on another device. Reopen it to edit.")
         }
     }
 
@@ -209,24 +211,28 @@ struct EditEntryView: View {
         let mbr = r(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
         updated.notes = notes.isEmpty ? nil : notes
 
-        dismiss()
         Task {
-            guard var fund = store.fund(byId: fundId) else { return }
-            guard entryIndex >= 0 && entryIndex < fund.entries.count else { return }
-            fund.entries[entryIndex] = updated
-            await store.replaceEntries(fundId: fundId, entries: fund.entries)
+            let ok = await store.replaceEntry(fundId: fundId, original: entry, index: entryIndex, with: updated)
+            finish(ok)
+        }
+    }
+
+    private func finish(_ ok: Bool) {
+        if ok {
+            dismiss()
             onSaved()
+        } else {
+            isSaving = false
+            showConflict = true
         }
     }
 
     private func deleteEntry() {
-        dismiss()
+        guard !isSaving else { return }
+        isSaving = true
         Task {
-            guard var fund = store.fund(byId: fundId) else { return }
-            guard entryIndex >= 0 && entryIndex < fund.entries.count else { return }
-            fund.entries.remove(at: entryIndex)
-            await store.replaceEntries(fundId: fundId, entries: fund.entries)
-            onSaved()
+            let ok = await store.deleteEntry(fundId: fundId, original: entry, index: entryIndex)
+            finish(ok)
         }
     }
 }

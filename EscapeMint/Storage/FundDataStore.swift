@@ -798,6 +798,42 @@ final class FundDataStore {
         await recomputeCommittedState(generation: generation)
     }
 
+    /// Replaces `original` with `updated`, re-resolving the target by identity so a reload
+    /// that shifted rows (e.g. iCloud) can't make the write land on a neighbor.
+    /// Returns false, writing nothing, when the entry is gone or ambiguous.
+    @discardableResult
+    func replaceEntry(fundId: String, original: FundEntry, index: Int, with updated: FundEntry) async -> Bool {
+        guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: { $0 = updated }) else { return false }
+        await replaceEntries(fundId: fundId, entries: entries)
+        return true
+    }
+
+    /// Deletes `original`, re-resolving by identity. Returns false, writing nothing,
+    /// when the entry is gone or ambiguous.
+    @discardableResult
+    func deleteEntry(fundId: String, original: FundEntry, index: Int) async -> Bool {
+        guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: nil) else { return false }
+        await replaceEntries(fundId: fundId, entries: entries)
+        return true
+    }
+
+    /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
+    /// Order: saved index if its id matches, else the single entry with a matching id, else nil.
+    private func resolvedEntries(fundId: String, original: FundEntry, index: Int, mutate: ((inout FundEntry) -> Void)?) -> [FundEntry]? {
+        guard let fund = funds.first(where: { $0.id == fundId }) else { return nil }
+        var entries = fund.entries
+        let target: Int
+        if entries.indices.contains(index), entries[index].id == original.id {
+            target = index
+        } else {
+            let matches = entries.indices.filter { entries[$0].id == original.id }
+            guard matches.count == 1, let only = matches.first else { return nil }
+            target = only
+        }
+        if let mutate { mutate(&entries[target]) } else { entries.remove(at: target) }
+        return entries
+    }
+
     func updateConfig(fundId: String, config: FundConfig) async {
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return }
         let generation = beginPersistedMutation()

@@ -252,6 +252,77 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(onDisk.entries.count, 2, "replaceEntries should persist")
     }
 
+    // MARK: - replaceEntry / deleteEntry (identity-checked)
+
+    private func distinctEntries(_ n: Int) -> [FundEntry] {
+        (0..<n).map { FundEntry(date: "2025-01-\(String(format: "%02d", $0 + 1))", value: Double(1000 + $0), cash: 0, action: .HOLD) }
+    }
+
+    func testReplaceEntryFollowsEntryAfterRowInsertedAhead() async throws {
+        let base = distinctEntries(5)
+        let fund = makeTradingFund(ticker: "rep1", entries: base)
+        track(fund)
+        await store.addFund(fund)
+        let original = base[3]
+        // Simulate a reload that inserts a row at index 0.
+        var shifted = base
+        shifted.insert(FundEntry(date: "2024-12-01", value: 1, cash: 0, action: .HOLD), at: 0)
+        await store.replaceEntries(fundId: fund.id, entries: shifted)
+
+        var updated = original
+        updated.notes = "edited"
+        let ok = await store.replaceEntry(fundId: fund.id, original: original, index: 3, with: updated)
+        XCTAssertTrue(ok)
+        let live = try XCTUnwrap(store.fund(byId: fund.id)).entries
+        XCTAssertEqual(live[4].notes, "edited")
+        XCTAssertEqual(live[3].id, base[2].id)
+        XCTAssertNil(live[3].notes)
+    }
+
+    func testReplaceAndDeleteEntryFailWhenEntryGone() async throws {
+        let base = distinctEntries(4)
+        let fund = makeTradingFund(ticker: "rep2", entries: base)
+        track(fund)
+        await store.addFund(fund)
+        let original = base[2]
+        await store.replaceEntries(fundId: fund.id, entries: base.filter { $0.id != original.id })
+        let before = try XCTUnwrap(store.fund(byId: fund.id)).entries
+
+        var updated = original
+        updated.notes = "x"
+        let replaced = await store.replaceEntry(fundId: fund.id, original: original, index: 2, with: updated)
+        let deleted = await store.deleteEntry(fundId: fund.id, original: original, index: 2)
+        XCTAssertFalse(replaced)
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(try XCTUnwrap(store.fund(byId: fund.id)).entries.map(\.id), before.map(\.id))
+    }
+
+    func testReplaceEntryAmbiguousWithIndexMismatchWritesNothing() async throws {
+        var base = distinctEntries(4)
+        base.append(base[1]) // identical duplicate
+        let fund = makeTradingFund(ticker: "rep3", entries: base)
+        track(fund)
+        await store.addFund(fund)
+        var updated = base[1]
+        updated.notes = "x"
+        let ok = await store.replaceEntry(fundId: fund.id, original: base[1], index: 0, with: updated)
+        XCTAssertFalse(ok)
+        let live = try XCTUnwrap(store.fund(byId: fund.id)).entries
+        XCTAssertEqual(live.map(\.id), base.map(\.id))
+        XCTAssertTrue(live.allSatisfy { $0.notes == nil })
+    }
+
+    func testDeleteEntryRemovesMatchingRowAfterShift() async throws {
+        let base = distinctEntries(4)
+        let fund = makeTradingFund(ticker: "rep4", entries: base)
+        track(fund)
+        await store.addFund(fund)
+        await store.replaceEntries(fundId: fund.id, entries: Array(base.dropFirst()))
+        let ok = await store.deleteEntry(fundId: fund.id, original: base[2], index: 2)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(try XCTUnwrap(store.fund(byId: fund.id)).entries.map(\.id), [base[1].id, base[3].id])
+    }
+
     // MARK: - updateConfig
 
     func testUpdateConfigPersistsAndRecomputes() async throws {
