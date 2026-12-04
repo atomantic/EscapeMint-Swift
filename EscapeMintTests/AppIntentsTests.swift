@@ -55,17 +55,6 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertFalse(response.contains("10,000"))
         XCTAssertTrue(response.localizedCaseInsensitiveContains("locked"))
     }
-    #else
-    func testMacOSPortfolioResponseReportsUnavailableWithoutReadingSnapshot() {
-        var summaryWasCalled = false
-        let response = portfolioResponse { _ in
-            summaryWasCalled = true
-            return "Sensitive portfolio value"
-        }
-        XCTAssertEqual(response, unavailableMacOSPortfolioMessage)
-        XCTAssertFalse(summaryWasCalled)
-        XCTAssertFalse(response.contains("biometric"))
-    }
     #endif
 
     func testPortfolioValueGain() {

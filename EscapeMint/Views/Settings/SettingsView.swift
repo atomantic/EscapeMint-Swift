@@ -26,6 +26,8 @@ struct SettingsView: View {
     @State private var storageLocation = "..."
     @State private var showImportJSON = false
     @State private var pendingBackupImportURL: URL?
+    @State private var pendingBackupFundCount: Int?
+    @State private var pendingBackupCountFailed = false
     @State private var statusMessage = ""
     @State private var showStatus = false
     @State private var showClearConfirm = false
@@ -95,8 +97,9 @@ struct SettingsView: View {
                 Button("Replace All", role: .destructive) {
                     confirmBackupImport(mode: .replace)
                 }
+                .disabled((pendingBackupFundCount ?? 0) == 0)
             } message: {
-                Text("Merge adds the backup into your current funds and overwrites matching fund IDs. Replace All validates and stages the backup before replacing current data.")
+                Text(restoreBackupMessage)
             }
             .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json]) { result in
                 if case .success(let url) = result {
@@ -392,8 +395,34 @@ struct SettingsView: View {
         #endif
     }
 
+    private var restoreBackupMessage: String {
+        if pendingBackupCountFailed {
+            return "This file can't be read as an EscapeMint backup, so it can't be restored."
+        }
+        guard let backupCount = pendingBackupFundCount else {
+            return "Reading backup…"
+        }
+        return "This backup has \(backupCount) \(backupCount == 1 ? "fund" : "funds"). You have \(fundCount) now.\n\nMerge adds the backup into your current funds and overwrites matching fund IDs. Replace All validates and stages the backup before replacing current data."
+    }
+
     private func prepareBackupImport(from url: URL) {
+        pendingBackupFundCount = nil
+        pendingBackupCountFailed = false
         pendingBackupImportURL = url
+        Task {
+            let gotAccess = url.startAccessingSecurityScopedResource()
+            defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
+            let result: Int?
+            do {
+                result = try await FundDataStore.shared.backupJSONFundCount(url)
+            } catch {
+                result = nil
+            }
+            // Ignore the result if the user already dismissed or picked another file.
+            guard pendingBackupImportURL == url else { return }
+            pendingBackupFundCount = result
+            pendingBackupCountFailed = result == nil
+        }
     }
 
     private func confirmBackupImport(mode: BackupImportMode) {
