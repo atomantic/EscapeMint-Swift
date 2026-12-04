@@ -131,6 +131,7 @@
 		73A0B128972CB4F65E452D7C /* IntroGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5439E3A322BB84FE60191A58 /* IntroGuideView.swift */; };
 		742EB8FE398D7704E9A21F98 /* FilePickerHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A93B5F48285731CDBAB58F06 /* FilePickerHelper.swift */; };
 		74CFC8117128CFDD4675EFEE /* FundDataStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E03E7F1021F4212250A332DB /* FundDataStoreTests.swift */; };
+		764532FBA02DC6EC502C42DE /* UnreadableFundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7A438C6496C954A5D23A2B8 /* UnreadableFundTests.swift */; };
 		7667826D79A274883D32ED96 /* PortfolioTimeSeries.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1AB06925B2363B15915944E /* PortfolioTimeSeries.swift */; };
 		766BF0790E63551102726710 /* FundEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADF82E9F62C6337CA018D70F /* FundEngine.swift */; };
 		788AEA7348838EC514180C76 /* FundCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78DC2F09A67B37D9062AFAC8 /* FundCharts.swift */; };
@@ -167,6 +168,7 @@
 		9A3E020E9200AD3843E9CB0D /* WidgetSnapshotTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBD2F44F071A77BF92A788B /* WidgetSnapshotTransport.swift */; };
 		9ADC0757152CADB4FA9EDB74 /* LockScreenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 524A60C790216C69F3B6D153 /* LockScreenView.swift */; };
 		9B94172F9D110EE44627A026 /* LeveragedFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAC61456E1A7E3DE73BBF177 /* LeveragedFallback.swift */; };
+		9CD25880C66BE1210B83855E /* UnreadableFundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7A438C6496C954A5D23A2B8 /* UnreadableFundTests.swift */; };
 		9D06DBF112A37DE74E6DE5A9 /* FundDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C16280FEC2F986BC0F5C70C5 /* FundDetailView.swift */; };
 		9D4F95A5410881EFEE36142F /* FundTypes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 123ED17F2A466332A31D87A3 /* FundTypes.swift */; };
 		9DC304A05E7B231C017F74C4 /* BacktestCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE273771E41052451E80DD9F /* BacktestCharts.swift */; };
@@ -410,6 +412,7 @@
 		D4948BA46E25035E9E656E36 /* IntroCharts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntroCharts.swift; sourceTree = "<group>"; };
 		D4ACF9EA4B2144A7D42B80A7 /* PortfolioAppIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioAppIntents.swift; sourceTree = "<group>"; };
 		D7328556BDD3FDDEC223E3AE /* LeveragedPathRiskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeveragedPathRiskTests.swift; sourceTree = "<group>"; };
+		D7A438C6496C954A5D23A2B8 /* UnreadableFundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnreadableFundTests.swift; sourceTree = "<group>"; };
 		D8A67F19978F79577997C81D /* FormulaParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormulaParser.swift; sourceTree = "<group>"; };
 		D9AE7A7B66001D37BF5089CB /* CurrencyFormatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CurrencyFormatting.swift; sourceTree = "<group>"; };
 		DCE916C651961957595DB46B /* BacktestCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BacktestCache.swift; sourceTree = "<group>"; };
@@ -670,6 +673,7 @@
 				E3E7DE8D9489AE0B0E85A6B5 /* StorageFallbackTests.swift */,
 				9463BF27DD8F902F60445782 /* StorageTests.swift */,
 				9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */,
+				D7A438C6496C954A5D23A2B8 /* UnreadableFundTests.swift */,
 			);
 			path = EscapeMintTests;
 			sourceTree = "<group>";
@@ -1195,6 +1199,7 @@
 				4908790C3389FC2842ED00B0 /* StorageFallbackTests.swift in Sources */,
 				7E832BFA791B32229E68C2AC /* StorageTests.swift in Sources */,
 				9545152C5E380692610CA0D1 /* TSVAppendTests.swift in Sources */,
+				9CD25880C66BE1210B83855E /* UnreadableFundTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1227,6 +1232,7 @@
 				2F2F8D587C29CC109C5A2C47 /* StorageFallbackTests.swift in Sources */,
 				32C56FBC2CDBC51A4D6E4378 /* StorageTests.swift in Sources */,
 				8B8C05F591A04B5925577AF0 /* TSVAppendTests.swift in Sources */,
+				764532FBA02DC6EC502C42DE /* UnreadableFundTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

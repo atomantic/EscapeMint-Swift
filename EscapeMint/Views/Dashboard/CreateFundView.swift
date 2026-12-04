@@ -62,7 +62,9 @@ struct CreateFundView: View {
     /// Whether a cash fund already exists for the entered platform
     private var platformCashExists: Bool {
         let p = platform.lowercased().trimmingCharacters(in: .whitespaces)
-        return FundDataStore.shared.funds.contains { $0.platform.lowercased() == p && $0.config.fund_type == .cash }
+        let store = FundDataStore.shared
+        // A cash fund still downloading from iCloud exists too; never recreate it empty.
+        return (store.funds + store.pendingFunds.values).contains { $0.platform.lowercased() == p && $0.config.fund_type == .cash }
     }
 
     var body: some View {

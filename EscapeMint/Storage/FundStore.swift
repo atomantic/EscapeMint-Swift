@@ -115,17 +115,24 @@ protocol FundStoreProtocol: Sendable {
     func migrateToICloudIfNeeded() async throws
 
     nonisolated func readAllFundConfigs() -> [FundData]
-    nonisolated func readFundEntries(id: String) -> [FundEntry]
+    /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
+    /// readable header-only file. Callers must never treat `nil` as an empty fund (#157).
+    nonisolated func readFundEntries(id: String) -> [FundEntry]?
     nonisolated func requestPendingICloudDownloads()
-    func readAllFunds() async -> [FundData]
+    /// JSON-driven discovery used by `FundDataStore.reload()`; see `FundDirectorySnapshot`.
+    func readFundDirectory() async -> FundDirectorySnapshot
 
-    func writeFund(_ fund: FundData) async throws
+    /// Persist a complete fund pair. Refuses to replace a TSV that still holds entries
+    /// (or can't be read) with an empty entry list unless `allowClearingEntries` is set.
+    func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws
     func writeFunds(_ funds: [FundData]) async throws
     func renameFund(from oldId: String, to newFund: FundData) async throws
     func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws
     func appendEntry(fundId: String, entry: FundEntry) async throws
     func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws
-    func replaceEntries(fundId: String, entries: [FundEntry]) async throws
+    /// Replace a fund's entries; an empty list over a non-empty or unreadable TSV is
+    /// refused unless `allowClearingEntries` is set (deleting the last entry).
+    func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) async throws -> Bool
     @discardableResult
@@ -150,6 +157,15 @@ protocol FundStoreProtocol: Sendable {
 }
 
 extension FundStoreProtocol {
+    /// Write a fund without permission to clear an existing non-empty history.
+    func writeFund(_ fund: FundData) async throws {
+        try await writeFund(fund, allowClearingEntries: false)
+    }
+
+    func replaceEntries(fundId: String, entries: [FundEntry]) async throws {
+        try await replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: false)
+    }
+
     func writeFunds(_ funds: [FundData]) async throws {
         var firstError: (any Error)?
         for fund in funds {
@@ -184,6 +200,34 @@ extension FundStoreProtocol {
 }
 
 extension FundStore: FundStoreProtocol {}
+
+/// What a JSON-driven scan of the funds directory found (#157). Startup and reload
+/// both discover funds by their config JSON and read entries with the nil-aware
+/// `readFundEntries(id:)`, so they always agree on the same set:
+/// - a complete, readable pair is a loaded fund;
+/// - a readable config whose TSV is missing, not yet downloaded, or unreadable is
+///   *pending*: held back from the editable portfolio until the TSV can be read;
+/// - a TSV without a readable config is ignored, because without the config there is
+///   no fund identity to show. The metadata-query reload picks it up once its JSON lands.
+struct FundDirectorySnapshot: Sendable {
+    var funds: [FundData] = []
+    /// Config-only funds (`entries` is empty and meaningless) waiting for their TSV.
+    var pending: [FundData] = []
+
+    /// Split config-only funds by whether their entries could be read.
+    static func scan(configs: [FundData], readEntries: (String) -> [FundEntry]?) -> FundDirectorySnapshot {
+        var snapshot = FundDirectorySnapshot()
+        for var fund in configs {
+            if let entries = readEntries(fund.id) {
+                fund.entries = entries
+                snapshot.funds.append(fund)
+            } else {
+                snapshot.pending.append(fund)
+            }
+        }
+        return snapshot
+    }
+}
 
 actor FundStore {
     static let shared = FundStore()
@@ -523,15 +567,17 @@ actor FundStore {
         }
     }
 
+    /// Every fund whose config and entries are both readable. Funds still waiting for
+    /// their TSV are excluded; use `readFundDirectory()` to see them too.
     func readAllFunds() -> [FundData] {
+        readFundDirectory().funds
+    }
+
+    /// JSON-driven discovery with the nil-aware entry read — the same rules startup
+    /// streams with, so startup and reload agree (see `FundDirectorySnapshot`).
+    func readFundDirectory() -> FundDirectorySnapshot {
         resolveStorageLocation()
-        let dir = fundsDirectory
-        guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return []
-        }
-        return files
-            .filter { $0.pathExtension == "tsv" }
-            .compactMap { readFund(tsvURL: $0) }
+        return .scan(configs: readAllFundConfigs(), readEntries: readFundEntries(id:))
     }
 
     /// Read only JSON configs (no TSV entries) — returns FundData with empty entries for instant sidebar/nav.
@@ -596,10 +642,13 @@ actor FundStore {
     #endif
 
     /// Read entries for a single fund by its id — nonisolated for true parallel I/O.
-    nonisolated func readFundEntries(id: String) -> [FundEntry] {
-        guard Self.isSafeFundID(id) else { return [] }
+    /// Returns `nil` when the TSV is missing (including an iCloud placeholder that has
+    /// not downloaded yet) or can't be decoded, so callers never mistake an unreadable
+    /// history for an empty one (#157). `[]` means a readable header-only file.
+    nonisolated func readFundEntries(id: String) -> [FundEntry]? {
+        guard Self.isSafeFundID(id) else { return nil }
         let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
-        guard let content = try? String(contentsOf: tsvURL, encoding: .utf8) else { return [] }
+        guard let content = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
         return parseTSV(content)
     }
 
@@ -727,9 +776,12 @@ actor FundStore {
         }
     }
 
-    func writeFund(_ fund: FundData) throws {
+    func writeFund(_ fund: FundData, allowClearingEntries: Bool) throws {
         resolveStorageLocation()
         try requireSafeFundID(fund.id)
+        if fund.entries.isEmpty, !allowClearingEntries {
+            try requireNoEntriesToClear(fundId: fund.id)
+        }
 
         // Write config with metadata.
         let configWithMeta = Self.configByStampingDiskIdentity(
@@ -748,7 +800,7 @@ actor FundStore {
     func writeFunds(_ funds: [FundData]) throws {
         var firstError: (any Error)?
         for fund in funds {
-            do { try writeFund(fund) }
+            do { try writeFund(fund, allowClearingEntries: false) }
             catch { if firstError == nil { firstError = error } }
         }
         if let firstError { throw firstError }
@@ -758,7 +810,9 @@ actor FundStore {
     /// the new identity and removing the old one.
     func renameFund(from oldId: String, to newFund: FundData) throws {
         try requireSafeFundID(oldId)
-        try writeFund(newFund)
+        // A rename never clears history: the empty-entries guard in `writeFund`
+        // refuses to replace a non-empty or unreadable TSV with a header-only file.
+        try writeFund(newFund, allowClearingEntries: false)
         if oldId != newFund.id {
             try deleteFund(id: oldId)
         }
@@ -770,6 +824,26 @@ actor FundStore {
         for edit in edits {
             try renameFund(from: edit.oldId, to: edit.newFund)
         }
+    }
+
+    /// True when iCloud holds a legacy `.name.icloud` stub for `url` — the file exists
+    /// in the cloud but hasn't downloaded, so writing `url` would race the real copy.
+    private func hasICloudPlaceholder(for url: URL) -> Bool {
+        let stub = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+        return fileManager.fileExists(atPath: stub.path)
+    }
+
+    /// Storage-level guard against the #157 data loss: writing an empty entry list must
+    /// not replace a TSV that still holds entries, can't be read, or hasn't downloaded
+    /// yet. Only an explicit clear (`allowClearingEntries`) may do that.
+    private func requireNoEntriesToClear(fundId: String) throws {
+        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
+        let hasFile = fileManager.fileExists(atPath: tsvURL.path)
+        guard hasFile || hasICloudPlaceholder(for: tsvURL) else { return }
+        if hasFile, readFundEntries(id: fundId)?.isEmpty == true { return }
+        throw NSError(domain: "FundStore", code: 6, userInfo: [
+            NSLocalizedDescriptionKey: "Refusing to replace the transaction history of \(fundId) with an empty list"
+        ])
     }
 
     /// URL of a fund's TSV, throwing when the id is unsafe or the file is missing
@@ -846,10 +920,13 @@ actor FundStore {
         }
     }
 
-    func replaceEntries(fundId: String, entries: [FundEntry]) throws {
+    func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) throws {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
         let tsvURL = try existingTSVURL(fundId: fundId)
+        if entries.isEmpty, !allowClearingEntries {
+            try requireNoEntriesToClear(fundId: fundId)
+        }
         let tsv = buildTSV(entries)
         try tsv.write(to: tsvURL, atomically: true, encoding: .utf8)
         // Re-apply file protection after atomic write (atomic creates a new file via rename)
@@ -865,7 +942,21 @@ actor FundStore {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
         let configURL = fundsDirectory.appendingPathComponent("\(fundId).json")
-        guard fileManager.fileExists(atPath: configURL.path) else { return false }
+        guard fileManager.fileExists(atPath: configURL.path) else {
+            // `false` tells the caller the pair doesn't exist yet and may be written whole.
+            // A TSV (or an iCloud stub for either file) means the pair exists but the config
+            // isn't available here; recreating it from memory could clobber the real
+            // history, so report a failure instead (#157).
+            let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
+            if fileManager.fileExists(atPath: tsvURL.path)
+                || hasICloudPlaceholder(for: tsvURL)
+                || hasICloudPlaceholder(for: configURL) {
+                throw NSError(domain: "FundStore", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "Fund config isn't available yet: \(fundId)"
+                ])
+            }
+            return false
+        }
 
         let existing = try Data(contentsOf: configURL)
         let existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
@@ -993,9 +1084,10 @@ actor FundStore {
 
     /// Delete all funds belonging to test platforms (coinbasetest, robinhoodtest, demo, etc.)
     func deleteTestFunds() throws -> Int {
-        let funds = readAllFunds()
+        // Deletion needs no entries, so funds still waiting for their TSV count too.
+        let directory = readFundDirectory()
         var deleted = 0
-        for fund in funds where isTestPlatform(fund.platform) {
+        for fund in directory.funds + directory.pending where isTestPlatform(fund.platform) {
             try deleteFund(id: fund.id)
             deleted += 1
         }
@@ -1004,7 +1096,8 @@ actor FundStore {
 
     /// Count how many test funds currently exist
     func testFundCount() -> Int {
-        readAllFunds().filter { isTestPlatform($0.platform) }.count
+        let directory = readFundDirectory()
+        return (directory.funds + directory.pending).filter { isTestPlatform($0.platform) }.count
     }
 
     /// Load bundled test data (5 funds matching the web app's test dataset)

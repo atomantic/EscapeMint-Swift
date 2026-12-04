@@ -390,7 +390,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(loaded.map(\.id), [id])
         XCTAssertEqual(loaded.first?.config.cash_fund, fund.config.cash_fund)
         XCTAssertEqual(store.readAllFundConfigs().map(\.id), [id])
-        XCTAssertEqual(store.readFundEntries(id: id).first?.value, 123)
+        XCTAssertEqual(store.readFundEntries(id: id)?.first?.value, 123)
         let backup = try await store.exportToBackupJSON()
         defer { try? FileManager.default.removeItem(at: backup) }
         let exported = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backup))

@@ -134,6 +134,12 @@ struct DashboardView: View, SizeClassAware {
         .frame(maxWidth: .infinity).padding(.vertical, 40)
     }
 
+    /// Startup progress, then — once loaded — funds held back because their history
+    /// hasn't downloaded or can't be read yet (#157).
+    private var showsLoadingBanner: Bool {
+        !store.isLoaded || !store.pendingFunds.isEmpty
+    }
+
     @ViewBuilder
     private var loadingBanner: some View {
         if !store.isLoaded {
@@ -142,6 +148,17 @@ struct DashboardView: View, SizeClassAware {
                 progress: store.funds.isEmpty ? nil : store.loadProgress,
                 loadedCount: store.loadedFundCount,
                 totalCount: store.funds.count
+            )
+        } else if !store.pendingFunds.isEmpty {
+            let count = store.pendingFunds.count
+            let noun = count == 1 ? "fund" : "funds"
+            EscapeMintLoadingBanner(
+                message: store.isICloud
+                    ? "Downloading \(count) \(noun) from iCloud\u{2026}"
+                    : "Waiting to read \(count) \(noun)\u{2026}",
+                progress: nil,
+                loadedCount: store.funds.count,
+                totalCount: store.funds.count + count
             )
         }
     }
@@ -181,7 +198,7 @@ struct DashboardView: View, SizeClassAware {
     private var iosDashboard: some View {
         ScrollView {
             VStack(spacing: 12) {
-                if !store.isLoaded {
+                if showsLoadingBanner {
                     loadingBanner.padding(.horizontal)
                 }
                 if !store.funds.isEmpty {

@@ -364,13 +364,10 @@ final class FundDataStoreTests: XCTestCase {
 
         // Rename to a new ticker while preserving fund_id (matches EditFundView, which
         // mutates platform/ticker on the loaded fund whose config.fund_id is set).
-        var renamed = fund
-        renamed.ticker = "iii-renamed"
         let revisionBefore = store.revision
-        await store.renameFund(from: originalId, to: renamed)
+        await store.renameFund(from: originalId, platform: fund.platform, ticker: "iii-renamed", config: fund.config)
 
         // Identity is preserved (fund_id pinned), so the id does NOT change.
-        XCTAssertEqual(renamed.id, originalId)
         let live = try XCTUnwrap(store.fund(byId: originalId), "renamed fund should still resolve under its preserved id")
         XCTAssertEqual(live.ticker, "iii-renamed", "ticker metadata should be updated")
         XCTAssertNotNil(store.summary(byId: originalId), "renamed fund should have a recomputed summary")
@@ -397,7 +394,7 @@ final class FundDataStoreTests: XCTestCase {
         renamedConfig.fund_id = newId
         let renamed = FundData(platform: platform, ticker: "rrr", config: renamedConfig, entries: fund.entries)
         track(renamed)
-        await store.renameFund(from: oldId, to: renamed)
+        await store.renameFund(from: oldId, platform: renamed.platform, ticker: renamed.ticker, config: renamed.config)
 
         XCTAssertEqual(renamed.id, newId)
         XCTAssertNil(store.fund(byId: oldId), "old id should be gone after id-changing rename")

@@ -173,20 +173,20 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 FundData(platform: $0.platform, ticker: $0.ticker, config: $0.config, entries: [])
             }
         }
-        nonisolated func readFundEntries(id: String) -> [FundEntry] {
+        nonisolated func readFundEntries(id: String) -> [FundEntry]? {
             record("readFundEntries")
-            return lock.withLock { $0.funds[id]?.entries ?? [] }
+            return lock.withLock { $0.funds[id]?.entries }
         }
-        func readAllFunds() async -> [FundData] {
+        func readFundDirectory() async -> FundDirectorySnapshot {
             lock.withLock { state in
                 state.readAllCount += 1
-                state.events.append("readAllFunds")
-                return Array(state.funds.values)
+                state.events.append("readFundDirectory")
+                return FundDirectorySnapshot(funds: Array(state.funds.values))
             }
         }
 
         // Mutations
-        func writeFund(_ fund: FundData) async throws {
+        func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws {
             let shouldHold = lock.withLock { state in
                 state.events.append("writeFund")
                 state.funds[fund.id] = fund
@@ -240,7 +240,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
             for waiter in waiters { waiter.resume() }
         }
-        func replaceEntries(fundId: String, entries: [FundEntry]) async throws {
+        func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws {
             record("replaceEntries")
             var waitedForBatch = false
             if let batchPersistenceGate {

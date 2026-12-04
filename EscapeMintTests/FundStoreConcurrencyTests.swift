@@ -85,7 +85,7 @@ final class FundStoreConcurrencyTests: XCTestCase {
         // Re-reading the raw bytes must reparse to the same count — proves the
         // serialized form on disk is well-formed (no interleaved partial writes).
         // `readFundEntries` is nonisolated (true parallel I/O), so no await needed.
-        XCTAssertEqual(store.readFundEntries(id: fundId).count, count)
+        XCTAssertEqual(store.readFundEntries(id: fundId)?.count, count)
     }
 
     // MARK: - Concurrent full replaces

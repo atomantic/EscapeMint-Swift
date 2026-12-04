@@ -288,11 +288,8 @@ struct EditFundView: View {
         let store = FundDataStore.shared
         Task {
             if platformChanged || tickerChanged {
-                var newFund = fund
-                newFund.platform = cleanPlatform
-                newFund.ticker = cleanTicker
-                newFund.config = config
-                await store.renameFund(from: fund.id, to: newFund)
+                // Metadata only: the store applies it to the live fund's current entries.
+                await store.renameFund(from: fund.id, platform: cleanPlatform, ticker: cleanTicker, config: config)
             } else {
                 await store.updateConfig(fundId: fund.id, config: config)
             }
