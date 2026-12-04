@@ -14,7 +14,7 @@ struct CreateFundView: View {
     @State private var inputMax = "200"
     @State private var intervalDays = "7"
     @State private var minProfit = "100"
-    @State private var maxAtPct = "-25"
+    @State private var maxAtPct = "25"
     @State private var accumulate = true
     @State private var manageCash = false
     @State private var marginEnabled = false
@@ -32,9 +32,22 @@ struct CreateFundView: View {
     }
 
     private var canCreate: Bool {
-        let cleanPlatform = platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanTicker = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        return !cleanPlatform.isEmpty && !cleanTicker.isEmpty && FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)")
+        return isValidFundIdentity(platform: platform, ticker: ticker) && numericFieldsValid
+    }
+
+    /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
+    private var numericFieldsValid: Bool {
+        var checks: [(String, NumericFieldKind)] = [
+            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
+            (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
+        ]
+        if needsPlatformCash && !platformCashExists && !platform.isEmpty {
+            checks.append((cashBalance, .decimal))
+        }
+        if isTradingFund && fallbackEnabled {
+            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .integer)]
+        }
+        return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1) }
     }
 
     private var isTradingFund: Bool {
@@ -111,14 +124,14 @@ struct CreateFundView: View {
     private var dcaSection: some View {
         Section("DCA Strategy") {
             dcaTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy, placeholder: "25")
-            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7")
+            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7", kind: .integer)
         }
 
         Section("DCA Amounts") {
             dcaTipField("Min ($) — at/above target", tip: DCAHelp.minDCA, text: $inputMin, placeholder: "100")
             dcaTipField("Mid ($) — below target", tip: DCAHelp.midDCA, text: $inputMid, placeholder: "150")
             dcaTipField("Max ($) — significant loss", tip: DCAHelp.maxDCA, text: $inputMax, placeholder: "200")
-            dcaTipField("Max threshold (%)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "-25")
+            dcaTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "25")
         }
     }
 
@@ -156,9 +169,9 @@ struct CreateFundView: View {
                     }
                 }
             if fallbackEnabled {
-                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ")
+                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
                 dcaTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
-                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200")
+                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
             }
         } header: {
             Text("Leveraged-fund fallback")
@@ -246,7 +259,7 @@ struct CreateFundView: View {
                         macPanel("DCA Strategy") {
                             macTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy, placeholder: "25")
                             macDivider
-                            macTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7")
+                            macTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7", kind: .integer)
                             macDivider
                             macTipField("Min ($) - at/above target", tip: DCAHelp.minDCA, text: $inputMin, placeholder: "100")
                             macDivider
@@ -254,7 +267,7 @@ struct CreateFundView: View {
                             macDivider
                             macTipField("Max ($) - significant loss", tip: DCAHelp.maxDCA, text: $inputMax, placeholder: "200")
                             macDivider
-                            macTipField("Max threshold (%)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "-25")
+                            macTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "25")
                         }
 
                         macPanel("Options") {
@@ -276,11 +289,11 @@ struct CreateFundView: View {
                                 }
                             if fallbackEnabled {
                                 macDivider
-                                macTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ")
+                                macTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
                                 macDivider
                                 macTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
                                 macDivider
-                                macTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200")
+                                macTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
                             }
 
                             if needsPlatformCash && !platformCashExists && !platform.isEmpty {
@@ -363,17 +376,22 @@ struct CreateFundView: View {
         .frame(height: 34)
     }
 
-    private func macTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String) -> some View {
-        HStack(spacing: 12) {
-            InfoTipLabel(label: label, tip: tip)
-                .font(.callout)
-                .foregroundColor(.textSecondary)
-            Spacer(minLength: 12)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 92)
-                .foregroundColor(.textPrimary)
+    private func macTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String, kind: NumericFieldKind = .decimal) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 12) {
+                InfoTipLabel(label: label, tip: tip)
+                    .font(.callout)
+                    .foregroundColor(.textSecondary)
+                Spacer(minLength: 12)
+                TextField(placeholder, text: text)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 92)
+                    .foregroundColor(.textPrimary)
+            }
+            if !isValidNumericInput(text.wrappedValue, kind: kind) {
+                Text("Not a number").font(.caption).foregroundStyle(.red)
+            }
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 44)
@@ -436,8 +454,7 @@ struct CreateFundView: View {
         inputMax = String(Int(defaults.input_max_usd ?? 0))
         intervalDays = String(defaults.interval_days ?? 7)
         minProfit = String(Int(defaults.min_profit_usd ?? 0))
-        let pct = (defaults.max_at_pct ?? 0) * 100
-        maxAtPct = String(Int(pct))
+        maxAtPct = maxThresholdDisplay(stored: defaults.max_at_pct)
         accumulate = defaults.accumulate ?? true
         manageCash = defaults.manage_cash ?? true
     }
@@ -450,13 +467,13 @@ struct CreateFundView: View {
         config.fund_type = fundType
         config.status = .active
         config.category = fundType == .cash ? .liquidity : category
-        config.target_apy = (Double(targetApy) ?? 0) / 100
-        config.input_min_usd = Double(inputMin) ?? 0
-        config.input_mid_usd = Double(inputMid) ?? 0
-        config.input_max_usd = Double(inputMax) ?? 0
+        config.target_apy = (parseDecimalInput(targetApy) ?? 0) / 100
+        config.input_min_usd = parseDecimalInput(inputMin) ?? 0
+        config.input_mid_usd = parseDecimalInput(inputMid) ?? 0
+        config.input_max_usd = parseDecimalInput(inputMax) ?? 0
         config.interval_days = Int(intervalDays) ?? 7
-        config.min_profit_usd = Double(minProfit) ?? 0
-        config.max_at_pct = (Double(maxAtPct) ?? 0) / 100
+        config.min_profit_usd = parseDecimalInput(minProfit) ?? 0
+        config.max_at_pct = maxThresholdStored(entered: maxAtPct)
         config.accumulate = accumulate
         config.manage_cash = manageCash
         config.margin_enabled = marginEnabled
@@ -465,7 +482,7 @@ struct CreateFundView: View {
             let typed = fallbackTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let symbol = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             config.fallback_ticker = typed.isEmpty ? (LeveragedPairs.suggestedUnderlying(for: symbol) ?? "qqq") : typed
-            let drawdown = (Double(fallbackDrawdownPct) ?? 60) / 100
+            let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
             config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
             let days = Int(fallbackMADays) ?? 200
             config.fallback_ma_days = days > 0 ? days : 200
@@ -485,7 +502,7 @@ struct CreateFundView: View {
             cashConfig.fund_type = .cash
             cashConfig.status = .active
             cashConfig.category = .liquidity
-            let balance = Double(cashBalance) ?? 0
+            let balance = parseDecimalInput(cashBalance) ?? 0
             var cashFund = FundData(
                 platform: cashPlatform,
                 ticker: "cash",

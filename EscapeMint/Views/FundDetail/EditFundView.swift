@@ -44,7 +44,7 @@ struct EditFundView: View {
         _inputMid = State(initialValue: cleanNum(fund.config.input_mid_usd))
         _inputMax = State(initialValue: cleanNum(fund.config.input_max_usd))
         _intervalDays = State(initialValue: String(fund.config.interval_days ?? 7))
-        _maxAtPct = State(initialValue: cleanNum((fund.config.max_at_pct ?? 0) * 100))
+        _maxAtPct = State(initialValue: maxThresholdDisplay(stored: fund.config.max_at_pct))
         _minProfitUsd = State(initialValue: cleanNum(fund.config.min_profit_usd))
         _category = State(initialValue: fund.config.category ?? .volatility)
         _status = State(initialValue: fund.config.status ?? .active)
@@ -108,7 +108,7 @@ struct EditFundView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(isSaving)
+                        .disabled(isSaving || !canSave)
                 }
             }
             .confirmationDialog("Delete \(fund.id)?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
@@ -148,7 +148,7 @@ struct EditFundView: View {
         }
 
         Section("Display") {
-            dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2")
+            dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .integer)
         }
 
         if !isCashFund(fund.config.fund_type) {
@@ -169,14 +169,14 @@ struct EditFundView: View {
     private var dcaTab: some View {
         Section("DCA Strategy") {
             dcaTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy)
-            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays)
+            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, kind: .integer)
         }
 
         Section("DCA Amounts") {
             dcaTipField("Min ($) — at/above target", tip: DCAHelp.minDCA, text: $inputMin)
             dcaTipField("Mid ($) — below target", tip: DCAHelp.midDCA, text: $inputMid)
             dcaTipField("Max ($) — significant loss", tip: DCAHelp.maxDCA, text: $inputMax)
-            dcaTipField("Max threshold (%)", tip: DCAHelp.maxThreshold, text: $maxAtPct)
+            dcaTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct)
         }
     }
 
@@ -204,9 +204,9 @@ struct EditFundView: View {
                     }
                 }
             if fallbackEnabled {
-                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ")
+                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
                 dcaTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
-                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200")
+                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
             }
         } header: {
             Text("Leveraged-fund fallback")
@@ -215,18 +215,37 @@ struct EditFundView: View {
         }
     }
 
+    /// Save is blocked while the identity is unsafe or any number field can't be read.
+    private var canSave: Bool {
+        isValidFundIdentity(platform: platform, ticker: ticker) && numericFieldsValid
+    }
+
+    private var numericFieldsValid: Bool {
+        let checks: [(String, NumericFieldKind)] = [
+            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
+            (inputMid, .decimal), (inputMax, .decimal), (maxAtPct, .decimal),
+            (minProfitUsd, .decimal), (dollarDecimals, .integer),
+        ]
+        let fallbackChecks: [(String, NumericFieldKind)] = [
+            (fallbackDrawdownPct, .decimal), (fallbackMADays, .integer),
+        ]
+        let fallbackVisible = isTradingFund && fallbackEnabled
+        return (checks + (fallbackVisible ? fallbackChecks : []))
+            .allSatisfy { isValidNumericInput($0.0, kind: $0.1) }
+    }
+
     private func save() {
-        guard !isSaving else { return }
+        guard !isSaving, canSave else { return }
         isSaving = true
 
         var config = fund.config
-        config.target_apy = (Double(targetApy) ?? 0) / 100
-        config.input_min_usd = Double(inputMin) ?? 0
-        config.input_mid_usd = Double(inputMid) ?? 0
-        config.input_max_usd = Double(inputMax) ?? 0
+        config.target_apy = (parseDecimalInput(targetApy) ?? 0) / 100
+        config.input_min_usd = parseDecimalInput(inputMin) ?? 0
+        config.input_mid_usd = parseDecimalInput(inputMid) ?? 0
+        config.input_max_usd = parseDecimalInput(inputMax) ?? 0
         config.interval_days = Int(intervalDays) ?? 7
-        config.max_at_pct = (Double(maxAtPct) ?? 0) / 100
-        config.min_profit_usd = Double(minProfitUsd) ?? 0
+        config.max_at_pct = maxThresholdStored(entered: maxAtPct)
+        config.min_profit_usd = parseDecimalInput(minProfitUsd) ?? 0
         config.category = category
         config.status = status
         config.accumulate = accumulate
@@ -243,7 +262,7 @@ struct EditFundView: View {
             config.fallback_enabled = true
             let typed = fallbackTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             config.fallback_ticker = typed.isEmpty ? LeveragedPairs.suggestedUnderlying(for: cleanTicker) : typed
-            let drawdown = (Double(fallbackDrawdownPct) ?? 60) / 100
+            let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
             config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
             let days = Int(fallbackMADays) ?? 200
             config.fallback_ma_days = days > 0 ? days : 200

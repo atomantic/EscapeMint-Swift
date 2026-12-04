@@ -51,7 +51,7 @@ enum DCAHelp {
     static let minDCA = "Amount to invest when the asset is performing at or above your target APY."
     static let midDCA = "Amount to invest when the asset is underperforming your target."
     static let maxDCA = "Amount to invest when the asset has dropped significantly (below the max threshold)."
-    static let maxThreshold = "The loss percentage that triggers the max DCA amount. e.g. -25 means if performance is below -25%, use the max amount."
+    static let maxThreshold = "The loss percentage that triggers the max DCA amount. e.g. 25 means a loss worse than 25% uses the max amount."
     static let minProfit = "Minimum dollar profit required before the system recommends selling. Prevents selling for tiny gains."
     static let accumulate = "In accumulate mode, sell recommendations only cover the DCA amount — preserving your core position. When off (harvest mode), the system may recommend selling the full position."
     static let manageCash = "When on, this fund maintains its own cash pile for DCA purchases. When off, cash is tracked at the platform level in a separate cash fund."
