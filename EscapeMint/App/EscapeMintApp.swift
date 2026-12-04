@@ -32,6 +32,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 #endif
 
+enum RuntimeEnvironment {
+    /// True when this process is an XCTest host. Unit tests link the app via
+    /// `TEST_HOST`, so without this check every test run would boot the production
+    /// app (notification delegate, portfolio load, iCloud sync, Keychain) first.
+    /// UI tests and screenshots launch the app as a separate process, so they are
+    /// unaffected.
+    static let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+}
+
 @main
 struct EscapeMintApp: App {
     @Environment(\.scenePhase) private var scenePhase
@@ -40,6 +49,9 @@ struct EscapeMintApp: App {
     #endif
 
     init() {
+        // Under XCTest the app is an inert host: tests build their own isolated instances.
+        if RuntimeEnvironment.isRunningUnitTests { return }
+
         // Set notification delegate before any pending responses are delivered
         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
 
@@ -60,7 +72,11 @@ struct EscapeMintApp: App {
 
     var body: some Scene {
         WindowGroup(id: "main") {
-            ContentView()
+            if RuntimeEnvironment.isRunningUnitTests {
+                Color.clear
+            } else {
+                ContentView()
+            }
         }
         #if os(macOS)
         .defaultSize(width: 1400, height: 900)
@@ -87,7 +103,7 @@ struct EscapeMintApp: App {
         }
         #endif
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background {
+            if newPhase == .background, !RuntimeEnvironment.isRunningUnitTests {
                 AuthManager.shared.lock()
             }
         }

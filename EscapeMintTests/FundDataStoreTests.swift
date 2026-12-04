@@ -3,11 +3,11 @@ import XCTest
 
 /// Tests for `FundDataStore` stateful mutation paths and recompute behavior.
 ///
-/// `FundDataStore.shared` is a `@MainActor` singleton whose mutations update the
+/// `FundDataStore` is a `@MainActor` store whose mutations update the
 /// in-memory `funds` array, recompute derived state (`portfolio`, `summaries`,
 /// `summaryMap`, `actionableFunds`, `platforms`, `revision`), and persist to disk
-/// via the shared `FundStore`. These tests exercise add / update / delete / rename /
-/// append / replace / config-update against the live store, then assert on the
+/// via a `FundStore` rooted in a temp directory. These tests exercise add / update / delete / rename /
+/// append / replace / config-update against an isolated store, then assert on the
 /// observable derived state.
 ///
 /// Isolation strategy: the store is a singleton shared with other tests, so each
@@ -19,7 +19,9 @@ import XCTest
 @MainActor
 final class FundDataStoreTests: XCTestCase {
 
-    private var store: FundDataStore { FundDataStore.shared }
+    /// Isolated store backed by a per-test temp directory (never the real portfolio).
+    private var store: FundDataStore!
+    private var disk: FundStore!
 
     /// Unique per-test platform so created funds never collide across tests/suites.
     private var platform: String!
@@ -30,13 +32,15 @@ final class FundDataStoreTests: XCTestCase {
         try await super.setUp()
         platform = "fdstest-\(UUID().uuidString.prefix(8).lowercased())"
         createdIds = []
+        disk = makeIsolatedFundStore()
+        store = FundDataStore(store: disk)
     }
 
     override func tearDown() async throws {
         // Remove from disk and memory regardless of which mutation path created them.
         for id in createdIds {
             await store.deleteFund(id: id)
-            try? await FundStore.shared.deleteFund(id: id)
+            try? await disk.deleteFund(id: id)
         }
         createdIds = []
         try await super.tearDown()
@@ -115,7 +119,7 @@ final class FundDataStoreTests: XCTestCase {
         track(fund)
         await store.addFund(fund)
 
-        let onDisk = await FundStore.shared.readFundById(fund.id)
+        let onDisk = await disk.readFundById(fund.id)
         let reloaded = try XCTUnwrap(onDisk, "addFund should persist the fund to disk")
         XCTAssertEqual(reloaded.entries.count, 3)
     }
@@ -157,7 +161,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(live.config.target_apy, 0.42, "updateFund should replace the config in memory")
         XCTAssertGreaterThan(store.revision, revisionBefore, "updateFund should recompute")
 
-        let onDiskRaw = await FundStore.shared.readFundById(fund.id)
+        let onDiskRaw = await disk.readFundById(fund.id)
         let onDisk = try XCTUnwrap(onDiskRaw)
         XCTAssertEqual(onDisk.config.target_apy, 0.42, "updateFund should persist the new config")
     }
@@ -187,7 +191,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(store.summary(byId: fund.id), "summary should be dropped after delete")
         XCTAssertGreaterThan(store.revision, revisionBefore, "delete should recompute")
 
-        let onDisk = await FundStore.shared.readFundById(fund.id)
+        let onDisk = await disk.readFundById(fund.id)
         XCTAssertNil(onDisk, "deleteFund should remove the file from disk")
     }
 
@@ -207,7 +211,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(summary.currentValue, 1500, accuracy: 0.01, "appended entry should be reflected in the summary")
         XCTAssertEqual(try XCTUnwrap(store.fund(byId: fund.id)).entries.count, 4)
 
-        let onDiskRaw = await FundStore.shared.readFundById(fund.id)
+        let onDiskRaw = await disk.readFundById(fund.id)
         let onDisk = try XCTUnwrap(onDiskRaw)
         XCTAssertEqual(onDisk.entries.count, 4, "appended entry should be persisted")
         XCTAssertEqual(onDisk.entries.last?.value ?? 0, 1500, accuracy: 0.01)
@@ -247,7 +251,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.summary(byId: fund.id)).currentValue, 2200, accuracy: 0.01)
         XCTAssertGreaterThan(store.revision, revisionBefore)
 
-        let onDiskRaw = await FundStore.shared.readFundById(fund.id)
+        let onDiskRaw = await disk.readFundById(fund.id)
         let onDisk = try XCTUnwrap(onDiskRaw)
         XCTAssertEqual(onDisk.entries.count, 2, "replaceEntries should persist")
     }
@@ -338,7 +342,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.fund(byId: fund.id)).config.interval_days, 30)
         XCTAssertGreaterThan(store.revision, revisionBefore)
 
-        let onDiskRaw = await FundStore.shared.readFundById(fund.id)
+        let onDiskRaw = await disk.readFundById(fund.id)
         let onDisk = try XCTUnwrap(onDiskRaw)
         XCTAssertEqual(onDisk.config.interval_days, 30, "updateConfig should persist")
     }
@@ -373,7 +377,7 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertGreaterThan(store.revision, revisionBefore, "rename should recompute")
 
         // Same on-disk file (keyed by the preserved id) reflects the new ticker.
-        let onDiskRaw = await FundStore.shared.readFundById(originalId)
+        let onDiskRaw = await disk.readFundById(originalId)
         let onDisk = try XCTUnwrap(onDiskRaw)
         XCTAssertEqual(onDisk.ticker, "iii-renamed", "renamed metadata should persist to the same file")
     }
@@ -400,8 +404,8 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNotNil(store.fund(byId: newId), "new id should be present after rename")
         XCTAssertNotNil(store.summary(byId: newId), "renamed fund should have a fresh summary")
 
-        let oldOnDisk = await FundStore.shared.readFundById(oldId)
-        let newOnDisk = await FundStore.shared.readFundById(newId)
+        let oldOnDisk = await disk.readFundById(oldId)
+        let newOnDisk = await disk.readFundById(newId)
         XCTAssertNil(oldOnDisk, "old file should be deleted when fund_id changes")
         XCTAssertNotNil(newOnDisk, "new file should exist after rename")
     }

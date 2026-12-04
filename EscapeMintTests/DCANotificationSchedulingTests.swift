@@ -69,11 +69,9 @@ final class DCANotificationSchedulingTests: XCTestCase {
         center.authorizationStatusValue = .authorized
         let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
                        lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
         let manager = DCANotificationManager(center: center, isEnabled: false,
-                                             fundsProvider: { [btc] })
-
-        let priorDefault = UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications)
-        defer { UserDefaults.standard.set(priorDefault, forKey: AppStorageKeys.dcaNotifications) }
+                                             fundsProvider: { [btc] }, defaults: defaults)
 
         await manager.setEnabled(true)
 
@@ -84,7 +82,7 @@ final class DCANotificationSchedulingTests: XCTestCase {
         // rescheduleAll ran: one crypto fund with a valid interval → one scheduled request.
         XCTAssertEqual(center.addedRequests.count, 1)
         XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC"])
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications),
+        XCTAssertTrue(defaults.bool(forKey: AppStorageKeys.dcaNotifications),
                       "Enabled flag is persisted")
     }
 
@@ -95,11 +93,9 @@ final class DCANotificationSchedulingTests: XCTestCase {
         center.authorizationGrant = false
         let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
                        lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
         let manager = DCANotificationManager(center: center, isEnabled: false,
-                                             fundsProvider: { [btc] })
-
-        let priorDefault = UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications)
-        defer { UserDefaults.standard.set(priorDefault, forKey: AppStorageKeys.dcaNotifications) }
+                                             fundsProvider: { [btc] }, defaults: defaults)
 
         await manager.setEnabled(true)
 
@@ -108,7 +104,7 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertNotNil(manager.permissionDeniedMessage, "Denial must surface a toast message")
         XCTAssertEqual(center.requestAuthorizationCallCount, 1)
         XCTAssertTrue(center.addedRequests.isEmpty, "Nothing scheduled when permission denied")
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications),
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.dcaNotifications),
                        "Disabled flag is persisted on denial")
     }
 

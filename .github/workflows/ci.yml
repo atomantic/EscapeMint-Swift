@@ -117,3 +117,13 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             -skipPackagePluginValidation \
             -skipMacroValidation
+
+      - name: Assert macOS tests did not touch the real funds directory
+        run: |
+          # Unsigned macOS runs fall back to ~/Documents/funds. Unit tests must use
+          # isolated temp-directory stores, so this directory must never appear.
+          if [ -e "$HOME/Documents/funds" ]; then
+            echo "::error::~/Documents/funds exists; a test used the production FundStore" >&2
+            ls -la "$HOME/Documents/funds" >&2
+            exit 1
+          fi
