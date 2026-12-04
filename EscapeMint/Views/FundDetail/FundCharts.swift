@@ -19,24 +19,24 @@ struct EMChartLoadingPlaceholder: View {
 extension View {
     /// Loads a chart series for a fund: serve from `ChartCache` if present, otherwise
     /// compute off the main actor, honor cancellation, cache the result, and publish
-    /// it into `points`. Keyed by `fundId`+`entryCount` so it reloads when either
-    /// changes; clears `points` when the fund switches. Replaces four identical
+    /// it into `points`. Keyed by `fundId`+`version` (the store's per-fund content version) so it
+    /// reloads on any committed change to the fund, not just a changed entry count; clears `points` when the fund switches. Replaces four identical
     /// `.task(id:)` blocks across the per-fund charts.
     func chartDataTask<T: Sendable>(
         fundId: String,
-        entryCount: Int,
+        version: Int,
         points: Binding<[T]?>,
         priority: TaskPriority = .utility,
         compute: @escaping @Sendable () -> [T]
     ) -> some View {
         self
-            .task(id: "\(fundId)-\(entryCount)") {
-                if let cached = ChartCache.shared.cachedChartPoints(type: T.self, fundId: fundId, entryCount: entryCount) {
+            .task(id: "\(fundId)-\(version)") {
+                if let cached = ChartCache.shared.cachedChartPoints(type: T.self, fundId: fundId, version: version) {
                     points.wrappedValue = cached
                 } else {
                     let computed = await Task.detached(priority: priority, operation: compute).value
                     guard !Task.isCancelled else { return }
-                    ChartCache.shared.cacheChartPoints(computed, type: T.self, fundId: fundId, entryCount: entryCount)
+                    ChartCache.shared.cacheChartPoints(computed, type: T.self, fundId: fundId, version: version)
                     points.wrappedValue = computed
                 }
             }
@@ -155,6 +155,7 @@ struct ValueChartView: View {
     let entries: [FundEntry]
     let config: FundConfig
     let fundId: String
+    let version: Int
     @State private var points: [ValuePoint]?
     @State private var hoverIndex: Int?
 
@@ -214,7 +215,7 @@ struct ValueChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, entryCount: entries.count, points: $points) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
             computeValuePoints(entries: entries, config: config)
         }
     }
@@ -224,6 +225,7 @@ struct PLChartView: View {
     let entries: [FundEntry]
     let config: FundConfig
     let fundId: String
+    let version: Int
     @State private var points: [PLPoint]?
     @State private var hoverIndex: Int?
 
@@ -281,7 +283,7 @@ struct PLChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, entryCount: entries.count, points: $points, priority: .userInitiated) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: $points, priority: .userInitiated) { [entries, config] in
             computePLPoints(entries: entries, config: config)
         }
     }
@@ -291,6 +293,7 @@ struct APYChartView: View {
     let entries: [FundEntry]
     let config: FundConfig
     let fundId: String
+    let version: Int
     @State private var points: [APYPoint]?
     @State private var hoverIndex: Int?
 
@@ -347,7 +350,7 @@ struct APYChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, entryCount: entries.count, points: $points) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
             computeAPYPoints(entries: entries, config: config)
         }
     }
@@ -357,6 +360,7 @@ struct CapturedProfitChartView: View {
     let entries: [FundEntry]
     let config: FundConfig
     let fundId: String
+    let version: Int
     @State private var points: [ProfitPoint]?
     @State private var hoverIndex: Int?
 
@@ -422,7 +426,7 @@ struct CapturedProfitChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, entryCount: entries.count, points: $points) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
             computeProfitPoints(entries: entries, config: config)
         }
     }

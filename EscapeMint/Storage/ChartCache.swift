@@ -72,28 +72,32 @@ final class ChartCache {
 
     // MARK: - Fund Detail
 
-    /// Cache for per-fund computed entry rows (keyed by fundId-entryCount)
+    /// Cache for per-fund computed entry rows (keyed by fundId + the store's per-fund content version)
     private var fundRowsCache: [String: [ComputedEntryRow]] = [:]
     private var fundDerivCache: [String: [DerivativesChartPoint]] = [:]
 
-    func fundCacheKey(_ fundId: String, entryCount: Int) -> String {
-        "\(fundId)-\(entryCount)"
+    /// Separator between fund id and content version. Fund ids contain "-", so a
+    /// distinct separator keeps prefix invalidation from matching sibling funds.
+    private static let keySeparator = "#"
+
+    func fundCacheKey(_ fundId: String, version: Int) -> String {
+        "\(fundId)\(Self.keySeparator)\(version)"
     }
 
-    func cachedRows(fundId: String, entryCount: Int) -> [ComputedEntryRow]? {
-        fundRowsCache[fundCacheKey(fundId, entryCount: entryCount)]
+    func cachedRows(fundId: String, version: Int) -> [ComputedEntryRow]? {
+        fundRowsCache[fundCacheKey(fundId, version: version)]
     }
 
-    func cacheRows(_ rows: [ComputedEntryRow], fundId: String, entryCount: Int) {
-        fundRowsCache[fundCacheKey(fundId, entryCount: entryCount)] = rows
+    func cacheRows(_ rows: [ComputedEntryRow], fundId: String, version: Int) {
+        fundRowsCache[fundCacheKey(fundId, version: version)] = rows
     }
 
-    func cachedDerivPoints(fundId: String, entryCount: Int) -> [DerivativesChartPoint]? {
-        fundDerivCache[fundCacheKey(fundId, entryCount: entryCount)]
+    func cachedDerivPoints(fundId: String, version: Int) -> [DerivativesChartPoint]? {
+        fundDerivCache[fundCacheKey(fundId, version: version)]
     }
 
-    func cacheDerivPoints(_ points: [DerivativesChartPoint]?, fundId: String, entryCount: Int) {
-        let key = fundCacheKey(fundId, entryCount: entryCount)
+    func cacheDerivPoints(_ points: [DerivativesChartPoint]?, fundId: String, version: Int) {
+        let key = fundCacheKey(fundId, version: version)
         if let points {
             fundDerivCache[key] = points
         } else {
@@ -134,22 +138,25 @@ final class ChartCache {
         }
     }
 
-    /// Chart points cache keyed by "\(TypeName)-\(fundId)-\(entryCount)"
+    /// Chart points cache keyed by "\(TypeName)-\(fundId)#\(version)"
     private var chartPointsCache: [String: CachedChartPoints] = [:]
 
-    func cachedChartPoints<T>(type: T.Type, fundId: String, entryCount: Int) -> [T]? {
-        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, entryCount: entryCount))"]?.unwrap(as: T.self)
+    func cachedChartPoints<T>(type: T.Type, fundId: String, version: Int) -> [T]? {
+        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"]?.unwrap(as: T.self)
     }
 
-    func cacheChartPoints<T>(_ points: [T], type: T.Type, fundId: String, entryCount: Int) {
+    func cacheChartPoints<T>(_ points: [T], type: T.Type, fundId: String, version: Int) {
         guard let entry = CachedChartPoints.wrap(points) else { return }
-        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, entryCount: entryCount))"] = entry
+        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"] = entry
     }
 
     func invalidateFundCache(fundId: String) {
-        for key in fundRowsCache.keys where key.hasPrefix(fundId) { fundRowsCache.removeValue(forKey: key) }
-        for key in fundDerivCache.keys where key.hasPrefix(fundId) { fundDerivCache.removeValue(forKey: key) }
-        for key in chartPointsCache.keys where key.contains(fundId) { chartPointsCache.removeValue(forKey: key) }
+        let prefix = "\(fundId)\(Self.keySeparator)"
+        for key in fundRowsCache.keys where key.hasPrefix(prefix) { fundRowsCache.removeValue(forKey: key) }
+        for key in fundDerivCache.keys where key.hasPrefix(prefix) { fundDerivCache.removeValue(forKey: key) }
+        // Chart keys are "\(TypeName)-\(fundId)#\(version)"; type names never contain "-".
+        let chartNeedle = "-" + prefix
+        for key in chartPointsCache.keys where key.contains(chartNeedle) { chartPointsCache.removeValue(forKey: key) }
     }
 
     // MARK: - Background Pre-computation
@@ -160,7 +167,7 @@ final class ChartCache {
     /// Eagerly building every chart for every fund makes visible chart tasks
     /// compete with off-screen work, which can leave fund detail charts sitting
     /// on their loading placeholders for large portfolios.
-    func precomputeFundCharts(_ funds: [FundData]) {
+    func precomputeFundCharts(_ funds: [FundData], versions: [String: Int]) {
         precomputeTask?.cancel()
         precomputeTask = Task {
             try? await Task.sleep(for: .milliseconds(750))
@@ -168,21 +175,21 @@ final class ChartCache {
             for fund in funds {
                 guard !Task.isCancelled else { return }
                 let fid = fund.id
-                let ec = fund.entries.count
-                guard ec >= 3 else { continue }
+                let ver = versions[fid, default: 0]
+                guard fund.entries.count >= 3 else { continue }
                 let entries = fund.entries
                 let config = fund.config
 
-                if cachedRows(fundId: fid, entryCount: ec) == nil {
+                if cachedRows(fundId: fid, version: ver) == nil {
                     let rows = await bgCompute { computeEntryRows(entries: entries, config: config) }
                     guard !Task.isCancelled else { return }
-                    cacheRows(rows, fundId: fid, entryCount: ec)
+                    cacheRows(rows, fundId: fid, version: ver)
                 }
 
-                if config.fund_type == .derivatives, cachedDerivPoints(fundId: fid, entryCount: ec) == nil {
+                if config.fund_type == .derivatives, cachedDerivPoints(fundId: fid, version: ver) == nil {
                     let pts = await bgCompute { computeDerivativesChartData(entries: entries, config: config) }
                     guard !Task.isCancelled else { return }
-                    cacheDerivPoints(pts, fundId: fid, entryCount: ec)
+                    cacheDerivPoints(pts, fundId: fid, version: ver)
                 }
                 await Task.yield()
             }

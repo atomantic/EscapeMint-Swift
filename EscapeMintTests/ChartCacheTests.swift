@@ -27,16 +27,16 @@ final class ChartCacheTests: XCTestCase {
     @MainActor
     func testFundCacheKeyIncorporatesEntryCount() {
         let cache = ChartCache.shared
-        let k1 = cache.fundCacheKey("coinbase-btc", entryCount: 10)
-        let k2 = cache.fundCacheKey("coinbase-btc", entryCount: 11)
+        let k1 = cache.fundCacheKey("coinbase-btc", version: 10)
+        let k2 = cache.fundCacheKey("coinbase-btc", version: 11)
         XCTAssertNotEqual(k1, k2, "Different entry counts must produce different keys")
     }
 
     @MainActor
     func testFundCacheKeyIsStable() {
         let cache = ChartCache.shared
-        let k1 = cache.fundCacheKey("coinbase-btc", entryCount: 10)
-        let k2 = cache.fundCacheKey("coinbase-btc", entryCount: 10)
+        let k1 = cache.fundCacheKey("coinbase-btc", version: 10)
+        let k2 = cache.fundCacheKey("coinbase-btc", version: 10)
         XCTAssertEqual(k1, k2)
     }
 
@@ -46,8 +46,8 @@ final class ChartCacheTests: XCTestCase {
     func testCachedRowsRoundTrip() {
         let cache = ChartCache.shared
         let rows = [makeRow()]
-        cache.cacheRows(rows, fundId: "coinbase-btc", entryCount: 5)
-        let fetched = cache.cachedRows(fundId: "coinbase-btc", entryCount: 5)
+        cache.cacheRows(rows, fundId: "coinbase-btc", version: 5)
+        let fetched = cache.cachedRows(fundId: "coinbase-btc", version: 5)
         XCTAssertNotNil(fetched)
         XCTAssertEqual(fetched?.count, 1)
         XCTAssertEqual(fetched?[0].extracted, 0)
@@ -55,7 +55,7 @@ final class ChartCacheTests: XCTestCase {
 
     @MainActor
     func testCachedRowsReturnsNilForUnseenKey() {
-        XCTAssertNil(ChartCache.shared.cachedRows(fundId: "never-stored", entryCount: 0))
+        XCTAssertNil(ChartCache.shared.cachedRows(fundId: "never-stored", version: 0))
     }
 
     @MainActor
@@ -63,9 +63,9 @@ final class ChartCacheTests: XCTestCase {
         let cache = ChartCache.shared
         // Storing rows under count=5 must not be readable under count=6 — that's how
         // the caller invalidates after appending an entry.
-        cache.cacheRows([makeRow()], fundId: "coinbase-btc", entryCount: 5)
-        XCTAssertNotNil(cache.cachedRows(fundId: "coinbase-btc", entryCount: 5))
-        XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", entryCount: 6))
+        cache.cacheRows([makeRow()], fundId: "coinbase-btc", version: 5)
+        XCTAssertNotNil(cache.cachedRows(fundId: "coinbase-btc", version: 5))
+        XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", version: 6))
     }
 
     // MARK: - Chart Points Cache (type-safe)
@@ -77,14 +77,14 @@ final class ChartCacheTests: XCTestCase {
         let plPoints = [makePLPoint(date: "2025-01-01", liquid: 100)]
 
         cache.cacheChartPoints(valuePoints, type: ValuePoint.self,
-                               fundId: "coinbase-btc", entryCount: 3)
+                               fundId: "coinbase-btc", version: 3)
         cache.cacheChartPoints(plPoints, type: PLPoint.self,
-                               fundId: "coinbase-btc", entryCount: 3)
+                               fundId: "coinbase-btc", version: 3)
 
         let v = cache.cachedChartPoints(type: ValuePoint.self,
-                                        fundId: "coinbase-btc", entryCount: 3)
+                                        fundId: "coinbase-btc", version: 3)
         let p = cache.cachedChartPoints(type: PLPoint.self,
-                                        fundId: "coinbase-btc", entryCount: 3)
+                                        fundId: "coinbase-btc", version: 3)
 
         XCTAssertEqual(v?.count, 1)
         XCTAssertEqual(p?.count, 1)
@@ -92,17 +92,17 @@ final class ChartCacheTests: XCTestCase {
         XCTAssertEqual(p?[0].liquid, 100)
     }
 
-    /// Different chart types under the same fund/entryCount must NOT collide.
+    /// Different chart types under the same fund/version must NOT collide.
     /// Without this guarantee the typed storage would be a footgun.
     @MainActor
     func testChartPointsTypeNamespaceIsolation() {
         let cache = ChartCache.shared
         let value = [makeValuePoint(date: "2025-01-01", value: 1)]
         cache.cacheChartPoints(value, type: ValuePoint.self,
-                               fundId: "coinbase-btc", entryCount: 7)
+                               fundId: "coinbase-btc", version: 7)
         // Reading as a different type returns nil, never a misinterpreted blob.
         let cross = cache.cachedChartPoints(type: PLPoint.self,
-                                            fundId: "coinbase-btc", entryCount: 7)
+                                            fundId: "coinbase-btc", version: 7)
         XCTAssertNil(cross)
     }
 
@@ -112,24 +112,24 @@ final class ChartCacheTests: XCTestCase {
     func testInvalidateFundCacheClearsAllArtifactsForFund() {
         let cache = ChartCache.shared
         // Prime three caches for fund A
-        cache.cacheRows([makeRow()], fundId: "fund-a", entryCount: 3)
+        cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               type: ValuePoint.self, fundId: "fund-a", entryCount: 3)
+                               type: ValuePoint.self, fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makePLPoint(date: "2025-01-01", liquid: 1)],
-                               type: PLPoint.self, fundId: "fund-a", entryCount: 3)
+                               type: PLPoint.self, fundId: "fund-a", version: 3)
         // And one for fund B
-        cache.cacheRows([makeRow()], fundId: "fund-b", entryCount: 4)
+        cache.cacheRows([makeRow()], fundId: "fund-b", version: 4)
 
         cache.invalidateFundCache(fundId: "fund-a")
 
         // Fund A is gone in all three caches
-        XCTAssertNil(cache.cachedRows(fundId: "fund-a", entryCount: 3))
+        XCTAssertNil(cache.cachedRows(fundId: "fund-a", version: 3))
         XCTAssertNil(cache.cachedChartPoints(type: ValuePoint.self,
-                                             fundId: "fund-a", entryCount: 3))
+                                             fundId: "fund-a", version: 3))
         XCTAssertNil(cache.cachedChartPoints(type: PLPoint.self,
-                                             fundId: "fund-a", entryCount: 3))
+                                             fundId: "fund-a", version: 3))
         // Fund B is untouched
-        XCTAssertNotNil(cache.cachedRows(fundId: "fund-b", entryCount: 4),
+        XCTAssertNotNil(cache.cachedRows(fundId: "fund-b", version: 4),
                         "Invalidating one fund must not clear other funds' caches")
     }
 
@@ -138,17 +138,17 @@ final class ChartCacheTests: XCTestCase {
     @MainActor
     func testClearNonEssentialCachesEmptiesEverything() {
         let cache = ChartCache.shared
-        cache.cacheRows([makeRow()], fundId: "fund-a", entryCount: 3)
+        cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               type: ValuePoint.self, fundId: "fund-a", entryCount: 3)
-        cache.cacheDerivPoints([], fundId: "fund-a", entryCount: 3)
+                               type: ValuePoint.self, fundId: "fund-a", version: 3)
+        cache.cacheDerivPoints([], fundId: "fund-a", version: 3)
 
         cache.clearNonEssentialCaches()
 
-        XCTAssertNil(cache.cachedRows(fundId: "fund-a", entryCount: 3))
+        XCTAssertNil(cache.cachedRows(fundId: "fund-a", version: 3))
         XCTAssertNil(cache.cachedChartPoints(type: ValuePoint.self,
-                                             fundId: "fund-a", entryCount: 3))
-        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", entryCount: 3))
+                                             fundId: "fund-a", version: 3))
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 3))
     }
 
     // MARK: - Derivatives Points Cache
@@ -158,11 +158,11 @@ final class ChartCacheTests: XCTestCase {
         let cache = ChartCache.shared
         // Caching `nil` should evict any existing entry — the production code uses
         // this to clear stale derivatives points when a fund is reclassified.
-        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", entryCount: 2)
-        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "fund-a", entryCount: 2))
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 2)
+        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "fund-a", version: 2))
 
-        cache.cacheDerivPoints(nil, fundId: "fund-a", entryCount: 2)
-        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", entryCount: 2))
+        cache.cacheDerivPoints(nil, fundId: "fund-a", version: 2)
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 2))
     }
 
     // MARK: - Helpers

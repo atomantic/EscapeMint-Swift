@@ -20,7 +20,7 @@ final class StoreSideEffects {
         let funds = context.funds
 
         // Pre-compute chart data in background so fund detail pages load instantly.
-        ChartCache.shared.precomputeFundCharts(funds)
+        ChartCache.shared.precomputeFundCharts(funds, versions: context.fundVersions)
 
         // Debounce expensive side effects (notifications, Spotlight, widget) so rapid
         // recomputes during progressive load don't trigger them repeatedly.

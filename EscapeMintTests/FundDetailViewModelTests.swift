@@ -26,11 +26,11 @@ final class FundDetailViewModelTests: XCTestCase {
         config.fund_type = .stock
         let entries = stockEntries()
 
-        XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", entryCount: entries.count))
+        XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", version: 1))
 
-        await vm.loadComputedData(fundId: "coinbase-btc", entries: entries, config: config)
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
 
-        let rows = cache.cachedRows(fundId: "coinbase-btc", entryCount: entries.count)
+        let rows = cache.cachedRows(fundId: "coinbase-btc", version: 1)
         XCTAssertNotNil(rows, "Entry rows must be cached after load")
         XCTAssertEqual(rows?.count, entries.count)
     }
@@ -42,9 +42,9 @@ final class FundDetailViewModelTests: XCTestCase {
         config.fund_type = .stock
         let entries = stockEntries()
 
-        await vm.loadComputedData(fundId: "coinbase-btc", entries: entries, config: config)
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
 
-        XCTAssertNil(cache.cachedDerivPoints(fundId: "coinbase-btc", entryCount: entries.count),
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "coinbase-btc", version: 1),
                      "Non-derivatives funds must not produce cached derivatives points")
     }
 
@@ -56,12 +56,12 @@ final class FundDetailViewModelTests: XCTestCase {
         let entries = stockEntries()
 
         // Simulate stale derivatives points left over from a prior classification.
-        cache.cacheDerivPoints([], fundId: "coinbase-btc", entryCount: entries.count)
-        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "coinbase-btc", entryCount: entries.count))
+        cache.cacheDerivPoints([], fundId: "coinbase-btc", version: 1)
+        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "coinbase-btc", version: 1))
 
-        await vm.loadComputedData(fundId: "coinbase-btc", entries: entries, config: config)
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
 
-        XCTAssertNil(cache.cachedDerivPoints(fundId: "coinbase-btc", entryCount: entries.count),
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "coinbase-btc", version: 1),
                      "Loading a non-derivatives fund must evict stale derivatives points")
     }
 
@@ -76,10 +76,10 @@ final class FundDetailViewModelTests: XCTestCase {
             FundEntry(date: "2025-01-10", value: 0, action: .SELL, amount: 1100, price: 1100, contracts: 1, fee: 0)
         ]
 
-        await vm.loadComputedData(fundId: "deriv-fund", entries: entries, config: config)
+        await vm.loadComputedData(fundId: "deriv-fund", version: 1, entries: entries, config: config)
 
-        XCTAssertNotNil(cache.cachedRows(fundId: "deriv-fund", entryCount: entries.count))
-        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "deriv-fund", entryCount: entries.count),
+        XCTAssertNotNil(cache.cachedRows(fundId: "deriv-fund", version: 1))
+        XCTAssertNotNil(cache.cachedDerivPoints(fundId: "deriv-fund", version: 1),
                         "Derivatives funds must cache derivatives chart points")
     }
 
@@ -92,13 +92,35 @@ final class FundDetailViewModelTests: XCTestCase {
 
         // Pre-seed a sentinel row set; load must not overwrite it.
         let sentinel = [makeRow(extracted: 999)]
-        cache.cacheRows(sentinel, fundId: "coinbase-btc", entryCount: entries.count)
+        cache.cacheRows(sentinel, fundId: "coinbase-btc", version: 1)
 
-        await vm.loadComputedData(fundId: "coinbase-btc", entries: entries, config: config)
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
 
-        let rows = cache.cachedRows(fundId: "coinbase-btc", entryCount: entries.count)
+        let rows = cache.cachedRows(fundId: "coinbase-btc", version: 1)
         XCTAssertEqual(rows?.count, 1, "Cached rows must be left untouched")
         XCTAssertEqual(rows?.first?.extracted, 999)
+    }
+
+    /// Issue #152: a same-count edit changes the content version, so rows cached
+    /// for the old version miss and the recompute reflects the new value.
+    func testSameCountEditAtNewVersionMissesCacheAndRecomputes() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        var entries = stockEntries()
+
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
+        let oldRows = cache.cachedRows(fundId: "coinbase-btc", version: 1)
+        XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", version: 2))
+
+        entries[entries.count - 1].value += 500
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 2, entries: entries, config: config)
+        let newRows = cache.cachedRows(fundId: "coinbase-btc", version: 2)
+
+        XCTAssertEqual(newRows?.count, oldRows?.count)
+        XCTAssertNotEqual(newRows?.last?.liquidPnl, oldRows?.last?.liquidPnl,
+                          "recomputed rows must show the edited value")
     }
 
     // MARK: - Helpers
