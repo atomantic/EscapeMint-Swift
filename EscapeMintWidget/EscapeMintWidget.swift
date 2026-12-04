@@ -19,6 +19,9 @@ struct EscapeMintTimelineProvider: TimelineProvider {
     }
 
     private func loadEntry() -> PortfolioEntry {
+        // Check the lock first: while it is on, the snapshot is redacted and
+        // opening the app cannot change that, so "open the app" would mislead.
+        if WidgetSnapshotTransport.externalPortfolioAccessIsLocked { return .locked }
         guard let snapshot = WidgetSnapshotTransport.readSnapshot() else { return .noData }
         return PortfolioEntry(snapshot: snapshot)
     }
@@ -39,7 +42,10 @@ struct PortfolioEntry: TimelineEntry {
     enum EntryState {
         case loaded
         case noData
+        case locked
         case placeholder
+
+        var isEmpty: Bool { self == .noData || self == .locked }
     }
 
     init(snapshot: WidgetSnapshot) {
@@ -72,6 +78,11 @@ struct PortfolioEntry: TimelineEntry {
 
     static let placeholder = PortfolioEntry(state: .placeholder)
     static let noData = PortfolioEntry(state: .noData)
+    static let locked = PortfolioEntry(state: .locked)
+
+    var emptyMessage: String {
+        state == .locked ? "Portfolio hidden while app lock is on" : "Open the app to\nload your portfolio"
+    }
 }
 
 // WidgetSnapshot and WidgetFundSnapshot are defined in Shared/WidgetSnapshotModels.swift
@@ -80,6 +91,7 @@ struct PortfolioEntry: TimelineEntry {
 
 private struct WidgetEmptyState: View {
     @Environment(\.widgetFamily) var family
+    let message: String
 
     var body: some View {
         VStack(spacing: family == .systemSmall ? 8 : 12) {
@@ -90,7 +102,7 @@ private struct WidgetEmptyState: View {
                 .font(family == .systemSmall ? .caption : .callout)
                 .fontWeight(.semibold)
                 .foregroundColor(.secondary)
-            Text("Open the app to\nload your portfolio")
+            Text(message)
                 .font(family == .systemSmall ? .caption2 : .caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -139,8 +151,8 @@ struct SmallWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state == .noData {
-                WidgetEmptyState()
+            if entry.state.isEmpty {
+                WidgetEmptyState(message: entry.emptyMessage)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -182,8 +194,8 @@ struct MediumWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state == .noData {
-                WidgetEmptyState()
+            if entry.state.isEmpty {
+                WidgetEmptyState(message: entry.emptyMessage)
             } else {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -236,8 +248,8 @@ struct LargeWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state == .noData {
-                WidgetEmptyState()
+            if entry.state.isEmpty {
+                WidgetEmptyState(message: entry.emptyMessage)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {

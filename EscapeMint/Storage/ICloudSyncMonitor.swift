@@ -57,15 +57,13 @@ final class ICloudSyncMonitor {
             self, selector: #selector(queryDidFinishGathering),
             name: .NSMetadataQueryDidFinishGathering, object: metadataQuery
         )
+        // iOS can be suspended and miss metadata updates, so reload on foreground.
+        // A running Mac app is covered by the live query, and observing
+        // `willBecomeActiveNotification` would reload on every Cmd-Tab.
         #if os(iOS)
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidEnterForeground),
             name: UIApplication.willEnterForegroundNotification, object: nil
-        )
-        #else
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(appDidEnterForeground),
-            name: NSApplication.willBecomeActiveNotification, object: nil
         )
         #endif
 

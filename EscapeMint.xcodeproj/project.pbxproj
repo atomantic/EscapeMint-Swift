@@ -148,6 +148,7 @@
 		897EC44C399DEEB71D35FA9D /* FundDataStoreInjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 679004D43C774EAA48502B52 /* FundDataStoreInjectionTests.swift */; };
 		8B2DE7CE44327991FE480DB3 /* tqqq-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = AA7B587266915BE35EF3BDDF /* tqqq-weekly.json */; };
 		8B40FDD389FEFF903DBECC5A /* ChartSeriesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA5A9F7DA84AF88E840673BB /* ChartSeriesTests.swift */; };
+		8B8C05F591A04B5925577AF0 /* TSVAppendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */; };
 		8BDFE951A555911094A4F7FF /* robinhoodtest-spxl.json in Resources */ = {isa = PBXBuildFile; fileRef = 2324DA91E49C3F0CD95CE1DE /* robinhoodtest-spxl.json */; };
 		8BF59AB08706035EC43FBCFB /* ActionableFundsBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = FAA79537E5DE06EC77B10C04 /* ActionableFundsBanner.swift */; };
 		8C6EDB9E202D741C12A9C69D /* btc-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 62673091D474C5E9C408B22C /* btc-weekly.json */; };
@@ -159,6 +160,7 @@
 		94344EF2DAAFD9E0644FAF17 /* Converters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15B673A9482FD463F5027CA9 /* Converters.swift */; };
 		951FA1305AF44ED8CC15C701 /* FundDetailViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B27CDEDCB3434962943517FA /* FundDetailViewModel.swift */; };
 		952FF89A615E2D3D7D2B804A /* EditFundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5178FBFF2608094D106457C0 /* EditFundView.swift */; };
+		9545152C5E380692610CA0D1 /* TSVAppendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */; };
 		9862AF46D12BC9C034A58091 /* DCANotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEEDEDE31CF3AEE44DEDE3EE /* DCANotificationManager.swift */; };
 		9A3BAF8EBE611AAE1975EF61 /* AppIntentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F291ED879F79ED3CD9C9D9C /* AppIntentsTests.swift */; };
 		9A3E020E9200AD3843E9CB0D /* WidgetSnapshotTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBD2F44F071A77BF92A788B /* WidgetSnapshotTransport.swift */; };
@@ -378,6 +380,7 @@
 		9DEB29D5F7AD42857B739CEE /* EngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineTests.swift; sourceTree = "<group>"; };
 		9E0F2FFF3CEF476A090B514E /* ICloudSyncMonitorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSyncMonitorTests.swift; sourceTree = "<group>"; };
 		9EF8DB147F5CCF5962032B26 /* robinhoodtest-cash.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "robinhoodtest-cash.json"; sourceTree = "<group>"; };
+		9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TSVAppendTests.swift; sourceTree = "<group>"; };
 		A1CDA29D3BC058B300AC82EA /* spxl-weekly.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "spxl-weekly.json"; sourceTree = "<group>"; };
 		A7D721D20792FDF4CA9560B7 /* ScreenshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotTests.swift; sourceTree = "<group>"; };
 		A93B5F48285731CDBAB58F06 /* FilePickerHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePickerHelper.swift; sourceTree = "<group>"; };
@@ -662,6 +665,7 @@
 				FA953739D75435BB66AB189B /* ServicesTests.swift */,
 				E3E7DE8D9489AE0B0E85A6B5 /* StorageFallbackTests.swift */,
 				9463BF27DD8F902F60445782 /* StorageTests.swift */,
+				9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */,
 			);
 			path = EscapeMintTests;
 			sourceTree = "<group>";
@@ -1185,6 +1189,7 @@
 				4F3E76F1EFDF20CB4EB1C904 /* ServicesTests.swift in Sources */,
 				4908790C3389FC2842ED00B0 /* StorageFallbackTests.swift in Sources */,
 				7E832BFA791B32229E68C2AC /* StorageTests.swift in Sources */,
+				9545152C5E380692610CA0D1 /* TSVAppendTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1215,6 +1220,7 @@
 				028FBE500288EC70FBD20E9A /* ServicesTests.swift in Sources */,
 				2F2F8D587C29CC109C5A2C47 /* StorageFallbackTests.swift in Sources */,
 				32C56FBC2CDBC51A4D6E4378 /* StorageTests.swift in Sources */,
+				8B8C05F591A04B5925577AF0 /* TSVAppendTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
