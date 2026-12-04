@@ -472,6 +472,63 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertNil(store.summary(byId: seeded.id), "summary should be dropped after delete")
     }
 
+    /// An unchanged disk snapshot (iOS foreground with no iCloud changes) must not
+    /// swap state, bump versions, or run any observer.
+    func testReloadWithUnchangedContentIsANoOp() async throws {
+        let a = makeFund(platform: "reload", ticker: "a", entries: sampleEntries())
+        let b = makeFund(platform: "reload", ticker: "b", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [a, b])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let revisionBefore = store.revision
+        let versionsBefore = [a.id, b.id].map { store.fundVersion($0) }
+        var recomputes = 0
+        var invalidations: [String] = []
+        store.addRecomputeObserver { _ in recomputes += 1 }
+        store.addFundInvalidationObserver { invalidations.append($0) }
+        let readsBefore = fake.readAllCount
+
+        await store.reload()
+
+        XCTAssertEqual(fake.readAllCount, readsBefore + 1)
+        XCTAssertEqual(store.revision, revisionBefore)
+        XCTAssertEqual([a.id, b.id].map { store.fundVersion($0) }, versionsBefore)
+        XCTAssertEqual(recomputes, 0)
+        XCTAssertTrue(invalidations.isEmpty)
+        XCTAssertEqual(store.loadingPhase, .ready)
+    }
+
+    /// When one of N funds changed on disk, only that fund is invalidated and recomputed.
+    func testReloadRecomputesOnlyTheChangedFund() async throws {
+        let a = makeFund(platform: "reload", ticker: "a", entries: sampleEntries())
+        let b = makeFund(platform: "reload", ticker: "b", entries: sampleEntries())
+        let c = makeFund(platform: "reload", ticker: "c", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [a, b, c])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let revisionBefore = store.revision
+        let versionsBefore = Dictionary(uniqueKeysWithValues: [a, b, c].map { ($0.id, store.fundVersion($0.id)) })
+        var recomputes = 0
+        var invalidations: [String] = []
+        store.addRecomputeObserver { _ in recomputes += 1 }
+        store.addFundInvalidationObserver { invalidations.append($0) }
+
+        var changed = b
+        changed.entries.append(FundEntry(date: "2025-03-01", value: 1700, cash: 0, action: .HOLD, shares: 10))
+        try await fake.writeFund(changed)
+        await store.reload()
+
+        XCTAssertEqual(invalidations, [b.id])
+        XCTAssertEqual(store.fundVersion(b.id), versionsBefore[b.id]! + 1)
+        XCTAssertEqual(store.fundVersion(a.id), versionsBefore[a.id])
+        XCTAssertEqual(store.fundVersion(c.id), versionsBefore[c.id])
+        XCTAssertEqual(recomputes, 1)
+        XCTAssertEqual(store.revision, revisionBefore + 1)
+        XCTAssertEqual(store.fund(byId: b.id)?.entries.count, changed.entries.count)
+    }
+
     /// Stop the addition after its first disk write, then enter reload while the
     /// cash fund exists only in committed memory. Reload must wait for persistence.
     func testReloadDuringLinkedAdditionCannotDiscardUnwrittenCashFund() async throws {

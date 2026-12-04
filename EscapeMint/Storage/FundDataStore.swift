@@ -137,6 +137,9 @@ final class FundDataStore {
     }
     private var fundMetricsCache: [String: CachedFundMetrics] = [:]
 
+    /// Current cache version for a fund; advances whenever its metrics must be recomputed.
+    func fundVersion(_ fundId: String) -> Int { fundVersions[fundId, default: 0] }
+
     private func bumpFundVersion(_ fundId: String) {
         fundVersions[fundId, default: 0] += 1
     }
@@ -387,11 +390,24 @@ final class FundDataStore {
             }
             return
         }
+        // Incremental: when the disk content matches memory there is nothing to
+        // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
+        let changedIds = isLoaded ? Self.changedFundIds(current: funds, loaded: loaded) : nil
+        if let changedIds, changedIds.isEmpty {
+            if activeReloadGeneration == generation {
+                activeReloadGeneration = nil
+                loadingPhase = .ready
+            }
+            return
+        }
         funds = loaded
         loadedFundCount = loaded.count
-        // Entries re-read from disk may differ — drop cached per-fund metrics.
-        fundMetricsCache.removeAll()
-        for fund in loaded { bumpFundVersion(fund.id) }
+        // Only funds that were added, removed, or changed lose their cached metrics.
+        for id in changedIds ?? Set(loaded.map(\.id)) {
+            fundMetricsCache.removeValue(forKey: id)
+            bumpFundVersion(id)
+            notifyFundInvalidated(id)
+        }
         isConfigLoaded = true
         isLoaded = true
         await recomputeWith(loaded, generation: generation)
@@ -399,6 +415,27 @@ final class FundDataStore {
             activeReloadGeneration = nil
             loadingPhase = .ready
         }
+    }
+
+    /// Ids of funds added, removed, or changed between memory and a disk snapshot.
+    /// Identity fields are normalized the way `FundStore.readFundConfig` does
+    /// (platform/ticker live on `FundData`, `fund_id` is always stamped), so a fund
+    /// created in-app compares equal to the same fund re-read from disk.
+    private static func changedFundIds(current: [FundData], loaded: [FundData]) -> Set<String> {
+        func normalized(_ fund: FundData) -> FundData {
+            var f = fund
+            f.config.fund_id = fund.id
+            f.config.platform = nil
+            f.config.ticker = nil
+            return f
+        }
+        let currentById = Dictionary(current.map { ($0.id, normalized($0)) }, uniquingKeysWith: { _, last in last })
+        let loadedById = Dictionary(loaded.map { ($0.id, normalized($0)) }, uniquingKeysWith: { _, last in last })
+        var changed = Set(currentById.keys).symmetricDifference(loadedById.keys)
+        for (id, fund) in loadedById where currentById[id].map({ $0 != fund }) == true {
+            changed.insert(id)
+        }
+        return changed
     }
 
     // MARK: - Accessors
