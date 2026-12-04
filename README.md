@@ -130,7 +130,7 @@ EscapeMintWidget/ WidgetKit extension (iOS only)
 
 ## Contributing
 
-PRs welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the short version and [PLAN.md](PLAN.md) for the current roadmap and known issues.
+PRs welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the short version. Current roadmap and known issues live in [GitHub Issues](https://github.com/atomantic/EscapeMint-Swift/issues) (look for the `plan` label).
 
 ## License
 

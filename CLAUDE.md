@@ -62,7 +62,7 @@ Funds stored as paired files in `Documents/funds/`:
 - `{platform}-{ticker}.json` — fund config (platform, ticker, DCA params, margins, etc.)
 - `{platform}-{ticker}.tsv` — entries (22 columns: date, value, cash, action, shares, dividends, margins, etc.)
 
-Backup JSON format: `{ "version": 1, "exported": "...", "funds": [...] }` — single-file export of all funds.
+Backup JSON format: `{ "version", "backup_date", "exported", "funds", "platforms", "totals_snapshot", "scrape_archives" }` — single-file export of all funds. Decoding tolerates the older `{ version, exported }` shape; the importer ignores test platforms (`test*`, `demo`).
 
 ## Key Conventions
 
@@ -83,4 +83,4 @@ After completing a significant feature or enhancement:
 - Web app (reference impl): `../EscapeMint/`
 - Archived native attempt: `../EscapeMint-App-Archive/`
 - React Native attempt: `../EscapeMint-App/`
-- Current plan and progress: `PLAN.md`
+- Planned work and known issues: GitHub Issues (label `plan`). `PLAN.md` is a historical record.

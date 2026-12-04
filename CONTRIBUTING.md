@@ -1,10 +1,10 @@
 # Contributing
 
-Thanks for your interest in EscapeMint. This is a small, personal-finance-focused project — contributions are welcome, especially around the items on `PLAN.md`.
+Thanks for your interest in EscapeMint. This is a small, personal-finance-focused project — contributions are welcome, especially around open issues labelled `plan` or `good first issue`.
 
 ## Before you start
 
-- Check `PLAN.md` — it lists current known bugs, missing tests, and planned work. Picking from there is the fastest path to a merged PR.
+- Check [GitHub Issues](https://github.com/atomantic/EscapeMint-Swift/issues) — open issues labelled `plan` cover current known bugs, missing tests, and planned work. Picking a `good first issue` is the fastest path to a merged PR.
 - For a non-trivial change, open an issue first to discuss the approach.
 
 ## Setup
@@ -45,7 +45,7 @@ CI runs both the iOS and macOS test suites on every PR.
 
 - Write clear commit messages — "fix: silent data loss on iCloud sync race" beats "fix bug".
 - One logical change per PR. Split out refactors from behavior changes.
-- Update `PLAN.md` when you close or discover a finding.
+- Open or comment on an issue when you discover a finding, and reference it in your PR.
 
 ## Reporting bugs
 
