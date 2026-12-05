@@ -1,21 +1,20 @@
 #!/bin/bash
 set -euo pipefail
 
-# EscapeMint Swift - TestFlight Deploy (local + CI)
+# EscapeMint Swift - TestFlight Deploy (run locally on the maintainer's Mac)
 #
-# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--ios] [--macos] [--watch] [--all]
+# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--ios] [--macos] [--all]
 #
 #   Default (no platform flag): every platform the project has a scheme for
 #     (keeps build numbers in lockstep so App Store Connect shows the same
 #     build number on every deliverable).
 #   --ios      : iOS only
 #   --macos    : macOS only
-#   --watch    : watchOS only (standalone watch app)
-#   --all      : iOS + macOS + watchOS (equivalent to no flag on a tri-platform project)
+#   --all      : iOS + macOS (equivalent to no flag)
 #   --no-bump  : do NOT auto-increment CURRENT_PROJECT_VERSION, and do NOT
-#                create the final "build: bump to build N" commit. Intended for
-#                CI tag-triggered deploys, where the tagged ref already
-#                carries the final build number.
+#                create the final "build: bump to build N" commit. Use when
+#                the checked-out ref already carries the final build number
+#                (e.g. re-uploading a build that failed after the bump).
 #
 # Uploads are serial with a 60s gap between each to avoid Apple's CDN
 # rejecting concurrent uploads from the same API key ("another build is
@@ -52,25 +51,23 @@ fi
 PROJECT="EscapeMint.xcodeproj"
 BUILD_DIR="$SCRIPT_DIR/build"
 
-# Scheme names (kept at the top so cross-porting this script is a 4-line edit)
+# Scheme names (kept at the top so cross-porting this script is a 3-line edit)
 SCHEME_IOS="EscapeMint_iOS"
 SCHEME_MACOS="EscapeMint_macOS"
-SCHEME_WATCH="EscapeMint_watchOS"        # does not exist yet — --watch will error if missing
 SCHEME_TEST="$SCHEME_IOS"
 APP_NAME="EscapeMint"                     # IPA / binary name
 
 # Detect which schemes actually exist in the project. This lets us:
 #   - silently skip missing platforms when --all or the default is used
-#   - hard-error when an explicit per-platform flag (--ios/--macos/--watch)
+#   - hard-error when an explicit per-platform flag (--ios/--macos)
 #     requests a scheme that doesn't exist
 AVAILABLE_SCHEMES=$(xcodebuild -project "$PROJECT" -list 2>/dev/null || true)
 has_scheme() { echo "$AVAILABLE_SCHEMES" | grep -qxE "[[:space:]]*$1"; }
 
 HAS_IOS=false;   has_scheme "$SCHEME_IOS"   && HAS_IOS=true
 HAS_MACOS=false; has_scheme "$SCHEME_MACOS" && HAS_MACOS=true
-HAS_WATCH=false; has_scheme "$SCHEME_WATCH" && HAS_WATCH=true
 
-# Parse flags. Explicit per-platform flags (--ios/--macos/--watch) are tracked
+# Parse flags. Explicit per-platform flags (--ios/--macos) are tracked
 # separately from the --all / default fan-out, so we can hard-error on an
 # explicit flag referencing a missing scheme but silently skip missing schemes
 # under --all.
@@ -78,10 +75,8 @@ SKIP_TESTS=false
 NO_BUMP=false
 BUILD_IOS=false
 BUILD_MACOS=false
-BUILD_WATCH=false
 EXPLICIT_IOS=false
 EXPLICIT_MACOS=false
-EXPLICIT_WATCH=false
 FAN_OUT=false
 for arg in "$@"; do
     case "$arg" in
@@ -89,20 +84,18 @@ for arg in "$@"; do
         --no-bump)    NO_BUMP=true ;;
         --ios)   EXPLICIT_IOS=true ;;
         --macos) EXPLICIT_MACOS=true ;;
-        --watch) EXPLICIT_WATCH=true ;;
         --all)   FAN_OUT=true ;;
     esac
 done
 
 # No per-platform flag and no --all: fan out to every available platform.
-if ! $EXPLICIT_IOS && ! $EXPLICIT_MACOS && ! $EXPLICIT_WATCH && ! $FAN_OUT; then
+if ! $EXPLICIT_IOS && ! $EXPLICIT_MACOS && ! $FAN_OUT; then
     FAN_OUT=true
 fi
 
 if $FAN_OUT; then
     $HAS_IOS   && BUILD_IOS=true
     $HAS_MACOS && BUILD_MACOS=true
-    $HAS_WATCH && BUILD_WATCH=true
 fi
 
 # Explicit flags: honor them, and hard-error if the scheme is missing.
@@ -114,20 +107,15 @@ if $EXPLICIT_MACOS; then
     $HAS_MACOS || { echo "❌ macOS scheme '$SCHEME_MACOS' not found in project";   exit 1; }
     BUILD_MACOS=true
 fi
-if $EXPLICIT_WATCH; then
-    $HAS_WATCH || { echo "❌ watchOS scheme '$SCHEME_WATCH' not found in project"; exit 1; }
-    BUILD_WATCH=true
-fi
 
-if ! $BUILD_IOS && ! $BUILD_MACOS && ! $BUILD_WATCH; then
-    echo "❌ No platforms to build — project has no recognized schemes ($SCHEME_IOS, $SCHEME_MACOS, $SCHEME_WATCH)."
+if ! $BUILD_IOS && ! $BUILD_MACOS; then
+    echo "❌ No platforms to build — project has no recognized schemes ($SCHEME_IOS, $SCHEME_MACOS)."
     exit 1
 fi
 
 MSG="🎯 Deploying to:"
 if $BUILD_IOS;   then MSG="$MSG iOS";     fi
 if $BUILD_MACOS; then MSG="$MSG macOS";   fi
-if $BUILD_WATCH; then MSG="$MSG watchOS"; fi
 echo "$MSG"
 
 # Auto-increment build number. If anything fails after this point, roll back
@@ -138,9 +126,8 @@ echo "$MSG"
 # git-checkout would also discard any pre-existing uncommitted changes the operator
 # may have in these files (e.g. in-progress edits to project.yml or the pbxproj).
 #
-# --no-bump skips both the increment and the snapshot/rollback machinery — used
-# by CI tag-triggered deploys, where the tagged ref is the authoritative build
-# number and CI has no business writing back to the repo.
+# --no-bump skips both the increment and the snapshot/rollback machinery — the
+# checked-out ref is then the authoritative build number.
 if ! $NO_BUMP; then
     ORIG_PROJECT_YML=$(mktemp)
     ORIG_PBXPROJ=$(mktemp)
@@ -370,66 +357,6 @@ if $BUILD_MACOS; then
     UPLOADED_ONE=true
 fi
 
-# --- watchOS Build & Upload ---
-# Only applies to STANDALONE watch apps (no iOS companion). Watch extensions
-# bundled with an iOS app ship inside the iOS IPA — do NOT build them here.
-if $BUILD_WATCH; then
-    ARCHIVE_WATCH="$BUILD_DIR/${APP_NAME}_watchOS.xcarchive"
-    EXPORT_WATCH="$BUILD_DIR/export_watchos"
-
-    echo "📦 Archiving watchOS..."
-    xcodebuild archive \
-        -project "$PROJECT" \
-        -scheme "$SCHEME_WATCH" \
-        -configuration Release \
-        -destination 'generic/platform=watchOS' \
-        -archivePath "$ARCHIVE_WATCH" \
-        -allowProvisioningUpdates \
-        -authenticationKeyPath "$KEY_PATH" \
-        -authenticationKeyID "$APPSTORE_API_KEY_ID" \
-        -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
-        -quiet
-    echo "✅ watchOS archive complete"
-
-    echo "📤 Exporting watchOS IPA..."
-    xcodebuild -exportArchive \
-        -archivePath "$ARCHIVE_WATCH" \
-        -exportOptionsPlist "$EXPORT_PLIST" \
-        -exportPath "$EXPORT_WATCH" \
-        -allowProvisioningUpdates \
-        -authenticationKeyPath "$KEY_PATH" \
-        -authenticationKeyID "$APPSTORE_API_KEY_ID" \
-        -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
-        -quiet
-    echo "✅ watchOS IPA exported"
-
-    WATCH_IPA=$(find "$EXPORT_WATCH" -name "*.ipa" | head -1)
-    if [ -z "$WATCH_IPA" ]; then
-        echo "❌ watchOS IPA not found in $EXPORT_WATCH"
-        ls -la "$EXPORT_WATCH/"
-        exit 1
-    fi
-
-    inter_upload_delay
-
-    echo "🚀 Uploading watchOS to TestFlight..."
-    WATCH_UPLOAD_LOG="$BUILD_DIR/watch_upload.log"
-    set +e
-    # Standalone watchOS apps are exported as an IPA and uploaded as a package.
-    xcrun altool --upload-package \
-        --file "$WATCH_IPA" \
-        --apiKey "$APPSTORE_API_KEY_ID" \
-        --apiIssuer "$APPSTORE_ISSUER_ID" 2>&1 | tee "$WATCH_UPLOAD_LOG"
-    WATCH_UPLOAD_STATUS=${PIPESTATUS[0]}
-    set -e
-    if [ "$WATCH_UPLOAD_STATUS" -ne 0 ] || grep -qE "$FAIL_MARKERS" "$WATCH_UPLOAD_LOG"; then
-        echo "❌ watchOS upload failed — see errors above"
-        exit 1
-    fi
-    echo "✅ watchOS upload complete!"
-    UPLOADED_ONE=true
-fi
-
 echo "✅ Build $NEW_BUILD submitted to TestFlight."
 
 # Commit the build number bump only after all uploads succeed, so a failed deploy
@@ -438,8 +365,7 @@ echo "✅ Build $NEW_BUILD submitted to TestFlight."
 # issues, etc.) under `set -e`, the EXIT trap still sees DEPLOY_SUCCESS=false and
 # rolls back the pre-commit file changes.
 #
-# --no-bump skips the commit: nothing was bumped, and CI has no business writing
-# back to the repo.
+# --no-bump skips the commit: nothing was bumped.
 if ! $NO_BUMP; then
     git add project.yml "$PROJECT/project.pbxproj"
     git commit -m "build: bump to build $NEW_BUILD"
