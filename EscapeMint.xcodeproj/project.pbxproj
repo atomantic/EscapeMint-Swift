@@ -146,6 +146,7 @@
 		844A58ADA82FB04C008CED53 /* DCANotificationSchedulingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EDB80A7FE63C588D7533369 /* DCANotificationSchedulingTests.swift */; };
 		84A52F16EF27156A386853DE /* BacktestEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E725D16A17E4F0835D06D981 /* BacktestEngine.swift */; };
 		872AA4E637BC9E32AE775706 /* BacktestCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A2E8A4F7DABE6C2EB156898 /* BacktestCacheTests.swift */; };
+		87A854C39E1FC1EE31B9DDD4 /* EntryOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168035E121E7B31190FBF39E /* EntryOrderTests.swift */; };
 		881770F19680895E015AC2CE /* FundDataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B5C0157B3A2F0FEB594AA56 /* FundDataStore.swift */; };
 		897EC44C399DEEB71D35FA9D /* FundDataStoreInjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 679004D43C774EAA48502B52 /* FundDataStoreInjectionTests.swift */; };
 		8B2DE7CE44327991FE480DB3 /* tqqq-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = AA7B587266915BE35EF3BDDF /* tqqq-weekly.json */; };
@@ -242,6 +243,7 @@
 		F485ADB41AC2CC18A3E8FEFE /* ChartCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B465A0C3D87BC1C47AAEB94 /* ChartCacheTests.swift */; };
 		F49F845AE442ECAABA2AAD85 /* ChartCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BE70FEE4606E172F2EC261A /* ChartCache.swift */; };
 		F4AE21EA90918C341A6946AD /* IntroCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4948BA46E25035E9E656E36 /* IntroCharts.swift */; };
+		F5D2FA0F447F9FFF560750FA /* EntryOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 168035E121E7B31190FBF39E /* EntryOrderTests.swift */; };
 		F6ECB9C3DD87F52F1BE3E43B /* path-risk-daily.json in Resources */ = {isa = PBXBuildFile; fileRef = FFD6EE4D6701D55ECFD79113 /* path-risk-daily.json */; };
 		F73C2BA7DC7C77621AEF94B7 /* coinbasetest-btc.json in Resources */ = {isa = PBXBuildFile; fileRef = 73E706FC8B143B51FB8C2E3C /* coinbasetest-btc.json */; };
 		F7B47A9723F0B8D7DF9154CF /* IntroContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CFE5DCF234170C9D9424BB9 /* IntroContent.swift */; };
@@ -311,6 +313,7 @@
 		10BFEB1D9F0CE377C93BCF99 /* PreviewData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewData.swift; sourceTree = "<group>"; };
 		123ED17F2A466332A31D87A3 /* FundTypes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FundTypes.swift; sourceTree = "<group>"; };
 		15B673A9482FD463F5027CA9 /* Converters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Converters.swift; sourceTree = "<group>"; };
+		168035E121E7B31190FBF39E /* EntryOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryOrderTests.swift; sourceTree = "<group>"; };
 		18B568AF3D3DF9595431CEBE /* StoreDockBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreDockBadge.swift; sourceTree = "<group>"; };
 		1B5C0157B3A2F0FEB594AA56 /* FundDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FundDataStore.swift; sourceTree = "<group>"; };
 		1EBD2F44F071A77BF92A788B /* WidgetSnapshotTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotTransport.swift; sourceTree = "<group>"; };
@@ -657,6 +660,7 @@
 				CA5A9F7DA84AF88E840673BB /* ChartSeriesTests.swift */,
 				3EDB80A7FE63C588D7533369 /* DCANotificationSchedulingTests.swift */,
 				9DEB29D5F7AD42857B739CEE /* EngineTests.swift */,
+				168035E121E7B31190FBF39E /* EntryOrderTests.swift */,
 				BBCB0FDCE94E2404ABEFEA3C /* FormulaParserTests.swift */,
 				679004D43C774EAA48502B52 /* FundDataStoreInjectionTests.swift */,
 				E03E7F1021F4212250A332DB /* FundDataStoreTests.swift */,
@@ -1183,6 +1187,7 @@
 				19B87610332E0908F3CBAE98 /* ChartSeriesTests.swift in Sources */,
 				16F162FD47C34C07818C9CD2 /* DCANotificationSchedulingTests.swift in Sources */,
 				B78CF5602C037D36B8704885 /* EngineTests.swift in Sources */,
+				87A854C39E1FC1EE31B9DDD4 /* EntryOrderTests.swift in Sources */,
 				A8962E758080AB26AF506BD0 /* FormulaParserTests.swift in Sources */,
 				897EC44C399DEEB71D35FA9D /* FundDataStoreInjectionTests.swift in Sources */,
 				555BAE320CB3E158A9071351 /* FundDataStoreTests.swift in Sources */,
@@ -1216,6 +1221,7 @@
 				8B40FDD389FEFF903DBECC5A /* ChartSeriesTests.swift in Sources */,
 				844A58ADA82FB04C008CED53 /* DCANotificationSchedulingTests.swift in Sources */,
 				6699AD40036B9A80E20F5A66 /* EngineTests.swift in Sources */,
+				F5D2FA0F447F9FFF560750FA /* EntryOrderTests.swift in Sources */,
 				7E19C1D454FBCCFD747BF786 /* FormulaParserTests.swift in Sources */,
 				14A6D867103F9526E8B5D109 /* FundDataStoreInjectionTests.swift in Sources */,
 				74CFC8117128CFDD4675EFEE /* FundDataStoreTests.swift in Sources */,

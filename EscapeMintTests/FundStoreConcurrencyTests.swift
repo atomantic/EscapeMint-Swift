@@ -158,6 +158,8 @@ final class FundStoreConcurrencyTests: XCTestCase {
             for append in 0..<appendCount {
                 group.addTask { [store] in
                     var entry = Self.makeEntry(1000 + append)
+                    // Loads are date-sorted (#161): date appends after every replacement row.
+                    entry.date = "2026" + entry.date.dropFirst(4)
                     entry.notes = "append-\(append)"
                     try await store.appendEntry(fundId: fundId, entry: entry)
                     return nil
