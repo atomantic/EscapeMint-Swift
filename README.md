@@ -111,6 +111,8 @@ xcodebuild test \
 
 CI runs iOS + macOS tests on every PR — see `.github/workflows/ci.yml`.
 
+TestFlight releases are cut locally with `./deploy.sh` (iOS + macOS by default); there is no CI release workflow. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
+
 ## Project layout
 
 ```

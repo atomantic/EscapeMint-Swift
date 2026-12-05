@@ -33,6 +33,10 @@ xcodebuild test \
 
 CI runs both the iOS and macOS test suites on every PR.
 
+## Releases
+
+TestFlight builds are cut locally by the maintainer with `./deploy.sh` (see the header of that script for flags; `--skip-tests` skips the test run). It needs a `.env` with App Store Connect API credentials and a Mac whose keychain already holds the team's signing certificate. There is no CI release workflow — pushing a `v*` tag does not deploy anything.
+
 ## Code style
 
 - Swift 6.0, strict concurrency on. `nonisolated(unsafe)` should be justified in a comment.
