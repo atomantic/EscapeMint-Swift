@@ -15,11 +15,11 @@ extension Array where Element == FundEntry {
     }
 }
 
-// MARK: - New Entry Defaults
+// MARK: - Chronological Order
 
-/// Preserve append order for same-day entries while matching the engine's
-/// chronological walk for entries on different dates.
-private func entriesInActionOrder(_ entries: [FundEntry]) -> [FundEntry] {
+/// Entries sorted by date, stable: same-date entries keep the order they were added.
+/// Stored histories hold this order so `entries.last` is the newest entry (#161).
+func sortedChronologically(_ entries: [FundEntry]) -> [FundEntry] {
     entries.enumerated()
         .sorted {
             if $0.element.date != $1.element.date {
@@ -29,6 +29,15 @@ private func entriesInActionOrder(_ entries: [FundEntry]) -> [FundEntry] {
         }
         .map(\.element)
 }
+
+/// Inserts `entry` after the last entry dated on or before it, so a backdated entry
+/// lands in date position and a same-date entry follows the ones already recorded.
+func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) {
+    let index = entries.lastIndex(where: { $0.date <= entry.date }).map { $0 + 1 } ?? 0
+    entries.insert(entry, at: index)
+}
+
+// MARK: - New Entry Defaults
 
 private func shareBalance(after entry: FundEntry, current: Double) -> Double {
     guard let shares = entry.shares else { return current }
@@ -57,7 +66,7 @@ private func isMarkedFullExit(_ entry: FundEntry, remainingShares: Double) -> Bo
 /// next position starts at zero. Partial sells continue to carry forward the
 /// last recorded value, matching the existing entry form behavior.
 func prefilledEquityValue(for entries: [FundEntry]) -> Double {
-    let orderedEntries = entriesInActionOrder(entries)
+    let orderedEntries = sortedChronologically(entries)
     guard let latest = orderedEntries.last else { return 0 }
     guard latest.action == .SELL else { return latest.value }
 
@@ -83,7 +92,7 @@ func prefilledEquityValue(for entries: [FundEntry]) -> Double {
 /// running position just as they do in the fund engine.
 func cumulativeSharesForNewEntry(entries: [FundEntry], on date: String) -> Double {
     var shares = 0.0
-    for entry in entriesInActionOrder(entries) where entry.date <= date {
+    for entry in sortedChronologically(entries) where entry.date <= date {
         shares = shareBalance(after: entry, current: shares)
         if isMarkedFullExit(entry, remainingShares: shares) {
             shares = 0

@@ -805,7 +805,7 @@ final class FundDataStore {
         var touched: [String] = []
         for (fundId, entry) in writes {
             if let idx = snapshot.firstIndex(where: { $0.id == fundId }) {
-                snapshot[idx].entries.append(entry)
+                insertChronologically(entry, into: &snapshot[idx].entries)
                 touched.append(fundId)
             }
         }
@@ -844,6 +844,8 @@ final class FundDataStore {
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        // An edit can move an entry's date; keep the stored history in date order (#161).
+        let entries = sortedChronologically(entries)
         funds[idx].entries = entries
         bumpFundVersion(fundId)
         do {

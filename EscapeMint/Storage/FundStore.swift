@@ -869,6 +869,25 @@ actor FundStore {
         return line
     }
 
+    /// Date column of the last data row of a canonical-header TSV, reading only the
+    /// trailing bytes. `nil` for a header-only file.
+    private static func lastRowDate(of url: URL) throws -> String? {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { handle.closeFile() }
+        let size = handle.seekToEndOfFile()
+        let length: UInt64 = 4096
+        let start = size > length ? size - length : 0
+        handle.seek(toFileOffset: start)
+        let tail = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
+        let lines = tail.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+        // A tail that starts mid-file may open with a partial line; only the last matters.
+        guard let last = lines.last else { return nil }
+        if start == 0, lines.count == 1 { return nil }  // header only
+        let date = last.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
+        return date?.isEmpty == false ? date : nil
+    }
+
     func appendEntry(fundId: String, entry: FundEntry) throws {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
@@ -876,9 +895,11 @@ actor FundStore {
         // `parseTSV` maps rows through the file's own header, so the fast in-place
         // append is only valid when that header is the canonical one. Legacy headers
         // (older web exports, bundled fixtures) are normalized by a full rewrite.
-        guard try Self.firstLine(of: tsvURL) == entryHeaders.joined(separator: "\t") else {
+        // A backdated entry also takes the rewrite so the file stays in date order (#161).
+        guard try Self.firstLine(of: tsvURL) == entryHeaders.joined(separator: "\t"),
+              try Self.lastRowDate(of: tsvURL).map({ $0 <= entry.date }) ?? true else {
             var entries = parseTSV(try String(contentsOf: tsvURL, encoding: .utf8))
-            entries.append(entry)
+            insertChronologically(entry, into: &entries)
             try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
             applyCompleteProtection(to: tsvURL)
             return
@@ -1444,9 +1465,11 @@ func parseTSV(_ content: String) -> [FundEntry] {
     let headers = lines[0].split(separator: "\t").map(String.init)
     // Malformed rows (missing/empty date) return nil and are dropped here rather than
     // flowing into APY/gain math as a zeroed FundEntry(date: "", value: 0).
-    return lines.dropFirst().enumerated().compactMap { index, line in
+    // Rows are put in date order so a file written out of order (older web exports, a
+    // backdated append) loads with `entries.last` as the newest entry (#161).
+    return sortedChronologically(lines.dropFirst().enumerated().compactMap { index, line in
         parseEntryRow(String(line), headers: headers, rowIndex: index + 1)
-    }
+    })
 }
 
 /// Parse a TSV row, returning `nil` (and logging a warning with the 1-based data-row

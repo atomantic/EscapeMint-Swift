@@ -25,15 +25,6 @@ func sampleArray<T>(_ items: [T], maxPoints: Int = 60) -> [T] {
         .map(\.element)
 }
 
-private func sortedByDateStable(_ entries: [FundEntry]) -> [FundEntry] {
-    entries.enumerated()
-        .sorted {
-            if $0.element.date == $1.element.date { return $0.offset < $1.offset }
-            return $0.element.date < $1.element.date
-        }
-        .map(\.element)
-}
-
 /// Collapse same-date items to the last one (end-of-day snapshot). Input must be
 /// date-sorted: only adjacent duplicates collapse. Charts need at most one point
 /// per date — repeated x-values from intra-day entries degenerate area fills into
@@ -129,7 +120,7 @@ private func chartConfig(_ config: FundConfig) -> FundConfig {
 func computePLPoints(entries: [FundEntry], config: FundConfig) -> [PLPoint] {
     let isCash = isCashFund(config.fund_type)
 
-    let ordered = sortedByDateStable(entries)
+    let ordered = sortedChronologically(entries)
     let allPoints: [PLPoint]
 
     if isCash {
@@ -158,7 +149,7 @@ func computeAPYPoints(entries: [FundEntry], config: FundConfig) -> [APYPoint] {
 
     // Use the same per-entry computation as the entries table (matches web app),
     // then collapse to end-of-day and sample for chart display
-    let ordered = sortedByDateStable(entries)
+    let ordered = sortedChronologically(entries)
     let rows = computeEntryRows(entries: ordered, config: config)
     let allPoints = zip(ordered, rows).map { entry, row in
         APYPoint(id: entry.date, date: entry.date, realizedAPY: row.realizedApy, liquidAPY: row.liquidApy)
@@ -176,7 +167,7 @@ private func computeCashAPYPoints(entries: [FundEntry], config: FundConfig) -> [
     var sumExpenses = 0.0
 
     var all: [APYPoint] = []
-    for entry in sortedByDateStable(entries) {
+    for entry in sortedChronologically(entries) {
         if let ld = lastDate {
             let daysBtw = max(0, Double(daysBetween(ld, entry.date)))
             twabNumerator += lastBalance * daysBtw
@@ -208,7 +199,7 @@ func computeProfitPoints(entries: [FundEntry], config: FundConfig) -> [ProfitPoi
     var totalSells = 0.0
     var sumShares = 0.0
     var costBasis = 0.0
-    let all = sortedByDateStable(entries).map { entry -> ProfitPoint in
+    let all = sortedChronologically(entries).map { entry -> ProfitPoint in
         cumD += entry.dividend ?? 0
         cumI += entry.cash_interest ?? 0
         if entry.action == .BUY, let amt = entry.amount {
@@ -249,7 +240,7 @@ func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint
     var sumShares = 0.0
 
     // Single pass: compute net invested per entry
-    let ordered = sortedByDateStable(entries)
+    let ordered = sortedChronologically(entries)
     let allWithInvested: [(entry: FundEntry, invested: Double)] = ordered.map { entry in
         if entry.action == .BUY, let amt = entry.amount {
             totalBuys += amt
@@ -305,7 +296,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
     let cm = config.contract_multiplier ?? 0.01
     let imr = config.initial_margin_rate ?? 0.25
     let mmr = config.maintenance_margin_rate ?? 0.20
-    let ordered = sortedByDateStable(entries)
+    let ordered = sortedChronologically(entries)
     let startDate = ordered.first?.date ?? ""
     var acc = DerivativesAccumulator()
 
