@@ -258,7 +258,10 @@ func buildCashSyncEntry(
 
     let platform = fundId.components(separatedBy: "-").first ?? ""
     let cashFundId = resolveCashFundId(config: config, platform: platform)
-    guard let cashFund, cashFund.id == cashFundId else {
+    guard let cashFund,
+          cashFund.id == cashFundId,
+          cashFund.id != fundId,
+          cashFund.config.fund_type == .cash else {
         return .failure(.noCashFund(cashFundId: cashFundId))
     }
 
