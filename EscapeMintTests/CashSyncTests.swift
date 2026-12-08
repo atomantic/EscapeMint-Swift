@@ -167,6 +167,91 @@ final class CashSyncTests: XCTestCase {
                        "Auto note names the trading ticker")
     }
 
+    // MARK: - Custom cash_fund override
+
+    func testCustomCashFundConfigIsUsedForCashSync() throws {
+        var config = tradingConfig()
+        config.cash_fund = "robinhood-sweep"
+
+        var sweepConfig = FundConfig(fund_type: .cash)
+        sweepConfig.manage_cash = true
+        let sweepCash = FundData(
+            platform: "robinhood",
+            ticker: "sweep",
+            config: sweepConfig,
+            entries: [FundEntry(date: "2025-01-01", value: 1000, cash: 1000, fund_size: 1000)]
+        )
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 250)
+
+        let result = buildCashSyncEntry(
+            fundId: "robinhood-tqqq", entry: buy,
+            config: config, cashFund: sweepCash
+        )
+
+        let (cashFundId, cashEntry) = try result.get()
+        XCTAssertEqual(cashFundId, "robinhood-sweep")
+        XCTAssertEqual(cashEntry.action, FundAction.WITHDRAW)
+        XCTAssertEqual(cashEntry.value, 750, accuracy: 0.001)
+        XCTAssertEqual(cashEntry.cash ?? -1, 750, accuracy: 0.001)
+    }
+
+    func testBackdatedTradeUsesPriorCashBalance() throws {
+        var config = tradingConfig()
+        config.cash_fund = "robinhood-sweep"
+
+        var sweepConfig = FundConfig(fund_type: .cash)
+        sweepConfig.manage_cash = true
+        let sweepCash = FundData(
+            platform: "robinhood",
+            ticker: "sweep",
+            config: sweepConfig,
+            entries: [
+                FundEntry(date: "2025-01-01", value: 500, cash: 500, fund_size: 500),
+                FundEntry(date: "2025-03-01", value: 1000, cash: 1000, fund_size: 1000)
+            ]
+        )
+        let buy = FundEntry(date: "2025-02-01", value: 200, action: .BUY, amount: 100)
+
+        let result = buildCashSyncEntry(
+            fundId: "robinhood-tqqq", entry: buy,
+            config: config, cashFund: sweepCash
+        )
+
+        let (cashFundId, cashEntry) = try result.get()
+        XCTAssertEqual(cashFundId, "robinhood-sweep")
+        XCTAssertEqual(cashEntry.value, 400, accuracy: 0.001)
+        XCTAssertEqual(cashEntry.cash ?? -1, 400, accuracy: 0.001)
+        XCTAssertEqual(cashEntry.fund_size ?? -1, 500, accuracy: 0.001)
+    }
+
+    func testNonCashOverrideTargetIsRejected() {
+        var config = tradingConfig()
+        config.cash_fund = "robinhood-spy"
+
+        let nonCashTarget = FundData(
+            platform: "robinhood",
+            ticker: "spy",
+            config: tradingConfig(),
+            entries: [FundEntry(date: "2025-01-01", value: 1000)]
+        )
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 250)
+
+        let result = buildCashSyncEntry(
+            fundId: "robinhood-tqqq", entry: buy,
+            config: config, cashFund: nonCashTarget
+        )
+
+        switch result {
+        case .success:
+            XCTFail("A non-cash fund must never receive synthetic cash-sync entries")
+        case .failure(let skip):
+            guard case .noCashFund(let id) = skip else {
+                return XCTFail("Expected .noCashFund, got \(skip)")
+            }
+            XCTAssertEqual(id, "robinhood-spy")
+        }
+    }
+
     // MARK: - Helper
 
     private func unwrapSuccess(
