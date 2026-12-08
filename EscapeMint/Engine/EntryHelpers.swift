@@ -257,14 +257,15 @@ func buildCashSyncEntry(
     }
 
     let platform = fundId.components(separatedBy: "-").first ?? ""
-    let cashFundId = "\(platform)-cash"
+    let cashFundId = resolveCashFundId(config: config, platform: platform)
     guard let cashFund, cashFund.id == cashFundId else {
         return .failure(.noCashFund(cashFundId: cashFundId))
     }
 
     let ticker = fundId.replacingOccurrences(of: "\(platform)-", with: "").uppercased()
     let isBuy = entry.action == .BUY
-    let prevCash = cashFund.entries.last?.cash ?? cashFund.entries.last?.value ?? 0
+    let latestCash = cashFund.entries.latestByDate
+    let prevCash = latestCash?.cash ?? latestCash?.value ?? 0
     let newCash = isBuy ? prevCash - amt : prevCash + amt
     var cashEntry = FundEntry(
         date: entry.date,
@@ -273,7 +274,7 @@ func buildCashSyncEntry(
         action: isBuy ? .WITHDRAW : .DEPOSIT,
         amount: amt
     )
-    cashEntry.fund_size = cashFund.entries.last?.fund_size ?? 0
+    cashEntry.fund_size = latestCash?.fund_size ?? 0
     cashEntry.notes = "Auto: \(entry.action?.rawValue ?? "") \(ticker) \(formatCurrency(amt))"
     return .success((cashFundId, cashEntry))
 }

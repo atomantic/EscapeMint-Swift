@@ -167,6 +167,34 @@ final class CashSyncTests: XCTestCase {
                        "Auto note names the trading ticker")
     }
 
+    // MARK: - Custom cash_fund override
+
+    func testCustomCashFundConfigIsUsedForCashSync() throws {
+        var config = tradingConfig()
+        config.cash_fund = "robinhood-sweep"
+
+        var sweepConfig = FundConfig(fund_type: .cash)
+        sweepConfig.manage_cash = true
+        let sweepCash = FundData(
+            platform: "robinhood",
+            ticker: "sweep",
+            config: sweepConfig,
+            entries: [FundEntry(date: "2025-01-01", value: 1000, cash: 1000, fund_size: 1000)]
+        )
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 250)
+
+        let result = buildCashSyncEntry(
+            fundId: "robinhood-tqqq", entry: buy,
+            config: config, cashFund: sweepCash
+        )
+
+        let (cashFundId, cashEntry) = try unwrapSuccess(result)
+        XCTAssertEqual(cashFundId, "robinhood-sweep")
+        XCTAssertEqual(cashEntry.action, FundAction.WITHDRAW)
+        XCTAssertEqual(cashEntry.value, 750, accuracy: 0.001)
+        XCTAssertEqual(cashEntry.cash ?? -1, 750, accuracy: 0.001)
+    }
+
     // MARK: - Helper
 
     private func unwrapSuccess(

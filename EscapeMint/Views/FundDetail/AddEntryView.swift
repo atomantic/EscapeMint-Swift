@@ -86,7 +86,7 @@ struct NumericFieldRow: View {
 @MainActor
 func buildCashSyncWrite(fundId: String, entry: FundEntry, config: FundConfig) -> (fundId: String, entry: FundEntry)? {
     let platform = fundId.components(separatedBy: "-").first ?? ""
-    let cashFundId = "\(platform)-cash"
+    let cashFundId = resolveCashFundId(config: config, platform: platform)
     let cashFund = FundDataStore.shared.funds.first(where: { $0.id == cashFundId })
 
     switch buildCashSyncEntry(fundId: fundId, entry: entry, config: config, cashFund: cashFund) {
