@@ -114,16 +114,19 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
         let readGate: DispatchSemaphore?
+        let downloadRequested: XCTestExpectation?
 
         init(seed: [FundData] = [], batchPersistenceGate: BatchPersistenceGate? = nil,
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
-             cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil) {
+             cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
+             downloadRequested: XCTestExpectation? = nil) {
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
             self.cloudEnabled = cloudEnabled
             self.readGate = readGate
+            self.downloadRequested = downloadRequested
             lock.withLock { state in
                 for fund in seed { state.funds[fund.id] = fund }
             }
@@ -152,6 +155,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 state.downloadRequests += 1
                 state.events.append("requestDownloads")
             }
+            downloadRequested?.fulfill()
         }
         func resolveStorageLocation() async {
             record("resolve:start")
@@ -166,12 +170,12 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func migrateToICloudIfNeeded() async throws { record("migrate") }
 
         // Reads
-        nonisolated func readAllFundConfigs() -> [FundData] {
+        nonisolated func readAllFundConfigs() -> FundConfigListing {
             readGate?.wait()
             record("readAllFundConfigs")
-            return lock.withLock { Array($0.funds.values) }.map {
+            return FundConfigListing(configs: lock.withLock { Array($0.funds.values) }.map {
                 FundData(platform: $0.platform, ticker: $0.ticker, config: $0.config, entries: [])
-            }
+            })
         }
         nonisolated func readFundEntries(id: String) -> [FundEntry]? {
             record("readFundEntries")
@@ -316,7 +320,6 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func importFromBackupJSON(_ jsonURL: URL) async throws -> Int { 0 }
         func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int { 0 }
         func exportToBackupJSON() async throws -> URL { URL(fileURLWithPath: "/dev/null/backup.json") }
-        func exportToDocuments() async throws -> URL { URL(fileURLWithPath: "/dev/null/export") }
         func loadTestData() async throws -> Int { 0 }
         func deleteTestFunds() async throws -> Int {
             lock.withLock { state in
@@ -325,8 +328,12 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 return ids.count
             }
         }
-        func deleteAllFunds() async throws {
-            lock.withLock { $0.funds.removeAll() }
+        func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?) {
+            lock.withLock { state in
+                let count = state.funds.count
+                state.funds.removeAll()
+                return (count, nil)
+            }
         }
     }
 
@@ -419,15 +426,91 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertNotNil(store.summary(byId: seeded.id))
     }
 
+    func testWindowsShareStartupAndRefreshWaitsForIt() async throws {
+        let gate = BatchPersistenceGate()
+        let fund = makeFund(platform: "cloud", ticker: "abc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], resolveGate: gate)
+        let store = FundDataStore(store: fake)
+        store.addRecomputeObserver { _ in }
+
+        let first = Task { await store.loadIfNeeded() }
+        await gate.waitUntilHeld()
+        let entered = expectation(description: "second window and refresh entered")
+        entered.expectedFulfillmentCount = 2
+        let second = Task {
+            entered.fulfill()
+            await store.loadIfNeeded()
+        }
+        let refresh = Task {
+            entered.fulfill()
+            await store.reload()
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertEqual(fake.events, ["resolve:start"])
+        first.cancel()
+        await gate.release()
+        await first.value
+        await second.value
+        await refresh.value
+        let events = fake.events
+        XCTAssertEqual(events.filter { $0 == "readAllFundConfigs" }.count, 1)
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "readFundEntries")),
+                          try XCTUnwrap(events.firstIndex(of: "readFundDirectory")))
+        XCTAssertEqual(store.loadingPhase, .ready)
+        XCTAssertEqual(store.revision, 1)
+        XCTAssertEqual(store.summary(byId: fund.id)?.currentValue, 1200)
+    }
+
+    func testRefreshRequestsCloudDownloadsEvenWithoutReadableConfigs() async {
+        let requested = expectation(description: "Refresh requested iCloud files")
+        let fake = FakeFundStore(cloudEnabled: true, downloadRequested: requested)
+        let store = FundDataStore(store: fake)
+        await store.reload()
+        await fulfillment(of: [requested], timeout: 5)
+        XCTAssertEqual(fake.downloadRequests, 1)
+    }
+
+    func testOverlappingReloadsLeaveSummariesInSyncWithFunds() async throws {
+        let fund = makeFund(platform: "cloud", ticker: "abc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund])
+        let gate = RecomputeGate()
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: { await gate.pauseOnce() })
+        let first = Task { await store.reload() }
+        await gate.waitForCalls(1)
+        await store.reload()
+        await gate.release()
+        await first.value
+        XCTAssertEqual(store.fund(byId: fund.id)?.entries, fund.entries)
+        XCTAssertEqual(store.summary(byId: fund.id)?.currentValue, 1200)
+        XCTAssertEqual(store.loadingPhase, .ready)
+    }
+
+    func testDuplicateCreationRejectsTheWholeBatch() async {
+        let existing = makeFund(platform: "broker", ticker: "cash", entries: sampleEntries())
+        let asset = makeFund(platform: "broker", ticker: "btc", entries: [])
+        let fake = FakeFundStore(seed: [existing])
+        let store = FundDataStore(store: fake)
+        await store.reload()
+        let replacement = makeFund(platform: "broker", ticker: "CASH", entries: [])
+        await store.addFunds([asset, replacement])
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(fake.batchWriteCount, 0)
+        XCTAssertEqual(store.funds, [existing])
+        XCTAssertNotNil(store.creationConflict(for: [asset.id, asset.id]))
+    }
+
     func testSlowICloudStartupRetriesAndFinishesWhenFilesArrive() async throws {
         let gate = DispatchSemaphore(value: 0)
         let seeded = makeFund(platform: "cloud", ticker: "btc", entries: sampleEntries())
-        let fake = FakeFundStore(seed: [seeded], cloudEnabled: true, readGate: gate)
+        let requested = expectation(description: "Startup retries blocked downloads")
+        requested.expectedFulfillmentCount = 2
+        requested.assertForOverFulfill = false
+        let fake = FakeFundStore(seed: [seeded], cloudEnabled: true, readGate: gate, downloadRequested: requested)
         let store = FundDataStore(store: fake, startupNoticeDelay: .milliseconds(20),
                                   downloadRetryInterval: .milliseconds(20))
         let loading = Task { await store.loadIfNeeded() }
         defer { gate.signal() }
-        try await Task.sleep(for: .milliseconds(150))
+        await fulfillment(of: [requested], timeout: 5)
         XCTAssertTrue(store.isStartupTakingLonger)
         XCTAssertTrue(store.startupUsesICloud)
         XCTAssertFalse(store.isConfigLoaded)

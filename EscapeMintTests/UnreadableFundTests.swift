@@ -234,10 +234,10 @@ final class UnreadableFundTests: XCTestCase {
         try await disk.writeFund(tsvOnly)
         try FileManager.default.removeItem(at: url(tsvOnly.id, "json"))
 
-        let directory = await disk.readFundDirectory()
+        let directory = try await disk.readFundDirectory()
         XCTAssertEqual(directory.funds.map(\.id), [complete.id])
         XCTAssertEqual(directory.pending.map(\.id), [jsonOnly.id])
-        let readable = await disk.readAllFunds()
+        let readable = try await disk.readAllFunds()
         XCTAssertEqual(readable.map(\.id), [complete.id])
 
         let started = FundDataStore(store: disk)
@@ -245,7 +245,7 @@ final class UnreadableFundTests: XCTestCase {
         let startupIds = Set(started.funds.map(\.id))
         let startupPending = started.pendingFundIds
         XCTAssertEqual(startupIds, [complete.id])
-        XCTAssertEqual(startupPending, [jsonOnly.id])
+        XCTAssertEqual(startupPending, [jsonOnly.id, tsvOnly.id])
 
         await started.reload()
         XCTAssertEqual(Set(started.funds.map(\.id)), startupIds)
@@ -256,6 +256,29 @@ final class UnreadableFundTests: XCTestCase {
         XCTAssertEqual(Set(reloadedOnly.funds.map(\.id)), startupIds)
         XCTAssertEqual(reloadedOnly.pendingFundIds, startupPending)
         XCTAssertEqual(reloadedOnly.fund(byId: complete.id)?.entries.count, 3)
+    }
+
+    func testFailedListingKeepsLastGoodPortfolioUntilRecovery() async throws {
+        let fund = makeFund("offline", "btc")
+        try await disk.writeFund(fund)
+        let store = FundDataStore(store: disk)
+        await store.reload()
+        let revision = store.revision
+        let moved = dir.appendingPathExtension("unavailable")
+        try FileManager.default.moveItem(at: dir, to: moved)
+        defer { try? FileManager.default.removeItem(at: moved) }
+
+        await store.reload()
+
+        XCTAssertNotNil(store.readError)
+        XCTAssertEqual(store.revision, revision)
+        XCTAssertEqual(store.summary(byId: fund.id)?.currentValue, 1200)
+        XCTAssertEqual(store.loadingPhase, .ready)
+        try FileManager.default.moveItem(at: moved, to: dir)
+        await store.reload()
+        XCTAssertNil(store.readError, "A successful no-change scan should clear the error")
+        XCTAssertEqual(store.revision, revision)
+        XCTAssertEqual(store.fund(byId: fund.id)?.entries.count, 3)
     }
 
     func testReloadHoldsBackAFundWhoseTSVBecameUnreadable() async throws {

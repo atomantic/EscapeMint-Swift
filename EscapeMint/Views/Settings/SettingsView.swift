@@ -21,9 +21,9 @@ private enum BackupImportMode {
 
 struct SettingsView: View {
     @State private var appearance = AppearanceManager.shared
+    private var store: FundDataStore { .shared }
     @State private var fundCount = 0
     @State private var dataSize = "..."
-    @State private var storageLocation = "..."
     @State private var showImportJSON = false
     @State private var pendingBackupImportURL: URL?
     @State private var pendingBackupFundCount: Int?
@@ -50,7 +50,8 @@ struct SettingsView: View {
 
     var body: some View {
         tabContainer
-            .task { await refreshStats() }
+            .task(id: store.revision) { await refreshStats() }
+            .onChange(of: store.isICloud) { Task { await refreshStats() } }
             .toast(isPresented: $showStatus, message: statusMessage)
             .sheet(isPresented: $showIntroGuide) {
                 IntroGuideView(isPresented: $showIntroGuide)
@@ -259,15 +260,26 @@ struct SettingsView: View {
     @ViewBuilder
     private var dataSections: some View {
         Section("Storage") {
-            LabeledContent("Location", value: storageLocation)
+            LabeledContent("Location", value: store.isICloud ? "iCloud Drive" : "Local")
             LabeledContent("Funds", value: "\(fundCount)")
             LabeledContent("Data Size", value: dataSize)
-            if FundDataStore.shared.isICloud {
+            if let error = store.readError {
+                Text(error).foregroundStyle(.secondary)
+            } else if store.pendingFundCount > 0 {
+                LabeledContent("Waiting for files", value: "\(store.pendingFundCount)")
+            }
+            if store.isICloud {
                 Button {
                     Task {
                         await ICloudSyncMonitor.shared.syncNow()
                         await refreshStats()
-                        showToast("Synced from iCloud")
+                        if let error = store.readError {
+                            showToast(error)
+                        } else if store.pendingFundCount > 0 {
+                            showToast("Some files are still unavailable. Sync again after they download.")
+                        } else {
+                            showToast("Portfolio refreshed from iCloud Drive")
+                        }
                     }
                 } label: {
                     HStack {
@@ -375,7 +387,6 @@ struct SettingsView: View {
         let stats = await FundDataStore.shared.dataStats()
         fundCount = stats.fundCount
         dataSize = stats.formattedSize
-        storageLocation = FundDataStore.shared.isICloud ? "iCloud Drive" : "Local"
         testFundCount = await FundDataStore.shared.testFundCount()
     }
 
@@ -470,7 +481,7 @@ struct SettingsView: View {
                 backupShareItem = BackupShareItem(url: url)
                 #endif
             } catch {
-                showToast("Export failed")
+                showToast("Export failed. \(error.localizedDescription)")
             }
         }
     }
@@ -521,7 +532,7 @@ struct SettingsView: View {
                     showToast("All data cleared")
                 }
             } catch {
-                showToast("Backup failed. Data was not cleared.")
+                showToast("Couldn’t finish clearing data. \(error.localizedDescription)")
             }
         }
     }

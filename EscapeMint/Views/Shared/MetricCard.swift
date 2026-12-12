@@ -9,9 +9,12 @@ struct MetricCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundColor(.textMuted)
+            Text(label).font(.caption2).foregroundColor(.textSecondary)
             Text(value).font(.callout).fontWeight(.bold).foregroundColor(color ?? .textPrimary)
-            if let sub { Text(sub).font(.caption2).foregroundColor(.textMuted) }
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            if let sub { Text(sub).font(.caption2).foregroundColor(.textSecondary) }
         }
         #if os(macOS)
         .help(tooltip ?? "")

@@ -6,6 +6,7 @@ import UserNotifications
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var reopenWindow: (() -> Void)?
+    static let portfolioWindows = NSHashTable<NSWindow>.weakObjects()
 
     nonisolated func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
@@ -21,7 +22,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func showOrCreateMainWindow() {
-        for window in NSApp.windows where window.canBecomeMain {
+        // A standalone Settings window can also become main, but it cannot
+        // present the new-fund sheet. Prefer the frontmost portfolio window.
+        if let window = NSApp.orderedWindows.first(where: portfolioWindows.contains)
+            ?? portfolioWindows.anyObject {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -29,6 +33,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reopenWindow?()
         NSApp.activate(ignoringOtherApps: true)
     }
+}
+
+private struct PortfolioWindowRegistration: NSViewRepresentable {
+    final class Marker: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { AppDelegate.portfolioWindows.add(window) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ nsView: Marker, context: Context) {}
 }
 #endif
 
@@ -46,6 +62,7 @@ struct EscapeMintApp: App {
     @Environment(\.scenePhase) private var scenePhase
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var newFundRequested = false
     #endif
 
     init() {
@@ -75,7 +92,12 @@ struct EscapeMintApp: App {
             if RuntimeEnvironment.isRunningUnitTests {
                 Color.clear
             } else {
+                #if os(macOS)
+                ContentView(newFundRequested: $newFundRequested)
+                    .background(PortfolioWindowRegistration())
+                #else
                 ContentView()
+                #endif
             }
         }
         #if os(macOS)
@@ -88,14 +110,21 @@ struct EscapeMintApp: App {
                 .keyboardShortcut("q", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                NewFundCommand()
+                Button("New Fund") {
+                    guard NSApp.mainWindow?.attachedSheet == nil else { return }
+                    newFundRequested = true
+                    AppDelegate.showOrCreateMainWindow()
+                }
+                .keyboardShortcut("n", modifiers: .command)
             }
             CommandGroup(after: .toolbar) {
                 Button("Refresh") {
                     AppDelegate.showOrCreateMainWindow()
-                    NotificationCenter.default.postFundsDidChange()
+                    Task { await ICloudSyncMonitor.shared.syncNow() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(RuntimeEnvironment.isRunningUnitTests || !AuthManager.shared.isUnlocked
+                          || !FundDataStore.shared.isLoaded || ICloudSyncMonitor.shared.isSyncing)
             }
             CommandGroup(after: .windowArrangement) {
                 ShowMainWindowCommand()
@@ -109,7 +138,16 @@ struct EscapeMintApp: App {
         }
         #if os(macOS)
         Settings {
-            SettingsView()
+            // The standalone Settings window exposes the same data and lock
+            // controls as the sidebar. Protect both entry points.
+            if RuntimeEnvironment.isRunningUnitTests {
+                Color.clear
+            } else if AuthManager.shared.isEnabled && !AuthManager.shared.isUnlocked {
+                LockScreenView()
+                    .frame(minWidth: 360, minHeight: 300)
+            } else {
+                SettingsView()
+            }
         }
         #endif
     }
@@ -118,6 +156,9 @@ struct EscapeMintApp: App {
 struct ContentView: View {
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.appearsActive) private var appearsActive
+    @Binding var newFundRequested: Bool
+    @State private var showNewFund = false
     #endif
     @State private var appearance = AppearanceManager.shared
     @State private var auth = AuthManager.shared
@@ -143,6 +184,15 @@ struct ContentView: View {
                 #if os(macOS)
                 MacContentView()
                     .tint(.mint)
+                    // A request survives reopening the window, loading, and unlock.
+                    // Only the active window consumes it, regardless of selection.
+                    .onChange(of: newFundRequested && appearsActive && store.isLoaded && !showIntroGuide,
+                              initial: true) { _, ready in
+                        guard ready, newFundRequested else { return }
+                        newFundRequested = false
+                        showNewFund = true
+                    }
+                    .sheet(isPresented: $showNewFund) { CreateFundView {} }
                 #else
                 tabContent
                 .tint(.mint)
@@ -329,38 +379,6 @@ private extension View {
 #endif
 
 #if os(macOS)
-struct NewFundCommand: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("New Fund") {
-            ensureMainWindow()
-            // Wait for the main window (and its notification observer) to exist
-            // before posting, instead of guessing with a fixed delay. Poll on the
-            // main actor with a short cap so the command still fires even if the
-            // window never reports ready.
-            Task { @MainActor in
-                for _ in 0..<30 { // up to ~1.5s (30 * 50ms)
-                    if NSApp.windows.contains(where: { $0.canBecomeMain && $0.isVisible }) {
-                        break
-                    }
-                    try? await Task.sleep(for: .milliseconds(50))
-                }
-                NotificationCenter.default.postShowCreateFund()
-            }
-        }
-        .keyboardShortcut("n", modifiers: .command)
-    }
-
-    private func ensureMainWindow() {
-        if NSApp.windows.contains(where: { $0.canBecomeMain }) {
-            AppDelegate.showOrCreateMainWindow()
-        } else {
-            openWindow(id: "main")
-        }
-    }
-}
-
 struct ShowMainWindowCommand: View {
     @Environment(\.openWindow) private var openWindow
 
@@ -519,7 +537,7 @@ struct MacContentView: View {
                     .font(.title3).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
                 Spacer()
-                if FundStore.shared.isICloud {
+                if store.isICloud {
                     Button {
                         Task { await ICloudSyncMonitor.shared.syncNow() }
                     } label: {
@@ -532,6 +550,8 @@ struct MacContentView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
+                    .accessibilityLabel("Sync with iCloud")
                     .help("Sync with iCloud")
                 }
             }

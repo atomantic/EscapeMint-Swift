@@ -29,9 +29,11 @@ struct DashboardView: View, SizeClassAware {
     @State private var closedSummaries: [FundSummary] = []
     @State private var activeSummariesByPlatform: [String: [FundSummary]] = [:]
     @State private var closedSummariesByPlatform: [String: [FundSummary]] = [:]
+    @State private var filteredAlerts: [ActionableFund] = []
     @State private var filteredPortfolio = PortfolioMetrics()
     @State private var cashFundCount: Int = 0
     @State private var metricsGridWidth: CGFloat = 900
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
 
     enum ViewMode: String, CaseIterable {
@@ -39,14 +41,21 @@ struct DashboardView: View, SizeClassAware {
         case table = "Table"
     }
 
-    private func refreshGroupings() {
+    private var dashboardScope: DashboardScope {
+        DashboardScope(revision: store.revision, platform: platformFilter, availablePlatforms: platforms)
+    }
+
+    private var platformSelection: Binding<String?> {
+        Binding(get: { dashboardScope.platform }, set: { platformFilter = $0 })
+    }
+
+    private func refreshGroupings(for scope: DashboardScope) {
+        platformFilter = scope.platform
         let allSummaries = store.summaries
-        let filter = platformFilter
         var active: [FundSummary] = []
         var closed: [FundSummary] = []
         active.reserveCapacity(allSummaries.count)
-        for s in allSummaries {
-            if let filter, s.fund.platform != filter { continue }
+        for s in allSummaries where scope.includes(s.fund) {
             if s.fund.config.status == .closed { closed.append(s) } else { active.append(s) }
         }
         activeSummaries = active
@@ -54,7 +63,8 @@ struct DashboardView: View, SizeClassAware {
         activeSummariesByPlatform = Dictionary(grouping: active, by: { $0.fund.platform })
         closedSummariesByPlatform = Dictionary(grouping: closed, by: { $0.fund.platform })
         let allFiltered = active + closed
-        filteredPortfolio = store.filteredPortfolio(platform: filter)
+        filteredAlerts = store.actionableFunds.filter { scope.includes($0.fund) }
+        filteredPortfolio = store.filteredPortfolio(platform: scope.platform)
         cashFundCount = allFiltered.filter { $0.isCash }.count
     }
 
@@ -62,7 +72,15 @@ struct DashboardView: View, SizeClassAware {
 
     /// True when at least one fund has entry data worth showing metrics for
     private var hasEntryData: Bool {
-        store.funds.contains { !$0.entries.isEmpty }
+        chartDataAvailable || (store.isLoaded && closedSummaries.contains { !$0.fund.entries.isEmpty })
+    }
+
+    private var chartDataAvailable: Bool {
+        store.isLoaded && activeSummaries.contains { !$0.fund.entries.isEmpty }
+    }
+
+    private var chartScope: DashboardScope? {
+        showCharts && chartDataAvailable ? dashboardScope : nil
     }
 
     var body: some View {
@@ -77,6 +95,7 @@ struct DashboardView: View, SizeClassAware {
                 Button { showCreateFund = true } label: {
                     Image(systemName: "plus.circle.fill")
                         .foregroundColor(.mint)
+                        .accessibilityLabel("Add Fund")
                 }
             }
             .sheet(isPresented: $showCreateFund) {
@@ -84,31 +103,14 @@ struct DashboardView: View, SizeClassAware {
             }
         #endif
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showCreateFund)) { _ in
-            showCreateFund = true
+        .onChange(of: dashboardScope, initial: true) { _, scope in
+            refreshGroupings(for: scope)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fundsDidChange)) { _ in
-            Task { await store.reload() }
+        .task(id: chartScope) { [chartScope] in
+            guard let chartScope else { return }
+            await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onChange(of: showCharts) { _, on in
-            if on && cache.dashboardTimeSeries.isEmpty && store.isLoaded { recomputeChartsIfNeeded() }
-            if !on { cache.cancelDashboard() }
-        }
-        .onChange(of: store.revision) { _, _ in
-            refreshGroupings()
-            guard store.isLoaded else { return }
-            if showCharts && !store.funds.isEmpty { recomputeChartsIfNeeded() }
-        }
-        .onChange(of: store.isLoaded) { _, loaded in
-            if loaded { refreshGroupings() }
-            if loaded && showCharts && !store.funds.isEmpty { recomputeChartsIfNeeded() }
-        }
-        .onChange(of: platformFilter) { _, _ in refreshGroupings() }
-        .onAppear {
-            loadDashCollapsedState()
-            refreshGroupings()
-            if showCharts && store.isLoaded { recomputeChartsIfNeeded() }
-        }
+        .onAppear { loadDashCollapsedState() }
         .alert("Import failed", isPresented: Binding(
             get: { importErrorMessage != nil },
             set: { if !$0 { importErrorMessage = nil } }
@@ -117,12 +119,6 @@ struct DashboardView: View, SizeClassAware {
         } message: {
             Text("\(importErrorMessage ?? "")\n\nChoose the folder containing the EscapeMint .tsv and .json fund files, then try again.")
         }
-    }
-
-    // MARK: - macOS Dashboard
-
-    private func recomputeChartsIfNeeded() {
-        cache.recomputeDashboardTimeSeries(funds: store.funds, revision: store.revision)
     }
 
     @ViewBuilder
@@ -134,28 +130,40 @@ struct DashboardView: View, SizeClassAware {
         .frame(maxWidth: .infinity).padding(.vertical, 40)
     }
 
-    /// Startup progress, then — once loaded — funds held back because their history
-    /// hasn't downloaded or can't be read yet (#157).
     private var showsLoadingBanner: Bool {
-        !store.isLoaded || !store.pendingFunds.isEmpty
+        !store.isLoaded || store.pendingFundCount > 0 || store.readError != nil
     }
 
     @ViewBuilder
     private var loadingBanner: some View {
-        if !store.isLoaded {
+        if let error = store.readError {
+            HStack {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Retry") {
+                    Task { await ICloudSyncMonitor.shared.syncNow() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(ICloudSyncMonitor.shared.isSyncing)
+            }
+            .padding(12)
+            .cardStyle()
+        } else if !store.isLoaded {
             EscapeMintLoadingBanner(
                 message: store.loadingPhase.message,
                 progress: store.funds.isEmpty ? nil : store.loadProgress,
                 loadedCount: store.loadedFundCount,
                 totalCount: store.funds.count
             )
-        } else if !store.pendingFunds.isEmpty {
-            let count = store.pendingFunds.count
+        } else if store.pendingFundCount > 0 {
+            let count = store.pendingFundCount
             let noun = count == 1 ? "fund" : "funds"
             EscapeMintLoadingBanner(
                 message: store.isICloud
-                    ? "Downloading \(count) \(noun) from iCloud\u{2026}"
-                    : "Waiting to read \(count) \(noun)\u{2026}",
+                    ? "Waiting for \(count) \(noun) in iCloud Drive"
+                    : "Couldn’t read \(count) \(noun). Check the fund files.",
                 progress: nil,
                 loadedCount: store.funds.count,
                 totalCount: store.funds.count + count
@@ -169,22 +177,22 @@ struct DashboardView: View, SizeClassAware {
             VStack(spacing: 10) {
                 dashboardHeader
                 loadingBanner
-                if !store.funds.isEmpty {
-                    if store.isLoaded && !store.actionableFunds.isEmpty {
-                        ActionableFundsBanner(actionableFunds: store.actionableFunds, dismissedIds: $dismissedAlertIds)
+                if store.isLoaded && !store.funds.isEmpty {
+                    if !filteredAlerts.isEmpty {
+                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                     }
                     if hasEntryData {
                         metricsGrid
                     }
                 }
-                if showCharts && hasEntryData {
-                    if cache.isComputingDashboard && cache.dashboardTimeSeries.isEmpty {
-                        chartLoadingIndicator
+                if let chartScope {
+                    if let points = cache.dashboardTimeSeries[chartScope] {
+                        dashboardCharts(points: points)
                     } else {
-                        dashboardCharts
+                        chartLoadingIndicator
                     }
                 }
-                toolbarRow
+                if !activeSummaries.isEmpty { toolbarRow }
                 fundList
             }
             .padding()
@@ -201,22 +209,22 @@ struct DashboardView: View, SizeClassAware {
                 if showsLoadingBanner {
                     loadingBanner.padding(.horizontal)
                 }
-                if !store.funds.isEmpty {
+                if store.isLoaded && !store.funds.isEmpty {
                     // iOS header controls
                     iosHeaderControls
-                    if store.isLoaded && !store.actionableFunds.isEmpty {
-                        ActionableFundsBanner(actionableFunds: store.actionableFunds, dismissedIds: $dismissedAlertIds)
+                    if !filteredAlerts.isEmpty {
+                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                             .padding(.horizontal)
                     }
                     if hasEntryData {
                         iosMetricsGrid
                     }
                 }
-                if showCharts && hasEntryData {
-                    if cache.isComputingDashboard && cache.dashboardTimeSeries.isEmpty {
-                        chartLoadingIndicator
+                if let chartScope {
+                    if let points = cache.dashboardTimeSeries[chartScope] {
+                        iosDashboardCharts(points: points)
                     } else {
-                        iosDashboardCharts
+                        chartLoadingIndicator
                     }
                 }
                 fundList
@@ -230,7 +238,7 @@ struct DashboardView: View, SizeClassAware {
         .toolbarBackground(Color.bgCard, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
-        .refreshable { await store.reload() }
+        .refreshable { await ICloudSyncMonitor.shared.syncNow() }
         .fileImporter(isPresented: $showImport, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result {
                 importFunds(from: url)
@@ -247,7 +255,7 @@ struct DashboardView: View, SizeClassAware {
                 Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
                     .font(.caption).foregroundColor(.textSecondary)
                 Spacer()
-                if hasEntryData {
+                if chartDataAvailable {
                     Toggle("Show charts", isOn: $showCharts)
                     .toggleStyle(.switch)
                     .tint(.mint)
@@ -259,7 +267,7 @@ struct DashboardView: View, SizeClassAware {
             }
             if platforms.count > 1 {
                 ViewThatFits(in: .horizontal) {
-                    Picker("Platform", selection: $platformFilter) {
+                    Picker("Platform", selection: platformSelection) {
                         Text("All").tag(nil as String?)
                         ForEach(platforms, id: \.self) { p in
                             Text(p.capitalized).tag(p as String?)
@@ -268,7 +276,7 @@ struct DashboardView: View, SizeClassAware {
                     .pickerStyle(.segmented)
                     .fixedSize(horizontal: true, vertical: false)
 
-                    Picker("Platform", selection: $platformFilter) {
+                    Picker("Platform", selection: platformSelection) {
                         Text("All Platforms").tag(nil as String?)
                         ForEach(platforms, id: \.self) { p in
                             Text(p.capitalized).tag(p as String?)
@@ -288,7 +296,7 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private var iosMetricsGrid: some View {
         let p = filteredPortfolio
-        let colCount = isWide ? 3 : 2
+        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
             MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
@@ -305,10 +313,21 @@ struct DashboardView: View, SizeClassAware {
         .padding(.horizontal)
     }
 
+    @ViewBuilder
+    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+        DashboardAPYChart(points: points)
+        DashboardGainChart(points: points)
+        DashboardFundSizeChart(points: points)
+        DashboardLiquidValueChart(points: points)
+        DashboardValueChart(points: points)
+        DashboardMarginChart(points: points)
+        DashboardCashVsAssetChart(points: points)
+    }
+
     // MARK: - iOS Dashboard Charts
 
     @ViewBuilder
-    private var iosDashboardCharts: some View {
+    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
             if isWide {
@@ -322,13 +341,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 // iPad: time series in 2-column grid
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                    DashboardAPYChart(points: cache.dashboardTimeSeries)
-                    DashboardGainChart(points: cache.dashboardTimeSeries)
-                    DashboardFundSizeChart(points: cache.dashboardTimeSeries)
-                    DashboardLiquidValueChart(points: cache.dashboardTimeSeries)
-                    DashboardValueChart(points: cache.dashboardTimeSeries)
-                    DashboardMarginChart(points: cache.dashboardTimeSeries)
-                    DashboardCashVsAssetChart(points: cache.dashboardTimeSeries)
+                    timeSeriesCharts(points: points)
                 }
             } else {
                 // iPhone: single column
@@ -337,13 +350,7 @@ struct DashboardView: View, SizeClassAware {
                     PortfolioAllocationChart(summaries: activeSummaries)
                     PlatformAllocationChart(summaries: activeSummaries)
                 }
-                DashboardAPYChart(points: cache.dashboardTimeSeries)
-                DashboardGainChart(points: cache.dashboardTimeSeries)
-                DashboardFundSizeChart(points: cache.dashboardTimeSeries)
-                DashboardLiquidValueChart(points: cache.dashboardTimeSeries)
-                DashboardValueChart(points: cache.dashboardTimeSeries)
-                DashboardMarginChart(points: cache.dashboardTimeSeries)
-                DashboardCashVsAssetChart(points: cache.dashboardTimeSeries)
+                timeSeriesCharts(points: points)
             }
         }
         .padding(.horizontal)
@@ -358,7 +365,7 @@ struct DashboardView: View, SizeClassAware {
                 Text("Dashboard")
                     .font(.largeTitle).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
-                if !store.funds.isEmpty {
+                if store.isLoaded && !store.funds.isEmpty {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
                         .font(.subheadline).foregroundColor(.textSecondary)
                 }
@@ -379,7 +386,7 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private func headerControls(compact: Bool) -> some View {
         HStack {
-            if !store.funds.isEmpty {
+            if chartDataAvailable {
                 // Charts toggle
                 Toggle(isOn: $showCharts) {
                     if !compact {
@@ -395,8 +402,8 @@ struct DashboardView: View, SizeClassAware {
             }
 
             // Platform filter
-            if platforms.count > 1 {
-                Picker("Platform", selection: $platformFilter) {
+            if store.isLoaded && platforms.count > 1 {
+                Picker("Platform", selection: platformSelection) {
                     Text("All").tag(nil as String?)
                     ForEach(platforms, id: \.self) { p in
                         Text(p.capitalized).tag(p as String?)
@@ -419,6 +426,7 @@ struct DashboardView: View, SizeClassAware {
             .buttonStyle(.borderedProminent)
             .tint(.mint)
             .help("Add Fund")
+            .accessibilityLabel("Add Fund")
         }
     }
 
@@ -465,7 +473,7 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Dashboard Charts
 
     @ViewBuilder
-    private var dashboardCharts: some View {
+    private func dashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
         // Allocation pie charts row (only when there are active funds)
         if !activeSummaries.isEmpty {
             HStack(alignment: .top, spacing: 8) {
@@ -477,13 +485,7 @@ struct DashboardView: View, SizeClassAware {
 
         // Time series charts — adaptive grid so columns reflow on narrow detail panes
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
-            DashboardAPYChart(points: cache.dashboardTimeSeries)
-            DashboardGainChart(points: cache.dashboardTimeSeries)
-            DashboardFundSizeChart(points: cache.dashboardTimeSeries)
-            DashboardLiquidValueChart(points: cache.dashboardTimeSeries)
-            DashboardValueChart(points: cache.dashboardTimeSeries)
-            DashboardMarginChart(points: cache.dashboardTimeSeries)
-            DashboardCashVsAssetChart(points: cache.dashboardTimeSeries)
+            timeSeriesCharts(points: points)
         }
     }
 
@@ -507,10 +509,15 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var fundList: some View {
-        if viewMode == .table {
-            fundTable
+        if store.funds.isEmpty {
+            if !showsLoadingBanner { emptyState }
         } else {
-            fundCards
+            if viewMode == .table {
+                fundTable
+            } else {
+                fundCards
+            }
+            closedFundCards
         }
     }
 
@@ -522,7 +529,7 @@ struct DashboardView: View, SizeClassAware {
                 Section {
                     if !isDashCollapsed(platform, closed: false) {
                         #if os(macOS)
-                        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, activeSummaries.count)))
+                        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(platformFunds, id: \.fund.id) { summary in
                                 FundCardView(summary: summary)
@@ -569,7 +576,10 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
         }
+    }
 
+    @ViewBuilder
+    private var closedFundCards: some View {
         if !closedSummaries.isEmpty {
             ForEach(closedSummariesByPlatform.keys.sorted(), id: \.self) { platform in
                 if let platformFunds = closedSummariesByPlatform[platform] {
@@ -624,8 +634,6 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
         }
-
-        emptyState
     }
 
     @ViewBuilder
@@ -712,37 +720,34 @@ struct DashboardView: View, SizeClassAware {
         ]
     }
 
-    @ViewBuilder
     private var emptyState: some View {
-        if store.funds.isEmpty {
-            VStack(spacing: 12) {
-                Spacer()
-                Image(systemName: "leaf.fill")
-                    .font(.largeTitle).foregroundColor(.mint)
-                    .accessibilityHidden(true)
-                Text("No funds yet")
-                    .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
-                Text("Create your first fund, or import a backup from the EscapeMint web app.")
-                    .font(.subheadline).foregroundColor(.textSecondary)
-                    .multilineTextAlignment(.center)
-                HStack(spacing: 12) {
-                    Button { showCreateFund = true } label: {
-                        Label("Add Fund", systemImage: "plus.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
-                    Button { pickAndImport() } label: {
-                        Label("Import", systemImage: "square.and.arrow.down")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.textSecondary)
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "leaf.fill")
+                .font(.largeTitle).foregroundColor(.mint)
+                .accessibilityHidden(true)
+            Text("No funds yet")
+                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+            Text("Create a fund or import a folder of fund files. To restore a JSON backup, open Settings.")
+                .font(.subheadline).foregroundColor(.textSecondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button { showCreateFund = true } label: {
+                    Label("Add Fund", systemImage: "plus.circle.fill")
                 }
-                .padding(.top, 4)
-                Spacer()
-                Spacer()
+                .buttonStyle(.borderedProminent)
+                .tint(.mint)
+                Button { pickAndImport() } label: {
+                    Label("Import", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.bordered)
+                .tint(.textSecondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 400)
+            .padding(.top, 4)
+            Spacer()
+            Spacer()
         }
+        .frame(maxWidth: .infinity, minHeight: 400)
     }
 
     // MARK: - Platform Collapse

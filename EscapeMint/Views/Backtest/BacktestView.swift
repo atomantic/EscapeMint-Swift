@@ -20,6 +20,7 @@ struct BacktestView: View, SizeClassAware {
     @State private var hoverGB: Int?
     @State private var hoverAPY: Int?
     @State private var metricsGridWidth: CGFloat = 900
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
 
     // First-run detection
@@ -39,7 +40,7 @@ struct BacktestView: View, SizeClassAware {
         #if os(macOS)
         metricsGridWidth >= 900 ? 8 : (metricsGridWidth >= 600 ? 4 : 2)
         #else
-        isWide ? 4 : 2
+        typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
         #endif
     }
 

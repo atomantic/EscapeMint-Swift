@@ -7,8 +7,6 @@ extension Notification.Name {
     static let selectBacktest = Notification.Name("selectBacktest")
     static let selectPlatform = Notification.Name("selectPlatform")
     static let showAddEntry = Notification.Name("showAddEntry")
-    static let showCreateFund = Notification.Name("showCreateFund")
-    static let fundsDidChange = Notification.Name("fundsDidChange")
 }
 
 enum NotificationUserInfoKey {
@@ -45,16 +43,6 @@ extension NotificationCenter {
     /// Post `.selectBacktest` (no payload).
     func postSelectBacktest() {
         post(name: .selectBacktest, object: nil)
-    }
-
-    /// Post `.showCreateFund` (no payload).
-    func postShowCreateFund() {
-        post(name: .showCreateFund, object: nil)
-    }
-
-    /// Post `.fundsDidChange` (no payload).
-    func postFundsDidChange() {
-        post(name: .fundsDidChange, object: nil)
     }
 }
 

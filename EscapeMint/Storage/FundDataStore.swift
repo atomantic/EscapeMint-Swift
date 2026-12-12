@@ -50,11 +50,17 @@ final class FundDataStore {
     /// delete, or derived state can act on a history that hasn't been read — and join
     /// `funds` on the first reload that can read their entries. Values are config-only.
     private(set) var pendingFunds: [String: FundData] = [:]
-    var pendingFundIds: Set<String> { Set(pendingFunds.keys) }
+    private var unavailableConfigIDs: Set<String> = []
+    var pendingFundIds: Set<String> { unavailableConfigIDs.union(pendingFunds.keys) }
+    var pendingFundCount: Int { unavailableConfigIDs.count + pendingFunds.count }
+    private(set) var readError: String?
+    private var startupTask: Task<Void, Never>?
+
     private(set) var isLoaded = false
     private(set) var loadingPhase: LoadingPhase = .idle
     private(set) var isStartupTakingLonger = false
-    private(set) var startupUsesICloud = false
+    private(set) var isICloud: Bool
+    var startupUsesICloud: Bool { isICloud }
 
     /// True once configs are loaded (fund names/platforms visible). Entries may still be streaming.
     private(set) var isConfigLoaded = false
@@ -174,6 +180,7 @@ final class FundDataStore {
         downloadRetryInterval: Duration = .seconds(15)
     ) {
         self.store = store
+        self.isICloud = store.isICloud
         self.beforeApplyingRecompute = beforeApplyingRecompute
         self.startupNoticeDelay = startupNoticeDelay
         self.downloadRetryInterval = downloadRetryInterval
@@ -229,7 +236,20 @@ final class FundDataStore {
     // MARK: - Initial Load (Progressive)
 
     func loadIfNeeded() async {
+        if let startupTask {
+            await startupTask.value
+            return
+        }
         guard !isLoaded else { return }
+        // Multiple windows share one stream. Closing the initiating window
+        // must not cancel the load or its download retries for the others.
+        let task = Task { await loadPortfolio() }
+        startupTask = task
+        await task.value
+        startupTask = nil
+    }
+
+    private func loadPortfolio() async {
         bootstrapRecomputeObserversIfNeeded()
 
         let delayNotice = Task { @MainActor in
@@ -268,7 +288,7 @@ final class FundDataStore {
             }
         }
 
-        startupUsesICloud = store.isICloud
+        isICloud = store.isICloud
         if startupUsesICloud {
             // Keep requesting missing files while startup waits, including when a
             // file read has already blocked inside the operating system.
@@ -288,9 +308,22 @@ final class FundDataStore {
 
         // Phase 1: Load configs off the main thread (nonisolated does synchronous file I/O)
         loadingPhase = .loadingConfigs
-        let configs = await Task.detached(priority: .userInitiated) {
-            store.readAllFundConfigs()
-        }.value
+        let listing: FundConfigListing
+        do {
+            listing = try await Task.detached(priority: .userInitiated) {
+                try store.readAllFundConfigs()
+            }.value
+        } catch {
+            // Show a retryable error without publishing an empty widget or index.
+            recordReadError(error)
+            isConfigLoaded = true
+            loadingPhase = .ready
+            scheduleDeferredICloudRecoveryIfNeeded()
+            return
+        }
+        readError = nil
+        unavailableConfigIDs = listing.unavailableIDs
+        let configs = listing.configs
         funds = configs
         loadedFundCount = 0
         platforms = Array(Set(configs.map(\.platform))).sorted()
@@ -389,6 +422,7 @@ final class FundDataStore {
             guard await store.hasICloudAccount() else { return }
             let recovered = await store.retryICloudIfNeeded(maxAttempts: 4, delay: .seconds(1))
             guard recovered else { return }
+            isICloud = store.isICloud
             do {
                 try await store.migrateToICloudIfNeeded()
             } catch {
@@ -401,40 +435,52 @@ final class FundDataStore {
 
     // MARK: - Reload from Disk
 
+    private func recordReadError(_ error: Error) {
+        Self.logger.error("Portfolio read failed: \(error.localizedDescription, privacy: .private)")
+        readError = isICloud ? "Couldn’t read your iCloud portfolio. Check iCloud Drive and try again."
+                             : "Couldn’t read your portfolio files. Check storage access and try again."
+    }
+
     func reload() async {
+        await startupTask?.value
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
         await waitForPendingPersistence()
         let generation = beginMutation()
+        // The interrupted reload may have committed funds but still be computing
+        // their summaries. Its generation can no longer publish those results.
+        let interruptedReload = activeReloadGeneration != nil
         activeReloadGeneration = generation
         loadingPhase = .loadingEntries
-        let directory = await store.readFundDirectory()
-        let loaded = directory.funds
-
-        // A user mutation or newer reload committed while the actor read was in
-        // flight. Never replace that newer authoritative aggregate with this disk
-        // snapshot. Only this reload may clear its own loading indicator.
-        guard isCurrentMutation(generation) else {
+        defer {
             if activeReloadGeneration == generation {
                 activeReloadGeneration = nil
                 loadingPhase = .ready
             }
+        }
+
+        // Include newly arrived and evicted configs, even when no JSON was
+        // readable on the previous pass. Metadata updates retry after download.
+        requestICloudDownloads()
+        let directory: FundDirectorySnapshot
+        do {
+            directory = try await store.readFundDirectory()
+        } catch {
+            if isCurrentMutation(generation) { recordReadError(error) }
             return
         }
+        guard isCurrentMutation(generation) else { return }
+        readError = nil
+        isICloud = store.isICloud
+        unavailableConfigIDs = directory.unavailableIDs
+        let loaded = directory.funds
         // Pending funds live outside `funds` and derived state; refresh them before the
         // no-op check so a fund that is still downloading keeps being reported.
         pendingFunds = Dictionary(directory.pending.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        if !pendingFunds.isEmpty { requestICloudDownloads() }
         // Incremental: when the disk content matches memory there is nothing to
         // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
-        let changedIds = isLoaded ? Self.changedFundIds(current: funds, loaded: loaded) : nil
-        if let changedIds, changedIds.isEmpty {
-            if activeReloadGeneration == generation {
-                activeReloadGeneration = nil
-                loadingPhase = .ready
-            }
-            return
-        }
+        let changedIds = isLoaded && !interruptedReload ? Self.changedFundIds(current: funds, loaded: loaded) : nil
+        if let changedIds, changedIds.isEmpty { return }
         funds = loaded
         loadedFundCount = loaded.count
         // Only funds that were added, removed, or changed lose their cached metrics.
@@ -445,10 +491,6 @@ final class FundDataStore {
         isConfigLoaded = true
         isLoaded = true
         await recomputeWith(loaded, generation: generation)
-        if activeReloadGeneration == generation {
-            activeReloadGeneration = nil
-            loadingPhase = .ready
-        }
     }
 
     /// Ids of funds added, removed, or changed between memory and a disk snapshot.
@@ -499,12 +541,6 @@ final class FundDataStore {
     }
 
     // MARK: - Storage Facade (views route disk ops through here, not FundStore.shared)
-
-    /// True when funds are stored in the iCloud ubiquity container rather than local Documents.
-    /// Exposed so Settings can render iCloud-specific controls without touching the file-I/O actor.
-    var isICloud: Bool {
-        store.isICloud
-    }
 
     /// On-disk fund count + total byte size, for the Settings storage summary.
     func dataStats() async -> FundStore.DataStats {
@@ -577,14 +613,18 @@ final class FundDataStore {
     /// state. Returns the fund count and the backup file URL (nil when there was
     /// nothing to back up).
     func clearAllDataWithBackup() async throws -> (count: Int, backupURL: URL?) {
-        let stats = await store.dataStats()
-        var backupURL: URL?
-        if stats.fundCount > 0 {
-            backupURL = try await store.exportToDocuments()
+        await startupTask?.value
+        await waitForPendingPersistence()
+        do {
+            let result = try await store.backupAndClearFunds()
+            ICloudSyncMonitor.shared.markLocalWrite()
+            await reload()
+            return result
+        } catch {
+            // A filesystem error during removal may leave some pairs in place.
+            await reload()
+            throw error
         }
-        try await store.deleteAllFunds()
-        await reload()
-        return (stats.fundCount, backupURL)
     }
 
     // MARK: - Mutations (memory first for instant UI, then persist to disk)
@@ -593,13 +633,28 @@ final class FundDataStore {
         await addFunds([fund])
     }
 
+    /// Include unreadable funds and case variants on case-insensitive volumes.
+    func creationConflict(for ids: [String]) -> String? {
+        if readError != nil { return "Refresh the portfolio before creating a fund." }
+        var reserved = Set(funds.map { $0.id.lowercased() })
+        reserved.formUnion(pendingFundIds.map { $0.lowercased() })
+        for id in ids where !reserved.insert(id.lowercased()).inserted {
+            return "A fund named \(id) already exists or is waiting to sync."
+        }
+        return nil
+    }
+
     /// Add multiple funds with one in-memory update and one recompute. Creating a
     /// trading fund plus its platform cash fund used to run the full portfolio
     /// recompute twice from one button tap.
     func addFunds(_ newFunds: [FundData]) async {
         guard !newFunds.isEmpty else { return }
+        await startupTask?.value
+        if let conflict = creationConflict(for: newFunds.map(\.id)) {
+            lastDiskWriteError = conflict
+            return
+        }
         let generation = beginPersistedMutation()
-        defer { finishPersistedMutation() }
         funds.append(contentsOf: newFunds)
         loadedFundCount = funds.count
         for fund in newFunds {
@@ -609,8 +664,18 @@ final class FundDataStore {
             try await store.writeFunds(newFunds)
         } catch {
             recordDiskError("adding funds", error)
+            // Discard optimistic additions before reading the actual disk pairs.
+            // Even an identical fund may have arrived from another device.
+            if isCurrentMutation(generation) {
+                let ids = Set(newFunds.map(\.id))
+                funds.removeAll { ids.contains($0.id) }
+                loadedFundCount = funds.count
+            }
+            finishPersistedMutation()
+            await reload()
+            return
         }
-        // A batch can have partial success; suppress reloads caused by any write.
+        defer { finishPersistedMutation() }
         ICloudSyncMonitor.shared.markLocalWrite()
         await recomputeCommittedState(generation: generation)
     }
@@ -1197,9 +1262,10 @@ final class FundDataStore {
         var entries: [AuditEntry] = []
         entries.reserveCapacity(funds.reduce(0) { $0 + $1.entries.count })
         for fund in funds {
-            for entry in fund.entries {
+            // Two identical deposits on the same day are still distinct rows.
+            for (index, entry) in fund.entries.enumerated() {
                 entries.append(AuditEntry(
-                    id: "\(fund.id)-\(entry.id)",
+                    id: "\(fund.id)-\(index)-\(entry.id)",
                     date: entry.date,
                     ticker: fund.ticker,
                     platform: fund.platform,

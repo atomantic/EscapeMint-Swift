@@ -23,12 +23,12 @@ struct ActionableFundsBanner: View {
                     Text("\(actionableFunds.count) fund\(actionableFunds.count == 1 ? "" : "s") need\(actionableFunds.count == 1 ? "s" : "") attention")
                         .font(.headline).foregroundColor(.textPrimary)
                     Spacer()
-                    if dismissedCount > 0 && !showDismissed {
+                    if dismissedCount > 0 {
                         Button {
-                            showDismissed = true
+                            showDismissed.toggle()
                         } label: {
-                            Text("Show \(dismissedCount) dismissed")
-                                .font(.caption2).foregroundColor(.textMuted)
+                            Text(showDismissed ? "Hide dismissed" : "Show \(dismissedCount) dismissed")
+                                .font(.caption2).foregroundColor(.textSecondary)
                         }
                         .buttonStyle(.plain)
                     }
@@ -37,8 +37,11 @@ struct ActionableFundsBanner: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(visibleFunds) { af in
-                            ActionableFundCard(actionableFund: af) {
-                                dismissedIds.insert(af.id)
+                            ActionableFundCard(actionableFund: af, isDismissed: dismissedIds.contains(af.id)) {
+                                if !dismissedIds.insert(af.id).inserted {
+                                    dismissedIds.remove(af.id)
+                                }
+                                if dismissedCount == 0 { showDismissed = false }
                             }
                         }
                     }
@@ -52,6 +55,7 @@ struct ActionableFundsBanner: View {
 
 struct ActionableFundCard: View {
     let actionableFund: ActionableFund
+    let isDismissed: Bool
     let onDismiss: () -> Void
 
     private var borderColor: Color {
@@ -72,19 +76,36 @@ struct ActionableFundCard: View {
     }
 
     var body: some View {
-        #if os(macOS)
-        cardContent
-            .onTapGesture {
+        HStack(alignment: .top, spacing: 0) {
+            #if os(macOS)
+            Button {
                 NotificationCenter.default.postSelectFund(id: actionableFund.fund.id)
                 NotificationCenter.default.postShowAddEntry(id: actionableFund.fund.id)
+            } label: { cardContent }
+            #else
+            NavigationLink(destination: FundDetailView(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
+                cardContent
             }
-            .accessibilityAddTraits(.isButton)
-        #else
-        NavigationLink(destination: FundDetailView(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
-            cardContent
+            #endif
+
+            // Keep dismissal outside the link so it never opens the entry form.
+            Button(action: onDismiss) {
+                Image(systemName: isDismissed ? "arrow.uturn.backward" : "xmark")
+                    .font(.caption).foregroundColor(.textSecondary)
+                    #if os(iOS)
+                    .frame(width: 44, height: 44)
+                    #else
+                    .padding(10)
+                    #endif
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(isDismissed ? "Restore" : "Dismiss") \(actionableFund.fund.ticker.uppercased()) reminder")
         }
         .buttonStyle(.plain)
-        #endif
+        .frame(minWidth: 160)
+        .background(Color.bgCard)
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(borderColor, lineWidth: 1))
+        .cornerRadius(8)
     }
 
     @ViewBuilder
@@ -95,30 +116,16 @@ struct ActionableFundCard: View {
                     .font(.callout).fontWeight(.bold).foregroundColor(.textPrimary)
                 Text(actionableFund.fund.platform.capitalized)
                     .font(.caption).foregroundColor(.textSecondary)
-                Spacer()
-                Button {
-                    onDismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2).foregroundColor(.textMuted)
-                }
-                .buttonStyle(.plain)
             }
             Text(statusText)
                 .font(.caption).foregroundColor(actionableFund.needsCashDeposit ? .orange : .textSecondary)
             if !actionableFund.needsCashDeposit {
                 Text("\(actionableFund.intervalDays)d interval")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundColor(.textSecondary)
             }
         }
-        .padding(10)
-        .frame(minWidth: 160)
-        .background(Color.bgCard)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(borderColor, lineWidth: 2)
-        )
-        .cornerRadius(8)
+        .padding([.leading, .vertical], 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
 }

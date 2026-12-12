@@ -386,16 +386,51 @@ extension StorageFallbackTests {
         try JSONEncoder().encode(diskConfig).write(to: cloud.appendingPathComponent("\(id).json"))
         try buildTSV(fund.entries).write(to: cloud.appendingPathComponent("\(id).tsv"), atomically: true, encoding: .utf8)
 
-        let loaded = await store.readAllFunds()
+        let loaded = try await store.readAllFunds()
         XCTAssertEqual(loaded.map(\.id), [id])
         XCTAssertEqual(loaded.first?.config.cash_fund, fund.config.cash_fund)
-        XCTAssertEqual(store.readAllFundConfigs().map(\.id), [id])
+        XCTAssertEqual(try store.readAllFundConfigs().configs.map(\.id), [id])
         XCTAssertEqual(store.readFundEntries(id: id)?.first?.value, 123)
         let backup = try await store.exportToBackupJSON()
         defer { try? FileManager.default.removeItem(at: backup) }
         let exported = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backup))
         XCTAssertEqual(exported.funds.map(\.id), [id])
         XCTAssertEqual(exported.funds.first?.config.cash_fund, fund.config.cash_fund)
+    }
+
+    func testMigrationDoesNotReplaceEvictedCloudMembersWithLocalFiles() async throws {
+        let (store, cloud, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        for ext in ["json", "tsv"] {
+            let id = "evicted-\(ext)"
+            try await localStore.writeFund(recoveryFund(id, value: 10))
+            try await store.writeFund(recoveryFund(id, value: 900))
+            let member = cloud.appendingPathComponent("\(id).\(ext)")
+            let stub = cloud.appendingPathComponent(".\(id).\(ext).icloud")
+            try FileManager.default.moveItem(at: member, to: stub)
+            XCTAssertEqual(FundStore.fundFileURL(for: stub), member)
+        }
+        let before = try directoryBytes(cloud)
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try directoryBytes(cloud), before)
+    }
+
+    func testClearArchivesOfflineChangesOutsideTheMigrationPath() async throws {
+        let (store, cloud, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
+        try await store.writeFund(recoveryFund("broker-asset", value: 900))
+        let offline = try directoryBytes(local)
+
+        let result = try await store.backupAndClearFunds()
+
+        let backup = try XCTUnwrap(result.backupURL)
+        let exported = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backup))
+        XCTAssertEqual(exported.funds.first?.entries.first?.value, 900)
+        let archive = backup.deletingPathExtension().appendingPathExtension("local")
+        XCTAssertEqual(try directoryBytes(archive), offline)
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertTrue(try directoryBytes(cloud).isEmpty, "A restart must not restore the cleared fund")
     }
 
     func testMigrationPreservesExistingCloudTSVWhenRepairingMissingConfig() async throws {
@@ -452,10 +487,10 @@ extension StorageFallbackTests {
             }
         }
         #endif
-        let fallbackFunds = await localStore.readAllFunds()
+        let fallbackFunds = try await localStore.readAllFunds()
         XCTAssertEqual(fallbackFunds.map(\.id), ["new-asset"])
         try await store.migrateToICloudIfNeeded()
-        let cloudFunds = await store.readAllFunds()
+        let cloudFunds = try await store.readAllFunds()
         XCTAssertEqual(cloudFunds.map(\.id), ["new-asset"])
         XCTAssertEqual(cloudFunds.first?.entries.first?.value, 300)
     }

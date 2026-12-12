@@ -114,13 +114,13 @@ protocol FundStoreProtocol: Sendable {
     func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool
     func migrateToICloudIfNeeded() async throws
 
-    nonisolated func readAllFundConfigs() -> [FundData]
+    nonisolated func readAllFundConfigs() throws -> FundConfigListing
     /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
     /// readable header-only file. Callers must never treat `nil` as an empty fund (#157).
     nonisolated func readFundEntries(id: String) -> [FundEntry]?
     nonisolated func requestPendingICloudDownloads()
     /// JSON-driven discovery used by `FundDataStore.reload()`; see `FundDirectorySnapshot`.
-    func readFundDirectory() async -> FundDirectorySnapshot
+    func readFundDirectory() async throws -> FundDirectorySnapshot
 
     /// Persist a complete fund pair. Refuses to replace a TSV that still holds entries
     /// (or can't be read) with an empty entry list unless `allowClearingEntries` is set.
@@ -150,10 +150,9 @@ protocol FundStoreProtocol: Sendable {
     func importFromBackupJSON(_ jsonURL: URL) async throws -> Int
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int
     func exportToBackupJSON() async throws -> URL
-    func exportToDocuments() async throws -> URL
+    func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?)
     func loadTestData() async throws -> Int
     func deleteTestFunds() async throws -> Int
-    func deleteAllFunds() async throws
 }
 
 extension FundStoreProtocol {
@@ -201,23 +200,23 @@ extension FundStoreProtocol {
 
 extension FundStore: FundStoreProtocol {}
 
-/// What a JSON-driven scan of the funds directory found (#157). Startup and reload
-/// both discover funds by their config JSON and read entries with the nil-aware
-/// `readFundEntries(id:)`, so they always agree on the same set:
-/// - a complete, readable pair is a loaded fund;
-/// - a readable config whose TSV is missing, not yet downloaded, or unreadable is
-///   *pending*: held back from the editable portfolio until the TSV can be read;
-/// - a TSV without a readable config is ignored, because without the config there is
-///   no fund identity to show. The metadata-query reload picks it up once its JSON lands.
+/// A missing or unreadable config cannot supply a platform or ticker, but its
+/// filename still reserves the ID and prevents an incomplete backup.
+struct FundConfigListing: Sendable {
+    var configs: [FundData]
+    var unavailableIDs: Set<String> = []
+}
+
 struct FundDirectorySnapshot: Sendable {
+    var unavailableIDs: Set<String> = []
     var funds: [FundData] = []
     /// Config-only funds (`entries` is empty and meaningless) waiting for their TSV.
     var pending: [FundData] = []
 
     /// Split config-only funds by whether their entries could be read.
-    static func scan(configs: [FundData], readEntries: (String) -> [FundEntry]?) -> FundDirectorySnapshot {
-        var snapshot = FundDirectorySnapshot()
-        for var fund in configs {
+    static func scan(_ listing: FundConfigListing, readEntries: (String) -> [FundEntry]?) -> FundDirectorySnapshot {
+        var snapshot = FundDirectorySnapshot(unavailableIDs: listing.unavailableIDs)
+        for var fund in listing.configs {
             if let entries = readEntries(fund.id) {
                 fund.entries = entries
                 snapshot.funds.append(fund)
@@ -534,6 +533,9 @@ actor FundStore {
             guard fm.fileExists(atPath: jsonFile.path) else { continue }
             let destTSV = fundsDirectory.appendingPathComponent("\(id).tsv")
             let destJSON = fundsDirectory.appendingPathComponent("\(id).json")
+            // An evicted cloud file is not a missing member. Never repair it
+            // with an older local copy while it is still downloading.
+            guard !hasICloudPlaceholder(for: destTSV), !hasICloudPlaceholder(for: destJSON) else { continue }
             guard !fm.fileExists(atPath: destTSV.path) || !fm.fileExists(atPath: destJSON.path) else { continue }
             try replaceFundPair(
                 id: id,
@@ -547,50 +549,74 @@ actor FundStore {
 
     // MARK: - Read
 
-    /// Ask iCloud to materialize evicted files before the readers need them.
-    /// This is best effort: the original read remains responsible for waiting for
-    /// the complete file, so an unavailable file is never treated as an empty fund.
+    /// FileManager may enumerate a legacy ".name.tsv.icloud" stub instead
+    /// of the logical file URL expected by startDownloadingUbiquitousItem.
+    nonisolated static func fundFileURL(for file: URL) -> URL? {
+        let name = file.lastPathComponent
+        let logical: URL
+        if name.hasPrefix("."), name.hasSuffix(".icloud") {
+            let original = String(name.dropFirst().dropLast(".icloud".count))
+            guard isSafeFundID(original) else { return nil }
+            logical = file.deletingLastPathComponent().appendingPathComponent(original)
+        } else {
+            logical = file
+        }
+        return ["tsv", "json"].contains(logical.pathExtension) ? logical : nil
+    }
+
     nonisolated func requestPendingICloudDownloads() {
         guard isICloud else { return }
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
-        guard let files = try? fm.contentsOfDirectory(at: fundsDirectory, includingPropertiesForKeys: Array(keys)) else { return }
-        for file in files where file.pathExtension == "json" || file.pathExtension == "tsv" {
-            do {
-                let values = try file.resourceValues(forKeys: keys)
-                guard values.isUbiquitousItem == true,
-                      values.ubiquitousItemDownloadingStatus == .notDownloaded else { continue }
-                try fm.startDownloadingUbiquitousItem(at: file)
-            } catch {
-                Self.logger.warning("Could not request iCloud download: \(error.localizedDescription, privacy: .public)")
+        do {
+            let files = try fm.contentsOfDirectory(at: fundsDirectory, includingPropertiesForKeys: Array(keys))
+            for file in files {
+                guard let url = Self.fundFileURL(for: file) else { continue }
+                do {
+                    if url == file {
+                        let values = try file.resourceValues(forKeys: keys)
+                        guard values.isUbiquitousItem == true,
+                              values.ubiquitousItemDownloadingStatus == .notDownloaded ||
+                              values.ubiquitousItemDownloadingStatus == .downloaded else { continue }
+                    }
+                    try fm.startDownloadingUbiquitousItem(at: url)
+                } catch {
+                    Self.logger.warning("Could not request iCloud download: \(error.localizedDescription, privacy: .private)")
+                }
             }
+        } catch {
+            Self.logger.warning("Could not list iCloud downloads: \(error.localizedDescription, privacy: .private)")
         }
     }
 
     /// Every fund whose config and entries are both readable. Funds still waiting for
     /// their TSV are excluded; use `readFundDirectory()` to see them too.
-    func readAllFunds() -> [FundData] {
-        readFundDirectory().funds
+    func readAllFunds() throws -> [FundData] {
+        try readFundDirectory().funds
     }
 
     /// JSON-driven discovery with the nil-aware entry read — the same rules startup
     /// streams with, so startup and reload agree (see `FundDirectorySnapshot`).
-    func readFundDirectory() -> FundDirectorySnapshot {
+    func readFundDirectory() throws -> FundDirectorySnapshot {
         resolveStorageLocation()
-        return .scan(configs: readAllFundConfigs(), readEntries: readFundEntries(id:))
+        return try .scan(readAllFundConfigs(), readEntries: readFundEntries(id:))
     }
 
     /// Read only JSON configs (no TSV entries) — returns FundData with empty entries for instant sidebar/nav.
     /// Like the other nonisolated readers it cannot resolve storage itself; callers
     /// (`FundDataStore.loadIfNeeded`) await `resolveStorageLocation()` first.
-    nonisolated func readAllFundConfigs() -> [FundData] {
-        let dir = fundsDirectory
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return []
+    nonisolated func readAllFundConfigs() throws -> FundConfigListing {
+        let files = try FileManager.default.contentsOfDirectory(at: fundsDirectory, includingPropertiesForKeys: nil)
+        var configs: [FundData] = []
+        var ids = Set<String>()
+        for file in files {
+            guard let url = Self.fundFileURL(for: file) else { continue }
+            ids.insert(url.deletingPathExtension().lastPathComponent)
+            if file.pathExtension == "json", let config = readFundConfig(jsonURL: file) {
+                configs.append(config)
+            }
         }
-        return files
-            .filter { $0.pathExtension == "json" }
-            .compactMap { readFundConfig(jsonURL: $0) }
+        return FundConfigListing(configs: configs, unavailableIDs: ids.subtracting(configs.map(\.id)))
     }
 
     /// Replace the funds directory with the bundled test-data set.
@@ -649,7 +675,7 @@ actor FundStore {
         guard Self.isSafeFundID(id) else { return nil }
         let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
         guard let content = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
-        return parseTSV(content)
+        return readableTSV(content)
     }
 
     /// Shared JSON config reader — used by both readAllFundConfigs and readFund
@@ -678,7 +704,8 @@ actor FundStore {
               var fund = readFundConfig(jsonURL: configURL) else { return nil }
 
         guard let tsvContent = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
-        fund.entries = parseTSV(tsvContent)
+        guard let entries = readableTSV(tsvContent) else { return nil }
+        fund.entries = entries
         return fund
     }
 
@@ -725,6 +752,9 @@ actor FundStore {
         try requireSafeFundID(id)
         let configURL = fundsDirectory.appendingPathComponent("\(id).json")
         let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
+        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
+            throw Self.incompletePortfolio
+        }
         let transactionID = UUID().uuidString
         let stagedConfig = fundsDirectory.appendingPathComponent(".\(id).\(transactionID).json.stage")
         let stagedTSV = fundsDirectory.appendingPathComponent(".\(id).\(transactionID).tsv.stage")
@@ -755,7 +785,7 @@ actor FundStore {
         applyCompleteProtection(to: stagedConfig)
         applyCompleteProtection(to: stagedTSV)
         _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: stagedConfig))
-        _ = parseTSV(try String(contentsOf: stagedTSV, encoding: .utf8))
+        guard readableTSV(try String(contentsOf: stagedTSV, encoding: .utf8)) != nil else { throw Self.incompletePortfolio }
 
         do {
             try configData.write(to: configURL, options: .atomic)
@@ -798,6 +828,18 @@ actor FundStore {
     /// Keep linked additions in one actor turn, so a disk reload cannot observe
     /// just the asset while its cash fund has yet to be persisted.
     func writeFunds(_ funds: [FundData]) throws {
+        resolveStorageLocation()
+        // A synced pair can arrive after creation was validated in the UI.
+        // Check every destination before writing either the asset or its cash fund.
+        for fund in funds {
+            try requireSafeFundID(fund.id)
+            for ext in ["json", "tsv"] {
+                let url = fundsDirectory.appendingPathComponent("\(fund.id).\(ext)")
+                if fileManager.fileExists(atPath: url.path) || hasICloudPlaceholder(for: url) {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+            }
+        }
         var firstError: (any Error)?
         for fund in funds {
             do { try writeFund(fund, allowClearingEntries: false) }
@@ -869,23 +911,19 @@ actor FundStore {
         return line
     }
 
-    /// Date column of the last data row of a canonical-header TSV, reading only the
-    /// trailing bytes. `nil` for a header-only file.
-    private static func lastRowDate(of url: URL) throws -> String? {
+    /// Fall back to a full read if the last row starts outside our bounded
+    /// tail or lacks a line terminator. Appending there could join two rows.
+    private static func canAppendInPlace(to url: URL, date: String) throws -> Bool {
         let handle = try FileHandle(forReadingFrom: url)
-        defer { handle.closeFile() }
-        let size = handle.seekToEndOfFile()
-        let length: UInt64 = 4096
-        let start = size > length ? size - length : 0
-        handle.seek(toFileOffset: start)
-        let tail = String(decoding: handle.readDataToEndOfFile(), as: UTF8.self)
-        let lines = tail.replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: true)
-        // A tail that starts mid-file may open with a partial line; only the last matters.
-        guard let last = lines.last else { return nil }
-        if start == 0, lines.count == 1 { return nil }  // header only
-        let date = last.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
-        return date?.isEmpty == false ? date : nil
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        let start = size > 4096 ? size - 4096 : 0
+        try handle.seek(toOffset: start)
+        guard let tail = try handle.readToEnd(), tail.last == 0x0A else { return false }
+        let lines = tail.split(separator: 0x0A)
+        guard lines.count > 1 else { return start == 0 }
+        let lastDate = lines[lines.count - 1].prefix { $0 != 0x09 }
+        return !lastDate.isEmpty && String(decoding: lastDate, as: UTF8.self) <= date
     }
 
     func appendEntry(fundId: String, entry: FundEntry) throws {
@@ -897,8 +935,8 @@ actor FundStore {
         // (older web exports, bundled fixtures) are normalized by a full rewrite.
         // A backdated entry also takes the rewrite so the file stays in date order (#161).
         guard try Self.firstLine(of: tsvURL) == entryHeaders.joined(separator: "\t"),
-              try Self.lastRowDate(of: tsvURL).map({ $0 <= entry.date }) ?? true else {
-            var entries = parseTSV(try String(contentsOf: tsvURL, encoding: .utf8))
+              try Self.canAppendInPlace(to: tsvURL, date: entry.date) else {
+            guard var entries = readFundEntries(id: fundId) else { throw Self.incompletePortfolio }
             insertChronologically(entry, into: &entries)
             try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
             applyCompleteProtection(to: tsvURL)
@@ -910,8 +948,8 @@ actor FundStore {
         }
         let handle = try FileHandle(forWritingTo: tsvURL)
         defer { handle.closeFile() }
-        handle.seekToEndOfFile()
-        handle.write(lineData)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: lineData)
 
         // Atomicity trade-off: this is an in-place FileHandle append, not an atomic
         // rewrite. A crash mid-write could leave a truncated final line. We accept that
@@ -1045,15 +1083,31 @@ actor FundStore {
         return deletedIds.count
     }
 
-    func deleteAllFunds() throws {
-        resolveStorageLocation()
-        try deleteAllFundFiles(in: fundsDirectory)
-
-        // When using iCloud, also clear the local Documents/funds/ directory
-        // to prevent migrateToICloudIfNeeded() from restoring deleted data on next launch
-        if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-            try deleteAllFundFiles(in: localFunds)
+    /// Keep validation, backup and deletion in one actor turn. Only delete the
+    /// pairs included in this backup, never an unrelated or newly arrived file.
+    func backupAndClearFunds() throws -> (count: Int, backupURL: URL?) {
+        let funds = try fundsForBackup()
+        guard !funds.isEmpty else {
+            // An empty cloud listing cannot authorize deleting local-only data.
+            if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path),
+               try !fileManager.contentsOfDirectory(atPath: local.path).isEmpty {
+                throw Self.incompletePortfolio
+            }
+            return (0, nil)
         }
+        let backupURL = try saveBackup(funds, in: backupsDirectory)
+
+        // The local fallback may contain changes made while offline. Preserve
+        // its exact bytes outside the migration path instead of erasing them.
+        if isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
+           fileManager.fileExists(atPath: local.path) {
+            let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
+            try fileManager.moveItem(at: local, to: archive)
+        }
+        for fund in funds {
+            try deleteFundFiles(id: fund.id, in: fundsDirectory)
+        }
+        return (funds.count, backupURL)
     }
 
     private func deleteFundFiles(id: String, in directory: URL) throws {
@@ -1065,14 +1119,6 @@ actor FundStore {
         }
         if fileManager.fileExists(atPath: configURL.path) {
             try fileManager.removeItem(at: configURL)
-        }
-    }
-
-    private func deleteAllFundFiles(in directory: URL) throws {
-        guard fileManager.fileExists(atPath: directory.path) else { return }
-        let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        for file in files {
-            try fileManager.removeItem(at: file)
         }
     }
 
@@ -1106,9 +1152,10 @@ actor FundStore {
     /// Delete all funds belonging to test platforms (coinbasetest, robinhoodtest, demo, etc.)
     func deleteTestFunds() throws -> Int {
         // Deletion needs no entries, so funds still waiting for their TSV count too.
-        let directory = readFundDirectory()
+        resolveStorageLocation()
+        let listing = try readAllFundConfigs()
         var deleted = 0
-        for fund in directory.funds + directory.pending where isTestPlatform(fund.platform) {
+        for fund in listing.configs where isTestPlatform(fund.platform) {
             try deleteFund(id: fund.id)
             deleted += 1
         }
@@ -1117,8 +1164,9 @@ actor FundStore {
 
     /// Count how many test funds currently exist
     func testFundCount() -> Int {
-        let directory = readFundDirectory()
-        return (directory.funds + directory.pending).filter { isTestPlatform($0.platform) }.count
+        resolveStorageLocation()
+        guard let listing = try? readAllFundConfigs() else { return 0 }
+        return listing.configs.filter { isTestPlatform($0.platform) }.count
     }
 
     /// Load bundled test data (5 funds matching the web app's test dataset)
@@ -1350,11 +1398,39 @@ actor FundStore {
         return staged.count
     }
 
-    /// Export all funds to a single backup JSON file, returning its URL.
-    func exportToBackupJSON() throws -> URL {
-        resolveStorageLocation()
-        let funds = readAllFunds()
+    private static var incompletePortfolio: NSError {
+        NSError(domain: "FundStore", code: 7, userInfo: [
+            NSLocalizedDescriptionKey: "Some fund files are missing or unreadable. Finish syncing or restore the files and try again."
+        ])
+    }
 
+    private func fundsForBackup() throws -> [FundData] {
+        let directory = try readFundDirectory()
+        guard directory.pending.isEmpty, directory.unavailableIDs.isEmpty else {
+            throw Self.incompletePortfolio
+        }
+        return directory.funds
+    }
+
+    func exportToBackupJSON() throws -> URL {
+        let exportDir = fileManager.temporaryDirectory.appendingPathComponent("escapemint-export")
+        // Avoid deleting the file an active share sheet is still using.
+        let cutoff = Date().addingTimeInterval(-86400)
+        if let files = try? fileManager.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            for file in files where file.lastPathComponent.hasPrefix("escapemint-backup-") && file.pathExtension == "json" {
+                if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < cutoff {
+                    try? fileManager.removeItem(at: file)
+                }
+            }
+        }
+        return try saveBackup(fundsForBackup(), in: exportDir)
+    }
+
+    func exportToDocuments() throws -> URL {
+        try saveBackup(fundsForBackup(), in: backupsDirectory)
+    }
+
+    private func saveBackup(_ funds: [FundData], in directory: URL) throws -> URL {
         let backupFunds: [BackupFund] = funds.map { fund in
             // Stamp the `__`-prefixed identity keys onto the config so the exported
             // file mirrors the on-disk per-fund JSON the web app reads.
@@ -1380,28 +1456,13 @@ actor FundStore {
 
         let data = try JSONEncoder.pretty.encode(backup)
 
-        let filename = "escapemint-backup-\(Self.backupDateFormatter.string(from: Date())).json"
-
-        let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("escapemint-export")
-        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-        // Clean up any previous export files
-        if let oldFiles = try? FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil) {
-            for f in oldFiles { try? FileManager.default.removeItem(at: f) }
-        }
-        let backupURL = exportDir.appendingPathComponent(filename)
-        try data.write(to: backupURL)
-        return backupURL
-    }
-
-    /// Export a backup JSON and move it into the local `Backups` directory, returning
-    /// the destination URL. Never writes to the iCloud container.
-    func exportToDocuments() throws -> URL {
-        let backupURL = try exportToBackupJSON()
-        try fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
-        let dest = backupsDirectory.appendingPathComponent(backupURL.lastPathComponent)
-        try? fileManager.removeItem(at: dest)
-        try fileManager.moveItem(at: backupURL, to: dest)
-        return dest
+        let stamp = Self.backupDateFormatter.string(from: Date())
+        let filename = "escapemint-backup-\(stamp)-\(UUID().uuidString.prefix(8)).json"
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent(filename)
+        try data.write(to: url, options: .atomic)
+        applyCompleteProtection(to: url)
+        return url
     }
 
     /// Create a timestamped backup of a single fund before a destructive operation.
@@ -1414,17 +1475,17 @@ actor FundStore {
         try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         let timestamp = Self.backupDateFormatter.string(from: Date())
-        let fundBackupDir = backupDir.appendingPathComponent("\(id)_\(timestamp)")
-        try fm.createDirectory(at: fundBackupDir, withIntermediateDirectories: true)
-
+        let fundBackupDir = backupDir.appendingPathComponent("\(id)_\(timestamp)_\(UUID().uuidString.prefix(8))")
         let tsvSrc = fundsDirectory.appendingPathComponent("\(id).tsv")
         let jsonSrc = fundsDirectory.appendingPathComponent("\(id).json")
 
-        if fm.fileExists(atPath: tsvSrc.path) {
+        try fm.createDirectory(at: fundBackupDir, withIntermediateDirectories: false)
+        do {
             try fm.copyItem(at: tsvSrc, to: fundBackupDir.appendingPathComponent("\(id).tsv"))
-        }
-        if fm.fileExists(atPath: jsonSrc.path) {
             try fm.copyItem(at: jsonSrc, to: fundBackupDir.appendingPathComponent("\(id).json"))
+        } catch {
+            try? fm.removeItem(at: fundBackupDir)
+            throw error
         }
         return fundBackupDir
     }
@@ -1457,19 +1518,33 @@ private let tsvLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", categor
 
 private let entryHeaders = ["date", "value", "cash", "action", "amount", "shares", "price", "dividend", "expense", "cash_interest", "fund_size", "margin_available", "margin_borrowed", "margin_expense", "notes", "contracts", "entry_price", "liquidation_price", "unrealized_pnl", "margin_locked", "fee", "margin"]
 
+/// A valid empty history has a header. Never treat an empty download, a
+/// damaged header, or a skipped data row as permission to rewrite the history.
+private func readableTSV(_ content: String) -> [FundEntry]? {
+    parseHistory(content, requireComplete: true)
+}
+
 func parseTSV(_ content: String) -> [FundEntry] {
+    parseHistory(content, requireComplete: false) ?? []
+}
+
+private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntry]? {
     let lines = content.replacingOccurrences(of: "\r\n", with: "\n")
         .split(separator: "\n", omittingEmptySubsequences: true)
-    guard lines.count > 1 else { return [] }
+    guard let first = lines.first else { return nil }
+    let headers = first.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+    if requireComplete && (!headers.contains("date") || !headers.contains("value")) { return nil }
 
-    let headers = lines[0].split(separator: "\t").map(String.init)
-    // Malformed rows (missing/empty date) return nil and are dropped here rather than
-    // flowing into APY/gain math as a zeroed FundEntry(date: "", value: 0).
-    // Rows are put in date order so a file written out of order (older web exports, a
-    // backdated append) loads with `entries.last` as the newest entry (#161).
-    return sortedChronologically(lines.dropFirst().enumerated().compactMap { index, line in
-        parseEntryRow(String(line), headers: headers, rowIndex: index + 1)
-    })
+    var entries: [FundEntry] = []
+    entries.reserveCapacity(lines.count - 1)
+    for (index, line) in lines.dropFirst().enumerated() {
+        if let entry = parseEntryRow(String(line), headers: headers, rowIndex: index + 1) {
+            entries.append(entry)
+        } else if requireComplete {
+            return nil
+        }
+    }
+    return sortedChronologically(entries)
 }
 
 /// Parse a TSV row, returning `nil` (and logging a warning with the 1-based data-row

@@ -10,18 +10,18 @@ final class SafetyBackupTests: XCTestCase {
     private var fundsDir: URL!
     private var backupsDir: URL!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("EscapeMintSafetyBackupTests-\(UUID().uuidString)")
         fundsDir = root.appendingPathComponent("icloud/Documents/funds")
         backupsDir = root.appendingPathComponent("local/Documents/Backups")
-        try? FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     private func seed(_ store: FundStore, _ tickers: [String]) async throws {
@@ -67,6 +67,47 @@ final class SafetyBackupTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("coinbase-btc.json").path))
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: fundsDir.deletingLastPathComponent().appendingPathComponent("backups").path))
+    }
+
+    func testIncompletePairsBlockExportAndClearWithoutLosingReadableFunds() async throws {
+        let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let facade = FundDataStore(store: store)
+        let fm = FileManager.default
+        func bytes() throws -> [String: Data] {
+            let files = try fm.contentsOfDirectory(at: fundsDir, includingPropertiesForKeys: nil)
+            return try Dictionary(uniqueKeysWithValues: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) })
+        }
+        try await seed(store, ["btc", "eth"])
+        let intact = try bytes()
+        let cases: [(name: String, damage: () throws -> Void)] = [
+            ("missing history", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
+            ("missing config", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
+            ("empty history", { try Data().write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
+            ("damaged config", { try Data("bad".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
+            ("evicted pair", {
+                for ext in ["json", "tsv"] {
+                    try fm.moveItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.\(ext)"),
+                                    to: self.fundsDir.appendingPathComponent(".coinbase-eth.\(ext).icloud"))
+                }
+            })
+        ]
+        for (name, damage) in cases {
+            try damage()
+            let damaged = try bytes()
+            do {
+                _ = try await store.exportToBackupJSON()
+                XCTFail("Export must not silently omit an incomplete pair (\(name))")
+            } catch {}
+            do {
+                _ = try await facade.clearAllDataWithBackup()
+                XCTFail("Clear must stop when the backup is incomplete (\(name))")
+            } catch {}
+            XCTAssertEqual(try bytes(), damaged, name)
+            XCTAssertEqual(facade.pendingFundIds, ["coinbase-eth"], name)
+            XCTAssertEqual(facade.funds.map(\.id), ["coinbase-btc"], name)
+            for (file, data) in intact { try data.write(to: fundsDir.appendingPathComponent(file)) }
+        }
+        XCTAssertFalse(fm.fileExists(atPath: backupsDir.path))
     }
 
     func testClearAllDataWithBackupReturnsURLUnderBackups() async throws {

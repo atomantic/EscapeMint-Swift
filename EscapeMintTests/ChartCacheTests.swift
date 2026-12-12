@@ -22,6 +22,59 @@ final class ChartCacheTests: XCTestCase {
         try await super.tearDown()
     }
 
+    // MARK: - Dashboard filtering
+
+    @MainActor
+    func testDashboardChartsKeepConcurrentFiltersSeparateAtSameRevision() async {
+        let cache = ChartCache()
+        let funds = [dashboardFund("one", value: 120), dashboardFund("two", value: 350)]
+        let platforms = funds.map(\.platform)
+        let one = DashboardScope(revision: 7, platform: "one", availablePlatforms: platforms)
+        let two = DashboardScope(revision: 7, platform: "two", availablePlatforms: platforms)
+        let all = DashboardScope(revision: 7, platform: nil, availablePlatforms: platforms)
+
+        async let first: Void = cache.loadDashboardTimeSeries(funds: funds, for: one)
+        async let second: Void = cache.loadDashboardTimeSeries(funds: funds, for: two)
+        async let combined: Void = cache.loadDashboardTimeSeries(funds: funds, for: all)
+        _ = await (first, second, combined)
+
+        XCTAssertEqual(cache.dashboardTimeSeries[one]?.last?.totalValue, 120)
+        XCTAssertEqual(cache.dashboardTimeSeries[two]?.last?.totalValue, 350)
+        XCTAssertEqual(cache.dashboardTimeSeries[all]?.last?.totalValue, 470)
+    }
+
+    @MainActor
+    func testDashboardRefreshDiscardsOlderRevisionsAndIgnoresLateResults() async {
+        let cache = ChartCache()
+        let old = DashboardScope(revision: 1, platform: "one", availablePlatforms: ["one"])
+        let new = DashboardScope(revision: 2, platform: "one", availablePlatforms: ["one"])
+        let oldFunds = [dashboardFund("one", value: 120)]
+        await cache.loadDashboardTimeSeries(funds: oldFunds, for: old)
+        XCTAssertEqual(cache.dashboardTimeSeries[old]?.last?.totalValue, 120)
+        XCTAssertNil(cache.dashboardTimeSeries[new])
+
+        await cache.loadDashboardTimeSeries(funds: [dashboardFund("one", value: 190)], for: new)
+        XCTAssertNil(cache.dashboardTimeSeries[old])
+        await cache.loadDashboardTimeSeries(funds: oldFunds, for: old)
+        XCTAssertNil(cache.dashboardTimeSeries[old])
+        XCTAssertEqual(cache.dashboardTimeSeries[new]?.last?.totalValue, 190)
+    }
+
+    func testMissingPlatformAfterSyncFallsBackToAll() {
+        let remaining = dashboardFund("remaining", value: 500)
+        let scope = DashboardScope(revision: 2, platform: "removed", availablePlatforms: [remaining.platform])
+        XCTAssertNil(scope.platform)
+        XCTAssertTrue(scope.includes(remaining))
+    }
+
+    private func dashboardFund(_ platform: String, value: Double) -> FundData {
+        FundData(platform: platform, ticker: "abc", config: FundConfig(fund_type: .stock, status: .active),
+                 entries: [
+                    FundEntry(date: "2024-01-01", value: 100, action: .BUY, amount: 100, shares: 1),
+                    FundEntry(date: "2024-02-01", value: value, action: .HOLD)
+                 ])
+    }
+
     // MARK: - Cache Keys
 
     @MainActor

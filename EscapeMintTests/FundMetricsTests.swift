@@ -920,6 +920,24 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(auditEntries[2].date, "2025-01-01")
     }
 
+    @MainActor func testAuditTotalsIncludeAllMatchingRowsAndKeepRepeatedDepositsDistinct() {
+        let buy = FundEntry(date: "2025-01-02", value: 100, action: .BUY, amount: 10, dividend: 1)
+        let sell = FundEntry(date: "2025-01-01", value: 100, action: .SELL, amount: 40)
+        let fund = FundData(platform: "one", ticker: "ABC", config: FundConfig(),
+                            entries: [sell] + Array(repeating: buy, count: 501))
+        let other = FundData(platform: "two", ticker: "abc", config: FundConfig(), entries: [sell])
+        let rows = FundDataStore.buildAuditEntries(from: [fund, other])
+        let report = AuditTrailView.Report(rows, platform: "one", ticker: "ab")
+        XCTAssertEqual(report.entries.count, 502)
+        XCTAssertEqual(Set(report.entries.map(\.id)).count, 502)
+        XCTAssertEqual(report.buys, 5010)
+        XCTAssertEqual(report.sells, 40)
+        XCTAssertEqual(report.dividends, 501)
+        let day = AuditTrailView.Report(rows, action: .SELL, from: "2025-01-01", to: "2025-01-01")
+        XCTAssertEqual(day.sells, 80)
+        XCTAssertEqual(day.buys, 0)
+    }
+
     @MainActor func testBuildAuditEntriesEmpty() {
         let entries = FundDataStore.buildAuditEntries(from: [])
         XCTAssertEqual(entries.count, 0)

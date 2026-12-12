@@ -88,6 +88,28 @@ final class TSVAppendTests: XCTestCase {
         XCTAssertEqual(appended, serializeEntry(entry) + "\n")
     }
 
+    func testMissingFinalNewlineDoesNotMergeRows() async throws {
+        let first = FundEntry(date: "2025-01-01", value: 1000, notes: "keep me")
+        let next = FundEntry(date: "2025-01-08", value: 1100)
+        try write("unterminated", String(buildTSV([first]).dropLast()))
+
+        try await store.appendEntry(fundId: "unterminated", entry: next)
+
+        XCTAssertEqual(try Data(contentsOf: tsvURL("unterminated")), Data(buildTSV([first, next]).utf8))
+    }
+
+    func testBackdatedAppendWhenFinalNotesExceedTailWindow() async throws {
+        // A tail-only read starts in the zeros, which sort before the real date.
+        let latest = FundEntry(date: "2025-01-08", value: 1100, notes: String(repeating: "0", count: 8192))
+        let earlier = FundEntry(date: "2025-01-01", value: 1000)
+        try write("long", buildTSV([latest]))
+
+        try await store.appendEntry(fundId: "long", entry: earlier)
+
+        // Check disk bytes because parseTSV sorts out-of-order files on read.
+        XCTAssertEqual(try Data(contentsOf: tsvURL("long")), Data(buildTSV([earlier, latest]).utf8))
+    }
+
     func testMissingTSVThrows() async throws {
         do {
             try await store.appendEntry(fundId: "ghost", entry: FundEntry(date: "2025-01-01", value: 1))

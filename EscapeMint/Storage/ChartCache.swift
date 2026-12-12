@@ -1,6 +1,22 @@
 import Foundation
 import SwiftUI
 
+/// The dashboard can show different platforms in different windows at the same
+/// revision. A platform that disappeared during sync falls back to All.
+struct DashboardScope: Hashable, Sendable {
+    let revision: Int
+    let platform: String?
+
+    init(revision: Int, platform: String?, availablePlatforms: [String]) {
+        self.revision = revision
+        self.platform = platform.flatMap { availablePlatforms.contains($0) ? $0 : nil }
+    }
+
+    func includes(_ fund: FundData) -> Bool {
+        platform == nil || platform == fund.platform
+    }
+}
+
 /// Caches expensive chart/table computations that would otherwise be lost when
 /// NavigationSplitView destroys and recreates detail views. Covers the dashboard
 /// time series plus the per-fund detail artifacts (entry rows, derivatives points,
@@ -12,16 +28,16 @@ import SwiftUI
 /// escapes the main actor, the stored value types need no `Sendable` conformance.
 @MainActor @Observable
 final class ChartCache {
-    static let shared = ChartCache()
     static let maxCachedFunds = 10
-
-    private init() {
+    static let shared: ChartCache = {
+        let cache = ChartCache()
         #if os(iOS)
-        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clearNonEssentialCaches() }
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak cache] _ in
+            MainActor.assumeIsolated { cache?.clearNonEssentialCaches() }
         }
         #endif
-    }
+        return cache
+    }()
 
     /// Clear chart and row caches on memory pressure (historical data is kept by `BacktestCache`)
     func clearNonEssentialCaches() {
@@ -32,42 +48,25 @@ final class ChartCache {
 
     // MARK: - Dashboard Time Series
 
-    private var dashboardRevision: Int = -1
-    private(set) var dashboardTimeSeries: [PortfolioTimeSeriesPoint] = []
-    private(set) var isComputingDashboard = false
-    private var dashboardTask: Task<Void, Never>?
+    // Only completed results are shared. Each view owns its own cancellable
+    // .task so changing one window's filter never cancels another's work.
+    private(set) var dashboardTimeSeries: [DashboardScope: [PortfolioTimeSeriesPoint]] = [:]
 
-    var hasDashboardCache: Bool { !dashboardTimeSeries.isEmpty }
-
-    func isDashboardCacheValid(revision: Int) -> Bool {
-        revision == dashboardRevision
-    }
-
-    func recomputeDashboardTimeSeries(funds: [FundData], revision: Int) {
-        guard revision != dashboardRevision else { return }
-        dashboardTask?.cancel()
-        isComputingDashboard = true
-        dashboardTask = Task {
-            // Coalesce rapid store revisions from entry edits/imports so chart
-            // rebuilding does not compete with button taps and text entry.
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            let result = await Task.detached(priority: .utility) {
-                computePortfolioTimeSeries(funds)
-            }.value
-            guard !Task.isCancelled else { return }
-            dashboardTimeSeries = result
-            dashboardRevision = revision
-            isComputingDashboard = false
+    func loadDashboardTimeSeries(funds: [FundData], for scope: DashboardScope) async {
+        guard dashboardTimeSeries[scope] == nil else { return }
+        // Coalesce rapid edits and filter changes before doing expensive work.
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard dashboardTimeSeries[scope] == nil else { return }
+        let result = await Task.detached(priority: .utility) {
+            computePortfolioTimeSeries(funds.filter { scope.includes($0) })
+        }.value
+        guard !Task.isCancelled else { return }
+        // A slower window finishing an older revision must not evict newer results.
+        if let cached = dashboardTimeSeries.keys.first, cached.revision != scope.revision {
+            guard cached.revision < scope.revision else { return }
+            dashboardTimeSeries.removeAll()
         }
-    }
-
-    func cancelDashboard() {
-        dashboardTask?.cancel()
-        dashboardTask = nil
-        isComputingDashboard = false
-        dashboardTimeSeries = []
-        dashboardRevision = -1
+        dashboardTimeSeries[scope] = result
     }
 
     // MARK: - Fund Detail

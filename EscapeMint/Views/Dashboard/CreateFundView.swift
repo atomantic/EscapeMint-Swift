@@ -31,8 +31,27 @@ struct CreateFundView: View {
         _platform = State(initialValue: initialPlatform.lowercased().trimmingCharacters(in: .whitespaces))
     }
 
+    private var creationConflict: String? {
+        guard isValidFundIdentity(platform: platform, ticker: ticker) else { return nil }
+        let name = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let symbol = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var ids = ["\(name)-\(symbol)"]
+        if needsPlatformCash && !platformCashExists { ids.append("\(name)-cash") }
+        return FundDataStore.shared.creationConflict(for: ids)
+    }
+
     private var canCreate: Bool {
-        return isValidFundIdentity(platform: platform, ticker: ticker) && numericFieldsValid
+        isValidFundIdentity(platform: platform, ticker: ticker) && creationConflict == nil && numericFieldsValid
+    }
+
+    @ViewBuilder
+    private var conflictMessage: some View {
+        if let creationConflict {
+            Label(creationConflict, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
@@ -99,6 +118,7 @@ struct CreateFundView: View {
                 .onChange(of: ticker) { _, newTicker in
                     category = autoCategory(for: newTicker)
                 }
+            conflictMessage
         }
 
         Section("Type & Category") {
@@ -232,6 +252,7 @@ struct CreateFundView: View {
                             .onChange(of: ticker) { _, newTicker in
                                 category = autoCategory(for: newTicker)
                             }
+                        conflictMessage
                     }
 
                     macPanel("Type & Category") {
@@ -462,7 +483,7 @@ struct CreateFundView: View {
     }
 
     private func save() {
-        guard !isSaving else { return }
+        guard canCreate, !isSaving else { return }
         isSaving = true
 
         var config = fundTypeDefaults[fundType] ?? FundConfig()

@@ -139,6 +139,20 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(store.revision, revisionBefore + 1, "addFunds should recompute exactly once for the batch")
     }
 
+    func testCloudArrivalBetweenLoadAndCreationIsNotOverwritten() async throws {
+        let asset = makeTradingFund(ticker: "abc", entries: [])
+        let remote = makeCashFund(value: 1500)
+        await store.reload()
+        try await disk.writeFund(remote)
+        await store.addFunds([asset, makeCashFund(value: 500)])
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.fund(byId: remote.id)?.entries.first?.value, 1500)
+        let saved = await disk.readFundById(remote.id)
+        XCTAssertEqual(saved?.entries.first?.value, 1500)
+        let missing = await disk.readFundById(asset.id)
+        XCTAssertNil(missing)
+    }
+
     func testAddFundsEmptyIsNoOp() async {
         let revisionBefore = store.revision
         await store.addFunds([])

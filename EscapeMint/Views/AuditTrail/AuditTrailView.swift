@@ -25,37 +25,30 @@ struct AuditTrailView: View {
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
 
-    private var filteredEntries: [AuditEntry] {
-        var result = allEntries
-        if let pf = platformFilter {
-            result = result.filter { $0.platform == pf }
-        }
-        if let af = actionFilter {
-            result = result.filter { $0.action == af }
-        }
-        if !tickerSearch.isEmpty {
-            let query = tickerSearch.lowercased()
-            result = result.filter { $0.ticker.lowercased().contains(query) }
-        }
-        if let from = dateFrom {
-            let fromStr = isoDateFormatter.string(from: from)
-            result = result.filter { $0.date >= fromStr }
-        }
-        if let to = dateTo {
-            let toStr = isoDateFormatter.string(from: to)
-            result = result.filter { $0.date <= toStr }
-        }
-        return Array(result.prefix(500))
-    }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var stats: (buys: Double, sells: Double, dividends: Double) {
-        var buys = 0.0, sells = 0.0, divs = 0.0
-        for entry in filteredEntries {
-            if entry.action == .BUY, let amt = entry.amount { buys += amt }
-            if entry.action == .SELL, let amt = entry.amount { sells += amt }
-            if let d = entry.dividend { divs += d }
+    /// Rows and totals share the same complete filter result, even when the
+    /// history is longer than the number of rows rendered on screen.
+    struct Report {
+        var entries: [AuditEntry] = []
+        var buys = 0.0
+        var sells = 0.0
+        var dividends = 0.0
+
+        init(_ source: [AuditEntry], platform: String? = nil, action: FundAction? = nil,
+             ticker: String = "", from: String? = nil, to: String? = nil) {
+            for entry in source {
+                if let platform, entry.platform != platform { continue }
+                if let action, entry.action != action { continue }
+                if !ticker.isEmpty && !entry.ticker.localizedCaseInsensitiveContains(ticker) { continue }
+                if let from, entry.date < from { continue }
+                if let to, entry.date > to { continue }
+                entries.append(entry)
+                if entry.action == .BUY { buys += entry.amount ?? 0 }
+                if entry.action == .SELL { sells += entry.amount ?? 0 }
+                dividends += entry.dividend ?? 0
+            }
         }
-        return (buys, sells, divs)
     }
 
     private var hasActiveFilters: Bool {
@@ -63,6 +56,9 @@ struct AuditTrailView: View {
     }
 
     var body: some View {
+        let report = Report(allEntries, platform: platformFilter, action: actionFilter, ticker: tickerSearch,
+                            from: dateFrom.map { isoDateFormatter.string(from: $0) },
+                            to: dateTo.map { isoDateFormatter.string(from: $0) })
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -79,14 +75,13 @@ struct AuditTrailView: View {
                 #endif
 
                 // Stats Cards
-                let s = stats
                 #if os(macOS)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
-                    statsCards(s)
+                    statsCards(report)
                 }
                 #else
-                LazyVGrid(columns: [.init(.flexible(), spacing: 8), .init(.flexible(), spacing: 8)], spacing: 8) {
-                    statsCards(s)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
+                    statsCards(report)
                 }
                 #endif
 
@@ -94,11 +89,11 @@ struct AuditTrailView: View {
                 #if os(macOS)
                 macFilters
                 #else
-                iosFilters
+                compactFilters
                 #endif
 
                 // Entries
-                if filteredEntries.isEmpty {
+                if report.entries.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "list.clipboard")
                             .font(.largeTitle).foregroundColor(.mint)
@@ -114,15 +109,18 @@ struct AuditTrailView: View {
                     .cornerRadius(8)
                 } else {
                     #if os(macOS)
-                    macEntriesTable
+                    macEntriesTable(report.entries)
                     #else
-                    iosEntriesList
+                    iosEntriesList(report.entries)
                     #endif
                 }
             }
             .padding()
         }
         .background(Color.bg)
+        .onChange(of: platforms) { _, available in
+            if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
+        }
         #if os(iOS)
         .navigationTitle("Audit Trail")
         .navigationBarTitleDisplayMode(.inline)
@@ -132,8 +130,8 @@ struct AuditTrailView: View {
     // MARK: - Stats Cards Content
 
     @ViewBuilder
-    private func statsCards(_ s: (buys: Double, sells: Double, dividends: Double)) -> some View {
-        MetricCard(label: "Entries", value: "\(filteredEntries.count)")
+    private func statsCards(_ s: Report) -> some View {
+        MetricCard(label: "Entries", value: "\(s.entries.count)")
         MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint)
         MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red)
         MetricCard(label: "Net Flow", value: formatCurrency(s.buys - s.sells), color: Color.gain(s.buys - s.sells))
@@ -144,6 +142,13 @@ struct AuditTrailView: View {
 
     @ViewBuilder
     private var macFilters: some View {
+        ViewThatFits(in: .horizontal) {
+            macFilterRow.fixedSize(horizontal: true, vertical: false)
+            compactFilters
+        }
+    }
+
+    private var macFilterRow: some View {
         HStack(spacing: 12) {
             Picker("Platform", selection: $platformFilter) {
                 Text("All Platforms").tag(String?.none)
@@ -165,47 +170,8 @@ struct AuditTrailView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 200)
 
-            HStack(spacing: 4) {
-                Text("From:").font(.caption).foregroundColor(.textMuted)
-                if let from = dateFrom {
-                    HStack(spacing: 2) {
-                        Text(isoDateFormatter.string(from: from))
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Button { dateFrom = nil } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption2).foregroundColor(.textMuted)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                DatePicker("", selection: Binding(
-                    get: { dateFrom ?? Date() },
-                    set: { dateFrom = $0 }
-                ), displayedComponents: .date)
-                .labelsHidden()
-                .frame(width: 30)
-            }
-
-            HStack(spacing: 4) {
-                Text("To:").font(.caption).foregroundColor(.textMuted)
-                if let to = dateTo {
-                    HStack(spacing: 2) {
-                        Text(isoDateFormatter.string(from: to))
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Button { dateTo = nil } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption2).foregroundColor(.textMuted)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                DatePicker("", selection: Binding(
-                    get: { dateTo ?? Date() },
-                    set: { dateTo = $0 }
-                ), displayedComponents: .date)
-                .labelsHidden()
-                .frame(width: 30)
-            }
+            dateFilter("From", selection: $dateFrom)
+            dateFilter("To", selection: $dateTo)
 
             if hasActiveFilters {
                 Button {
@@ -224,14 +190,14 @@ struct AuditTrailView: View {
     // MARK: - iOS Filters
 
     @ViewBuilder
-    private var iosFilters: some View {
+    private var compactFilters: some View {
         VStack(spacing: 8) {
             TextField("Search ticker...", text: $tickerSearch)
                 .textFieldStyle(.roundedBorder)
 
             HStack(spacing: 8) {
                 Picker("Platform", selection: $platformFilter) {
-                    Text("All").tag(String?.none)
+                    Text("All Platforms").tag(String?.none)
                     ForEach(platforms, id: \.self) { p in
                         Text(p.capitalized).tag(Optional(p))
                     }
@@ -239,7 +205,7 @@ struct AuditTrailView: View {
                 .pickerStyle(.menu)
 
                 Picker("Action", selection: $actionFilter) {
-                    Text("All").tag(FundAction?.none)
+                    Text("All Actions").tag(FundAction?.none)
                     ForEach(FundAction.allCases, id: \.self) { a in
                         Text(a.rawValue).tag(Optional(a))
                     }
@@ -257,42 +223,46 @@ struct AuditTrailView: View {
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    iosDateFilter("From", selection: $dateFrom)
-                    iosDateFilter("To", selection: $dateTo)
+                    dateFilter("From", selection: $dateFrom)
+                    dateFilter("To", selection: $dateTo)
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    iosDateFilter("From", selection: $dateFrom)
-                    iosDateFilter("To", selection: $dateTo)
+                    dateFilter("From", selection: $dateFrom)
+                    dateFilter("To", selection: $dateTo)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func iosDateFilter(_ label: String, selection: Binding<Date?>) -> some View {
-        HStack(spacing: 4) {
-            Text(label).font(.caption).foregroundColor(.textMuted)
-            DatePicker("", selection: Binding(
-                get: { selection.wrappedValue ?? Date() },
-                set: { selection.wrappedValue = $0 }
-            ), displayedComponents: .date)
-            .labelsHidden()
-            if selection.wrappedValue != nil {
+    private func dateFilter(_ label: String, selection: Binding<Date?>) -> some View {
+        if let date = selection.wrappedValue {
+            HStack(spacing: 4) {
+                DatePicker(label, selection: Binding(
+                    get: { selection.wrappedValue ?? date },
+                    set: { selection.wrappedValue = $0 }
+                ), displayedComponents: .date)
+                .fixedSize()
                 Button { selection.wrappedValue = nil } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.caption2).foregroundColor(.textMuted)
+                    Image(systemName: "xmark.circle.fill").foregroundColor(.textSecondary)
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Clear \(label.lowercased()) date")
             }
+        } else {
+            Button { selection.wrappedValue = Date() } label: {
+                Label("\(label) date", systemImage: "calendar")
+            }
+            .buttonStyle(.bordered)
         }
     }
 
     // MARK: - macOS Entries Table
 
-    private var macEntriesTable: some View {
-        VStack(spacing: 0) {
+    private func macEntriesTable(_ filteredEntries: [AuditEntry]) -> some View {
+        LazyVStack(spacing: 0) {
             HStack(spacing: 0) {
                 headerCell("Date", width: 100)
                 headerCell("Fund", width: 80)
@@ -339,7 +309,7 @@ struct AuditTrailView: View {
     // MARK: - iOS Entries List
 
     @ViewBuilder
-    private var iosEntriesList: some View {
+    private func iosEntriesList(_ filteredEntries: [AuditEntry]) -> some View {
         LazyVStack(spacing: 6) {
             ForEach(filteredEntries) { entry in
                 NavigationLink(destination: FundDetailView(fundId: entry.fundId)) {

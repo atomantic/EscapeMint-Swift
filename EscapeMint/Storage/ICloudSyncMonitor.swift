@@ -67,7 +67,11 @@ final class ICloudSyncMonitor {
         )
         #endif
 
-        metadataQuery.start()
+        guard metadataQuery.start() else {
+            stopMonitoring()
+            Self.logger.error("Could not start iCloud monitoring")
+            return
+        }
         query = metadataQuery
         Self.logger.info("☁️ iCloud sync monitor started")
     }
@@ -90,40 +94,37 @@ final class ICloudSyncMonitor {
     }
 
     @objc private func queryDidFinishGathering(_ notification: Notification) {
-        query?.enableUpdates()
         Self.logger.info("☁️ initial iCloud gather complete")
-        // Trigger download for any evicted iCloud placeholders, then schedule a
-        // reload — covers fresh installs where files exist in iCloud but haven't
-        // been downloaded to this device yet.
-        triggerEvictedDownloads()
+        // Metadata can precede the directory listing on a new device.
+        requestDownloads(query?.results)
         scheduleReload()
     }
 
     @objc private func queryDidUpdate(_ notification: Notification) {
         Self.logger.info("☁️ iCloud files changed, scheduling reload")
+        requestDownloads(notification.userInfo?[NSMetadataQueryUpdateAddedItemsKey] as? [Any])
         scheduleReload()
+    }
+
+    private func requestDownloads(_ results: [Any]?) {
+        guard let items = results as? [NSMetadataItem] else { return }
+        let directory = FundStore.shared.fundsDirectory.standardizedFileURL
+        let urls = items.compactMap { item -> URL? in
+            guard let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String,
+                  status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
+                  let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
+                  url.deletingLastPathComponent().standardizedFileURL.path == directory.path else { return nil }
+            return url
+        }
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for url in urls { try? FileManager.default.startDownloadingUbiquitousItem(at: url) }
+        }
     }
 
     @objc private func appDidEnterForeground(_ notification: Notification) {
         Self.logger.info("☁️ app foregrounded — scheduling proactive iCloud sync")
         scheduleReload()
-    }
-
-    private func triggerEvictedDownloads() {
-        guard let items = query?.results as? [NSMetadataItem] else { return }
-        let fm = FileManager.default
-        for item in items {
-            let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String
-            guard status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
-                  let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
-            let url = URL(fileURLWithPath: path)
-            do {
-                try fm.startDownloadingUbiquitousItem(at: url)
-                Self.logger.info("☁️ triggered download for evicted iCloud file: \(url.lastPathComponent, privacy: .private)")
-            } catch {
-                Self.logger.error("☁️ failed to request download for evicted iCloud file: \(url.lastPathComponent, privacy: .private): \(error.localizedDescription, privacy: .private)")
-            }
-        }
     }
 
     /// Returns how long reconciliation should remain deferred after a local write.
