@@ -131,7 +131,9 @@ final class AuthManager {
         self.externalAccessChangedOverride = nil
         refreshBiometry()
         let enabled = isEnabled
-        if !enabled { isUnlocked = true }
+        // Remove entries from earlier versions even if loading the portfolio fails.
+        if enabled { SpotlightIndexer.shared.deindexAll() }
+        else { isUnlocked = true }
         syncExternalPortfolioAccess(locked: enabled)
     }
 

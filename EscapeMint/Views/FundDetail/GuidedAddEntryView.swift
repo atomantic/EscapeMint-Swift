@@ -425,7 +425,7 @@ struct GuidedAddEntryView: View {
         entry.fund_size = computeFundSizeForEntry(entry, existingEntries: fund.entries, config: fund.config)
 
         var writes: [(fundId: String, entry: FundEntry)] = [(fundId, entry)]
-        if let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry, config: fund.config) {
+        if let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry) {
             writes.append(cashWrite)
         }
 

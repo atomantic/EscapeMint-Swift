@@ -63,14 +63,29 @@ func parseDecimalInput(_ text: String, locale: Locale = .current) -> Double? {
     var s = text.trimmingCharacters(in: .whitespaces)
     if s.hasPrefix("$") { s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces) }
     guard !s.isEmpty else { return nil }
-    let commaIsDecimal = (locale.decimalSeparator ?? ".") == ","
-    if commaIsDecimal, s.filter({ $0 == "," }).count == 1, !s.contains(".") {
-        s = s.replacingOccurrences(of: ",", with: ".")
-    } else {
-        s = s.replacingOccurrences(of: ",", with: "")
+    if s.contains(",") {
+        // Keep dot-only input valid in all locales. When both separators are
+        // present, accept only complete groups before the decimal separator.
+        let commaDecimal = locale.decimalSeparator == ","
+        let decimal: Character = commaDecimal ? "," : "."
+        let grouping: Character = commaDecimal ? "." : ","
+        let parts = s.split(separator: decimal, omittingEmptySubsequences: false)
+        guard parts.count <= 2, parts.count == 1 || !parts[1].contains(grouping) else { return nil }
+        let groups = parts[0].split(separator: grouping, omittingEmptySubsequences: false)
+        if groups.count > 1 {
+            let first = groups[0]
+            let digits = first.first == "-" || first.first == "+" ? first.dropFirst() : first
+            guard (1...3).contains(digits.count), digits.allSatisfy(\.isNumber),
+                  groups.dropFirst().allSatisfy({ $0.count == 3 && $0.allSatisfy(\.isNumber) }) else { return nil }
+        }
+        s = groups.joined() + (parts.count == 2 ? "." + parts[1] : "")
     }
     guard let value = Double(s), value.isFinite else { return nil }
     return value
+}
+
+func parseIntegerInput(_ text: String) -> Int? {
+    Int(text.trimmingCharacters(in: .whitespaces))
 }
 
 /// True when the field is blank (the documented default applies) or readable as `kind`.
@@ -79,7 +94,7 @@ func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale 
     if trimmed.isEmpty { return true }
     switch kind {
     case .decimal: return parseDecimalInput(trimmed, locale: locale) != nil
-    case .integer: return Int(trimmed) != nil
+    case .integer: return parseIntegerInput(trimmed) != nil
     case .text: return true
     }
 }

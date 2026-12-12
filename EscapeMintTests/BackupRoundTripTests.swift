@@ -137,7 +137,7 @@ final class BackupRoundTripTests: XCTestCase {
     /// Replace All must preflight semantic usability before touching existing funds.
     /// This forces the former "syntactically valid but every record skipped" failure
     /// mode with an unsafe ID and proves the original pair remains readable.
-    func testReplaceBackupRejectsZeroUsableFundsWithoutDeletingExistingFund() async throws {
+    func testReplaceBackupRejectsUnusableOrDamagedFundsWithoutDeletingExistingFund() async throws {
         let fund = FundData(
             platform: platform,
             ticker: "preserve",
@@ -161,6 +161,14 @@ final class BackupRoundTripTests: XCTestCase {
             XCTFail("A replacement with no usable funds must fail before deletion")
         } catch {
             // expected
+        }
+        let missingDate = #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"","value":100}]}]}"#
+        try Data(missingDate.utf8).write(to: invalidBackup)
+        do {
+            _ = try await store.replaceAllFundsFromBackupJSON(invalidBackup)
+            XCTFail("An invalid history must fail before replacement")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("unreadable transaction history"))
         }
         let retainedFund = await store.readFundById(fundId)
         let retained = try XCTUnwrap(retainedFund)

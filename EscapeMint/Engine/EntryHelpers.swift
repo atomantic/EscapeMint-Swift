@@ -245,27 +245,25 @@ enum CashSyncSkip: Error {
 /// either the pending write (so it can be batched with the trade entry into a single
 /// `appendEntries` call) or a `CashSyncSkip` reason for diagnostics.
 func buildCashSyncEntry(
-    fundId: String,
+    source: FundData,
     entry: FundEntry,
-    config: FundConfig,
     cashFund: FundData?
 ) -> Result<(fundId: String, entry: FundEntry), CashSyncSkip> {
-    let manageCash = config.manage_cash != false
+    let manageCash = source.config.manage_cash != false
     guard !manageCash, let amt = entry.amount, amt > 0,
           (entry.action == .BUY || entry.action == .SELL) else {
         return .failure(manageCash ? .managesOwnCash : .notATrade)
     }
 
-    let platform = fundId.components(separatedBy: "-").first ?? ""
-    let cashFundId = resolveCashFundId(config: config, platform: platform)
+    let cashFundId = resolveCashFundId(config: source.config, platform: source.platform)
     guard let cashFund,
           cashFund.id == cashFundId,
-          cashFund.id != fundId,
+          cashFund.id != source.id,
           cashFund.config.fund_type == .cash else {
         return .failure(.noCashFund(cashFundId: cashFundId))
     }
 
-    let ticker = fundId.replacingOccurrences(of: "\(platform)-", with: "").uppercased()
+    let ticker = source.ticker.uppercased()
     let isBuy = entry.action == .BUY
     let priorCash = cashFund.entries
         .filter { $0.date <= entry.date }

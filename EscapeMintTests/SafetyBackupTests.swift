@@ -83,6 +83,9 @@ final class SafetyBackupTests: XCTestCase {
             ("missing history", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
             ("missing config", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
             ("empty history", { try Data().write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
+            ("truncated row", { try Data("date\tvalue\n2025-03-01".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
+            ("invalid value", { try Data("date\tvalue\n2025-03-01\tbad".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
+            ("nonfinite value", { try Data("date\tvalue\n2025-03-01\tinf".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
             ("damaged config", { try Data("bad".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
             ("evicted pair", {
                 for ext in ["json", "tsv"] {

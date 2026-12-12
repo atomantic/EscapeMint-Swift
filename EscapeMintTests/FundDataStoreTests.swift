@@ -297,6 +297,22 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(live[3].notes)
     }
 
+    func testStaleEditAndDeleteCannotOverwriteSyncedDividend() async throws {
+        let base = distinctEntries(4)
+        let fund = makeTradingFund(ticker: "synced", entries: base)
+        track(fund)
+        await store.addFund(fund)
+        var synced = base
+        synced[2].dividend = 25
+        XCTAssertEqual(synced[2].id, base[2].id)
+        await store.replaceEntries(fundId: fund.id, entries: synced)
+        let edited = await store.replaceEntry(fundId: fund.id, original: base[2], index: 2, with: base[2])
+        let deleted = await store.deleteEntry(fundId: fund.id, original: base[2], index: 1)
+        XCTAssertFalse(edited)
+        XCTAssertFalse(deleted)
+        XCTAssertEqual(store.fund(byId: fund.id)?.entries[2].dividend, 25)
+    }
+
     func testReplaceAndDeleteEntryFailWhenEntryGone() async throws {
         let base = distinctEntries(4)
         let fund = makeTradingFund(ticker: "rep2", entries: base)

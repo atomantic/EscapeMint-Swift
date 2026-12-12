@@ -85,20 +85,21 @@ struct SettingsView: View {
             .alert(
                 "Restore Backup",
                 isPresented: Binding(
-                    get: { pendingBackupImportURL != nil },
+                    get: { pendingBackupImportURL != nil && (pendingBackupFundCount != nil || pendingBackupCountFailed) },
                     set: { if !$0 { pendingBackupImportURL = nil } }
                 )
             ) {
                 Button("Cancel", role: .cancel) {
                     pendingBackupImportURL = nil
                 }
-                Button("Merge") {
-                    confirmBackupImport(mode: .merge)
+                if (pendingBackupFundCount ?? 0) > 0 {
+                    Button("Merge") {
+                        confirmBackupImport(mode: .merge)
+                    }
+                    Button("Replace All", role: .destructive) {
+                        confirmBackupImport(mode: .replace)
+                    }
                 }
-                Button("Replace All", role: .destructive) {
-                    confirmBackupImport(mode: .replace)
-                }
-                .disabled((pendingBackupFundCount ?? 0) == 0)
             } message: {
                 Text(restoreBackupMessage)
             }
@@ -219,7 +220,7 @@ struct SettingsView: View {
             Text("Security")
         } footer: {
             #if os(iOS)
-            Text("Requiring biometric authentication also hides your portfolio from widgets, Siri, and Shortcuts, including while the app is unlocked.")
+            Text("Biometric authentication hides your portfolio from widgets, Siri, Shortcuts, and Spotlight even while the app is unlocked. Local funds and backups remain accessible in Files.")
             #endif
         }
 
@@ -298,7 +299,11 @@ struct SettingsView: View {
             Button {
                 pickAndImportJSON()
             } label: {
-                Label("Import from Backup (.json)", systemImage: "square.and.arrow.down")
+                if pendingBackupImportURL != nil && pendingBackupFundCount == nil && !pendingBackupCountFailed {
+                    ProgressView("Checking backup…")
+                } else {
+                    Label("Import from Backup (.json)", systemImage: "square.and.arrow.down")
+                }
             }
             Button {
                 exportBackup()
@@ -410,8 +415,8 @@ struct SettingsView: View {
         if pendingBackupCountFailed {
             return "This file can't be read as an EscapeMint backup, so it can't be restored."
         }
-        guard let backupCount = pendingBackupFundCount else {
-            return "Reading backup…"
+        guard let backupCount = pendingBackupFundCount, backupCount > 0 else {
+            return "This backup has no funds that can be restored."
         }
         return "This backup has \(backupCount) \(backupCount == 1 ? "fund" : "funds"). You have \(fundCount) now.\n\nMerge adds the backup into your current funds and overwrites matching fund IDs. Replace All validates and stages the backup before replacing current data."
     }
@@ -437,7 +442,7 @@ struct SettingsView: View {
     }
 
     private func confirmBackupImport(mode: BackupImportMode) {
-        guard let url = pendingBackupImportURL else { return }
+        guard let url = pendingBackupImportURL, (pendingBackupFundCount ?? 0) > 0 else { return }
         pendingBackupImportURL = nil
         importBackupJSON(from: url, mode: mode)
     }

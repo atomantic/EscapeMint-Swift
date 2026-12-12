@@ -494,7 +494,7 @@ struct CreateFundView: View {
         config.input_min_usd = parseDecimalInput(inputMin) ?? 0
         config.input_mid_usd = parseDecimalInput(inputMid) ?? 0
         config.input_max_usd = parseDecimalInput(inputMax) ?? 0
-        config.interval_days = Int(intervalDays) ?? 7
+        config.interval_days = parseIntegerInput(intervalDays) ?? 7
         config.min_profit_usd = parseDecimalInput(minProfit) ?? 0
         config.max_at_pct = maxThresholdStored(entered: maxAtPct)
         config.accumulate = accumulate
@@ -507,7 +507,7 @@ struct CreateFundView: View {
             config.fallback_ticker = typed.isEmpty ? (LeveragedPairs.suggestedUnderlying(for: symbol) ?? "qqq") : typed
             let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
             config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
-            let days = Int(fallbackMADays) ?? 200
+            let days = parseIntegerInput(fallbackMADays) ?? 200
             config.fallback_ma_days = days > 0 ? days : 200
         }
 

@@ -943,15 +943,15 @@ final class FundDataStore {
     }
 
     /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
-    /// Order: saved index if its id matches, else the single entry with a matching id, else nil.
+    /// Compare the entire saved entry because the UI id omits changes to notes, dividends and other fields.
     private func resolvedEntries(fundId: String, original: FundEntry, index: Int, mutate: ((inout FundEntry) -> Void)?) -> [FundEntry]? {
         guard let fund = funds.first(where: { $0.id == fundId }) else { return nil }
         var entries = fund.entries
         let target: Int
-        if entries.indices.contains(index), entries[index].id == original.id {
+        if entries.indices.contains(index), entries[index] == original {
             target = index
         } else {
-            let matches = entries.indices.filter { entries[$0].id == original.id }
+            let matches = entries.indices.filter { entries[$0] == original }
             guard matches.count == 1, let only = matches.first else { return nil }
             target = only
         }

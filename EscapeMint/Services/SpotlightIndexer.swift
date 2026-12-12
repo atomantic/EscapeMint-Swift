@@ -26,7 +26,30 @@ final class SpotlightIndexer: Sendable {
     private let index: SearchableIndexing
     nonisolated(unsafe) private let defaults: UserDefaults  // only touched under `lock`
     /// Serializes reconciliations so an older fund list can never be applied after a newer one.
-    private let lock = NSLock()
+    // The index may complete synchronously. A late completion must never
+    // forget an identifier that a more recent reconciliation indexed again.
+    private let lock = NSRecursiveLock()
+    nonisolated(unsafe) private var revision: UInt = 0  // only touched under lock
+
+    private func deletionCompletion(removing ids: Set<String>?) -> @Sendable (Error?) -> Void {
+        let requestedAt = revision
+        return { [weak self] error in
+            if let error {
+                Self.logger.error("Spotlight deindex failed: \(error.localizedDescription)")
+                return
+            }
+            guard let self else { return }
+            self.lock.withLock {
+                guard self.revision == requestedAt else { return }
+                if let ids {
+                    let tracked = Set(self.defaults.stringArray(forKey: Self.indexedIdsKey) ?? [])
+                    self.defaults.set(tracked.subtracting(ids).sorted(), forKey: Self.indexedIdsKey)
+                } else {
+                    self.defaults.removeObject(forKey: Self.indexedIdsKey)
+                }
+            }
+        }
+    }
 
     /// Default initializer targets the real system index. Tests pass a spy
     /// conforming to `SearchableIndexing` to assert the items being indexed, and an
@@ -55,15 +78,14 @@ final class SpotlightIndexer: Sendable {
 
         let currentIds = Set(funds.map(\.id))
         let previousIds = Set(defaults.stringArray(forKey: Self.indexedIdsKey) ?? [])
-        let staleIds = previousIds.subtracting(currentIds).sorted()
+        revision &+= 1
+        let staleIds = previousIds.subtracting(currentIds)
+        // Keep pending deletions across failures and restarts until Spotlight acknowledges them.
+        defaults.set(previousIds.union(currentIds).sorted(), forKey: Self.indexedIdsKey)
         if !staleIds.isEmpty {
-            index.deleteSearchableItems(withIdentifiers: staleIds) { error in
-                if let error {
-                    Self.logger.error("Spotlight stale deindex failed: \(error.localizedDescription)")
-                }
-            }
+            index.deleteSearchableItems(withIdentifiers: staleIds.sorted(),
+                                        completionHandler: deletionCompletion(removing: staleIds))
         }
-        defaults.set(currentIds.sorted(), forKey: Self.indexedIdsKey)
 
         var items: [CSSearchableItem] = []
 
@@ -100,26 +122,16 @@ final class SpotlightIndexer: Sendable {
     func deindexAll() {
         lock.lock()
         defer { lock.unlock() }
-        defaults.removeObject(forKey: Self.indexedIdsKey)
-        index.deleteSearchableItems(withDomainIdentifiers: [Self.domainId]) { error in
-            if let error {
-                Self.logger.error("Spotlight deindex failed: \(error.localizedDescription)")
-            }
-        }
+        revision &+= 1
+        index.deleteSearchableItems(withDomainIdentifiers: [Self.domainId],
+                                    completionHandler: deletionCompletion(removing: nil))
     }
 
     func deindexFund(id: String) {
         lock.lock()
         defer { lock.unlock() }
-        let remaining = (defaults.stringArray(forKey: Self.indexedIdsKey) ?? []).filter { $0 != id }
-        defaults.set(remaining, forKey: Self.indexedIdsKey)
-        index.deleteSearchableItems(withIdentifiers: [id]) { error in
-            if let error {
-                Self.logger.error(
-                    "Spotlight fund deindex failed for \(id, privacy: .private): \(error.localizedDescription)"
-                )
-            }
-        }
+        revision &+= 1
+        index.deleteSearchableItems(withIdentifiers: [id], completionHandler: deletionCompletion(removing: [id]))
     }
 
     private func buildDescription(_ fund: FundData) -> String {

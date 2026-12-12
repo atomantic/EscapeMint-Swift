@@ -84,12 +84,14 @@ struct NumericFieldRow: View {
 /// logging any skip reason. Returns the pending write so the caller can batch it with
 /// the trade entry into a single `appendEntries` call (one recompute instead of two).
 @MainActor
-func buildCashSyncWrite(fundId: String, entry: FundEntry, config: FundConfig) -> (fundId: String, entry: FundEntry)? {
-    let platform = fundId.components(separatedBy: "-").first ?? ""
+func buildCashSyncWrite(fundId: String, entry: FundEntry) -> (fundId: String, entry: FundEntry)? {
+    guard let source = FundDataStore.shared.fund(byId: fundId) else { return nil }
+    let platform = source.platform
+    let config = source.config
     let cashFundId = resolveCashFundId(config: config, platform: platform)
-    let cashFund = FundDataStore.shared.funds.first(where: { $0.id == cashFundId })
+    let cashFund = FundDataStore.shared.fund(byId: cashFundId)
 
-    switch buildCashSyncEntry(fundId: fundId, entry: entry, config: config, cashFund: cashFund) {
+    switch buildCashSyncEntry(source: source, entry: entry, cashFund: cashFund) {
     case .success(let write):
         return write
     case .failure(let reason):
@@ -343,7 +345,7 @@ struct AddEntryView: View {
         // Compute fund_size
         entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
 
-        let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry, config: fundConfig)
+        let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry)
         var writes: [(fundId: String, entry: FundEntry)] = [(fundId, entry)]
         if let cashWrite { writes.append(cashWrite) }
         dismiss()

@@ -10,6 +10,9 @@ final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
     private var _indexedItems: [CSSearchableItem] = []
     private var _deletedDomains: [String] = []
     private var _deletedIdentifiers: [String] = []
+    private var failNextDelete = false
+
+    func failNextIdentifierDeletion() { lock.withLock { failNextDelete = true } }
 
     var indexedItems: [CSSearchableItem] { lock.withLock { _indexedItems } }
     var deletedDomains: [String] { lock.withLock { _deletedDomains } }
@@ -26,8 +29,12 @@ final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
     }
 
     func deleteSearchableItems(withIdentifiers identifiers: [String], completionHandler: (@Sendable (Error?) -> Void)?) {
-        lock.withLock { _deletedIdentifiers.append(contentsOf: identifiers) }
-        completionHandler?(nil)
+        let failed = lock.withLock {
+            _deletedIdentifiers.append(contentsOf: identifiers)
+            defer { failNextDelete = false }
+            return failNextDelete
+        }
+        completionHandler?(failed ? CocoaError(.fileWriteUnknown) : nil)
     }
 }
 
@@ -358,7 +365,7 @@ final class ServicesTests: XCTestCase {
     /// ("platform-ticker") — if that drifts, deindexFund(id:) targets the wrong item.
     func testSpotlightIndexerIndexesItemsWithFundIdAndDomain() {
         let spy = SpySearchableIndex()
-        let indexer = SpotlightIndexer(index: spy)
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
         let btc = FundData(
             platform: "coinbase", ticker: "BTC",
             config: FundConfig(fund_type: .crypto, status: .active, category: .sov),
@@ -392,7 +399,7 @@ final class ServicesTests: XCTestCase {
     /// expected identifiers — now observable through the injected index.
     func testSpotlightIndexerDeindexRoutesToCorrectIdentifiers() {
         let spy = SpySearchableIndex()
-        let indexer = SpotlightIndexer(index: spy)
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
 
         indexer.deindexFund(id: "coinbase-BTC")
         indexer.deindexAll()
@@ -428,6 +435,20 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(spy.deletedIdentifiers, ["robinhood-B", "robinhood-A"])
     }
 
+    func testSpotlightRetriesFailedDeletionAcrossLaunches() {
+        let spy = SpySearchableIndex()
+        let defaults = makeIsolatedDefaults()
+        let indexer = SpotlightIndexer(index: spy, defaults: defaults)
+        let fund = spotlightFund("broker", "A")
+        indexer.indexFunds([fund])
+        spy.failNextIdentifierDeletion()
+        indexer.indexFunds([])
+        let relaunched = SpotlightIndexer(index: spy, defaults: defaults)
+        relaunched.indexFunds([])
+        relaunched.indexFunds([])
+        XCTAssertEqual(spy.deletedIdentifiers, [fund.id, fund.id])
+    }
+
     func testSpotlightIndexerLockedDeletesDomainAndNeverIndexes() {
         let spy = SpySearchableIndex()
         let defaults = makeIsolatedDefaults()
@@ -448,7 +469,7 @@ final class ServicesTests: XCTestCase {
 
     func testSpotlightIndexerEmptyFundsIndexesNothing() {
         let spy = SpySearchableIndex()
-        let indexer = SpotlightIndexer(index: spy)
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
         // Empty array is a valid no-op — it still calls the index with zero items.
         indexer.indexFunds([])
         XCTAssertTrue(spy.indexedItems.isEmpty)

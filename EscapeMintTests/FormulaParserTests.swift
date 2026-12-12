@@ -154,6 +154,17 @@ final class FormulaParserTests: XCTestCase {
         XCTAssertEqual(parseDecimalInput("8.5", locale: Locale(identifier: "de_DE")), 8.5)
     }
 
+    func testGroupedAmountsAndPaddedIntervals() {
+        let de = Locale(identifier: "de_DE")
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(parseDecimalInput("1.234,56", locale: de), 1234.56)
+        XCTAssertEqual(parseDecimalInput("1,234.56", locale: en), 1234.56)
+        XCTAssertNil(parseDecimalInput("1.23,56", locale: de))
+        XCTAssertNil(parseDecimalInput("1,23", locale: en))
+        XCTAssertNil(parseDecimalInput("1,234.56", locale: de))
+        XCTAssertEqual(parseIntegerInput(" 14 "), 14)
+    }
+
     func testDecimalInputRejectsNonNumbers() {
         XCTAssertNil(parseDecimalInput("abc", locale: Locale(identifier: "en_US")))
         XCTAssertNil(parseDecimalInput("", locale: Locale(identifier: "en_US")))

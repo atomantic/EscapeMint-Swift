@@ -28,8 +28,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: tradingConfig(), cashFund: cash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: []),
+            entry: buy, cashFund: cash
         )
 
         let (cashFundId, cashEntry) = try unwrapSuccess(result)
@@ -49,8 +49,8 @@ final class CashSyncTests: XCTestCase {
         let sell = FundEntry(date: "2025-03-01", value: 200, action: .SELL, amount: 250)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: sell,
-            config: tradingConfig(), cashFund: cash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: []),
+            entry: sell, cashFund: cash
         )
 
         let (cashFundId, cashEntry) = try unwrapSuccess(result)
@@ -69,8 +69,8 @@ final class CashSyncTests: XCTestCase {
         let hold = FundEntry(date: "2025-02-01", value: 500, action: .HOLD, amount: 0)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: hold,
-            config: tradingConfig(), cashFund: cash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: []),
+            entry: hold, cashFund: cash
         )
 
         switch result {
@@ -92,7 +92,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy, config: config, cashFund: cash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: []),
+            entry: buy, cashFund: cash
         )
 
         switch result {
@@ -111,8 +112,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: tradingConfig(), cashFund: nil
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: []),
+            entry: buy, cashFund: nil
         )
 
         switch result {
@@ -132,8 +133,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: tradingConfig(), cashFund: wrongCash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: []),
+            entry: buy, cashFund: wrongCash
         )
 
         switch result {
@@ -147,24 +148,36 @@ final class CashSyncTests: XCTestCase {
         }
     }
 
-    // MARK: - Platform-prefix extraction
+    // MARK: - Fund identity
 
-    func testPlatformPrefixExtractedFromMultiSegmentFundId() throws {
-        // fundId with extra hyphens — platform is the FIRST segment only.
+    func testTradeNotePreservesHyphenatedTicker() throws {
         let cash = cashFund(platform: "schwab", balance: 500)
         let buy = FundEntry(date: "2025-02-01", value: 100, action: .BUY, amount: 50)
 
         let result = buildCashSyncEntry(
-            fundId: "schwab-brk-b", entry: buy,
-            config: tradingConfig(), cashFund: cash
+            source: FundData(platform: "schwab", ticker: "brk-b", config: tradingConfig(), entries: []),
+            entry: buy, cashFund: cash
         )
 
         let (cashFundId, cashEntry) = try unwrapSuccess(result)
-        XCTAssertEqual(cashFundId, "schwab-cash", "Platform = first hyphen-delimited segment")
+        XCTAssertEqual(cashFundId, "schwab-cash")
         // Ticker note uses everything after "schwab-", uppercased: "BRK-B".
         XCTAssertEqual(cashEntry.value, 450, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(cashEntry.notes).contains("BRK-B"), true,
                        "Auto note names the trading ticker")
+    }
+
+    func testHyphenatedPlatformCannotDebitAnotherAccountWithSamePrefix() throws {
+        let source = FundData(platform: "broker-ira", ticker: "spy", config: tradingConfig(), entries: [])
+        let buy = FundEntry(date: "2025-02-01", value: 50, action: .BUY, amount: 50)
+        let wrong = cashFund(platform: "broker", balance: 900)
+        if case .success = buildCashSyncEntry(source: source, entry: buy, cashFund: wrong) {
+            XCTFail("A different platform's cash must never be used")
+        }
+        let cash = cashFund(platform: "broker-ira", balance: 200)
+        let (id, entry) = try unwrapSuccess(buildCashSyncEntry(source: source, entry: buy, cashFund: cash))
+        XCTAssertEqual(id, "broker-ira-cash")
+        XCTAssertEqual(entry.value, 150)
     }
 
     // MARK: - Custom cash_fund override
@@ -184,8 +197,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 250)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: config, cashFund: sweepCash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: []),
+            entry: buy, cashFund: sweepCash
         )
 
         let (cashFundId, cashEntry) = try result.get()
@@ -213,8 +226,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 200, action: .BUY, amount: 100)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: config, cashFund: sweepCash
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: []),
+            entry: buy, cashFund: sweepCash
         )
 
         let (cashFundId, cashEntry) = try result.get()
@@ -237,8 +250,8 @@ final class CashSyncTests: XCTestCase {
         let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 250)
 
         let result = buildCashSyncEntry(
-            fundId: "robinhood-tqqq", entry: buy,
-            config: config, cashFund: nonCashTarget
+            source: FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: []),
+            entry: buy, cashFund: nonCashTarget
         )
 
         switch result {

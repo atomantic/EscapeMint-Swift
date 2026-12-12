@@ -1247,8 +1247,7 @@ actor FundStore {
     // MARK: - Backup JSON Import
 
     func backupJSONFundCount(_ jsonURL: URL) throws -> Int {
-        let data = try Data(contentsOf: jsonURL)
-        return try Self.decodeBackup(data).funds.count
+        try stageBackupFunds(from: jsonURL, allowEmpty: true).count
     }
 
     /// Decode a backup file into the type-safe `BackupDocument`, mapping any decoding
@@ -1270,7 +1269,7 @@ actor FundStore {
     /// Decode and semantically validate the complete import set before writing a
     /// single live file. A syntactically valid backup containing only demo/unsafe
     /// funds is not a usable restore and must never trigger a destructive replace.
-    private func stageBackupFunds(from jsonURL: URL) throws -> [StagedBackupFund] {
+    private func stageBackupFunds(from jsonURL: URL, allowEmpty: Bool = false) throws -> [StagedBackupFund] {
         let backup = try Self.decodeBackup(Data(contentsOf: jsonURL))
         var staged: [StagedBackupFund] = []
         var seen = Set<String>()
@@ -1289,10 +1288,14 @@ actor FundStore {
             let tsvData = Data(buildTSV(fund.entries).utf8)
             // Decode and parse now, while no live data has been touched.
             _ = try JSONDecoder().decode(FundConfig.self, from: configData)
-            _ = parseTSV(String(decoding: tsvData, as: UTF8.self))
+            guard readableTSV(String(decoding: tsvData, as: UTF8.self))?.count == fund.entries.count else {
+                throw NSError(domain: "FundStore", code: 8, userInfo: [
+                    NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
+                ])
+            }
             staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData))
         }
-        guard !staged.isEmpty else {
+        guard allowEmpty || !staged.isEmpty else {
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
         return staged
@@ -1349,7 +1352,7 @@ actor FundStore {
                 applyCompleteProtection(to: configURL)
                 applyCompleteProtection(to: tsvURL)
                 _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: configURL))
-                _ = parseTSV(try String(contentsOf: tsvURL, encoding: .utf8))
+                guard try Data(contentsOf: tsvURL) == fund.tsvData else { throw Self.incompletePortfolio }
             }
         }
 
@@ -1538,7 +1541,7 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
     var entries: [FundEntry] = []
     entries.reserveCapacity(lines.count - 1)
     for (index, line) in lines.dropFirst().enumerated() {
-        if let entry = parseEntryRow(String(line), headers: headers, rowIndex: index + 1) {
+        if let entry = parseEntryRow(String(line), headers: headers, rowIndex: index + 1, requireComplete: requireComplete) {
             entries.append(entry)
         } else if requireComplete {
             return nil
@@ -1551,9 +1554,10 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
 /// index) when the `date` column is empty or missing so `parseTSV`'s `compactMap`
 /// drops it. `parseEntry` itself stays non-optional for callers that parse a single
 /// known-good row.
-func parseEntryRow(_ line: String, headers: [String], rowIndex: Int) -> FundEntry? {
-    let entry = parseEntry(line, headers: headers)
-    guard !entry.date.isEmpty else {
+func parseEntryRow(_ line: String, headers: [String], rowIndex: Int, requireComplete: Bool = false) -> FundEntry? {
+    let entry = parseEntry(line, headers: headers, missingValue: requireComplete ? .nan : 0)
+    if requireComplete && !entry.value.isFinite { return nil }
+    guard !entry.date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         tsvLogger.warning("dropping malformed TSV row \(rowIndex): missing/empty date column")
         return nil
     }
@@ -1573,9 +1577,9 @@ private func roundCurrency(_ val: Double?) -> Double? { val.map { roundCurrency(
 private func roundQuantity(_ val: Double?) -> Double? { val.map { roundTo($0, decimals: 8) } }
 private func roundPrice(_ val: Double?) -> Double? { roundQuantity(val) }
 
-func parseEntry(_ line: String, headers: [String]) -> FundEntry {
+func parseEntry(_ line: String, headers: [String], missingValue: Double = 0) -> FundEntry {
     let values = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-    var entry = FundEntry(date: "", value: 0)
+    var entry = FundEntry(date: "", value: missingValue)
 
     for (i, header) in headers.enumerated() {
         let val = i < values.count ? values[i] : ""
@@ -1583,7 +1587,7 @@ func parseEntry(_ line: String, headers: [String]) -> FundEntry {
 
         switch header {
         case "date": entry.date = val
-        case "value": entry.value = roundCurrency(Double(val) ?? 0)
+        case "value": entry.value = roundCurrency(Double(val) ?? missingValue)
         case "cash": entry.cash = roundCurrency(Double(val))
         case "action": entry.action = FundAction(rawValue: val)
         case "amount": entry.amount = roundCurrency(Double(val))
