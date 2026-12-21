@@ -14,7 +14,7 @@ struct EditEntryView: View {
     @State private var date: Date
     @State private var action: FundAction
     @State private var value: String
-    @State private var amount: String
+    @State private(set) var amount: String
     @State private var shares: String
     @State private var price: String
     @State private var dividend: String
@@ -43,7 +43,9 @@ struct EditEntryView: View {
         _action = State(initialValue: entry.action ?? .HOLD)
         let cashDisplay = fundType == .cash ? entry.cashFundBalance : entry.value
         _value = State(initialValue: cleanNum(cashDisplay))
-        _amount = State(initialValue: cleanNum(entry.amount))
+        let displayAmount = fundType == .cash && entry.action == .WITHDRAW
+            ? entry.amount.map { -abs($0) } : entry.amount
+        _amount = State(initialValue: cleanNum(displayAmount))
         _shares = State(initialValue: cleanShares(entry.shares))
         _price = State(initialValue: cleanShares(entry.price))
         _dividend = State(initialValue: cleanNum(entry.dividend))
@@ -111,6 +113,8 @@ struct EditEntryView: View {
         } header: {
             Text("Cash Balance Entry")
                 .foregroundColor(.mint)
+        } footer: {
+            Text("Positive amount = deposit, negative = withdraw")
         }
 
         Section(isExpanded: $showOptional) {
@@ -177,9 +181,7 @@ struct EditEntryView: View {
         if !result.value.isEmpty { value = result.value }
     }
 
-    private func save() {
-        guard !isSaving else { return }
-        isSaving = true
+    func updatedEntry(amount: String, notes: String) -> FundEntry {
         var updated = entry
         updated.date = isoDateFormatter.string(from: date)
         func r(_ v: Double) -> Double { (v * 100).rounded() / 100 }
@@ -207,6 +209,13 @@ struct EditEntryView: View {
         let mav = r(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
         let mbr = r(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
         updated.notes = notes.isEmpty ? nil : notes
+        return updated
+    }
+
+    private func save() {
+        guard !isSaving else { return }
+        isSaving = true
+        let updated = updatedEntry(amount: amount, notes: notes)
 
         Task {
             let ok = await store.replaceEntry(fundId: fundId, original: entry, index: entryIndex, with: updated)
