@@ -69,13 +69,6 @@ let fundTypeDefaults: [FundType: FundConfig] = [
     ),
 ]
 
-let allowedActions: [FundType: [FundAction]] = [
-    .cash: [.DEPOSIT, .WITHDRAW, .HOLD, .MARGIN],
-    .stock: [.BUY, .SELL, .HOLD, .DEPOSIT, .WITHDRAW],
-    .crypto: [.BUY, .SELL, .HOLD, .DEPOSIT, .WITHDRAW],
-    .derivatives: [.BUY, .SELL, .FUNDING, .INTEREST, .REBATE, .FEE, .DEPOSIT, .WITHDRAW],
-]
-
 let categoryConfig: [FundCategory: (label: String, shortLabel: String, color: Color)] = [
     .liquidity: ("Liquidity", "Liq", .blue),
     .yield: ("Yield", "Yld", .green),

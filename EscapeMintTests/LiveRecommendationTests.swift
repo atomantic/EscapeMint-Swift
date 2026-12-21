@@ -6,7 +6,7 @@ import XCTest
 /// before the action is recorded.
 ///
 /// For a self-cash fund, available cash is derived as `deposits − cost basis` (see
-/// `computeCashAvailableWithInterest`), so each fixture funds the pool with a DEPOSIT
+/// `computeCashAvailable`), so each fixture funds the pool with a DEPOSIT
 /// entry and consumes part of it with a BUY. `cash_apy` is 0 to keep amounts exact
 /// (no interest drift).
 final class LiveRecommendationTests: XCTestCase {

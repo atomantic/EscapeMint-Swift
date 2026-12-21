@@ -3,27 +3,21 @@ import SwiftUI
 
 /// Compute a live DCA recommendation using a user-supplied current equity, so the guided
 /// Add-Entry wizard can show what the engine suggests BEFORE the user records the action.
-///
-/// Thin @MainActor wrapper that resolves cross-fund cash from `FundDataStore.shared` for
-/// `manage_cash=false` funds (exactly like `FundSummary` does) and delegates the actual
-/// computation to the pure `recommendationForLiveEquity` engine helper.
 @MainActor
 func recommendationForLiveEquity(fund: FundData, currentEquity: Double) -> Recommendation? {
-    var externalCash: Double?
-    if fund.config.manage_cash == false {
-        let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
-        if let cashFund = FundDataStore.shared.funds.first(where: { $0.id == cashFundId }),
-           let latest = cashFund.entries.latestByDate {
-            externalCash = latest.cash ?? latest.value
-        } else {
-            externalCash = 0
-        }
-    }
+    let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
     return recommendationForLiveEquity(
         fund: fund,
         currentEquity: currentEquity,
-        externalCashAvailable: externalCash
+        externalCashAvailable: platformCashBalance(FundDataStore.shared.fund(byId: cashFundId))
     )
+}
+
+/// Same recommendation as the dashboard's `FundSummary`, evaluated at `currentEquity`.
+/// `externalCashAvailable` is only used by funds that don't manage their own cash.
+func recommendationForLiveEquity(fund: FundData, currentEquity: Double, externalCashAvailable: Double?) -> Recommendation? {
+    let state = fundStateForLiveEquity(fund: fund, currentEquity: currentEquity, externalCashAvailable: externalCashAvailable)
+    return FundSummary.recommendation(for: fund, state: state)
 }
 
 /// Calculate price from amount/shares and derive equity from prior shares.

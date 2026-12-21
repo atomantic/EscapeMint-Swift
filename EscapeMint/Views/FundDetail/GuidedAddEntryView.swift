@@ -259,7 +259,9 @@ struct GuidedAddEntryView: View {
         switch fund.config.effectiveEquityInput {
         case .direct:
             if enteredEquity.isEmpty {
-                let lastValue = prefilledEquityValue(for: fund.entries)
+                let lastValue = isCashFund(fund.config.fund_type)
+                    ? platformCashBalance(fund)
+                    : prefilledEquityValue(for: fund.entries)
                 enteredEquity = String(format: "%.\(fund.config.dollarDec)f", lastValue)
             }
         case .shares_price:

@@ -262,54 +262,6 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertLessThan(interest, 400)
     }
 
-    // MARK: - Realized Gains
-
-    func testRealizedGainsSimple() {
-        let config = makeConfig()
-        let trades = [
-            Trade(date: "2024-01-01", amountUsd: 1000, type: .buy),
-            Trade(date: "2024-06-01", amountUsd: 1200, type: .sell),
-        ]
-        let cashflows = [CashFlow(date: "2024-01-01", amountUsd: 5000, type: .deposit)]
-        let realized = computeRealizedGains(config: config, trades: trades, cashflows: cashflows, dividends: [], expenses: [], asOfDate: "2025-01-01")
-        // Sell 1200 >= Buy 1000 -> realized = 200 + cash interest
-        XCTAssertGreaterThanOrEqual(realized, 200)
-    }
-
-    func testRealizedGainsWithDividends() {
-        let config = makeConfig()
-        let trades = [Trade(date: "2024-01-01", amountUsd: 1000, type: .buy)]
-        let dividends = [
-            Dividend(date: "2024-04-01", amountUsd: 25),
-            Dividend(date: "2024-07-01", amountUsd: 30),
-        ]
-        let cashflows = [CashFlow(date: "2024-01-01", amountUsd: 5000, type: .deposit)]
-        let realized = computeRealizedGains(config: config, trades: trades, cashflows: cashflows, dividends: dividends, expenses: [], asOfDate: "2025-01-01")
-        // Should include dividends: >= 55
-        XCTAssertGreaterThanOrEqual(realized, 55)
-    }
-
-    func testRealizedGainsWithExpenses() {
-        let config = makeConfig()
-        let trades = [
-            Trade(date: "2024-01-01", amountUsd: 1000, type: .buy),
-            Trade(date: "2024-06-01", amountUsd: 1200, type: .sell),
-        ]
-        let expenses = [Expense(date: "2024-03-01", amountUsd: 10)]
-        let cashflows = [CashFlow(date: "2024-01-01", amountUsd: 5000, type: .deposit)]
-        let realized = computeRealizedGains(config: config, trades: trades, cashflows: cashflows, dividends: [], expenses: expenses, asOfDate: "2025-01-01")
-        // 200 gain - 10 expense + some cash interest
-        XCTAssertGreaterThanOrEqual(realized, 190)
-    }
-
-    func testRealizedGainsNoTrades() {
-        // cashApy: 0 so no interest accrues — realized gains must be exactly zero
-        let config = makeConfig(cashApy: 0)
-        let cashflows = [CashFlow(date: "2024-01-01", amountUsd: 5000, type: .deposit)]
-        let realized = computeRealizedGains(config: config, trades: [], cashflows: cashflows, dividends: [], expenses: [], asOfDate: "2025-01-01")
-        XCTAssertEqual(realized, 0, accuracy: 0.01)
-    }
-
     // MARK: - Cash Available
 
     func testCashAvailableBasic() {

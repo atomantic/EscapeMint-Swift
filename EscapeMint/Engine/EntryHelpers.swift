@@ -273,7 +273,7 @@ func buildCashSyncEntry(
                 (lhs.element.date == rhs.element.date && lhs.offset < rhs.offset)
         }?
         .element
-    let prevCash = priorCash?.cash ?? priorCash?.value ?? 0
+    let prevCash = priorCash?.cashFundBalance ?? 0
     let newCash = isBuy ? prevCash - amt : prevCash + amt
     var cashEntry = FundEntry(
         date: entry.date,
@@ -289,45 +289,14 @@ func buildCashSyncEntry(
 
 // MARK: - Live Recommendation
 
-/// Pure core of `recommendationForLiveEquity`: compute a live DCA recommendation using a
-/// user-supplied current equity, so the guided Add-Entry wizard can show what the engine
-/// suggests BEFORE the user records the action.
-///
-/// Mirrors the state assembly in `FundSummary.init` (FundTypes.swift) but replaces the
-/// last-entry-derived `actualValueUsd` with the value the user just reported. Cross-fund
-/// cash (for `manage_cash=false` funds) is resolved by the caller and passed in via
-/// `externalCashAvailable`.
-func recommendationForLiveEquity(
-    fund: FundData,
-    currentEquity: Double,
-    externalCashAvailable: Double?
-) -> Recommendation? {
-    let today = todayString()
-    let trades = entriesToTrades(fund.entries)
-    let cashflows = entriesToCashFlows(fund.entries)
-    let divs = entriesToDividends(fund.entries)
-    let exps = entriesToExpenses(fund.entries)
-    var state = computeFundState(
-        config: fund.config,
-        trades: trades,
-        cashflows: cashflows,
-        dividends: divs,
-        expenses: exps,
-        actualValue: currentEquity,
-        asOfDate: today
-    )
-
-    // For funds that don't manage their own cash, cash lives in the platform cash fund.
-    if fund.config.manage_cash == false {
+/// `fund`'s state with a user-supplied current equity in place of the last recorded value,
+/// so guided entry can recommend an action before the user records it. Cross-fund cash
+/// (for `manage_cash=false` funds) is resolved by the caller.
+func fundStateForLiveEquity(fund: FundData, currentEquity: Double, externalCashAvailable: Double?) -> FundState {
+    var state = computeFundMetricsForFund(fund, asOfDate: todayString()).state
+    state.setActualValue(currentEquity)
+    if !fund.config.managesOwnCash {
         state.cashAvailableUsd = externalCashAvailable ?? 0
     }
-
-    // Margin-aware: if margin is enabled, treat available margin as borrowable cash.
-    if fund.config.margin_enabled == true,
-       let latestEntry = fund.entries.last,
-       let marginAvail = latestEntry.margin_available, marginAvail > 0 {
-        state.cashAvailableUsd += marginAvail
-    }
-
-    return computeRecommendation(config: fund.config, state: state)
+    return state
 }

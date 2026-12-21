@@ -41,10 +41,7 @@ struct EditEntryView: View {
         self.onSaved = onSaved
         _date = State(initialValue: parseISODate(entry.date))
         _action = State(initialValue: entry.action ?? .HOLD)
-        // For cash funds, show the cash balance (cash ?? fund_size ?? value)
-        let cashDisplay = fundType == .cash
-            ? (entry.cash ?? entry.fund_size ?? entry.value)
-            : entry.value
+        let cashDisplay = fundType == .cash ? entry.cashFundBalance : entry.value
         _value = State(initialValue: cleanNum(cashDisplay))
         _amount = State(initialValue: cleanNum(entry.amount))
         _shares = State(initialValue: cleanShares(entry.shares))
