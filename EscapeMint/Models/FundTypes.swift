@@ -264,16 +264,11 @@ struct FundSummary {
         var state = result.state
         if fund.config.manage_cash == false, let allFunds {
             let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
-            if let cashFund = allFunds.first(where: { $0.id == cashFundId }),
-               let latest = cashFund.entries.latestByDate {
-                state.cashAvailableUsd = latest.cash ?? latest.value
-            } else {
-                state.cashAvailableUsd = 0
-            }
+            state.cashAvailableUsd = platformCashBalance(allFunds.first { $0.id == cashFundId })
         }
 
         self.state = state
-        self.recommendation = Self.computeMarginAwareRecommendation(fund: fund, state: state)
+        self.recommendation = Self.recommendation(for: fund, state: state)
         let closed = Self.buildClosedMetrics(fund: fund, asOfDate: today)
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
@@ -286,7 +281,7 @@ struct FundSummary {
         self.features = getFeatures(fund.config.fund_type)
         self.metrics = metrics
         self.state = state
-        self.recommendation = Self.computeMarginAwareRecommendation(fund: fund, state: state)
+        self.recommendation = Self.recommendation(for: fund, state: state)
         let today = todayString()
         let closed = Self.buildClosedMetrics(fund: fund, asOfDate: today)
         self.closedMetrics = closed.metrics
@@ -294,8 +289,9 @@ struct FundSummary {
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
     }
 
-    /// Computes recommendation with margin_available added to cash when margin is enabled
-    private static func computeMarginAwareRecommendation(fund: FundData, state: FundState) -> Recommendation? {
+    /// DCA recommendation for `fund` in `state`: adds margin headroom to cash when margin is
+    /// enabled and applies the fund's 1x fallback. Guided entry uses this too.
+    static func recommendation(for fund: FundData, state: FundState) -> Recommendation? {
         var stateForRec = state
         if fund.config.margin_enabled == true,
            let latestEntry = fund.entries.last,
@@ -480,6 +476,15 @@ struct FundState {
     var targetDiffUsd: Double = 0
     var cashInterestUsd: Double = 0
     var realizedGainsUsd: Double = 0
+
+    /// Set the fund's current equity and the gain and target figures that follow from it.
+    mutating func setActualValue(_ value: Double) {
+        actualValueUsd = value
+        targetDiffUsd = value - expectedTargetUsd
+        let gain = startInputUsd > 0 ? value / startInputUsd - 1 : 0
+        gainUsd = startInputUsd > 0 ? value - startInputUsd : 0
+        gainPct = gain.isFinite ? gain : 0
+    }
 }
 
 struct Recommendation {

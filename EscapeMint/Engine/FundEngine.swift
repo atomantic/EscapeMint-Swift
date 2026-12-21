@@ -33,10 +33,12 @@ func isShareOrValueLiquidation(shares: Double?, remainingShares: Double, value: 
     return sharesLiquidated || valueLiquidated
 }
 
-/// Full liquidation including the dollar-flow condition: a position is also considered
-/// closed once cumulative sells meet or exceed cumulative buys.
+/// Whether a SELL closes the position. When no equity was recorded, it is also closed once
+/// sells meet or exceed buys. With recorded equity that dollar test is skipped: taking out
+/// more than the original cost leaves a profitable position open.
 func isFullLiquidation(shares: Double?, value: Double, amount: Double, sumShares: Double, totalBuys: Double, totalSells: Double) -> Bool {
-    isShareOrValueLiquidation(shares: shares, remainingShares: sumShares, value: value, amount: amount) || totalSells >= totalBuys
+    isShareOrValueLiquidation(shares: shares, remainingShares: sumShares, value: value, amount: amount)
+        || (value <= 0 && totalSells >= totalBuys)
 }
 
 func detectFullLiquidation(trade: Trade, sumShares: Double, totalBuys: Double, totalSells: Double) -> Bool {
@@ -122,7 +124,9 @@ func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String
                         let sharesBeforeSell = sumShares + abs(trade.shares ?? 0)
                         sellFraction = sharesBeforeSell > 0 ? abs(trade.shares ?? 0) / sharesBeforeSell : 1.0
                     } else {
-                        sellFraction = min(1.0, trade.amountUsd / startInput)
+                        // Recorded equity is pre-sale; without it, assume the sale was at cost.
+                        let equity = trade.value ?? 0
+                        sellFraction = min(1.0, trade.amountUsd / (equity > 0 ? equity : startInput))
                     }
                     expectedGain *= (1 - sellFraction)
                     startInput = max(0, startInput * (1 - sellFraction))
@@ -135,11 +139,6 @@ func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String
 }
 
 func computeCashAvailable(config: FundConfig, trades: [Trade], cashflows: [CashFlow], dividends: [Dividend], expenses: [Expense], asOfDate: String) -> Double {
-    let interest = computeCashInterest(config: config, trades: trades, cashflows: cashflows, asOfDate: asOfDate)
-    return computeCashAvailableWithInterest(config: config, trades: trades, cashflows: cashflows, dividends: dividends, expenses: expenses, asOfDate: asOfDate, precomputedInterest: interest)
-}
-
-private func computeCashAvailableWithInterest(config: FundConfig, trades: [Trade], cashflows: [CashFlow], dividends: [Dividend], expenses: [Expense], asOfDate: String, precomputedInterest: Double) -> Double {
     let startInput = computeStartInput(trades: trades, asOfDate: asOfDate, config: config)
     var cash = -startInput
 
@@ -159,7 +158,7 @@ private func computeCashAvailableWithInterest(config: FundConfig, trades: [Trade
     }
 
     if interestReinvest {
-        cash += precomputedInterest
+        cash += computeCashInterest(config: config, trades: trades, cashflows: cashflows, asOfDate: asOfDate)
     }
 
     if expenseFromFund {
@@ -210,106 +209,6 @@ func computeCashInterest(config: FundConfig, trades: [Trade], cashflows: [CashFl
     }
 
     return totalInterest
-}
-
-func computeRealizedGains(config: FundConfig, trades: [Trade], cashflows: [CashFlow], dividends: [Dividend], expenses: [Expense], asOfDate: String) -> Double {
-    let interest = computeCashInterest(config: config, trades: trades, cashflows: cashflows, asOfDate: asOfDate)
-    return computeRealizedGainsWithInterest(config: config, trades: trades, dividends: dividends, expenses: expenses, asOfDate: asOfDate, precomputedInterest: interest)
-}
-
-private func computeRealizedGainsWithInterest(config: FundConfig, trades: [Trade], dividends: [Dividend], expenses: [Expense], asOfDate: String, precomputedInterest: Double) -> Double {
-    var realized = 0.0
-    let sorted = trades.filter { daysBetween($0.date, asOfDate) >= 0 }
-        .sorted { $0.date < $1.date }
-
-    var totalBuys = 0.0
-    var totalSells = 0.0
-
-    for trade in sorted {
-        if trade.type == .buy {
-            totalBuys += trade.amountUsd
-        } else {
-            totalSells += trade.amountUsd
-            if totalSells >= totalBuys {
-                realized += totalSells - totalBuys
-                totalBuys = 0
-                totalSells = 0
-            }
-        }
-    }
-
-    realized += precomputedInterest
-
-    for d in dividends where daysBetween(d.date, asOfDate) >= 0 {
-        realized += d.amountUsd
-    }
-
-    let expenseFromFund = config.expense_from_fund != false
-    if expenseFromFund {
-        for e in expenses where daysBetween(e.date, asOfDate) >= 0 {
-            realized -= e.amountUsd
-        }
-    }
-
-    return realized
-}
-
-func computeFundState(config: FundConfig, trades: [Trade], cashflows: [CashFlow], dividends: [Dividend], expenses: [Expense], actualValue: Double, asOfDate: String) -> FundState {
-    // Cash funds: value IS the cash balance
-    if isCashFund(config.fund_type) {
-        let cashInterest = computeCashInterest(config: config, trades: trades, cashflows: cashflows, asOfDate: asOfDate)
-        let startInput = actualValue - cashInterest
-        let gainPct = startInput > 0 && cashInterest.isFinite ? cashInterest / startInput : 0
-        return FundState(
-            cashAvailableUsd: actualValue,
-            expectedTargetUsd: 0,
-            actualValueUsd: actualValue,
-            startInputUsd: startInput,
-            gainUsd: cashInterest,
-            gainPct: gainPct,
-            targetDiffUsd: 0,
-            cashInterestUsd: cashInterest,
-            realizedGainsUsd: cashInterest
-        )
-    }
-
-    // Closed funds: zeroed state
-    if config.status == .closed {
-        return FundState(
-            cashAvailableUsd: 0,
-            expectedTargetUsd: 0,
-            actualValueUsd: actualValue,
-            startInputUsd: 0,
-            gainUsd: 0,
-            gainPct: 0,
-            targetDiffUsd: 0,
-            cashInterestUsd: 0,
-            realizedGainsUsd: 0
-        )
-    }
-
-    let startInput = computeStartInput(trades: trades, asOfDate: asOfDate, config: config)
-    let expectedTarget = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
-    let cashInterest = computeCashInterest(config: config, trades: trades, cashflows: cashflows, asOfDate: asOfDate)
-    let cashAvailable = computeCashAvailableWithInterest(config: config, trades: trades, cashflows: cashflows, dividends: dividends, expenses: expenses, asOfDate: asOfDate, precomputedInterest: cashInterest)
-    let realizedGains = computeRealizedGainsWithInterest(config: config, trades: trades, dividends: dividends, expenses: expenses, asOfDate: asOfDate, precomputedInterest: cashInterest)
-
-    let gainUsd = startInput > 0 ? actualValue - startInput : 0
-    let rawGainPct = startInput > 0 ? (actualValue / startInput) - 1.0 : 0
-    let gainPct = rawGainPct.isFinite ? rawGainPct : 0
-    let targetDiff = actualValue - expectedTarget
-
-    return FundState(
-        cashAvailableUsd: cashAvailable,
-        expectedTargetUsd: expectedTarget,
-        actualValueUsd: actualValue,
-        startInputUsd: startInput,
-        gainUsd: gainUsd,
-        gainPct: gainPct,
-        targetDiffUsd: targetDiff,
-        cashInterestUsd: cashInterest,
-        realizedGainsUsd: realizedGains
-    )
 }
 
 // MARK: - Closed Fund Metrics
@@ -370,7 +269,6 @@ func computeRecommendation(config: FundConfig, state: FundState, fallback: Fallb
     guard features.allowsRecommendations else { return nil }
 
     let limit = computeLimit(config: config, state: state)
-    let hasCashPool = config.manage_cash ?? true
 
     // Special case: no investment yet, recommend initial BUY
     if state.startInputUsd == 0 && state.actualValueUsd == 0 {
@@ -379,7 +277,7 @@ func computeRecommendation(config: FundConfig, state: FundState, fallback: Fallb
             return Recommendation(action: .HOLD, amount: 0,
                                   reasoning: "No cash available. Deposit funds to your platform cash account before your first DCA purchase.")
         }
-        let buyAmount = hasCashPool ? min(limit, state.cashAvailableUsd) : min(limit, state.cashAvailableUsd)
+        let buyAmount = min(limit, state.cashAvailableUsd)
         return routedBuy(
             Recommendation(action: .BUY, amount: buyAmount,
                            reasoning: "No position yet. System calculates initial DCA of \(formatCurrency(buyAmount))."),
@@ -456,74 +354,7 @@ private func routedBuy(_ recommendation: Recommendation, config: FundConfig, fal
     )
 }
 
-// MARK: - Aggregate (Time-Weighted Fund Size)
-
-func computeTimeWeightedFundSize(trades: [Trade], startDate: String, asOfDate: String) -> Double {
-    let totalDays = daysBetween(startDate, asOfDate)
-    if totalDays <= 0 { return 0 }
-
-    let sorted = trades.sorted { $0.date < $1.date }
-    var cumulativeInvestment = 0.0
-    var weightedSum = 0.0
-    var lastDate = startDate
-
-    for trade in sorted {
-        if daysBetween(trade.date, asOfDate) < 0 { continue }
-        if daysBetween(startDate, trade.date) < 0 { continue }
-        let periodDays = daysBetween(lastDate, trade.date)
-        if periodDays > 0 {
-            weightedSum += cumulativeInvestment * Double(periodDays)
-        }
-        if trade.type == .buy { cumulativeInvestment += trade.amountUsd }
-        else { cumulativeInvestment -= trade.amountUsd }
-        cumulativeInvestment = max(0, cumulativeInvestment)
-        lastDate = trade.date
-    }
-
-    let remaining = daysBetween(lastDate, asOfDate)
-    if remaining > 0 {
-        weightedSum += cumulativeInvestment * Double(remaining)
-    }
-
-    return weightedSum / Double(totalDays)
-}
-
-func computeCashFundTimeWeightedSize(cashFlows: [CashFlow], startDate: String, asOfDate: String) -> Double {
-    let totalDays = daysBetween(startDate, asOfDate)
-    if totalDays <= 0 { return 0 }
-
-    let sorted = cashFlows.sorted { $0.date < $1.date }
-    var balance = 0.0
-    var weightedSum = 0.0
-    var lastDate = startDate
-
-    for flow in sorted {
-        if daysBetween(flow.date, asOfDate) < 0 { continue }
-        if daysBetween(startDate, flow.date) < 0 { continue }
-        let periodDays = daysBetween(lastDate, flow.date)
-        if periodDays > 0 {
-            weightedSum += balance * Double(periodDays)
-        }
-        if flow.type == .deposit { balance += flow.amountUsd }
-        else { balance -= flow.amountUsd }
-        balance = max(0, balance)
-        lastDate = flow.date
-    }
-
-    let remaining = daysBetween(lastDate, asOfDate)
-    if remaining > 0 {
-        weightedSum += balance * Double(remaining)
-    }
-
-    return weightedSum / Double(totalDays)
-}
-
-// MARK: - Per-Fund APY (linear, matches web app)
-
-func computeLinearAPY(_ gain: Double, _ basis: Double, _ days: Int) -> Double {
-    if basis <= 0 || days <= 0 { return 0 }
-    return (gain / basis) * (FundMath.daysPerYear / Double(days))
-}
+// MARK: - Per-Fund APY
 
 func computeCompoundAPY(_ returnPct: Double, _ days: Int) -> Double {
     guard days > 0 else { return 0 }
@@ -534,7 +365,7 @@ func computeProjectedAnnualReturn(_ currentValue: Double, _ realizedAPY: Double)
     currentValue * realizedAPY
 }
 
-// MARK: - Full Fund Metrics (single-pass, matches web app fund-metrics.ts)
+// MARK: - Full Fund Metrics
 
 func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: FundMetrics, state: FundState) {
     let config = fund.config
@@ -545,213 +376,39 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
     }
 
     let isCash = isCashFund(config.fund_type)
-    let isAccumulate = config.accumulate == true
-    let manageCash = config.manage_cash != false
+    var acc = FundAccumulator(config: config)
+    for entry in sortedChronologically(fund.entries) { acc.apply(entry) }
 
-    // Sort entries chronologically
-    let entries = fund.entries.sorted { $0.date < $1.date }
-
-    // Single-pass entry walking (matches web app's computeFundFinalMetrics)
-    var totalBuys = 0.0
-    var totalSells = 0.0
-    var sumShares = 0.0
-    var costBasis = 0.0
-    var sumDividends = 0.0
-    var sumExpenses = 0.0
-    var sumCashInterest = 0.0
-    var sumExtracted = 0.0
-
-    // TWAP tracking (trading funds)
-    var twapNumerator = 0.0
-    var twapLastDate: String?
-
-    // TWAB tracking (cash funds)
-    var twabNumerator = 0.0
-    var lastCashBalance = 0.0
-    var lastDate: String?
-
-    // Active days: only count time when capital is deployed
-    var cycleStartDate: String?
-    var cumulativeActiveDays = 0.0
-    var hadFirstBuy = false
-
-    for entry in entries {
-        // TWAB for cash funds
-        if let ld = lastDate, isCash {
-            let daysBtw = max(0, Double(daysBetween(ld, entry.date)))
-            twabNumerator += lastCashBalance * daysBtw
-        }
-
-        // Track shares
-        if let shares = entry.shares {
-            if entry.action == .BUY { sumShares += shares }
-            else if entry.action == .SELL { sumShares -= shares }
-        }
-
-        // Cumulative income/expenses
-        if let d = entry.dividend { sumDividends += d }
-        if let e = entry.expense { sumExpenses += e }
-        if let ci = entry.cash_interest { sumCashInterest += ci }
-
-        // TWAP before processing this entry's action
-        if !isCash, let tld = twapLastDate, cycleStartDate != nil {
-            let daysBtw = max(0, Double(daysBetween(tld, entry.date)))
-            twapNumerator += costBasis * daysBtw
-        }
-        if cycleStartDate != nil { twapLastDate = entry.date }
-
-        // Process buys and sells
-        if entry.action == .BUY, let amt = entry.amount {
-            totalBuys += amt
-            costBasis += amt
-            if cycleStartDate == nil {
-                cycleStartDate = entry.date
-                twapLastDate = entry.date
-                hadFirstBuy = true
-            }
-        } else if entry.action == .SELL, let amt = entry.amount {
-            let isFullLiq = isShareOrValueLiquidation(shares: entry.shares, remainingShares: sumShares, value: entry.value, amount: amt)
-
-            var extracted = 0.0
-            if isFullLiq {
-                extracted = amt - costBasis
-                costBasis = 0
-                totalBuys = 0
-                totalSells = 0
-                sumShares = 0
-                // Freeze active days on full liquidation
-                if let csd = cycleStartDate {
-                    cumulativeActiveDays += max(0, Double(daysBetween(csd, entry.date)))
-                    cycleStartDate = nil
-                }
-            } else if isAccumulate {
-                extracted = amt
-            } else {
-                // Harvest mode: proportional cost basis
-                let sellProportion = (entry.value + amt) > 0 ? amt / (entry.value + amt) : 1.0
-                let costBasisReturned = costBasis * sellProportion
-                extracted = amt - costBasisReturned
-                costBasis -= costBasisReturned
-                totalSells += amt
-            }
-            sumExtracted += extracted
-        }
-
-        // TWAB tracking
-        if isCash {
-            lastCashBalance = entry.cash ?? entry.value
-        }
-        lastDate = entry.date
-    }
-
-    // Final TWAP period
-    let latestEntry = entries.last
-    // Active funds use asOfDate (today) for TWAP/daysActive — matches web app.
-    // Closed funds use last entry date since no capital is deployed after closure.
-    let endDate = config.status == .closed ? (latestEntry?.date ?? asOfDate) : asOfDate
-    if !isCash, let tld = twapLastDate, cycleStartDate != nil {
-        let finalDays = max(0, Double(daysBetween(tld, endDate)))
-        twapNumerator += costBasis * finalDays
-    }
-
-    // Compute active days
-    let daysActive: Int
-    if hadFirstBuy {
-        let currentCycleDays = cycleStartDate.map { max(0, Double(daysBetween($0, endDate))) } ?? 0
-        daysActive = max(1, Int(cumulativeActiveDays + currentCycleDays))
-    } else {
-        let sd = entries.first?.date ?? asOfDate
-        daysActive = max(1, daysBetween(sd, endDate))
-    }
-
-    // Calculate final values
-    let netInvested = max(0, totalBuys - totalSells)
-
-    let computedFundSize: Double
-    let currentValue: Double
-    let cash: Double
-
-    if config.status == .closed {
-        computedFundSize = 0
-        currentValue = 0
-        cash = 0
-    } else if isCash {
-        // Use first non-zero value: cash → fund_size → value
-        // (cash field may be explicitly 0 from older entries, so ?? alone won't fall through)
-        let cashVal: Double
-        if let c = latestEntry?.cash, c > 0 { cashVal = c }
-        else if let fs = latestEntry?.fund_size, fs > 0 { cashVal = fs }
-        else { cashVal = latestEntry?.value ?? 0 }
-        cash = cashVal
-        computedFundSize = latestEntry?.fund_size ?? cashVal
-        currentValue = cashVal
-    } else {
-        // Trading fund: compute post-action value
-        var postActionValue = latestEntry?.value ?? 0
-        if latestEntry?.action == .BUY, let amt = latestEntry?.amount {
-            postActionValue += amt
-        } else if latestEntry?.action == .SELL, let amt = latestEntry?.amount {
-            postActionValue = max(0, postActionValue - amt)
-        }
-        currentValue = postActionValue
-
-        if !manageCash {
-            computedFundSize = latestEntry?.fund_size ?? netInvested
-        } else {
-            computedFundSize = latestEntry?.fund_size ?? 0
-        }
-
-        if !manageCash {
-            cash = 0
-        } else {
-            cash = latestEntry?.cash ?? max(0, computedFundSize - netInvested)
-        }
-    }
-
-    // Gains
-    let unrealized = isCash ? 0 : (currentValue - costBasis)
-    let realized = isCash
-        ? sumCashInterest - sumExpenses
-        : sumCashInterest + sumDividends + sumExtracted - sumExpenses
-    let liquidPnl = unrealized + realized
+    let position = acc.position(config: config, asOfDate: asOfDate)
+    let currentValue = position.currentValue
+    let costBasis = acc.costBasis
+    let realized = position.realized
+    let daysActive = position.daysActive
+    let twfs = position.weightedCapital / Double(daysActive)
 
     // APY
     var realizedAPY = 0.0
     var liquidAPY = 0.0
 
     if isCash {
-        let twab = Double(daysActive) > 0 ? twabNumerator / Double(daysActive) : 0
-        let denominator = twab > 0 ? twab : (computedFundSize > 0 ? computedFundSize : 1)
+        let denominator = twfs > 0 ? twfs : (position.fundSize > 0 ? position.fundSize : 1)
         if abs(realized) >= FundMath.currencyTolerance {
             realizedAPY = computeCompoundAPY(realized / denominator, daysActive)
             liquidAPY = realizedAPY
         }
     } else {
-        let twap = Double(daysActive) > 0 ? twapNumerator / Double(daysActive) : 0
-        let denominator = twap > 0 ? twap : (costBasis > 0 ? costBasis : 1)
-        if denominator > 0 {
-            realizedAPY = computeCompoundAPY(realized / denominator, daysActive)
-            liquidAPY = computeCompoundAPY(liquidPnl / denominator, daysActive)
-        }
+        let denominator = twfs > 0 ? twfs : (costBasis > 0 ? costBasis : 1)
+        realizedAPY = computeCompoundAPY(realized / denominator, daysActive)
+        liquidAPY = computeCompoundAPY((realized + position.unrealized) / denominator, daysActive)
     }
 
-    let gainUsd = isCash ? realized : unrealized
+    let gainUsd = isCash ? realized : position.unrealized
     let projectedAnnualReturn = computeProjectedAnnualReturn(currentValue, realizedAPY)
-    let twfs = daysActive > 0 ? (isCash ? twabNumerator : twapNumerator) / Double(daysActive) : 0
-
-    // Build FundState directly from single-pass data (avoids redundant entry walks).
-    // Recommendation decisions must use the open position's cost basis, not net
-    // invested after prior harvests. Otherwise realized profit can mask a current
-    // unrealized loss and incorrectly permit a SELL recommendation.
-    let startInput = isCash ? cash : costBasis
-    let gainUsdState = startInput > 0 ? currentValue - startInput : 0.0
-    let rawGainPct = startInput > 0 ? (currentValue / startInput) - 1.0 : 0.0
-    let gainPctState = rawGainPct.isFinite ? rawGainPct : 0.0
 
     // Only compute expectedTarget/cashAvailable for recommendation engine (active non-cash funds)
     let needsRecommendation = config.status != .closed && !isCash && config.fund_type != .derivatives
     var expectedTarget = 0.0
-    var cashAvailable = cash
+    var cashAvailable = position.cash
 
     if needsRecommendation {
         let trades = entriesToTrades(fund.entries)
@@ -763,17 +420,17 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
         cashAvailable = computeCashAvailable(config: config, trades: trades, cashflows: cashflows, dividends: divs, expenses: exps, asOfDate: asOfDate)
     }
 
-    let state = FundState(
+    // Recommendation decisions must use the open position's cost basis, not net
+    // invested after prior harvests. Otherwise realized profit can mask a current
+    // unrealized loss and incorrectly permit a SELL recommendation.
+    var state = FundState(
         cashAvailableUsd: cashAvailable,
         expectedTargetUsd: expectedTarget,
-        actualValueUsd: currentValue,
-        startInputUsd: startInput,
-        gainUsd: gainUsdState,
-        gainPct: gainPctState,
-        targetDiffUsd: currentValue - expectedTarget,
-        cashInterestUsd: sumCashInterest,
+        startInputUsd: position.startInput,
+        cashInterestUsd: acc.sumCashInterest,
         realizedGainsUsd: realized
     )
+    state.setActualValue(currentValue)
 
     let metrics = FundMetrics(
         id: fund.id,
@@ -782,22 +439,22 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
         status: config.status ?? .active,
         fundType: config.fund_type ?? .stock,
         category: config.category,
-        fundSize: computedFundSize,
+        fundSize: position.fundSize,
         currentValue: currentValue,
-        startInput: startInput,
+        startInput: position.startInput,
         daysActive: daysActive,
         timeWeightedFundSize: twfs,
         realizedGains: realized,
-        unrealizedGains: unrealized,
+        unrealizedGains: position.unrealized,
         realizedAPY: realizedAPY,
         liquidAPY: liquidAPY,
         projectedAnnualReturn: projectedAnnualReturn,
         gainUsd: gainUsd,
-        gainPct: gainPctState,
-        totalDividends: sumDividends,
-        totalExpenses: sumExpenses,
-        totalCashInterest: sumCashInterest,
-        cash: cash,
+        gainPct: state.gainPct,
+        totalDividends: acc.sumDividends,
+        totalExpenses: acc.sumExpenses,
+        totalCashInterest: acc.sumCashInterest,
+        cash: position.cash,
         fundShares: 0,
         fundSharesPct: 0
     )
@@ -809,6 +466,11 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
 /// Resolve the cash fund ID for a fund that doesn't manage its own cash.
 func resolveCashFundId(config: FundConfig, platform: String) -> String {
     config.cash_fund ?? "\(platform)-cash"
+}
+
+/// Cash available in a platform's cash fund; 0 when the platform has none.
+func platformCashBalance(_ cashFund: FundData?) -> Double {
+    cashFund?.entries.latestByDate?.cashFundBalance ?? 0
 }
 
 // MARK: - Actionable Funds (Attention Alerts)
@@ -887,14 +549,7 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
         // cash fund holding a balance, so don't trigger a cash-deposit alert.
         if config.manage_cash == false {
             let cashFundId = resolveCashFundId(config: config, platform: fund.platform)
-            let cashBalance: Double
-            if let latestCash = latestEntryByFundId[cashFundId] {
-                cashBalance = latestCash.cash ?? latestCash.value
-            } else {
-                cashBalance = 0
-            }
-
-            var effectiveAvailable = cashBalance
+            var effectiveAvailable = latestEntryByFundId[cashFundId]?.cashFundBalance ?? 0
             if config.margin_enabled == true,
                let latestEntry = latestEntryByFundId[fund.id],
                let marginAvail = latestEntry.margin_available, marginAvail > 0 {
@@ -946,126 +601,38 @@ func computeEntryRows(entries: [FundEntry], config: FundConfig) -> [ComputedEntr
         return computeDerivativesEntryRows(entries: entries, config: config)
     }
 
-    let isAccumulate = config.accumulate == true
-
-    var totalBuys = 0.0
-    var totalSells = 0.0
-    var sumShares = 0.0
-    var costBasis = 0.0
-    var sumExtracted = 0.0
-    var sumDividends = 0.0
-    var sumCashInterest = 0.0
-    var sumExpenses = 0.0
-    var twapNumerator = 0.0
-    var twapLastDate: String?
-    var cycleStartDate: String?
-    var cumulativeActiveDays = 0.0
-    let firstEntryDate = entries.first?.date ?? ""
+    let isCash = isCashFund(config.fund_type)
+    var acc = FundAccumulator(config: config)
 
     return entries.enumerated().map { index, entry in
-        // Accumulate TWAP only during active cycles (matches web app)
-        if let tld = twapLastDate, cycleStartDate != nil {
-            let daysBtw = max(0, Double(daysBetween(tld, entry.date)))
-            twapNumerator += costBasis * daysBtw
-        }
-        if cycleStartDate != nil { twapLastDate = entry.date }
+        // Days are counted before the entry so a first buy or a closing sale is still
+        // measured over the period that led up to it.
+        let activeDays = acc.activeDays(asOf: entry.date)
+        let step = acc.apply(entry)
 
-        // Active days: cycle-based (matches web app FundDetail.tsx)
-        let currentCycleDays = cycleStartDate.map { max(0.0, Double(daysBetween($0, entry.date))) } ?? 0
-        let hasAnyActiveHistory = cycleStartDate != nil || cumulativeActiveDays > 0
-        let calendarDays = max(1.0, Double(daysBetween(firstEntryDate, entry.date)))
-        let activeDays = max(1, Int(round(hasAnyActiveHistory
-            ? cumulativeActiveDays + currentCycleDays
-            : calendarDays)))
-        let isFirstEntry = index == 0
-
-        // Accumulate income/expenses
-        sumDividends += entry.dividend ?? 0
-        sumCashInterest += entry.cash_interest ?? 0
-        sumExpenses += entry.expense ?? 0
-
-        var entryExtracted = 0.0
-        var isClosing = false
-
-        if entry.action == .BUY, let amt = entry.amount {
-            totalBuys += amt
-            costBasis += amt
-            sumShares += abs(entry.shares ?? 0)
-            if cycleStartDate == nil {
-                cycleStartDate = entry.date
-                twapLastDate = entry.date
-            }
-        } else if entry.action == .SELL, let amt = entry.amount {
-            totalSells += amt
-            sumShares -= abs(entry.shares ?? 0)
-
-            if isFullLiquidation(shares: entry.shares, value: entry.value, amount: amt, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
-                isClosing = true
-                entryExtracted = max(0, totalSells - totalBuys)
-                sumExtracted += entryExtracted
-                costBasis = 0
-                totalBuys = 0
-                totalSells = 0
-                sumShares = 0
-                // Freeze active days and TWAP on full liquidation
-                if let csd = cycleStartDate {
-                    cumulativeActiveDays += max(0, Double(daysBetween(csd, entry.date)))
-                    cycleStartDate = nil
-                    twapLastDate = nil
-                }
-            } else if isAccumulate {
-                entryExtracted = amt
-                sumExtracted += entryExtracted
-                totalSells = 0
-            } else {
-                // Harvest mode: proportional cost basis (value-based, matches web app)
-                let sellProportion = (entry.value + amt) > 0 ? amt / (entry.value + amt) : 1.0
-                let costBasisReturned = costBasis * sellProportion
-                entryExtracted = max(0, amt - costBasisReturned)
-                sumExtracted += entryExtracted
-                costBasis -= costBasisReturned
-                totalSells = 0
-            }
-        }
-
-        let realized = sumExtracted + sumDividends + sumCashInterest - sumExpenses
-
-        // Post-action equity value (entry.value is pre-action, matches web app FundDetail.tsx)
-        var postActionValue = entry.value
-        if entry.action == .BUY, let amt = entry.amount {
-            postActionValue = entry.value + amt
-        } else if entry.action == .SELL, let amt = entry.amount {
-            postActionValue = max(0, entry.value - amt)
-        }
-        let unrealized = postActionValue - costBasis
+        let realized = acc.realized
+        let unrealized = isCash ? 0 : entry.postActionValue - acc.costBasis
         let liquidPnl = unrealized + realized
 
-        // Compound APY with cycle-based active days (matches web app per-entry formula)
-        let twap = activeDays > 0 ? twapNumerator / Double(activeDays) : 0
-        let basis = twap > 0 ? twap : costBasis
-
-        var realizedApy = 0.0
-        var liquidApy = 0.0
-
-        if !isFirstEntry && activeDays > 0 && basis > 0 {
-            realizedApy = computeCompoundAPY(realized / basis, activeDays)
-            liquidApy = computeCompoundAPY(liquidPnl / basis, activeDays)
-        }
+        // Compound APY on time-weighted capital
+        let timeWeighted = acc.weightedCapital / Double(activeDays)
+        let basis = timeWeighted > 0 ? timeWeighted : acc.capital
+        let hasBasis = index > 0 && basis > 0
 
         return ComputedEntryRow(
-            extracted: entryExtracted,
+            extracted: step.extracted,
             realized: realized,
             liquidPnl: liquidPnl,
-            realizedApy: realizedApy,
-            liquidApy: liquidApy,
-            isClosingEntry: isClosing,
-            invested: costBasis,
+            realizedApy: hasBasis ? computeCompoundAPY(realized / basis, activeDays) : 0,
+            liquidApy: hasBasis ? computeCompoundAPY(liquidPnl / basis, activeDays) : 0,
+            isClosingEntry: step.closedPosition,
+            invested: acc.costBasis,
             unrealized: unrealized,
-            sumShares: sumShares,
-            sumExtracted: sumExtracted,
-            sumExpenses: sumExpenses,
-            sumCashInterest: sumCashInterest,
-            sumDividends: sumDividends
+            sumShares: acc.sumShares,
+            sumExtracted: acc.sumExtracted,
+            sumExpenses: acc.sumExpenses,
+            sumCashInterest: acc.sumCashInterest,
+            sumDividends: acc.sumDividends
         )
     }
 }

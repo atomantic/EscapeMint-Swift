@@ -36,12 +36,7 @@ func computePortfolioAggregate(
         let fund = funds[i]
         if fund.config.manage_cash == false {
             let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
-            if let cashFund = fundById[cashFundId],
-               let latest = cashFund.entries.latestByDate {
-                computed[i].1.cashAvailableUsd = latest.cash ?? latest.value
-            } else {
-                computed[i].1.cashAvailableUsd = 0
-            }
+            computed[i].1.cashAvailableUsd = platformCashBalance(fundById[cashFundId])
         }
     }
 
@@ -118,20 +113,9 @@ func computePortfolioAggregate(
         maxDaysActive = max(maxDaysActive, fm.daysActive)
     }
     let effectivePortfolioDays = portfolioDays ?? maxDaysActive
-    let avgCapital = effectivePortfolioDays > 0 ? totalDollarDays / Double(effectivePortfolioDays) : 0
-
-    var weightedRealizedAPY = 0.0
-    if avgCapital > 0 && effectivePortfolioDays > 0 {
-        let totalReturn = max(FundMath.minReturnRate, totalRealizedGains / avgCapital)
-        weightedRealizedAPY = pow(1.0 + totalReturn, FundMath.daysPerYear / Double(effectivePortfolioDays)) - 1.0
-    }
-
     let totalGainUsd = totalRealizedGains + totalUnrealizedGains
-    var aggregateLiquidAPY = 0.0
-    if avgCapital > 0 && effectivePortfolioDays > 0 {
-        let liquidReturn = max(FundMath.minReturnRate, totalGainUsd / avgCapital)
-        aggregateLiquidAPY = pow(1.0 + liquidReturn, FundMath.daysPerYear / Double(effectivePortfolioDays)) - 1.0
-    }
+    let weightedRealizedAPY = computeDollarWeightedAPY(gain: totalRealizedGains, dollarDays: totalDollarDays, days: effectivePortfolioDays)
+    let aggregateLiquidAPY = computeDollarWeightedAPY(gain: totalGainUsd, dollarDays: totalDollarDays, days: effectivePortfolioDays)
 
     let totalActiveValue = fundsWithShares
         .filter { $0.status != .closed && $0.currentValue > 0 }
@@ -161,4 +145,10 @@ func computePortfolioAggregate(
         funds: fundsWithShares,
         states: computed.map(\.1)
     )
+}
+
+/// Compound APY of a portfolio gain on its average capital (`dollarDays / days`).
+func computeDollarWeightedAPY(gain: Double, dollarDays: Double, days: Int) -> Double {
+    guard dollarDays > 0, days > 0 else { return 0 }
+    return computeCompoundAPY(gain / (dollarDays / Double(days)), days)
 }

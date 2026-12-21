@@ -178,7 +178,7 @@ struct AddEntryView: View {
                 if isCash {
                     // Pre-fill cash balance from last entry
                     if let last = existingEntries.last {
-                        value = String(format: "%.2f", last.cash ?? last.value)
+                        value = String(format: "%.2f", last.cashFundBalance)
                     }
                 } else {
                     if let rec = recommendation {

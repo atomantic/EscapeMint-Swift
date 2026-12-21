@@ -111,183 +111,60 @@ struct DerivativesChartPoint: DateIdentifiable {
 
 // MARK: - Chart Computation Helpers
 
-private func chartConfig(_ config: FundConfig) -> FundConfig {
-    var c = config
-    c.status = .active
-    return c
+/// One point per date from the entries table's rows, so charts match the table.
+private func entryRowPoints<T: DateIdentifiable>(
+    entries: [FundEntry], config: FundConfig, point: (String, ComputedEntryRow) -> T
+) -> [T] {
+    let ordered = sortedChronologically(entries)
+    let rows = computeEntryRows(entries: ordered, config: config)
+    return sampleArray(latestPointPerDate(zip(ordered, rows).map { point($0.date, $1) }))
 }
 
 func computePLPoints(entries: [FundEntry], config: FundConfig) -> [PLPoint] {
-    let isCash = isCashFund(config.fund_type)
-
-    let ordered = sortedChronologically(entries)
-    let allPoints: [PLPoint]
-
-    if isCash {
-        var realized = 0.0
-        allPoints = ordered.map { entry in
-            realized += entry.cash_interest ?? 0
-            realized -= entry.expense ?? 0
-            return PLPoint(id: entry.date, date: entry.date, realized: realized, liquid: realized)
-        }
-    } else {
-        let rows = computeEntryRows(entries: ordered, config: chartConfig(config))
-        allPoints = zip(ordered, rows).map { entry, row in
-            PLPoint(id: entry.date, date: entry.date, realized: row.realized, liquid: row.liquidPnl)
-        }
+    entryRowPoints(entries: entries, config: config) { date, row in
+        PLPoint(id: date, date: date, realized: row.realized, liquid: row.liquidPnl)
     }
-
-    return sampleArray(latestPointPerDate(allPoints))
 }
 
 func computeAPYPoints(entries: [FundEntry], config: FundConfig) -> [APYPoint] {
-    let isCash = isCashFund(config.fund_type)
-
-    if isCash {
-        return computeCashAPYPoints(entries: entries, config: chartConfig(config))
+    entryRowPoints(entries: entries, config: config) { date, row in
+        APYPoint(id: date, date: date, realizedAPY: row.realizedApy, liquidAPY: row.liquidApy)
     }
-
-    // Use the same per-entry computation as the entries table (matches web app),
-    // then collapse to end-of-day and sample for chart display
-    let ordered = sortedChronologically(entries)
-    let rows = computeEntryRows(entries: ordered, config: config)
-    let allPoints = zip(ordered, rows).map { entry, row in
-        APYPoint(id: entry.date, date: entry.date, realizedAPY: row.realizedApy, liquidAPY: row.liquidApy)
-    }
-    return sampleArray(latestPointPerDate(allPoints))
-}
-
-/// Cash fund APY uses TWAB (time-weighted average balance) as denominator — matches web app
-private func computeCashAPYPoints(entries: [FundEntry], config: FundConfig) -> [APYPoint] {
-    let startDate = getFundStartDate(entries)
-    var twabNumerator = 0.0
-    var lastBalance = 0.0
-    var lastDate: String?
-    var sumInterest = 0.0
-    var sumExpenses = 0.0
-
-    var all: [APYPoint] = []
-    for entry in sortedChronologically(entries) {
-        if let ld = lastDate {
-            let daysBtw = max(0, Double(daysBetween(ld, entry.date)))
-            twabNumerator += lastBalance * daysBtw
-        }
-        if let ci = entry.cash_interest { sumInterest += ci }
-        if let exp = entry.expense { sumExpenses += exp }
-
-        lastBalance = entry.cash ?? entry.value
-        lastDate = entry.date
-
-        let days = max(1, daysBetween(startDate, entry.date))
-        let twab = Double(days) > 0 ? twabNumerator / Double(days) : 0
-        let basis = twab > 0 ? twab : lastBalance
-        let realized = sumInterest - sumExpenses
-        let apy = abs(realized) >= FundMath.currencyTolerance && basis > 0
-            ? computeCompoundAPY(realized / basis, days)
-            : 0.0
-        all.append(APYPoint(id: entry.date, date: entry.date, realizedAPY: apy, liquidAPY: apy))
-    }
-    return sampleArray(latestPointPerDate(all))
 }
 
 func computeProfitPoints(entries: [FundEntry], config: FundConfig) -> [ProfitPoint] {
-    let isAccumulate = config.accumulate == true
-    var cumD = 0.0
-    var cumI = 0.0
-    var cumE = 0.0
-    var totalBuys = 0.0
-    var totalSells = 0.0
-    var sumShares = 0.0
-    var costBasis = 0.0
+    var acc = FundAccumulator(config: config)
+    var captured = 0.0
     let all = sortedChronologically(entries).map { entry -> ProfitPoint in
-        cumD += entry.dividend ?? 0
-        cumI += entry.cash_interest ?? 0
-        if entry.action == .BUY, let amt = entry.amount {
-            totalBuys += amt
-            costBasis += amt
-            sumShares += abs(entry.shares ?? 0)
-        } else if entry.action == .SELL, let amt = entry.amount {
-            totalSells += amt
-            sumShares -= abs(entry.shares ?? 0)
-            if isFullLiquidation(shares: entry.shares, value: entry.value, amount: amt, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
-                cumE += max(0, totalSells - totalBuys)
-                totalBuys = 0; totalSells = 0; sumShares = 0; costBasis = 0
-            } else if isAccumulate {
-                cumE += amt
-                totalSells = 0
-            } else {
-                let hasShareTracking = entry.shares != nil && (entry.shares ?? 0) != 0
-                if hasShareTracking && costBasis > 0 {
-                    let sharesBeforeSell = sumShares + abs(entry.shares ?? 0)
-                    let sellFraction = sharesBeforeSell > 0 ? abs(entry.shares ?? 0) / sharesBeforeSell : 1.0
-                    let costBasisReturned = costBasis * sellFraction
-                    cumE += max(0, amt - costBasisReturned)
-                    costBasis -= costBasisReturned
-                    totalBuys -= costBasisReturned
-                    totalSells = 0
-                }
-            }
-        }
-        return ProfitPoint(id: entry.date, date: entry.date, cumDividend: cumD, cumInterest: cumI, cumExtracted: cumE)
+        // Captured profit counts gains only; losses show on the P&L chart.
+        captured += max(0, acc.apply(entry).extracted)
+        return ProfitPoint(id: entry.date, date: entry.date, cumDividend: acc.sumDividends, cumInterest: acc.sumCashInterest, cumExtracted: captured)
     }
     return sampleArray(latestPointPerDate(all))
 }
 
 func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint] {
-    let isAccumulate = config.accumulate == true
-    var totalBuys = 0.0
-    var totalSells = 0.0
-    var sumShares = 0.0
-
-    // Single pass: compute net invested per entry
     let ordered = sortedChronologically(entries)
+    var acc = FundAccumulator(config: config)
     let allWithInvested: [(entry: FundEntry, invested: Double)] = ordered.map { entry in
-        if entry.action == .BUY, let amt = entry.amount {
-            totalBuys += amt
-            sumShares += abs(entry.shares ?? 0)
-        } else if entry.action == .SELL, let amt = entry.amount {
-            totalSells += amt
-            sumShares -= abs(entry.shares ?? 0)
-            if isFullLiquidation(shares: entry.shares, value: entry.value, amount: amt, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
-                totalBuys = 0; totalSells = 0; sumShares = 0
-            } else if isAccumulate {
-                totalSells = 0
-            } else {
-                let hasShareTracking = entry.shares != nil && (entry.shares ?? 0) != 0
-                if hasShareTracking && totalBuys > 0 {
-                    let sharesBeforeSell = sumShares + abs(entry.shares ?? 0)
-                    let sellFraction = sharesBeforeSell > 0 ? abs(entry.shares ?? 0) / sharesBeforeSell : 1.0
-                    totalBuys -= totalBuys * sellFraction
-                    totalSells = 0
-                }
-            }
-        }
-        return (entry, max(0, totalBuys - totalSells))
+        acc.apply(entry)
+        return (entry, acc.costBasis)
     }
 
     // Collapse to end-of-day, sample, then compute target per sampled point
     let sampled = sampleArray(latestPerDate(allWithInvested) { $0.entry.date })
 
-    let cc = chartConfig(config)
-
-    // The original computed the prior set as `entries.filter { $0.date <= sampledDate }`
-    // per sampled point — O(points × entries). `computeExpectedTarget` re-sorts its
-    // trades internally, so only the *set* of prior entries matters, not their order.
-    // Sort the dates once and binary-search the upper bound per sampled point, so the
-    // prior prefix is recovered in O(log n).
-    let dateSorted = ordered
-    let sortedDates = dateSorted.map(\.date)
+    // Binary-search each sampled date's upper bound in the ordered entries rather than
+    // filtering the whole history per point.
     return sampled.map { item in
-        // Count of entries with date <= sampled date (upper-bound index).
         var lo = 0
-        var hi = sortedDates.count
+        var hi = ordered.count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if sortedDates[mid] <= item.entry.date { lo = mid + 1 } else { hi = mid }
+            if ordered[mid].date <= item.entry.date { lo = mid + 1 } else { hi = mid }
         }
-        let prior = Array(dateSorted[0..<lo])
-        let trades = entriesToTrades(prior)
-        let target = computeExpectedTarget(config: cc, trades: trades, asOfDate: item.entry.date)
+        let trades = entriesToTrades(Array(ordered[0..<lo]))
+        let target = computeExpectedTarget(config: config, trades: trades, asOfDate: item.entry.date)
         return ValuePoint(id: item.entry.date, date: item.entry.date, value: item.entry.value, invested: item.invested, target: target)
     }
 }

@@ -319,70 +319,7 @@ final class EngineTests: XCTestCase {
         XCTAssertLessThan(result, 1100)
     }
 
-    // MARK: - computeFundState
-
-    func testComputeFundStateActive() {
-        let config = makeStockConfig()
-        let trades = [Trade(date: "2024-06-01", amountUsd: 1000, type: .buy)]
-        let cashflows = [CashFlow(date: "2024-01-01", amountUsd: 5000, type: .deposit)]
-        let state = computeFundState(
-            config: config, trades: trades, cashflows: cashflows, dividends: [], expenses: [],
-            actualValue: 1100, asOfDate: "2025-01-01"
-        )
-        XCTAssertEqual(state.startInputUsd, 1000, accuracy: 0.01)
-        XCTAssertEqual(state.actualValueUsd, 1100, accuracy: 0.01)
-        XCTAssertEqual(state.gainUsd, 100, accuracy: 0.01)
-        XCTAssertEqual(state.gainPct, 0.10, accuracy: 0.01)
-        XCTAssertGreaterThan(state.cashAvailableUsd, 0)
-        XCTAssertGreaterThan(state.expectedTargetUsd, 1000)
-    }
-
-    func testComputeFundStateCashFund() {
-        var config = makeStockConfig()
-        config.fund_type = .cash
-        config.cash_apy = 0.04
-        let state = computeFundState(
-            config: config, trades: [], cashflows: [], dividends: [], expenses: [],
-            actualValue: 5000, asOfDate: "2025-01-01"
-        )
-        XCTAssertEqual(state.actualValueUsd, 5000, accuracy: 0.01)
-        XCTAssertEqual(state.cashAvailableUsd, 5000, accuracy: 0.01)
-        XCTAssertEqual(state.expectedTargetUsd, 0, accuracy: 0.01)
-    }
-
-    func testComputeFundStateClosed() {
-        let config = makeStockConfig(status: .closed)
-        let state = computeFundState(
-            config: config, trades: [], cashflows: [], dividends: [], expenses: [],
-            actualValue: 0, asOfDate: "2025-01-01"
-        )
-        XCTAssertEqual(state.cashAvailableUsd, 0)
-        XCTAssertEqual(state.expectedTargetUsd, 0)
-        XCTAssertEqual(state.startInputUsd, 0)
-        XCTAssertEqual(state.realizedGainsUsd, 0)
-    }
-
     // MARK: - APY Calculations
-
-    func testComputeLinearAPY() {
-        // 10% gain on 1000 over 365 days = 10% APY
-        let apy = computeLinearAPY(100, 1000, 365)
-        XCTAssertEqual(apy, 0.10, accuracy: 0.001)
-    }
-
-    func testComputeLinearAPYHalfYear() {
-        // 5% gain on 1000 over 182.5 days = ~10% APY
-        let apy = computeLinearAPY(50, 1000, 183)
-        XCTAssertEqual(apy, 0.10, accuracy: 0.01)
-    }
-
-    func testComputeLinearAPYZeroBasis() {
-        XCTAssertEqual(computeLinearAPY(100, 0, 365), 0)
-    }
-
-    func testComputeLinearAPYZeroDays() {
-        XCTAssertEqual(computeLinearAPY(100, 1000, 0), 0)
-    }
 
     func testComputeProjectedAnnualReturn() {
         let projected = computeProjectedAnnualReturn(10000, 0.12)
@@ -471,10 +408,11 @@ final class EngineTests: XCTestCase {
 
     func testDetectFullLiquidationByDollars() {
         var trade = Trade(date: "2025-01-01", amountUsd: 600, type: .sell)
+        // No recorded equity: sells covering all buys close the position.
+        XCTAssertTrue(detectFullLiquidation(trade: trade, sumShares: 5, totalBuys: 500, totalSells: 600))
+        // $600 sold from a recorded $1,000 leaves $400 open, even though it exceeds the cost.
         trade.value = 1000
-        // totalSells >= totalBuys
-        let result = detectFullLiquidation(trade: trade, sumShares: 5, totalBuys: 500, totalSells: 600)
-        XCTAssertTrue(result)
+        XCTAssertFalse(detectFullLiquidation(trade: trade, sumShares: 5, totalBuys: 500, totalSells: 600))
     }
 
     func testDetectNotLiquidation() {
@@ -513,34 +451,6 @@ final class EngineTests: XCTestCase {
         let config = makeStockConfig(inputMin: 100)
         let state = FundState(startInputUsd: 0)
         XCTAssertEqual(computeLimit(config: config, state: state), 100)
-    }
-
-    // MARK: - Time-Weighted Fund Size
-
-    func testComputeTimeWeightedFundSize() {
-        // Invest 1000 on day 0, held for 365 days
-        let trades = [Trade(date: "2024-01-01", amountUsd: 1000, type: .buy)]
-        let twfs = computeTimeWeightedFundSize(trades: trades, startDate: "2024-01-01", asOfDate: "2025-01-01")
-        // Should be 1000 (constant investment over full period)
-        XCTAssertEqual(twfs, 1000, accuracy: 1.0)
-    }
-
-    func testComputeTimeWeightedFundSizeMultipleBuys() {
-        // Buy 1000 on Jan 1, buy another 1000 on Jul 1 — average should be ~1500
-        let trades = [
-            Trade(date: "2024-01-01", amountUsd: 1000, type: .buy),
-            Trade(date: "2024-07-01", amountUsd: 1000, type: .buy),
-        ]
-        let twfs = computeTimeWeightedFundSize(trades: trades, startDate: "2024-01-01", asOfDate: "2025-01-01")
-        // Roughly 1000 for first half, 2000 for second half = ~1500
-        XCTAssertGreaterThan(twfs, 1400)
-        XCTAssertLessThan(twfs, 1600)
-    }
-
-    func testComputeTimeWeightedFundSizeZeroDays() {
-        let trades = [Trade(date: "2024-01-01", amountUsd: 1000, type: .buy)]
-        let twfs = computeTimeWeightedFundSize(trades: trades, startDate: "2024-01-01", asOfDate: "2024-01-01")
-        XCTAssertEqual(twfs, 0)
     }
 
     // MARK: - Formatting
@@ -1215,7 +1125,7 @@ final class EngineTests: XCTestCase {
         let config = makeStockConfig(targetApy: 0.20, accumulate: false)
         let entries = [
             FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
-            FundEntry(date: "2024-06-01", value: 1400, action: .SELL, amount: 600, shares: 3),
+            FundEntry(date: "2024-06-01", value: 2000, action: .SELL, amount: 600, shares: 3),
             FundEntry(date: "2024-07-01", value: 700, action: .BUY, amount: 500, shares: 5),
             FundEntry(date: "2025-01-01", value: 1000, action: .HOLD),
         ]
@@ -1886,16 +1796,11 @@ final class EngineTests: XCTestCase {
 
     func testComputeEntryRowsHarvestPartialSell() {
         // Harvest mode (accumulate: false): partial sell reduces cost basis proportionally.
-        // value before sell = 800, sell amount = 200
-        // sellProportion = 200 / (800 + 200) = 0.20
-        // costBasisReturned = 1000 * 0.20 = 200
-        // entryExtracted = max(0, 200 - 200) = 0   (selling at cost, no profit yet)
-        // remaining costBasis = 1000 - 200 = 800
+        // Recorded equity is pre-sale, so selling 200 of 1000 returns 20% of the basis.
         let config = makeStockConfig(accumulate: false)
         let entries = [
             FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 20),
-            // value is pre-action remaining equity; sell 200 out of total (800 remaining + 200 sold)
-            FundEntry(date: "2024-06-01", value: 800, action: .SELL, amount: 200, shares: 4),
+            FundEntry(date: "2024-06-01", value: 1000, action: .SELL, amount: 200, shares: 4),
         ]
 
         let rows = computeEntryRows(entries: entries, config: config)
@@ -1906,8 +1811,8 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(sellRow.invested, 800, accuracy: 0.01)
         // No profit yet (sold at cost)
         XCTAssertEqual(sellRow.extracted, 0, accuracy: 0.01)
-        // Post-action equity = max(0, 800 - 200) = 600; unrealized = 600 - 800 = -200
-        XCTAssertEqual(sellRow.unrealized, -200, accuracy: 0.01)
+        // Remaining equity 1000 - 200 = 800 equals the remaining basis
+        XCTAssertEqual(sellRow.unrealized, 0, accuracy: 0.01)
         // Not a closing entry (shares remain)
         XCTAssertFalse(sellRow.isClosingEntry)
     }
