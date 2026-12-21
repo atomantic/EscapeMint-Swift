@@ -54,7 +54,7 @@ xcodebuild build -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
 - **Models** (`EscapeMint/Models/`): `FundTypes.swift` (all data types), `FundTypeConfig.swift` (defaults per fund type)
 - **Storage** (`EscapeMint/Storage/FundStore.swift`): Actor-based TSV/JSON file I/O
 - **Views** (`EscapeMint/Views/`): Platform-adaptive — `NavigationSplitView` on macOS, `TabView` on iOS
-- **Theme** (`EscapeMint/Views/Theme.swift`): Adaptive colors for light/dark mode
+- **Theme** (`EscapeMint/Theme/Theme.swift`): Adaptive colors for light/dark mode
 
 ## Data Format
 
