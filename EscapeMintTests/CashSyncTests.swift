@@ -278,3 +278,49 @@ final class CashSyncTests: XCTestCase {
         }
     }
 }
+
+final class EditEntryTests: XCTestCase {
+    @MainActor
+    private func editor(_ action: FundAction, type: FundType = .cash) -> EditEntryView {
+        let entry = FundEntry(date: "2025-01-01", value: 100, action: action, amount: 25.75)
+        return EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
+                             fundType: type, fundConfig: FundConfig(fund_type: type)) {}
+    }
+
+    @MainActor
+    func testCashRoundTrip() {
+        for action in [FundAction.WITHDRAW, .DEPOSIT] {
+            let view = editor(action)
+            let saved = view.updatedEntry(amount: view.amount, notes: "")
+            XCTAssertEqual(saved.action, action)
+            XCTAssertEqual(saved.amount, 25.75)
+        }
+    }
+
+    @MainActor
+    func testWithdrawalNoteOnly() {
+        let view = editor(.WITHDRAW)
+        let saved = view.updatedEntry(amount: view.amount, notes: "Correction")
+        XCTAssertEqual(saved.notes, "Correction")
+        XCTAssertEqual(saved.action, .WITHDRAW)
+        XCTAssertEqual(saved.amount, 25.75)
+    }
+
+    @MainActor
+    func testCashSignChanges() {
+        let deposit = editor(.WITHDRAW).updatedEntry(amount: "25.75", notes: "")
+        let withdrawal = editor(.DEPOSIT).updatedEntry(amount: "-25.75", notes: "")
+        XCTAssertEqual(deposit.action, .DEPOSIT)
+        XCTAssertEqual(withdrawal.action, .WITHDRAW)
+        XCTAssertEqual(deposit.amount, 25.75)
+        XCTAssertEqual(withdrawal.amount, 25.75)
+    }
+
+    @MainActor
+    func testStockWithdrawalKeepsPositiveAmount() {
+        let view = editor(.WITHDRAW, type: .stock)
+        let saved = view.updatedEntry(amount: view.amount, notes: "")
+        XCTAssertEqual(saved.action, .WITHDRAW)
+        XCTAssertEqual(saved.amount, 25.75)
+    }
+}
