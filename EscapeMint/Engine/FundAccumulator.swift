@@ -116,8 +116,10 @@ struct FundAccumulator {
             extracted = amount
         } else {
             // Harvest mode returns cost in proportion to the share of the position sold.
-            let fraction = entry.value > 0 ? min(1, amount / entry.value) : 1
-            let basisReturned = costBasis * fraction
+            let basisReturned = costBasis * soldFraction(
+                shares: entry.shares, remainingShares: sumShares,
+                value: entry.value, amount: amount, costBasis: costBasis
+            )
             extracted = amount - basisReturned
             costBasis -= basisReturned
             totalSells += amount

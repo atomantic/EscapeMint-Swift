@@ -80,6 +80,27 @@ final class EngineConsistencyTests: XCTestCase {
         XCTAssertEqual(state.expectedTargetUsd, 750, accuracy: 0.01)
     }
 
+    func testPartialSaleWithoutRecordedEquityKeepsTheRemainingBasis() throws {
+        var config = stockConfig(accumulate: false)
+        config.target_apy = 0
+        // Half the shares are sold, then 200 of 1000 is sold with neither shares nor equity.
+        for (sale, basis) in [
+            (FundEntry(date: "2025-06-01", value: 0, action: .SELL, amount: 600, shares: 5), 500.0),
+            (FundEntry(date: "2025-06-01", value: 0, action: .SELL, amount: 200), 800.0),
+        ] {
+            let fund = FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
+                sale,
+            ])
+            let state = computeFundMetricsForFund(fund, asOfDate: "2025-06-01").state
+            let row = try XCTUnwrap(computeEntryRows(entries: fund.entries, config: config).last)
+            XCTAssertFalse(row.isClosingEntry)
+            XCTAssertEqual(row.invested, basis, accuracy: 0.01)
+            XCTAssertEqual(state.startInputUsd, basis, accuracy: 0.01)
+            XCTAssertEqual(state.expectedTargetUsd, basis, accuracy: 0.01)
+        }
+    }
+
     func testSaleWithoutRecordedEquityOrSharesClosesThePosition() throws {
         let fund = FundData(platform: "robinhood", ticker: "tqqq", config: stockConfig(), entries: [
             FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000),

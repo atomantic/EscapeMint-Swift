@@ -25,7 +25,7 @@ func trackShares(trade: Trade, currentShares: Double) -> Double {
 
 /// Share/value-based liquidation test (no dollar-flow condition) used while walking
 /// entries one cycle at a time. A SELL fully closes the position when the remaining
-/// share balance is dust OR the post-sale value is within a cent of the sale amount.
+/// share balance is dust OR the sale covers all of the equity recorded before it.
 func isShareOrValueLiquidation(shares: Double?, remainingShares: Double, value: Double, amount: Double) -> Bool {
     let hasShareTracking = shares != nil && (shares ?? 0) != 0
     let sharesLiquidated = hasShareTracking && abs(remainingShares) < FundMath.shareDustThreshold
@@ -43,6 +43,15 @@ func isFullLiquidation(shares: Double?, value: Double, amount: Double, sumShares
 
 func detectFullLiquidation(trade: Trade, sumShares: Double, totalBuys: Double, totalSells: Double) -> Bool {
     isFullLiquidation(shares: trade.shares, value: trade.value ?? 0, amount: trade.amountUsd, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells)
+}
+
+/// Share of an open position sold by a partial SELL (0...1): by share count when tracked,
+/// else by the equity recorded before the sale, else as if the sale was at cost.
+func soldFraction(shares: Double?, remainingShares: Double, value: Double, amount: Double, costBasis: Double) -> Double {
+    let sold = abs(shares ?? 0)
+    if sold > 0, remainingShares > 0 { return sold / (remainingShares + sold) }
+    let equity = value > 0 ? value : costBasis
+    return equity > 0 ? min(1, amount / equity) : 1
 }
 
 // MARK: - Core Computations
@@ -70,10 +79,10 @@ func computeStartInput(trades: [Trade], asOfDate: String, config: FundConfig? = 
                 sumShares = 0
             } else if !isAccumulateMode && hasShareTracking && totalBuys > 0 {
                 // Harvest mode: reduce cost basis proportionally
-                let sharesBeforeSell = sumShares + abs(trade.shares ?? 0)
-                let sellFraction = sharesBeforeSell > 0 ? abs(trade.shares ?? 0) / sharesBeforeSell : 1.0
-                let costBasisSold = totalBuys * sellFraction
-                totalBuys -= costBasisSold
+                totalBuys *= 1 - soldFraction(
+                    shares: trade.shares, remainingShares: sumShares,
+                    value: trade.value ?? 0, amount: trade.amountUsd, costBasis: totalBuys
+                )
                 totalSells = 0
             } else if isAccumulateMode {
                 totalSells = 0
@@ -107,7 +116,6 @@ func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String
             expectedGain += gain
         } else {
             totalSells += trade.amountUsd
-            let hasShareTracking = trade.shares != nil && trade.shares != 0
             if detectFullLiquidation(trade: trade, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
                 startInput = 0
                 expectedGain = 0
@@ -119,15 +127,10 @@ func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String
                 if isAccumulateMode {
                     totalSells = 0
                 } else if startInput > 0 {
-                    var sellFraction: Double
-                    if hasShareTracking {
-                        let sharesBeforeSell = sumShares + abs(trade.shares ?? 0)
-                        sellFraction = sharesBeforeSell > 0 ? abs(trade.shares ?? 0) / sharesBeforeSell : 1.0
-                    } else {
-                        // Recorded equity is pre-sale; without it, assume the sale was at cost.
-                        let equity = trade.value ?? 0
-                        sellFraction = min(1.0, trade.amountUsd / (equity > 0 ? equity : startInput))
-                    }
+                    let sellFraction = soldFraction(
+                        shares: trade.shares, remainingShares: sumShares,
+                        value: trade.value ?? 0, amount: trade.amountUsd, costBasis: startInput
+                    )
                     expectedGain *= (1 - sellFraction)
                     startInput = max(0, startInput * (1 - sellFraction))
                 }
