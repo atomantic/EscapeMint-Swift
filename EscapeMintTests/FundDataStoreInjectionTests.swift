@@ -150,6 +150,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         // iCloud lifecycle: this fake is purely local, so it always reports "no iCloud".
         nonisolated var isICloud: Bool { cloudEnabled }
+        nonisolated func hasDownloadedFundFiles(id: String) -> Bool { false }
         nonisolated func requestPendingICloudDownloads() {
             lock.withLock { state in
                 state.downloadRequests += 1
