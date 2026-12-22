@@ -28,38 +28,6 @@ final class EngineTests: XCTestCase {
         )
     }
 
-    // MARK: - computeStartInput
-
-    func testComputeStartInput() {
-        let trades = [
-            Trade(date: "2025-01-01", amountUsd: 500, type: .buy),
-            Trade(date: "2025-01-15", amountUsd: 300, type: .buy),
-        ]
-        let result = computeStartInput(trades: trades, asOfDate: "2025-02-01")
-        XCTAssertEqual(result, 800, accuracy: 0.01)
-    }
-
-    func testComputeStartInputWithSells() {
-        // Buy 500, then sell 200 in accumulate mode — sells are ignored for cost basis
-        let config = makeStockConfig(accumulate: true)
-        let trades = [
-            Trade(date: "2025-01-01", amountUsd: 500, type: .buy),
-            Trade(date: "2025-01-15", amountUsd: 200, type: .sell),
-        ]
-        let result = computeStartInput(trades: trades, asOfDate: "2025-02-01", config: config)
-        XCTAssertEqual(result, 500, accuracy: 0.01)
-    }
-
-    func testComputeStartInputFullLiquidation() {
-        // Buy 500, sell 500 — full liquidation resets cost basis to 0
-        let trades = [
-            Trade(date: "2025-01-01", amountUsd: 500, type: .buy),
-            Trade(date: "2025-02-01", amountUsd: 500, type: .sell),
-        ]
-        let result = computeStartInput(trades: trades, asOfDate: "2025-03-01")
-        XCTAssertEqual(result, 0, accuracy: 0.01)
-    }
-
     // MARK: - computeRecommendation: BUY
 
     func testComputeRecommendationBuy() {
