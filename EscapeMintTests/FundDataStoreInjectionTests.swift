@@ -169,6 +169,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             return false
         }
         func migrateToICloudIfNeeded() async throws { record("migrate") }
+        func takeSyncConflicts() async -> [String] { [] }
 
         // Reads
         nonisolated func readAllFundConfigs() -> FundConfigListing {

@@ -44,8 +44,11 @@ func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) 
 ///
 /// Rows are compared by content. A row added or removed on either side stays added or
 /// removed, and the same change made on both sides counts once, so merging twice is safe.
-/// An edited row is a removal plus an addition; if both sides edited it, both edits remain.
-func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntry]) -> [FundEntry] {
+///
+/// Returns nil when both sides replaced the same row with different ones. Keeping both would
+/// count one trade twice, so the caller must keep them apart. An edited row is a removal plus
+/// an addition, so an unrelated new row on each side of a shared deletion is also refused.
+func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntry]) -> [FundEntry]? {
     func counts(_ entries: [FundEntry]) -> [String: Int] {
         entries.reduce(into: [:]) { $0[serializeEntry($1), default: 0] += 1 }
     }
@@ -55,12 +58,17 @@ func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntr
 
     // How many copies of each row to add to (or remove from) the iCloud history.
     var pending: [String: Int] = [:]
-    for key in Set(baseCounts.keys).union(localCounts.keys) {
+    var bothRemoved = false, onlyLocalAdded = false, onlyCloudAdded = false
+    for key in Set(baseCounts.keys).union(localCounts.keys).union(cloudCounts.keys) {
         let localChange = localCounts[key, default: 0] - baseCounts[key, default: 0]
         let cloudChange = cloudCounts[key, default: 0] - baseCounts[key, default: 0]
         if localChange > 0 { pending[key] = max(0, localChange - max(0, cloudChange)) }
         if localChange < 0 { pending[key] = min(0, localChange - min(0, cloudChange)) }
+        if localChange < 0 && cloudChange < 0 { bothRemoved = true }
+        if localChange > max(0, cloudChange) { onlyLocalAdded = true }
+        if cloudChange > max(0, localChange) { onlyCloudAdded = true }
     }
+    if bothRemoved && onlyLocalAdded && onlyCloudAdded { return nil }
 
     var merged: [FundEntry] = []
     for entry in cloud {

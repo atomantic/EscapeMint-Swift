@@ -564,6 +564,85 @@ extension StorageFallbackTests {
             [shared, both, twice, twice]
         )
         XCTAssertEqual(mergeOfflineEntries(base: [shared, both], local: [shared], cloud: [shared]), [shared])
+        let here = entry("2025-01-02", 120), there = entry("2025-01-02", 130)
+        XCTAssertNil(mergeOfflineEntries(base: [shared, both], local: [shared, here], cloud: [shared, there]))
+        XCTAssertEqual(
+            mergeOfflineEntries(base: [shared, both], local: [shared, here], cloud: [shared, here]), [shared, here],
+            "The same edit on both sides is not a conflict"
+        )
+        XCTAssertEqual(
+            mergeOfflineEntries(base: [shared, both], local: [shared, here], cloud: [shared, both, there]),
+            [shared, there, here], "Editing one row while another device adds one is not a conflict"
+        )
+    }
+
+    /// Starts from one fund on both sides, changes it differently on each, then syncs twice.
+    private func syncDivergentEdits(
+        base: FundData, local localEdit: FundData, cloud cloudEdit: FundData
+    ) async throws -> (conflicts: [String], cloudUnchanged: Bool, inUse: FundData?, saved: FundData?) {
+        let (store, cloud, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(base)
+        try await store.migrateToICloudIfNeeded()
+        try await localStore.writeFund(localEdit)
+        try await store.writeFund(cloudEdit)
+        let before = try directoryBytes(cloud)
+
+        try await store.migrateToICloudIfNeeded()
+        let conflicts = await store.takeSyncConflicts()
+        try await store.migrateToICloudIfNeeded()
+        let repeated = await store.takeSyncConflicts()
+        XCTAssertEqual(repeated, [], "A conflict is reported once")
+
+        let folders = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
+        var saved: FundData?
+        if let folder = folders.first(where: { $0.lastPathComponent.hasPrefix("conflict-") }) {
+            XCTAssertEqual(try directoryBytes(folder.appendingPathComponent("icloud")), before)
+            saved = await FundStore(fundsDirectory: folder.appendingPathComponent("this-device")).readFundById(base.id)
+        }
+        return (conflicts, try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
+    }
+
+    func testSameTradeEditedOnTwoDevicesIsNotCountedTwice() async throws {
+        var base = recoveryFund("broker-asset", value: 10)
+        base.entries.append(entry("2025-01-05", 100))
+        var here = base, there = base
+        here.entries[1].amount = 120
+        there.entries[1].amount = 130
+
+        let result = try await syncDivergentEdits(base: base, local: here, cloud: there)
+
+        XCTAssertEqual(result.conflicts, [base.id])
+        XCTAssertTrue(result.cloudUnchanged)
+        XCTAssertEqual(result.inUse?.entries.compactMap(\.amount), [130])
+        XCTAssertEqual(result.saved?.entries.compactMap(\.amount), [120])
+    }
+
+    func testCashMovedOnTwoDevicesIsNotCombined() async throws {
+        var base = recoveryFund("broker-asset", value: 1_000)
+        base.config.fund_type = .cash
+        var here = base, there = base
+        here.entries.append(FundEntry(date: "2025-01-02", value: 900, cash: 900, action: .WITHDRAW, amount: 100))
+        there.entries.append(FundEntry(date: "2025-01-03", value: 800, cash: 800, action: .WITHDRAW, amount: 200))
+
+        let result = try await syncDivergentEdits(base: base, local: here, cloud: there)
+
+        XCTAssertEqual(result.conflicts, [base.id])
+        XCTAssertTrue(result.cloudUnchanged)
+        XCTAssertEqual(result.saved?.entries.last?.cash, 900)
+    }
+
+    func testSettingsChangedOnTwoDevicesAreReported() async throws {
+        let base = recoveryFund("broker-asset", value: 10)
+        var here = base, there = base
+        here.config.target_apy = 0.2
+        there.config.target_apy = 0.3
+
+        let result = try await syncDivergentEdits(base: base, local: here, cloud: there)
+
+        XCTAssertEqual(result.conflicts, [base.id])
+        XCTAssertEqual(result.inUse?.config.target_apy, 0.3)
+        XCTAssertEqual(result.saved?.config.target_apy, 0.2)
     }
 
     func testReplaceAllUpdatesFallbackAndCannotResurrectRemovedFunds() async throws {

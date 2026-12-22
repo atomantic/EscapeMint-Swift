@@ -113,6 +113,9 @@ protocol FundStoreProtocol: Sendable {
     func hasICloudAccount() async -> Bool
     func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool
     func migrateToICloudIfNeeded() async throws
+    /// Funds changed both on this device and in iCloud that the migration couldn't combine.
+    /// iCloud's version is in use and both are saved in Backups. Clears the list.
+    func takeSyncConflicts() async -> [String]
 
     nonisolated func readAllFundConfigs() throws -> FundConfigListing
     /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
@@ -507,6 +510,8 @@ actor FundStore {
 
     // MARK: - Local Copy and iCloud
 
+    private var syncConflicts: [String] = []
+
     /// `.synced-funds`, beside the local funds: each local fund as it was when it last matched
     /// iCloud. Comparing the two tells an offline edit from an old leftover copy, and a fund
     /// deleted on another device from one that never reached iCloud.
@@ -527,6 +532,8 @@ actor FundStore {
     ///
     /// - A fund that never reached iCloud is copied there.
     /// - Entries and settings changed while iCloud was unavailable are merged in.
+    /// - If the two can't be combined safely, iCloud's version stays in use and both are saved
+    ///   in Backups; see `takeSyncConflicts()`.
     /// - A fund deleted on another device is moved to Backups instead of being re-created.
     ///
     /// On the first run for an account there are no synced copies to compare with, so an
@@ -651,16 +658,25 @@ actor FundStore {
 
         let base = FundFiles(id: id, in: synced)
         let hasBase = fileManager.fileExists(atPath: base.tsv.path) && fileManager.fileExists(atPath: base.config.path)
+        let localEntries = try readableEntries(at: local.tsv)
         let cloudEntries = try readableEntries(at: cloud.tsv)
-        let merged = try mergeOfflineEntries(
-            base: hasBase ? readableEntries(at: base.tsv) : [],
-            local: readableEntries(at: local.tsv),
-            cloud: cloudEntries
-        )
+        let localSettings = try settings(at: local.config)
+        let cloudSettings = try settings(at: cloud.config)
+        let baseSettings = try hasBase ? settings(at: base.config) : nil
+        let combined = try mergeOfflineEntries(
+            base: hasBase ? readableEntries(at: base.tsv) : [], local: localEntries, cloud: cloudEntries
+        ).flatMap { merged in
+            canPublish(merged, local: localEntries, cloud: cloudEntries, config: cloudSettings, hasBase: hasBase) ? merged : nil
+        }
         // Settings can't be combined field by field; if both sides changed, iCloud wins.
-        let localSettingsWin = try hasBase
-            && settings(at: local.config) != settings(at: base.config)
-            && settings(at: cloud.config) == settings(at: base.config)
+        let localSettingsWin = localSettings != baseSettings && cloudSettings == baseSettings
+        let settingsConflict = localSettings != baseSettings && cloudSettings != baseSettings
+            && localSettings != cloudSettings
+        if combined == nil || settingsConflict {
+            // Saved before anything is overwritten.
+            try saveConflict(id: id, local: local, cloud: cloud)
+        }
+        let merged = combined ?? cloudEntries
 
         let configData = try Data(contentsOf: localSettingsWin ? local.config : cloud.config)
         let tsvData = try merged == cloudEntries ? Data(contentsOf: cloud.tsv) : Data(buildTSV(merged).utf8)
@@ -673,6 +689,41 @@ actor FundStore {
         applyCompleteProtection(to: local.config)
         applyCompleteProtection(to: local.tsv)
         try recordSyncedCopy(id: id, from: local, in: synced)
+    }
+
+    /// Whether a history combining changes from both sides is safe to use. Rows that record a
+    /// cash balance include only their own device's changes, so the last balance would be wrong.
+    /// Without a synced copy, the two funds were created separately.
+    private func canPublish(
+        _ merged: [FundEntry], local: [FundEntry], cloud: [FundEntry], config: FundConfig, hasBase: Bool
+    ) -> Bool {
+        func rows(_ entries: [FundEntry]) -> [String] { entries.map(serializeEntry).sorted() }
+        let combinesBoth = rows(merged) != rows(local) && rows(merged) != rows(cloud)
+        guard combinesBoth else { return true }
+        let recordsBalance = config.fund_type == .cash
+            || ((config.managesOwnCash || config.fund_type == .derivatives) && merged.contains { $0.cash != nil })
+        return hasBase && !recordsBalance
+    }
+
+    private func saveConflict(id: String, local: FundFiles, cloud: FundFiles) throws {
+        let stamp = Self.backupDateFormatter.string(from: Date())
+        let folder = backupsDirectory.appendingPathComponent("conflict-\(stamp)-\(UUID().uuidString.prefix(8))")
+        for (name, files) in [("this-device", local), ("icloud", cloud)] {
+            let directory = folder.appendingPathComponent(name)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            let saved = FundFiles(id: id, in: directory)
+            for (source, copy) in [(files.config, saved.config), (files.tsv, saved.tsv)] {
+                try Data(contentsOf: source).write(to: copy, options: .atomic)
+                applyCompleteProtection(to: copy)
+            }
+        }
+        syncConflicts.append(id)
+        Self.logger.warning("☁️ fund changed on two devices, kept iCloud's version: \(id, privacy: .private)")
+    }
+
+    func takeSyncConflicts() -> [String] {
+        defer { syncConflicts = [] }
+        return syncConflicts
     }
 
     private func recordSyncedCopy(id: String, from local: FundFiles, in synced: URL) throws {
