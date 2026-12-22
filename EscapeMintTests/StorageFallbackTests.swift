@@ -468,6 +468,104 @@ extension StorageFallbackTests {
         XCTAssertEqual(loaded?.entries.first?.value, 10)
     }
 
+    // MARK: Offline edits and deletions
+
+    private func entry(_ date: String, _ amount: Double) -> FundEntry {
+        FundEntry(date: date, value: 100, action: .BUY, amount: amount)
+    }
+
+    func testFundDeletedOnAnotherDeviceIsArchivedNotRecreated() async throws {
+        let (store, cloud, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
+        let original = try directoryBytes(local)
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try directoryBytes(cloud), original, "A fund that never reached iCloud is copied")
+
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.\(ext)"))
+        }
+        try await store.migrateToICloudIfNeeded()
+
+        XCTAssertTrue(try directoryBytes(cloud).isEmpty)
+        XCTAssertTrue(try directoryBytes(local).isEmpty)
+        let archives = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
+        let archive = try XCTUnwrap(archives.first { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
+        XCTAssertEqual(try directoryBytes(archive), original)
+    }
+
+    func testOfflineEditsMergeIntoNewerCloudHistory() async throws {
+        let (store, _, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var fund = recoveryFund("broker-asset", value: 10)
+        let removedOffline = entry("2025-01-05", 5)
+        fund.entries.append(removedOffline)
+        try await localStore.writeFund(fund)
+        try await store.migrateToICloudIfNeeded()
+
+        let online = entry("2025-01-20", 20)
+        try await store.appendEntry(fundId: fund.id, entry: online)
+        let offline = entry("2025-01-10", 10)
+        fund.entries = [fund.entries[0], offline]
+        fund.config.target_apy = 0.37
+        try await localStore.writeFund(fund)
+
+        for _ in 1...2 {
+            try await store.migrateToICloudIfNeeded()
+            let merged = await store.readFundById(fund.id)
+            XCTAssertEqual(merged?.entries.map(\.date), ["2025-01-01", "2025-01-10", "2025-01-20"])
+            XCTAssertEqual(merged?.config.target_apy, 0.37)
+        }
+        let localCopy = await localStore.readFundById(fund.id)
+        XCTAssertEqual(localCopy?.entries.count, 3, "The local copy is current for the next offline launch")
+    }
+
+    func testOfflineEditsToDeletedFundAreKept() async throws {
+        let (store, cloud, local) = try recoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
+        try await store.migrateToICloudIfNeeded()
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.\(ext)"))
+        }
+        try await localStore.appendEntry(fundId: "broker-asset", entry: entry("2025-02-01", 10))
+
+        try await store.migrateToICloudIfNeeded()
+
+        let restored = await store.readFundById("broker-asset")
+        XCTAssertEqual(restored?.entries.count, 2)
+    }
+
+    func testFirstRunKeepsCloudHistoryOverLeftoverLocalCopy() async throws {
+        let (store, cloud, local) = try recoveryStore()
+        try await FundStore(fundsDirectory: local).writeFund(recoveryFund("broker-asset", value: 10))
+        try await store.writeFund(recoveryFund("broker-asset", value: 900))
+        let before = try directoryBytes(cloud)
+        for _ in 1...2 {
+            try await store.migrateToICloudIfNeeded()
+            XCTAssertEqual(try directoryBytes(cloud), before)
+        }
+    }
+
+    func testReplaceAllThenDeletionElsewhereDoesNotRecreateFund() async throws {
+        let (store, cloud, _) = try recoveryStore()
+        _ = try await store.replaceAllFundsFromBackupJSON(recoveryBackup([recoveryFund("new-asset", value: 300)]))
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appendingPathComponent("new-asset.\(ext)"))
+        }
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertTrue(try directoryBytes(cloud).isEmpty)
+    }
+
+    func testMergeCountsTheSameChangeOnBothSidesOnce() {
+        let shared = entry("2025-01-01", 1), both = entry("2025-01-02", 2), twice = entry("2025-01-03", 3)
+        XCTAssertEqual(
+            mergeOfflineEntries(base: [shared], local: [shared, both, twice, twice], cloud: [shared, both]),
+            [shared, both, twice, twice]
+        )
+        XCTAssertEqual(mergeOfflineEntries(base: [shared, both], local: [shared], cloud: [shared]), [shared])
+    }
+
     func testReplaceAllUpdatesFallbackAndCannotResurrectRemovedFunds() async throws {
         let (store, cloud, local) = try recoveryStore()
         let localStore = FundStore(fundsDirectory: local)

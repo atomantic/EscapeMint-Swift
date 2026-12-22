@@ -37,6 +37,50 @@ func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) 
     entries.insert(entry, at: index)
 }
 
+// MARK: - Offline Merge
+
+/// Combines entries changed on this device while iCloud was unavailable (`local`) with the
+/// iCloud history (`cloud`), given the history both started from (`base`).
+///
+/// Rows are compared by content. A row added or removed on either side stays added or
+/// removed, and the same change made on both sides counts once, so merging twice is safe.
+/// An edited row is a removal plus an addition; if both sides edited it, both edits remain.
+func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntry]) -> [FundEntry] {
+    func counts(_ entries: [FundEntry]) -> [String: Int] {
+        entries.reduce(into: [:]) { $0[serializeEntry($1), default: 0] += 1 }
+    }
+    let baseCounts = counts(base)
+    let localCounts = counts(local)
+    let cloudCounts = counts(cloud)
+
+    // How many copies of each row to add to (or remove from) the iCloud history.
+    var pending: [String: Int] = [:]
+    for key in Set(baseCounts.keys).union(localCounts.keys) {
+        let localChange = localCounts[key, default: 0] - baseCounts[key, default: 0]
+        let cloudChange = cloudCounts[key, default: 0] - baseCounts[key, default: 0]
+        if localChange > 0 { pending[key] = max(0, localChange - max(0, cloudChange)) }
+        if localChange < 0 { pending[key] = min(0, localChange - min(0, cloudChange)) }
+    }
+
+    var merged: [FundEntry] = []
+    for entry in cloud {
+        let key = serializeEntry(entry)
+        if let change = pending[key], change < 0 {
+            pending[key] = change + 1
+        } else {
+            merged.append(entry)
+        }
+    }
+    for entry in sortedChronologically(local) {
+        let key = serializeEntry(entry)
+        if let change = pending[key], change > 0 {
+            pending[key] = change - 1
+            insertChronologically(entry, into: &merged)
+        }
+    }
+    return merged
+}
+
 // MARK: - New Entry Defaults
 
 private func shareBalance(after entry: FundEntry, current: Double) -> Double {

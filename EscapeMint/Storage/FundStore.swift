@@ -502,48 +502,215 @@ actor FundStore {
         return false
     }
 
-    /// Migrate local funds to iCloud if iCloud became available.
+    // MARK: - Local Copy and iCloud
+
+    /// `.synced-funds`, beside the local funds: each local fund as it was when it last matched
+    /// iCloud. Comparing the two tells an offline edit from an old leftover copy, and a fund
+    /// deleted on another device from one that never reached iCloud.
+    private func syncedCopyDirectory() -> URL? {
+        localFundsDirectory()?.deletingLastPathComponent().appendingPathComponent(".synced-funds")
+    }
+
+    /// Identifies the iCloud account the synced copies belong to. Stored as `account`.
+    private var accountMarker: Data {
+        guard let token = fileManager.ubiquityIdentityToken,
+              let data = try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false) else {
+            return Data("none".utf8)
+        }
+        return data
+    }
+
+    /// Bring the local copy and iCloud together when iCloud is in use.
     ///
-    /// Performs synchronous file I/O (copyItem per fund) on the actor's executor, which
-    /// blocks the actor for the duration. Left synchronous deliberately: it runs once,
-    /// off the main thread (callers `await` it from a detached load path), only copies
-    /// files that don't already exist in iCloud, and a one-time migration that takes a
-    /// few hundred ms for large portfolios is acceptable versus the added complexity /
-    /// changed semantics of chunking it across suspension points. Revisit only if a
-    /// portfolio large enough to noticeably stall the actor appears.
+    /// - A fund that never reached iCloud is copied there.
+    /// - Entries and settings changed while iCloud was unavailable are merged in.
+    /// - A fund deleted on another device is moved to Backups instead of being re-created.
+    ///
+    /// On the first run for an account there are no synced copies to compare with, so an
+    /// existing iCloud fund is kept as it is and a missing one is copied.
+    ///
+    /// Synchronous file I/O on the actor's executor, off the main thread. iCloud files are
+    /// only read for funds that were edited offline.
     func migrateToICloudIfNeeded() throws {
         resolveStorageLocation()
-        guard isICloud else { return }
-        let fm = fileManager
-        guard let localDocs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let localFunds = localDocs.appendingPathComponent("funds")
-        guard fm.fileExists(atPath: localFunds.path) else { return }
+        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory(),
+              localFunds.standardizedFileURL != fundsDirectory.standardizedFileURL else { return }
+        let markerURL = synced.appendingPathComponent("account")
+        let marker = accountMarker
+        let hasSyncedCopies = (try? Data(contentsOf: markerURL)) == marker
+        if !hasSyncedCopies, fileManager.fileExists(atPath: synced.path) {
+            try fileManager.removeItem(at: synced)
+        }
+        try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
 
-        let files = try fm.contentsOfDirectory(at: localFunds, includingPropertiesForKeys: nil)
-        let tsvFiles = files.filter { $0.pathExtension == "tsv" }
-        guard !tsvFiles.isEmpty else { return }
-
-        for tsvFile in tsvFiles {
+        var firstError: (any Error)?
+        let files = fileManager.fileExists(atPath: localFunds.path)
+            ? try fileManager.contentsOfDirectory(at: localFunds, includingPropertiesForKeys: nil) : []
+        for tsvFile in files where tsvFile.pathExtension == "tsv" {
             let id = tsvFile.deletingPathExtension().lastPathComponent
             guard Self.isSafeFundID(id) else {
                 Self.logger.warning("skipping unsafe local migration id: \(id, privacy: .private)")
                 continue
             }
-            let jsonFile = tsvFile.deletingPathExtension().appendingPathExtension("json")
-            guard fm.fileExists(atPath: jsonFile.path) else { continue }
-            let destTSV = fundsDirectory.appendingPathComponent("\(id).tsv")
-            let destJSON = fundsDirectory.appendingPathComponent("\(id).json")
-            // An evicted cloud file is not a missing member. Never repair it
-            // with an older local copy while it is still downloading.
-            guard !hasICloudPlaceholder(for: destTSV), !hasICloudPlaceholder(for: destJSON) else { continue }
-            guard !fm.fileExists(atPath: destTSV.path) || !fm.fileExists(atPath: destJSON.path) else { continue }
-            try replaceFundPair(
-                id: id,
-                // Repair only missing members: a cloud file may contain newer data
-                // than the local fallback even when its companion has disappeared.
-                configData: Data(contentsOf: fm.fileExists(atPath: destJSON.path) ? destJSON : jsonFile),
-                tsvData: Data(contentsOf: fm.fileExists(atPath: destTSV.path) ? destTSV : tsvFile)
-            )
+            guard fileManager.fileExists(atPath: localFunds.appendingPathComponent("\(id).json").path) else { continue }
+            do {
+                try syncLocalFund(id: id, localFunds: localFunds, synced: synced, hasSyncedCopies: hasSyncedCopies)
+            } catch {
+                Self.logger.error("local fund sync failed for \(id, privacy: .private): \(error.localizedDescription, privacy: .private)")
+                firstError = firstError ?? error
+            }
+        }
+        if !hasSyncedCopies { try marker.write(to: markerURL, options: .atomic) }
+        if let firstError { throw firstError }
+    }
+
+    private struct FundFiles {
+        let config: URL
+        let tsv: URL
+
+        init(id: String, in directory: URL) {
+            config = directory.appendingPathComponent("\(id).json")
+            tsv = directory.appendingPathComponent("\(id).tsv")
+        }
+    }
+
+    private func syncLocalFund(id: String, localFunds: URL, synced: URL, hasSyncedCopies: Bool) throws {
+        let local = FundFiles(id: id, in: localFunds)
+        let cloud = FundFiles(id: id, in: fundsDirectory)
+        // An evicted cloud file is not a missing member. Never repair it
+        // with an older local copy while it is still downloading.
+        let isEvicted = hasICloudPlaceholder(for: cloud.tsv) || hasICloudPlaceholder(for: cloud.config)
+        let hasTSV = fileManager.fileExists(atPath: cloud.tsv.path)
+        let hasConfig = fileManager.fileExists(atPath: cloud.config.path)
+
+        if !hasSyncedCopies, isEvicted || hasTSV || hasConfig {
+            // Age unknown: keep iCloud's version, and compare later edits with this copy.
+            try recordSyncedCopy(id: id, from: local, in: synced)
+        }
+        if isEvicted { return }
+
+        if hasTSV && hasConfig {
+            if hasSyncedCopies { try mergeOfflineChanges(id: id, local: local, cloud: cloud, synced: synced) }
+            return
+        }
+        if !hasTSV && !hasConfig {
+            if hasSyncedCopies, try !hasOfflineChanges(id: id, local: local, synced: synced) {
+                Self.logger.info("☁️ fund deleted on another device, moving local copy to backups: \(id, privacy: .private)")
+                try archiveDeletedFund(id: id, local: local, synced: synced)
+                return
+            }
+            try replaceFundPair(id: id, configData: Data(contentsOf: local.config), tsvData: Data(contentsOf: local.tsv))
+            try recordSyncedCopy(id: id, from: local, in: synced)
+            return
+        }
+        // Repair only the missing member: the cloud file may contain newer data
+        // than the local fallback even when its companion has disappeared.
+        try replaceFundPair(
+            id: id,
+            configData: Data(contentsOf: hasConfig ? cloud.config : local.config),
+            tsvData: Data(contentsOf: hasTSV ? cloud.tsv : local.tsv)
+        )
+    }
+
+    /// Fund settings without the derived history cache, which is rewritten on its own.
+    private func settings(at url: URL) throws -> FundConfig {
+        var config = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: url))
+        config.history_cache = nil
+        return config
+    }
+
+    private func readableEntries(at url: URL) throws -> [FundEntry] {
+        guard let entries = readableTSV(try String(contentsOf: url, encoding: .utf8)) else { throw Self.incompletePortfolio }
+        return entries
+    }
+
+    private func hasOfflineChanges(id: String, local: FundFiles, synced: URL) throws -> Bool {
+        let base = FundFiles(id: id, in: synced)
+        // No synced copy: the fund was created while iCloud was unavailable.
+        guard fileManager.fileExists(atPath: base.tsv.path), fileManager.fileExists(atPath: base.config.path) else { return true }
+        return try Data(contentsOf: local.tsv) != Data(contentsOf: base.tsv)
+            || settings(at: local.config) != settings(at: base.config)
+    }
+
+    private func mergeOfflineChanges(id: String, local: FundFiles, cloud: FundFiles, synced: URL) throws {
+        guard try hasOfflineChanges(id: id, local: local, synced: synced) else { return }
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        for url in [cloud.config, cloud.tsv] {
+            // Reading a file that isn't on this device blocks until it downloads. The local
+            // edits stay put, so the next launch can merge them.
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current else {
+                try fileManager.startDownloadingUbiquitousItem(at: url)
+                Self.logger.info("☁️ offline edits wait for the iCloud copy: \(id, privacy: .private)")
+                return
+            }
+        }
+
+        let base = FundFiles(id: id, in: synced)
+        let hasBase = fileManager.fileExists(atPath: base.tsv.path) && fileManager.fileExists(atPath: base.config.path)
+        let cloudEntries = try readableEntries(at: cloud.tsv)
+        let merged = try mergeOfflineEntries(
+            base: hasBase ? readableEntries(at: base.tsv) : [],
+            local: readableEntries(at: local.tsv),
+            cloud: cloudEntries
+        )
+        // Settings can't be combined field by field; if both sides changed, iCloud wins.
+        let localSettingsWin = try hasBase
+            && settings(at: local.config) != settings(at: base.config)
+            && settings(at: cloud.config) == settings(at: base.config)
+
+        let configData = try Data(contentsOf: localSettingsWin ? local.config : cloud.config)
+        let tsvData = try merged == cloudEntries ? Data(contentsOf: cloud.tsv) : Data(buildTSV(merged).utf8)
+        if localSettingsWin || merged != cloudEntries {
+            try replaceFundPair(id: id, configData: configData, tsvData: tsvData)
+            Self.logger.info("☁️ merged offline edits into iCloud: \(id, privacy: .private)")
+        }
+        try configData.write(to: local.config, options: .atomic)
+        try tsvData.write(to: local.tsv, options: .atomic)
+        applyCompleteProtection(to: local.config)
+        applyCompleteProtection(to: local.tsv)
+        try recordSyncedCopy(id: id, from: local, in: synced)
+    }
+
+    private func recordSyncedCopy(id: String, from local: FundFiles, in synced: URL) throws {
+        let copy = FundFiles(id: id, in: synced)
+        try Data(contentsOf: local.config).write(to: copy.config, options: .atomic)
+        try Data(contentsOf: local.tsv).write(to: copy.tsv, options: .atomic)
+        applyCompleteProtection(to: copy.config)
+        applyCompleteProtection(to: copy.tsv)
+    }
+
+    private func removeSyncedCopy(id: String) {
+        guard let synced = syncedCopyDirectory() else { return }
+        let copy = FundFiles(id: id, in: synced)
+        try? fileManager.removeItem(at: copy.config)
+        try? fileManager.removeItem(at: copy.tsv)
+    }
+
+    private func archiveDeletedFund(id: String, local: FundFiles, synced: URL) throws {
+        let stamp = Self.backupDateFormatter.string(from: Date())
+        let archive = backupsDirectory.appendingPathComponent("deleted-elsewhere-\(stamp)")
+        try fileManager.createDirectory(at: archive, withIntermediateDirectories: true)
+        let archived = FundFiles(id: id, in: archive)
+        try fileManager.moveItem(at: local.config, to: archived.config)
+        try fileManager.moveItem(at: local.tsv, to: archived.tsv)
+        removeSyncedCopy(id: id)
+    }
+
+    /// The local copy and iCloud were just written with the same funds.
+    private func recordAllFundsSynced(ids: [String]) {
+        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory() else { return }
+        do {
+            if fileManager.fileExists(atPath: synced.path) { try fileManager.removeItem(at: synced) }
+            try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
+            for id in ids {
+                try recordSyncedCopy(id: id, from: FundFiles(id: id, in: localFunds), in: synced)
+            }
+            try accountMarker.write(to: synced.appendingPathComponent("account"), options: .atomic)
+        } catch {
+            // Without copies the next launch keeps iCloud's version, as on a first run.
+            try? fileManager.removeItem(at: synced)
+            Self.logger.warning("couldn't record synced funds: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -1063,6 +1230,7 @@ actor FundStore {
         try deleteFundFiles(id: id, in: fundsDirectory)
         if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
             try deleteFundFiles(id: id, in: localFunds)
+            removeSyncedCopy(id: id)
         }
     }
 
@@ -1077,6 +1245,7 @@ actor FundStore {
             let ids = fundIds(onPlatform: cleanPlatform, in: dir)
             for id in ids {
                 try deleteFundFiles(id: id, in: dir)
+                if isICloud { removeSyncedCopy(id: id) }
                 deletedIds.insert(id)
             }
         }
@@ -1106,6 +1275,7 @@ actor FundStore {
         }
         for fund in funds {
             try deleteFundFiles(id: fund.id, in: fundsDirectory)
+            if isICloud { removeSyncedCopy(id: fund.id) }
         }
         return (funds.count, backupURL)
     }
@@ -1398,6 +1568,7 @@ actor FundStore {
                 Self.logger.warning("committed fund rollback cleanup failed at \(replacement.rollback.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
+        recordAllFundsSynced(ids: staged.map(\.id))
         return staged.count
     }
 
