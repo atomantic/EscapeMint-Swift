@@ -17,8 +17,8 @@ struct EditFundView: View {
     @State private var minProfitUsd: String
     @State private var category: FundCategory
     @State private var status: FundStatus
-    @State private var accumulate: Bool
-    @State private var manageCash: Bool
+    @State private(set) var accumulate: Bool
+    @State private(set) var manageCash: Bool
     @State private var marginEnabled: Bool
     @State private var dividendReinvest: Bool
     @State private var interestReinvest: Bool
@@ -48,8 +48,9 @@ struct EditFundView: View {
         _minProfitUsd = State(initialValue: cleanNum(fund.config.min_profit_usd))
         _category = State(initialValue: fund.config.category ?? .volatility)
         _status = State(initialValue: fund.config.status ?? .active)
-        _accumulate = State(initialValue: fund.config.accumulate ?? true)
-        _manageCash = State(initialValue: fund.config.manage_cash ?? false)
+        // Start from what the engine assumes for a missing flag, so saving can't change it.
+        _accumulate = State(initialValue: fund.config.accumulates)
+        _manageCash = State(initialValue: fund.config.managesOwnCash)
         _marginEnabled = State(initialValue: fund.config.margin_enabled ?? false)
         // Engine treats a missing flag as on (`!= false`), so default to true here too.
         _dividendReinvest = State(initialValue: fund.config.dividend_reinvest ?? true)

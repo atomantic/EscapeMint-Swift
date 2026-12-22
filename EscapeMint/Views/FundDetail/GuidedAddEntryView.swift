@@ -49,7 +49,11 @@ struct GuidedAddEntryView: View {
     // Step 3 — editable summary overrides (seeded when advancing to step 3)
     @State private var equityBeforeOverride: String = ""
     @State private var equityAfterOverride: String = ""
-    @State private var didSeedStep3: Bool = false
+    /// Step-1 results that the later steps were last filled from. When the user goes back and
+    /// changes one, the fields that depend on it are filled again; otherwise edits are kept.
+    @State private var seededEquity: Double? = nil
+    @State private var seededShares: String = ""
+    @State private var didSeedStep2: Bool = false
 
     // Step 3 — editable optional fields
     @State private var notes: String = ""
@@ -297,16 +301,20 @@ struct GuidedAddEntryView: View {
         if step == 1 {
             // Compute the real recommendation now that we know today's equity.
             let rec = recommendationForLiveEquity(fund: fund, currentEquity: finalEquity)
+            let recChanged = !didSeedStep2
+                || rec?.action != liveRecommendation?.action || rec?.amount != liveRecommendation?.amount
             liveRecommendation = rec
+            didSeedStep2 = true
             if let rec {
-                actualAction = rec.action
-                if actualAmount.isEmpty && rec.amount > 0 {
-                    actualAmount = String(format: "%.\(fund.config.dollarDec)f", rec.amount)
+                if recChanged {
+                    actualAction = rec.action
+                    actualAmount = rec.amount > 0 ? String(format: "%.\(fund.config.dollarDec)f", rec.amount) : ""
                 }
                 // In shares-price mode, default actualShares to sharesForDca — if the user buys
                 // exactly the recommended amount, they'd get exactly the shares they just priced.
-                if equityInput == .shares_price && actualShares.isEmpty {
+                if equityInput == .shares_price && (actualShares.isEmpty || actualShares == seededShares) {
                     actualShares = sharesForDca
+                    seededShares = sharesForDca
                 }
                 // Auto-toggle "Exited position" when the engine recommends a full harvest:
                 // non-accumulate mode + SELL at (or above) current equity. Don't clobber a
@@ -322,13 +330,17 @@ struct GuidedAddEntryView: View {
                     exitedPosition = false
                 }
             } else {
-                actualAction = isCashFund(fund.config.fund_type) ? .DEPOSIT : .HOLD
+                if recChanged { actualAction = isCashFund(fund.config.fund_type) ? .DEPOSIT : .HOLD }
                 if !userTouchedExit { exitedPosition = false }
             }
         }
-        if step == 2 && !didSeedStep3 {
+        if step == 2 {
             let dd = fund.config.dollarDec
-            let before = finalEquity
+            if seededEquity != finalEquity {
+                seededEquity = finalEquity
+                equityBeforeOverride = String(format: "%.\(dd)f", finalEquity)
+            }
+            let before = parseFormulaValue(equityBeforeOverride)
             let amt = parseFormulaValue(actualAmount)
             let after: Double
             switch actualAction {
@@ -336,9 +348,7 @@ struct GuidedAddEntryView: View {
             case .SELL, .WITHDRAW: after = isFullExit ? 0 : max(0, before - amt)
             default: after = before
             }
-            equityBeforeOverride = String(format: "%.\(dd)f", max(0, before))
             equityAfterOverride = String(format: "%.\(dd)f", max(0, after))
-            didSeedStep3 = true
         }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { step += 1 }
     }
@@ -390,14 +400,12 @@ struct GuidedAddEntryView: View {
 
         var entry: FundEntry
         if isCash {
-            let balance = r(max(0, finalEquity))
-            let cashAction: FundAction? = amt > 0 ? actualAction : nil
-            entry = FundEntry(
+            let change = actualAction == .DEPOSIT ? amt : actualAction == .WITHDRAW ? -amt : 0
+            entry = cashBalanceEntry(
                 date: isoDateFormatter.string(from: date),
-                value: balance,
-                cash: balance,
-                action: cashAction,
-                amount: amt > 0 ? amt : nil
+                startingBalance: equityForEntry,
+                change: change,
+                decimals: dd
             )
         } else {
             entry = FundEntry(
@@ -408,6 +416,7 @@ struct GuidedAddEntryView: View {
             if amt != 0 { entry.amount = amt }
             if shares != 0 { entry.shares = shares }
             if execPrice > 0 { entry.price = r(execPrice) }
+            entry.clearTradeOnHold()
         }
         func assign(_ str: String, _ keyPath: WritableKeyPath<FundEntry, Double?>) {
             let v = r(parseFormulaValue(str))

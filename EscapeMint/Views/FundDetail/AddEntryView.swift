@@ -287,17 +287,10 @@ struct AddEntryView: View {
         guard !isSaving else { return }
         isSaving = true
         func r(_ v: Double) -> Double { (v * 100).rounded() / 100 }
-        let cashBalance = r(parseFormulaValue(value))
-        let amt = r(parseFormulaValue(amount))
-        // Adjust cash balance by the amount (positive = deposit, negative = withdraw)
-        let adjustedCash = r(max(0, cashBalance + amt))
-        let entryAction: FundAction? = amt > 0 ? .DEPOSIT : amt < 0 ? .WITHDRAW : nil
-        var entry = FundEntry(
+        var entry = cashBalanceEntry(
             date: isoDateFormatter.string(from: date),
-            value: adjustedCash,
-            cash: adjustedCash,
-            action: entryAction,
-            amount: amt != 0 ? abs(amt) : nil
+            startingBalance: parseFormulaValue(value),
+            change: parseFormulaValue(amount)
         )
         let ci = r(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
         let f = r(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
@@ -328,13 +321,14 @@ struct AddEntryView: View {
         )
         let amt = r(parseFormulaValue(amount)); if amt != 0 { entry.amount = amt }
         let s = parseFormulaValue(shares); if s != 0 { entry.shares = s }
+        entry.clearTradeOnHold()
         let p = parseFormulaValue(price); if p != 0 { entry.price = p }
         let d = r(parseFormulaValue(deposit)); if d != 0 {
-            let depNote = "Deposit: \(formatCurrency(d))"
+            let depNote = cashMovementNote("Deposit", amount: d)
             notes = notes.isEmpty ? depNote : "\(notes) | \(depNote)"
         }
         let w = r(parseFormulaValue(withdrawal)); if w != 0 {
-            let wNote = "Withdrawal: \(formatCurrency(w))"
+            let wNote = cashMovementNote("Withdrawal", amount: w)
             notes = notes.isEmpty ? wNote : "\(notes) | \(wNote)"
         }
         let dv = r(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
