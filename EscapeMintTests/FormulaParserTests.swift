@@ -135,6 +135,28 @@ final class FormulaParserTests: XCTestCase {
         XCTAssertFalse(isFormula("   "))
     }
 
+    // MARK: - Locale and unreadable text
+
+    func testFormulaCommaFollowsLocale() {
+        let de = Locale(identifier: "de_DE"), en = Locale(identifier: "en_US")
+        XCTAssertEqual(parseFormulaValue("8,5", locale: de), 8.5)
+        XCTAssertEqual(parseFormulaValue("1.234,56", locale: de), 1234.56)
+        XCTAssertEqual(parseFormulaValue("=10,5+2,25", locale: de), 12.75)
+        XCTAssertEqual(parseFormulaValue("8.5", locale: de), 8.5)
+        XCTAssertEqual(parseFormulaValue("1,234.56", locale: en), 1234.56)
+        XCTAssertEqual(parseFormulaValue("1,000", locale: en), 1000)
+        XCTAssertEqual(parseFormulaValue("$1,000", locale: en), 1000)
+    }
+
+    func testUnreadableFormulaIsReported() {
+        for text in ["", " ", "0", "-50", "1,000.50", "=500+100", "2*-3", "$20"] {
+            XCTAssertTrue(isValidFormulaInput(text, locale: Locale(identifier: "en_US")), text)
+        }
+        for text in ["abc", "12abc", "=", "5+", "5+x", "5/0", "1.2.3"] {
+            XCTAssertFalse(isValidFormulaInput(text, locale: Locale(identifier: "en_US")), text)
+        }
+    }
+
     // MARK: - Form number input (issue #163)
 
     func testDecimalInputGroupingCommaInEnglish() {

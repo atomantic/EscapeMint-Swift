@@ -105,6 +105,11 @@ struct GuidedAddEntryView: View {
         }
     }
 
+    private var numbersAreValid: Bool {
+        [enteredEquity, sharesForDca, actualAmount, actualShares, equityBeforeOverride, equityAfterOverride,
+         dividendStr, marginAvailableStr, marginBorrowedStr, cashInterestStr, feeStr].allSatisfy { isValidFormulaInput($0) }
+    }
+
     private var canAdvanceFromStep1: Bool {
         switch equityInput {
         case .direct:
@@ -225,7 +230,7 @@ struct GuidedAddEntryView: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(step == 1 && !canAdvanceFromStep1)
+                .disabled(!numbersAreValid || (step == 1 && !canAdvanceFromStep1))
             } else {
                 Button {
                     save()
@@ -235,7 +240,7 @@ struct GuidedAddEntryView: View {
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving)
+                .disabled(isSaving || !numbersAreValid)
             }
         }
         .padding(.horizontal)

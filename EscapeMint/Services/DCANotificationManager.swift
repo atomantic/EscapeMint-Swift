@@ -16,7 +16,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
         let fundId = userInfo[NotificationUserInfoKey.fundId] as? String
         if let fundId {
             Task { @MainActor in
-                NotificationCenter.default.postSelectFund(id: fundId)
+                PendingFundLink.open(id: fundId)
             }
         }
         // Acknowledge delivery on the delegate callback before hopping to the
@@ -207,26 +207,24 @@ final class DCANotificationManager {
         pendingIdentifiers = identifiers
     }
 
-    func computeNextDCADate(fund: FundData, intervalDays: Int) -> Date? {
+    func computeNextDCADate(fund: FundData, intervalDays: Int, now: Date = Date()) -> Date? {
         let calendar = Calendar.current
-        let now = Date()
         let fundType = fund.config.fund_type
 
-        let rawDate: Date
         if let lastEntry = fund.entries.last,
            let lastDate = isoDateFormatter.date(from: lastEntry.date) {
             let nextDate = calendar.date(byAdding: .day, value: intervalDays, to: lastDate) ?? now
-            rawDate = nextDate <= now
-                ? (calendar.date(byAdding: .day, value: 1, to: now) ?? now)
-                : nextDate
-        } else {
-            // No entries — schedule for tomorrow
-            rawDate = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+            // The due day still counts until its 9 AM reminder has passed.
+            if let reminder = reminderDate(onOrAfter: nextDate, fundType: fundType), reminder > now { return reminder }
         }
+        // Overdue, or no entries: remind tomorrow.
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        return reminderDate(onOrAfter: tomorrow, fundType: fundType)
+    }
 
-        // Stock funds: advance to next trading day (skip weekends/holidays)
-        let fireDate = nextTradingDay(from: rawDate, fundType: fundType)
-        return atNineAM(fireDate)
+    /// 9 AM on `date`, or for stock funds on the next trading day (skips weekends/holidays).
+    private func reminderDate(onOrAfter date: Date, fundType: FundType?) -> Date? {
+        atNineAM(nextTradingDay(from: date, fundType: fundType))
     }
 
     private func atNineAM(_ date: Date) -> Date? {

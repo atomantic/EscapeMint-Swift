@@ -28,7 +28,8 @@ struct InterpolateResult {
 // MARK: - Recalculate Fund Size
 
 /// Recalculate fund_size and value for all entries based on trading activity and config.
-/// Matches the web app's POST /funds/:id/recalculate logic.
+/// Follows the web app's POST /funds/:id/recalculate, except that `value` is the equity
+/// before each trade, which is what the rest of the engine expects.
 func recalculateFundSize(entries: [FundEntry], config: FundConfig) -> [FundEntry] {
     let isAccumulate = config.accumulate == true
     let dividendReinvest = config.dividend_reinvest != false
@@ -47,20 +48,19 @@ func recalculateFundSize(entries: [FundEntry], config: FundConfig) -> [FundEntry
     var sumCashInterest = 0.0
     var sumExpenses = 0.0
     var sumShares = 0.0
+    var tracksShares = false
     var baseFundSize = 0.0
 
     for i in 0..<indexed.count {
         let entry = indexed[i].entry
 
-        // Track shares FIRST — BUY adds, SELL subtracts
-        if let shares = entry.shares, shares != 0 {
-            let sharesAbs = abs(shares)
-            sumShares += entry.action == .SELL ? -sharesAbs : sharesAbs
-        }
-
-        // Recalculate equity AFTER updating shares: equity = sumShares × price
-        if let price = entry.price, price > 0 {
-            indexed[i].entry.value = (sumShares * price * 100).rounded() / 100
+        // Equity is recorded BEFORE the trade: shares already held × price. The engine
+        // applies the trade itself. Without share records there is nothing to compute it from.
+        let sharesBefore = sumShares
+        sumShares = shareBalance(after: entry, current: sumShares)
+        tracksShares = tracksShares || sharesBefore != sumShares
+        if tracksShares, let price = entry.price, price > 0 {
+            indexed[i].entry.value = (sharesBefore * price * 100).rounded() / 100
         }
 
         // Check for full liquidation

@@ -490,13 +490,14 @@ struct CreateFundView: View {
         config.fund_type = fundType
         config.status = .active
         config.category = fundType == .cash ? .liquidity : category
-        config.target_apy = (parseDecimalInput(targetApy) ?? 0) / 100
-        config.input_min_usd = parseDecimalInput(inputMin) ?? 0
-        config.input_mid_usd = parseDecimalInput(inputMid) ?? 0
-        config.input_max_usd = parseDecimalInput(inputMax) ?? 0
-        config.interval_days = parseIntegerInput(intervalDays) ?? 7
-        config.min_profit_usd = parseDecimalInput(minProfit) ?? 0
-        config.max_at_pct = maxThresholdStored(entered: maxAtPct)
+        // A blank field shows the fund type's default as its placeholder, so save that.
+        if let v = parseDecimalInput(targetApy) { config.target_apy = v / 100 }
+        if let v = parseDecimalInput(inputMin) { config.input_min_usd = v }
+        if let v = parseDecimalInput(inputMid) { config.input_mid_usd = v }
+        if let v = parseDecimalInput(inputMax) { config.input_max_usd = v }
+        if let v = parseIntegerInput(intervalDays) { config.interval_days = v }
+        if let v = parseDecimalInput(minProfit) { config.min_profit_usd = v }
+        if parseDecimalInput(maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: maxAtPct) }
         config.accumulate = accumulate
         config.manage_cash = manageCash
         config.margin_enabled = marginEnabled

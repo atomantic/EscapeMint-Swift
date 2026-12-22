@@ -265,6 +265,53 @@ final class CashSyncTests: XCTestCase {
         }
     }
 
+    // MARK: - Editing a mirrored trade
+
+    /// $1,000 cash, a mirrored $300 BUY, a $50 deposit, then a recorded balance of $800.
+    private func mirroredLedger() throws -> (source: FundData, buy: FundEntry, cash: FundData) {
+        let source = FundData(platform: "robinhood", ticker: "tqqq", config: tradingConfig(), entries: [])
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        var cash = cashFund(platform: "robinhood", balance: 1000)
+        let write = try unwrapSuccess(buildCashSyncEntry(source: source, entry: buy, cashFund: cash))
+        cash.entries += [
+            write.1,
+            FundEntry(date: "2025-03-01", value: 750, cash: 750, action: .DEPOSIT, amount: 50),
+            FundEntry(date: "2025-04-01", value: 800, cash: 800),
+        ]
+        return (source, buy, cash)
+    }
+
+    func testDeletingTradeRemovesItsCashEntry() throws {
+        let (source, buy, cash) = try mirroredLedger()
+        let entries = try XCTUnwrap(cashEntriesAfterTradeEdit(source: source, original: buy, updated: nil, cashFund: cash))
+        XCTAssertEqual(entries.map(\.cashFundBalance), [1000, 1050, 800], "A recorded balance stays as entered")
+    }
+
+    func testEditingTradeMovesItsCashEntry() throws {
+        let (source, buy, cash) = try mirroredLedger()
+        var larger = buy
+        larger.amount = 400
+        XCTAssertEqual(
+            cashEntriesAfterTradeEdit(source: source, original: buy, updated: larger, cashFund: cash)?.map(\.cashFundBalance),
+            [1000, 600, 650, 800])
+
+        var later = buy
+        later.date = "2025-03-15"
+        let moved = try XCTUnwrap(cashEntriesAfterTradeEdit(source: source, original: buy, updated: later, cashFund: cash))
+        XCTAssertEqual(moved.map(\.date), ["2025-01-01", "2025-03-01", "2025-03-15", "2025-04-01"])
+        XCTAssertEqual(moved.map(\.cashFundBalance), [1000, 1050, 750, 800])
+    }
+
+    func testTradeWithoutAutomaticCashEntryLeavesCashAlone() throws {
+        let (source, buy, cash) = try mirroredLedger()
+        var note = buy
+        note.notes = "Corrected"
+        XCTAssertNil(cashEntriesAfterTradeEdit(source: source, original: buy, updated: note, cashFund: cash))
+        var imported = cash
+        imported.entries[1].notes = nil
+        XCTAssertNil(cashEntriesAfterTradeEdit(source: source, original: buy, updated: nil, cashFund: imported))
+    }
+
     // MARK: - Helper
 
     private func unwrapSuccess(
