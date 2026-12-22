@@ -109,6 +109,65 @@ final class UnreadableFundTests: XCTestCase {
         XCTAssertNil(store.lastDiskWriteError, "a pending fund is skipped, not attempted")
     }
 
+    func testUnreadableIdsSeparateDamagedFilesFromMissingOnes() async throws {
+        let damaged = makeFund("garbled", "sol")
+        try await disk.writeFund(damaged)
+        try undecodableTSV.write(to: url(damaged.id, "tsv"))
+        let missing = makeFund("missing", "btc")
+        _ = try await writeJSONOnlyFund(missing)
+
+        let store = FundDataStore(store: disk)
+        await store.loadIfNeeded()
+        XCTAssertEqual(store.pendingFundIds, [damaged.id, missing.id])
+        XCTAssertEqual(store.unreadableFundIds, [damaged.id])
+
+        await store.reload()
+        XCTAssertEqual(store.unreadableFundIds, [damaged.id])
+
+        try await disk.writeFund(makeFund("garbled", "sol"), allowClearingEntries: true)
+        await store.reload()
+        XCTAssertTrue(store.unreadableFundIds.isEmpty)
+        XCTAssertEqual(store.pendingFundIds, [missing.id])
+    }
+
+    // MARK: - Blank value column
+
+    /// Web-app imports leave `value` blank on trades, deposits and interest. Rejecting
+    /// those rows left whole funds stuck on "Waiting for funds in iCloud Drive".
+    func testRowsWithABlankValueLoadAsZeroAndKeepTheirOtherColumns() async throws {
+        let fund = makeFund("web", "import")
+        try await disk.writeFund(fund)
+        // The real export shape: 22 columns, every row padded to the header's width.
+        let header = "date\tvalue\tcash\taction\tamount\tshares\tprice\tdividend\texpense\tcash_interest\tfund_size"
+            + "\tmargin_available\tmargin_borrowed\tmargin_expense\tnotes\tcontracts\tentry_price\tliquidation_price"
+            + "\tunrealized_pnl\tmargin_locked\tfee\tmargin"
+        let padding = String(repeating: "\t", count: 11)
+        let tsv = header
+            + "\n2025-01-01\t\t\tBUY\t100\t\t\t\t\t\t1000" + padding
+            + "\n2025-01-08\t110\t\tHOLD\t\t\t\t\t\t\t1000" + padding + "\n"
+        try Data(tsv.utf8).write(to: url(fund.id, "tsv"))
+
+        let store = FundDataStore(store: disk)
+        await store.loadIfNeeded()
+
+        XCTAssertTrue(store.pendingFundIds.isEmpty)
+        let entries = try XCTUnwrap(store.fund(byId: fund.id)?.entries)
+        XCTAssertEqual(entries.map(\.value), [0, 110])
+        XCTAssertEqual(entries.first?.action, .BUY)
+        XCTAssertEqual(entries.first?.amount, 100)
+        XCTAssertEqual(try Data(contentsOf: url(fund.id, "tsv")), Data(tsv.utf8), "loading must not rewrite the history")
+    }
+
+    func testCutShortOrNonNumericValuesAreStillUnreadable() async throws {
+        let fund = makeFund("web", "damaged")
+        try await disk.writeFund(fund)
+        for row in ["2025-01-08", "2025-01-08\t", "2025-01-08\t\t\t", "2025-01-08\t\t\tBUY", "2025-01-08\t\t\t\t", "2025-01-08\tabc\t\tBUY\t100"] {
+            try Data("date\tvalue\tcash\taction\tamount\n2025-01-01\t100\t\tBUY\t100\n\(row)\n".utf8)
+                .write(to: url(fund.id, "tsv"))
+            XCTAssertNil(disk.readFundEntries(id: fund.id), "row: \(row)")
+        }
+    }
+
     // MARK: - Renames use live entries
 
     func testRenamePersistsTheStoresCurrentEntriesNotACallerSnapshot() async throws {

@@ -267,7 +267,13 @@ struct SettingsView: View {
             if let error = store.readError {
                 Text(error).foregroundStyle(.secondary)
             } else if store.pendingFundCount > 0 {
-                LabeledContent("Waiting for files", value: "\(store.pendingFundCount)")
+                let unreadable = store.unreadableFundIds.count
+                if store.pendingFundCount > unreadable {
+                    LabeledContent("Waiting for files", value: "\(store.pendingFundCount - unreadable)")
+                }
+                if unreadable > 0 {
+                    LabeledContent("Unreadable funds", value: "\(unreadable)")
+                }
             }
             if store.isICloud {
                 Button {
@@ -276,6 +282,8 @@ struct SettingsView: View {
                         await refreshStats()
                         if let error = store.readError {
                             showToast(error)
+                        } else if !store.unreadableFundIds.isEmpty {
+                            showToast("Some fund files are damaged and couldn’t be read. See the dashboard for their names.")
                         } else if store.pendingFundCount > 0 {
                             showToast("Some files are still unavailable. Sync again after they download.")
                         } else {

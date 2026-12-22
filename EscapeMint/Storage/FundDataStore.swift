@@ -53,6 +53,10 @@ final class FundDataStore {
     private var unavailableConfigIDs: Set<String> = []
     var pendingFundIds: Set<String> { unavailableConfigIDs.union(pendingFunds.keys) }
     var pendingFundCount: Int { unavailableConfigIDs.count + pendingFunds.count }
+    private var downloadedPendingIDs: Set<String> = []
+    /// Pending funds whose files are already on this device. Waiting won't fix these,
+    /// so the UI must not present them as an iCloud download.
+    var unreadableFundIds: Set<String> { pendingFundIds.intersection(downloadedPendingIDs) }
     private(set) var readError: String?
     private var startupTask: Task<Void, Never>?
 
@@ -399,8 +403,18 @@ final class FundDataStore {
             loadedFundCount = funds.count
             requestICloudDownloads()
         }
+        downloadedPendingIDs = await downloadedIDs(among: pendingFundIds)
         loadingPhase = .computingPortfolio
         await recompute()
+    }
+
+    /// The subset of `ids` whose files are fully on this device (off-main file checks).
+    private func downloadedIDs(among ids: Set<String>) async -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        let store = store
+        return await Task.detached(priority: .userInitiated) {
+            ids.filter { store.hasDownloadedFundFiles(id: $0) }
+        }.value
     }
 
     /// Attach streamed entries. A `nil` read marks the fund pending; it stays in
@@ -472,9 +486,11 @@ final class FundDataStore {
             if isCurrentMutation(generation) { recordReadError(error) }
             return
         }
+        let downloaded = await downloadedIDs(among: directory.unavailableIDs.union(directory.pending.map(\.id)))
         guard isCurrentMutation(generation) else { return }
         readError = nil
         isICloud = store.isICloud
+        downloadedPendingIDs = downloaded
         unavailableConfigIDs = directory.unavailableIDs
         let loaded = directory.funds
         // Pending funds live outside `funds` and derived state; refresh them before the
