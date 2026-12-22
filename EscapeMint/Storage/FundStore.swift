@@ -1571,9 +1571,10 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
 /// known-good row.
 ///
 /// With `requireComplete`, a row whose `value` is missing or not a number is rejected
-/// too. A blank `value` is fine when later columns are filled in: web-app imports write
-/// trades, deposits and interest that way, and it has always meant 0. Rejecting those
-/// rows hid the whole fund. A row that stops at the blank is still treated as cut short.
+/// too. A blank `value` is fine in a full-width row with later columns filled in: web-app
+/// imports write trades, deposits and interest that way, and it has always meant 0.
+/// Rejecting those rows hid the whole fund. Exports pad every row to the header's width,
+/// so a blank `value` in a shorter row means the row was cut short.
 func parseEntryRow(_ line: String, headers: [String], rowIndex: Int, requireComplete: Bool = false) -> FundEntry? {
     var entry = parseEntry(line, headers: headers, missingValue: requireComplete ? .nan : 0)
     if requireComplete && !entry.value.isFinite {
@@ -1589,7 +1590,8 @@ func parseEntryRow(_ line: String, headers: [String], rowIndex: Int, requireComp
 
 private func hasIntentionallyBlankValue(_ line: String, headers: [String]) -> Bool {
     let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-    guard let index = headers.firstIndex(of: "value"), index < fields.count, fields[index].isEmpty else { return false }
+    guard fields.count >= headers.count,
+          let index = headers.firstIndex(of: "value"), fields[index].isEmpty else { return false }
     return fields[(index + 1)...].contains { !$0.isEmpty }
 }
 

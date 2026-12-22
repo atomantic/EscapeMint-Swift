@@ -137,10 +137,14 @@ final class UnreadableFundTests: XCTestCase {
     func testRowsWithABlankValueLoadAsZeroAndKeepTheirOtherColumns() async throws {
         let fund = makeFund("web", "import")
         try await disk.writeFund(fund)
+        // The real export shape: 22 columns, every row padded to the header's width.
         let header = "date\tvalue\tcash\taction\tamount\tshares\tprice\tdividend\texpense\tcash_interest\tfund_size"
+            + "\tmargin_available\tmargin_borrowed\tmargin_expense\tnotes\tcontracts\tentry_price\tliquidation_price"
+            + "\tunrealized_pnl\tmargin_locked\tfee\tmargin"
+        let padding = String(repeating: "\t", count: 11)
         let tsv = header
-            + "\n2025-01-01\t\t\tBUY\t100\t\t\t\t\t\t1000"
-            + "\n2025-01-08\t110\t\tHOLD\t\t\t\t\t\t\t1000\n"
+            + "\n2025-01-01\t\t\tBUY\t100\t\t\t\t\t\t1000" + padding
+            + "\n2025-01-08\t110\t\tHOLD\t\t\t\t\t\t\t1000" + padding + "\n"
         try Data(tsv.utf8).write(to: url(fund.id, "tsv"))
 
         let store = FundDataStore(store: disk)
@@ -157,7 +161,7 @@ final class UnreadableFundTests: XCTestCase {
     func testCutShortOrNonNumericValuesAreStillUnreadable() async throws {
         let fund = makeFund("web", "damaged")
         try await disk.writeFund(fund)
-        for row in ["2025-01-08", "2025-01-08\t", "2025-01-08\t\t\t", "2025-01-08\tabc\t\tBUY\t100"] {
+        for row in ["2025-01-08", "2025-01-08\t", "2025-01-08\t\t\t", "2025-01-08\t\t\tBUY", "2025-01-08\t\t\t\t", "2025-01-08\tabc\t\tBUY\t100"] {
             try Data("date\tvalue\tcash\taction\tamount\n2025-01-01\t100\t\tBUY\t100\n\(row)\n".utf8)
                 .write(to: url(fund.id, "tsv"))
             XCTAssertNil(disk.readFundEntries(id: fund.id), "row: \(row)")
