@@ -56,43 +56,6 @@ func soldFraction(shares: Double?, remainingShares: Double, value: Double, amoun
 
 // MARK: - Core Computations
 
-func computeStartInput(trades: [Trade], asOfDate: String, config: FundConfig? = nil) -> Double {
-    let isAccumulateMode = config?.accumulate == true
-    var totalBuys = 0.0
-    var totalSells = 0.0
-    var sumShares = 0.0
-
-    let sorted = trades.filter { daysBetween($0.date, asOfDate) >= 0 }
-        .sorted { $0.date < $1.date }
-
-    for trade in sorted {
-        sumShares = trackShares(trade: trade, currentShares: sumShares)
-
-        if trade.type == .buy {
-            totalBuys += trade.amountUsd
-        } else {
-            totalSells += trade.amountUsd
-            let hasShareTracking = trade.shares != nil && trade.shares != 0
-            if detectFullLiquidation(trade: trade, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
-                totalBuys = 0
-                totalSells = 0
-                sumShares = 0
-            } else if !isAccumulateMode && hasShareTracking && totalBuys > 0 {
-                // Harvest mode: reduce cost basis proportionally
-                totalBuys *= 1 - soldFraction(
-                    shares: trade.shares, remainingShares: sumShares,
-                    value: trade.value ?? 0, amount: trade.amountUsd, costBasis: totalBuys
-                )
-                totalSells = 0
-            } else if isAccumulateMode {
-                totalSells = 0
-            }
-        }
-    }
-
-    return max(0, totalBuys - totalSells)
-}
-
 func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String) -> Double {
     let targetApy = config.target_apy ?? 0
     var startInput = 0.0
@@ -142,8 +105,12 @@ func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String
 }
 
 func computeCashAvailable(config: FundConfig, trades: [Trade], cashflows: [CashFlow], dividends: [Dividend], expenses: [Expense], asOfDate: String) -> Double {
-    let startInput = computeStartInput(trades: trades, asOfDate: asOfDate, config: config)
-    var cash = -startInput
+    var cash = 0.0
+
+    // A ledger of what was paid and received, not cost basis: sale profit is spendable cash.
+    for trade in trades where daysBetween(trade.date, asOfDate) >= 0 {
+        cash += trade.type == .buy ? -trade.amountUsd : trade.amountUsd
+    }
 
     for cf in cashflows where daysBetween(cf.date, asOfDate) >= 0 {
         if cf.type == .deposit { cash += cf.amountUsd }

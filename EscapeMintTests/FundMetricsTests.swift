@@ -293,6 +293,42 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(cash, 0, accuracy: 0.01)
     }
 
+    /// Deposit 1000, buy 1000, then sell from 2000 of equity.
+    private func soldFund(accumulate: Bool, shares: Double?, sellAmount: Double) -> FundData {
+        let config = makeConfig(cashApy: 0, accumulate: accumulate)
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 0, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 0, action: .BUY, amount: 1000, shares: shares == nil ? nil : 10),
+            FundEntry(date: "2025-03-01", value: 2000, action: .SELL, amount: sellAmount,
+                      shares: shares.map { $0 * sellAmount / 2000 }),
+        ]
+        return FundData(platform: "test", ticker: "AAPL", config: config, entries: entries)
+    }
+
+    func testCashAvailableIncludesSaleProceeds() {
+        for accumulate in [false, true] {
+            for shares in [nil, 10.0] as [Double?] {
+                for sellAmount in [500.0, 2000.0] {
+                    let fund = soldFund(accumulate: accumulate, shares: shares, sellAmount: sellAmount)
+                    let state = computeFundMetricsForFund(fund, asOfDate: "2025-06-01").state
+                    XCTAssertEqual(state.cashAvailableUsd, sellAmount, accuracy: 0.01,
+                                   "accumulate=\(accumulate) shares=\(String(describing: shares)) sell=\(sellAmount)")
+                }
+            }
+        }
+    }
+
+    func testSaleProceedsFundFullSizeBuy() {
+        var fund = soldFund(accumulate: true, shares: 10, sellAmount: 500)
+        fund.entries.append(FundEntry(date: "2025-05-01", value: 600, action: .HOLD))
+        let state = computeFundMetricsForFund(fund, asOfDate: "2025-05-01").state
+
+        let recommendation = computeRecommendation(config: fund.config, state: state)
+
+        XCTAssertEqual(recommendation?.action, .BUY)
+        XCTAssertEqual(recommendation?.amount ?? 0, 200, accuracy: 0.01)
+    }
+
     // MARK: - Entry Rows
 
     func testComputeEntryRowsBasic() {
