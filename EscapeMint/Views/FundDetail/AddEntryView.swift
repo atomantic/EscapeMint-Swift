@@ -145,6 +145,15 @@ struct AddEntryView: View {
 
     private var isCash: Bool { isCashFund(fundType) }
 
+    /// Nil when the typed withdrawal is larger than the typed balance.
+    private var cashEntry: FundEntry? {
+        cashBalanceEntry(
+            date: isoDateFormatter.string(from: date),
+            startingBalance: parseFormulaValue(value),
+            change: parseFormulaValue(amount)
+        )
+    }
+
     private var features: FundTypeFeatures {
         getFeatures(fundType)
     }
@@ -171,7 +180,7 @@ struct AddEntryView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { isCash ? saveCash() : save() }
-                        .disabled(isSaving)
+                        .disabled(isSaving || (isCash && cashEntry == nil))
                 }
             }
             .onAppear {
@@ -211,7 +220,11 @@ struct AddEntryView: View {
             NumericFieldRow(label: "Cash Balance ($)", text: $value, autoFocus: true)
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $amount)
         } footer: {
-            Text("Positive amount = deposit, negative = withdraw")
+            if cashEntry == nil {
+                Text(cashWithdrawalTooLargeMessage).foregroundColor(.red)
+            } else {
+                Text("Positive amount = deposit, negative = withdraw")
+            }
         }
 
         Section("Details") {
@@ -284,14 +297,9 @@ struct AddEntryView: View {
     }
 
     private func saveCash() {
-        guard !isSaving else { return }
+        guard !isSaving, var entry = cashEntry else { return }
         isSaving = true
         func r(_ v: Double) -> Double { (v * 100).rounded() / 100 }
-        var entry = cashBalanceEntry(
-            date: isoDateFormatter.string(from: date),
-            startingBalance: parseFormulaValue(value),
-            change: parseFormulaValue(amount)
-        )
         let ci = r(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
         let f = r(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
         let ma = r(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }

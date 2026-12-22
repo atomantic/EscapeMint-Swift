@@ -331,8 +331,8 @@ final class EntryFormRulesTests: XCTestCase {
 
     // MARK: - Cash deposits and withdrawals
 
-    func testCashDepositRaisesSavedBalance() {
-        let entry = cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 500)
+    func testCashDepositRaisesSavedBalance() throws {
+        let entry = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 500))
 
         XCTAssertEqual(entry.value, 1500)
         XCTAssertEqual(entry.cash, 1500)
@@ -341,17 +341,25 @@ final class EntryFormRulesTests: XCTestCase {
         XCTAssertEqual(entry.cashFundBalance, 1500)
     }
 
-    func testCashWithdrawalLowersSavedBalanceAndStopsAtZero() {
-        let partial = cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: -250.25)
+    func testCashWithdrawalLowersSavedBalance() throws {
+        let partial = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: -250.25))
         XCTAssertEqual(partial.cash, 749.75)
         XCTAssertEqual(partial.action, .WITHDRAW)
         XCTAssertEqual(partial.amount, 250.25)
 
-        XCTAssertEqual(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -150).cash, 0)
+        let everything = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -100))
+        XCTAssertEqual(everything.cash, 0)
+        XCTAssertEqual(everything.amount, 100)
     }
 
-    func testCashEntryWithoutMovementOnlyRecordsBalance() {
-        let entry = cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 0)
+    func testCashWithdrawalLargerThanBalanceIsRefused() {
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -150))
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -100.01))
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 0, change: -1))
+    }
+
+    func testCashEntryWithoutMovementOnlyRecordsBalance() throws {
+        let entry = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 0))
         XCTAssertEqual(entry.cash, 1000)
         XCTAssertNil(entry.action)
         XCTAssertNil(entry.amount)

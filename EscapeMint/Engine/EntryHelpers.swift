@@ -39,13 +39,20 @@ func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) 
 
 // MARK: - New Entry Defaults
 
+/// Shown by the entry forms when `cashBalanceEntry` refuses a withdrawal.
+let cashWithdrawalTooLargeMessage = "Withdrawal is more than the cash balance"
+
 /// Entry for a cash fund that held `startingBalance` before a deposit (positive `change`)
 /// or withdrawal (negative). `value` and `cash` record the balance afterwards.
-func cashBalanceEntry(date: String, startingBalance: Double, change: Double, decimals: Int = 2) -> FundEntry {
+///
+/// Returns nil when the withdrawal is larger than the balance. Saving it with a zero balance
+/// would record more money leaving than was there; the forms refuse it instead.
+func cashBalanceEntry(date: String, startingBalance: Double, change: Double, decimals: Int = 2) -> FundEntry? {
     let scale = pow(10.0, Double(decimals))
     func r(_ v: Double) -> Double { (v * scale).rounded() / scale }
     let amount = r(change)
-    let balance = r(max(0, r(startingBalance) + amount))
+    let balance = r(r(max(0, startingBalance)) + amount)
+    guard balance >= 0 else { return nil }
     return FundEntry(
         date: date,
         value: balance,

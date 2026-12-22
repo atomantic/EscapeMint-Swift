@@ -109,6 +109,24 @@ struct GuidedAddEntryView: View {
         }
     }
 
+    /// The cash-fund entry for the current fields, starting from the step-3 balance when it was
+    /// filled in. Nil when the withdrawal is larger than that balance.
+    private func cashEntry(for fund: FundData) -> FundEntry? {
+        let override = equityBeforeOverride.trimmingCharacters(in: .whitespaces)
+        let amount = parseFormulaValue(actualAmount)
+        return cashBalanceEntry(
+            date: isoDateFormatter.string(from: date),
+            startingBalance: override.isEmpty ? finalEquity : max(0, parseFormulaValue(override)),
+            change: actualAction == .DEPOSIT ? amount : actualAction == .WITHDRAW ? -amount : 0,
+            decimals: fund.config.dollarDec
+        )
+    }
+
+    private var withdrawalIsTooLarge: Bool {
+        guard let fund, isCashFund(fund.config.fund_type) else { return false }
+        return cashEntry(for: fund) == nil
+    }
+
     private var canAdvanceFromStep1: Bool {
         switch equityInput {
         case .direct:
@@ -231,6 +249,11 @@ struct GuidedAddEntryView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(step == 1 && !canAdvanceFromStep1)
             } else {
+                if withdrawalIsTooLarge {
+                    Text(cashWithdrawalTooLargeMessage)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
                 Button {
                     save()
                 } label: {
@@ -239,7 +262,7 @@ struct GuidedAddEntryView: View {
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving)
+                .disabled(isSaving || withdrawalIsTooLarge)
             }
         }
         .padding(.horizontal)
@@ -354,7 +377,7 @@ struct GuidedAddEntryView: View {
     }
 
     private func save() {
-        guard !isSaving, let fund else { return }
+        guard !isSaving, !withdrawalIsTooLarge, let fund else { return }
         isSaving = true
         let dd = fund.config.dollarDec
         func r(_ v: Double) -> Double {
@@ -364,7 +387,6 @@ struct GuidedAddEntryView: View {
 
         let amt = r(parseFormulaValue(actualAmount))
         var shares = parseFormulaValue(actualShares)
-        let isCash = isCashFund(fund.config.fund_type)
         let fullExit = isFullExit && amt > 0
 
         // Execution price for shares-price mode: prefer actual dollars/shares, fall back
@@ -399,14 +421,8 @@ struct GuidedAddEntryView: View {
         }
 
         var entry: FundEntry
-        if isCash {
-            let change = actualAction == .DEPOSIT ? amt : actualAction == .WITHDRAW ? -amt : 0
-            entry = cashBalanceEntry(
-                date: isoDateFormatter.string(from: date),
-                startingBalance: equityForEntry,
-                change: change,
-                decimals: dd
-            )
+        if isCashFund(fund.config.fund_type), let cashEntry = cashEntry(for: fund) {
+            entry = cashEntry
         } else {
             entry = FundEntry(
                 date: isoDateFormatter.string(from: date),
