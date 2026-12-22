@@ -119,6 +119,9 @@ protocol FundStoreProtocol: Sendable {
     /// readable header-only file. Callers must never treat `nil` as an empty fund (#157).
     nonisolated func readFundEntries(id: String) -> [FundEntry]?
     nonisolated func requestPendingICloudDownloads()
+    /// True when both files of a fund are on this device and up to date, so a fund
+    /// that still can't be read is damaged rather than waiting for a download.
+    nonisolated func hasDownloadedFundFiles(id: String) -> Bool
     /// JSON-driven discovery used by `FundDataStore.reload()`; see `FundDirectorySnapshot`.
     func readFundDirectory() async throws -> FundDirectorySnapshot
 
@@ -586,6 +589,18 @@ actor FundStore {
             }
         } catch {
             Self.logger.warning("Could not list iCloud downloads: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    /// Checks metadata only: reading an evicted file could block on its download.
+    nonisolated func hasDownloadedFundFiles(id: String) -> Bool {
+        guard Self.isSafeFundID(id) else { return false }
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
+        return ["json", "tsv"].allSatisfy { ext in
+            let url = fundsDirectory.appendingPathComponent("\(id).\(ext)")
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let values = try? url.resourceValues(forKeys: keys) else { return false }
+            return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
         }
     }
 
@@ -1554,14 +1569,30 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
 /// index) when the `date` column is empty or missing so `parseTSV`'s `compactMap`
 /// drops it. `parseEntry` itself stays non-optional for callers that parse a single
 /// known-good row.
+///
+/// With `requireComplete`, a row whose `value` is missing or not a number is rejected
+/// too. A blank `value` is fine in a full-width row with later columns filled in: web-app
+/// imports write trades, deposits and interest that way, and it has always meant 0.
+/// Rejecting those rows hid the whole fund. Exports pad every row to the header's width,
+/// so a blank `value` in a shorter row means the row was cut short.
 func parseEntryRow(_ line: String, headers: [String], rowIndex: Int, requireComplete: Bool = false) -> FundEntry? {
-    let entry = parseEntry(line, headers: headers, missingValue: requireComplete ? .nan : 0)
-    if requireComplete && !entry.value.isFinite { return nil }
+    var entry = parseEntry(line, headers: headers, missingValue: requireComplete ? .nan : 0)
+    if requireComplete && !entry.value.isFinite {
+        guard hasIntentionallyBlankValue(line, headers: headers) else { return nil }
+        entry.value = 0
+    }
     guard !entry.date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         tsvLogger.warning("dropping malformed TSV row \(rowIndex): missing/empty date column")
         return nil
     }
     return entry
+}
+
+private func hasIntentionallyBlankValue(_ line: String, headers: [String]) -> Bool {
+    let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+    guard fields.count >= headers.count,
+          let index = headers.firstIndex(of: "value"), fields[index].isEmpty else { return false }
+    return fields[(index + 1)...].contains { !$0.isEmpty }
 }
 
 /// Rounds to `decimals` places to avoid IEEE 754 artifacts (e.g. 45.55000000000001).

@@ -158,16 +158,27 @@ struct DashboardView: View, SizeClassAware {
                 totalCount: store.funds.count
             )
         } else if store.pendingFundCount > 0 {
-            let count = store.pendingFundCount
-            let noun = count == 1 ? "fund" : "funds"
-            EscapeMintLoadingBanner(
-                message: store.isICloud
-                    ? "Waiting for \(count) \(noun) in iCloud Drive"
-                    : "Couldn’t read \(count) \(noun). Check the fund files.",
-                progress: nil,
-                loadedCount: store.funds.count,
-                totalCount: store.funds.count + count
-            )
+            let unreadable = store.isICloud ? store.unreadableFundIds.sorted() : store.pendingFundIds.sorted()
+            let waiting = store.pendingFundCount - unreadable.count
+            if waiting > 0 {
+                EscapeMintLoadingBanner(
+                    message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
+                    progress: nil,
+                    loadedCount: store.funds.count,
+                    totalCount: store.funds.count + store.pendingFundCount
+                )
+            }
+            if !unreadable.isEmpty {
+                Label(
+                    "Couldn’t read \(unreadable.count) \(unreadable.count == 1 ? "fund" : "funds"). Check the fund files: \(unreadable.joined(separator: ", "))",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .cardStyle()
+            }
         }
     }
 
