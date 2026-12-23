@@ -211,6 +211,21 @@ struct ContentView: View {
             ),
             message: store.lastDiskWriteError ?? ""
         )
+        .alert(
+            "Changed on Two Devices",
+            isPresented: Binding(
+                get: { !store.syncConflicts.isEmpty && (!auth.isEnabled || auth.isUnlocked) },
+                set: { if !$0 { store.syncConflicts = [] } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("""
+            \(store.syncConflicts.joined(separator: ", ")) changed here and on another device, and the \
+            changes couldn't be combined. iCloud's version is in use. Both versions are saved in the \
+            Backups folder, in folders starting with "conflict". Check these funds and add anything missing.
+            """)
+        }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let fundId = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
             NotificationCenter.default.postSelectFund(id: fundId)
