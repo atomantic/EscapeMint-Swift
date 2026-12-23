@@ -128,6 +128,9 @@ extension FundConfig {
     /// When false, cash lives in the platform's shared cash fund.
     var managesOwnCash: Bool { manage_cash != false }
 
+    /// Whether sells keep the position open (defaults to false, which is harvest mode).
+    var accumulates: Bool { accumulate == true }
+
     /// Effective equity-input method for the guided entry wizard.
     /// Defaults to `.direct` for all fund types — the common case is a user who can
     /// see the fund's current dollar value on their trading platform. `.shares_price`

@@ -39,6 +39,39 @@ func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) 
 
 // MARK: - New Entry Defaults
 
+/// Shown by the entry forms when `cashBalanceEntry` refuses a withdrawal.
+let cashWithdrawalTooLargeMessage = "Withdrawal is more than the cash balance"
+
+/// Entry for a cash fund that held `startingBalance` before a deposit (positive `change`)
+/// or withdrawal (negative). `value` and `cash` record the balance afterwards.
+///
+/// Returns nil when the withdrawal is larger than the balance. Saving it with a zero balance
+/// would record more money leaving than was there; the forms refuse it instead.
+func cashBalanceEntry(date: String, startingBalance: Double, change: Double, decimals: Int = 2) -> FundEntry? {
+    let scale = pow(10.0, Double(decimals))
+    func r(_ v: Double) -> Double { (v * scale).rounded() / scale }
+    let amount = r(change)
+    let balance = r(r(max(0, startingBalance)) + amount)
+    guard balance >= 0 else { return nil }
+    return FundEntry(
+        date: date,
+        value: balance,
+        cash: balance,
+        action: amount > 0 ? .DEPOSIT : amount < 0 ? .WITHDRAW : nil,
+        amount: amount != 0 ? abs(amount) : nil
+    )
+}
+
+extension FundEntry {
+    /// Drops the traded amount and shares from a HOLD. The entry forms disable those fields
+    /// on HOLD but keep their text, and a HOLD amount is read as a cash deposit.
+    mutating func clearTradeOnHold() {
+        guard action == .HOLD else { return }
+        amount = nil
+        shares = nil
+    }
+}
+
 private func shareBalance(after entry: FundEntry, current: Double) -> Double {
     guard let shares = entry.shares else { return current }
     switch entry.action {
@@ -118,16 +151,23 @@ func getCumulativeShares(entries: [FundEntry], beforeDate: String) -> Double {
 
 // MARK: - Fund Size
 
+/// Note text recording cash moved by an entry. Written without a thousands separator so
+/// every version of the parser below reads the full amount.
+func cashMovementNote(_ label: String, amount: Double) -> String {
+    "\(label): $" + String(format: "%.2f", amount)
+}
+
 /// Parse explicit `Deposit: $X` / `Withdrawal: $Y` amounts embedded in an entry's
 /// notes. Returns zeros when the marker is absent or unparseable.
 private func parseDepositWithdrawal(from notes: String?) -> (deposit: Double, withdrawal: Double) {
     guard let notes else { return (0, 0) }
     func amount(after label: String) -> Double {
-        guard let match = notes.range(of: "\(label):\\s*\\$?([\\d.]+)", options: .regularExpression) else { return 0 }
+        guard let match = notes.range(of: "\(label):\\s*\\$?([\\d.,]+)", options: .regularExpression) else { return 0 }
         let numStr = notes[match]
             .replacingOccurrences(of: "\(label):", with: "")
             .trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "$", with: "")
+            .replacingOccurrences(of: ",", with: "")
         return Double(numStr) ?? 0
     }
     return (amount(after: "Deposit"), amount(after: "Withdrawal"))

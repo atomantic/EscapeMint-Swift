@@ -61,7 +61,7 @@ final class WidgetDataProvider {
                     ticker: summary.fund.ticker.uppercased(),
                     platform: summary.fund.platform.capitalized,
                     value: summary.currentValue,
-                    gainPct: summary.metrics.gainPct,
+                    gainPct: summary.metrics.gainPct * 100,
                     isDueForAction: summary.isDueForAction,
                     recommendedAction: summary.recommendation?.action.rawValue,
                     recommendedAmount: summary.recommendation?.amount
@@ -71,7 +71,7 @@ final class WidgetDataProvider {
         let snapshot = WidgetSnapshot(
             totalValue: portfolio.totalValue,
             totalGainUsd: portfolio.totalGainUsd,
-            totalGainPct: portfolio.totalGainPct,
+            totalGainPct: portfolio.totalGainPct * 100,
             activeFunds: portfolio.activeFunds,
             actionableCount: actionable.count,
             topFunds: topFunds,

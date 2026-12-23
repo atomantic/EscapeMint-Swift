@@ -688,6 +688,31 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(current.totalValue, 0)
     }
 
+    @MainActor
+    func testSnapshotGainsAreWholePercents() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-percent-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "broker", ticker: "vti",
+            config: FundConfig(fund_type: .stock, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1150, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snapshot.totalGainPct, 15, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).gainPct, 15, accuracy: 0.001)
+        XCTAssertTrue(PortfolioVoiceSummary.topPerformer(snapshot).contains("+15.0%"))
+    }
+
     /// `readSnapshot()` must NEVER crash — the widget extension calls this on every
     /// timeline refresh. It can legitimately return nil (no App Group, missing file,
     /// or undecodable contents) OR a fully-populated snapshot, so assert whichever

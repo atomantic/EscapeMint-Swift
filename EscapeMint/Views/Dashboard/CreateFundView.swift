@@ -79,11 +79,15 @@ struct CreateFundView: View {
     }
 
     /// Whether a cash fund already exists for the entered platform
-    private var platformCashExists: Bool {
-        let p = platform.lowercased().trimmingCharacters(in: .whitespaces)
+    private var platformCashExists: Bool { platformCashFundId != nil }
+
+    private var platformCashFundId: String? {
         let store = FundDataStore.shared
         // A cash fund still downloading from iCloud exists too; never recreate it empty.
-        return (store.funds + store.pendingFunds.values).contains { $0.platform.lowercased() == p && $0.config.fund_type == .cash }
+        return existingCashFundId(
+            platform: platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
+            funds: store.funds + store.pendingFunds.values
+        )
     }
 
     var body: some View {
@@ -499,6 +503,9 @@ struct CreateFundView: View {
         config.max_at_pct = maxThresholdStored(entered: maxAtPct)
         config.accumulate = accumulate
         config.manage_cash = manageCash
+        if needsPlatformCash, let cashFundId = platformCashFundId {
+            config.cash_fund = cashFundId
+        }
         config.margin_enabled = marginEnabled
         if isTradingFund && fallbackEnabled {
             config.fallback_enabled = true
