@@ -288,38 +288,66 @@ func buildCashSyncEntry(
     return .success((cashFundId, cashEntry))
 }
 
+/// What editing or deleting a trade means for the cash fund it was mirrored to.
+enum CashEditOutcome: Equatable {
+    /// The cash moved is the same, or the trade has no automatic cash entry (it was
+    /// imported, or the entry was edited by hand).
+    case unchanged
+    case updated([FundEntry])
+    /// The right change can't be worked out. Cash is left alone and the user should check it.
+    case needsReview
+}
+
 /// Cash-fund entries after a trade that was mirrored there by `buildCashSyncEntry` is edited
 /// (`updated`) or deleted (`updated == nil`). Later balances move by the difference, up to
 /// the next row that records a balance without a deposit or withdrawal.
 ///
-/// Returns nil when nothing should change: the cash moved is the same, or the trade has no
-/// automatic cash entry (it was imported, or the entry was edited by hand).
+/// Automatic entries don't name the trade that made them, so they are matched by date, ticker,
+/// action, and amount. `funds` (as before the edit) shows whether every matching trade has its
+/// own entry. If not, one was imported, and the entry may belong to the other trade.
 func cashEntriesAfterTradeEdit(
-    source: FundData, original: FundEntry, updated: FundEntry?, cashFund: FundData
-) -> [FundEntry]? {
+    source: FundData, original: FundEntry, updated: FundEntry?, cashFund: FundData, funds: [FundData]
+) -> CashEditOutcome {
     guard !source.config.managesOwnCash,
           cashFund.id == resolveCashFundId(config: source.config, platform: source.platform),
           cashFund.id != source.id, cashFund.config.fund_type == .cash,
           let amount = original.amount, amount > 0,
-          let action = original.action, action == .BUY || action == .SELL else { return nil }
-    if let updated, updated.date == original.date, updated.action == action, updated.amount == amount { return nil }
+          let action = original.action, action == .BUY || action == .SELL else { return .unchanged }
+    if let updated, updated.date == original.date, updated.action == action, updated.amount == amount { return .unchanged }
 
+    let ticker = source.ticker.uppercased()
+    func matches(_ entry: FundEntry, _ action: FundAction) -> Bool {
+        entry.date == original.date && entry.action == action
+            && abs((entry.amount ?? 0) - amount) < FundMath.currencyTolerance / 2
+    }
     var entries = sortedChronologically(cashFund.entries)
     let mirrored: FundAction = action == .BUY ? .WITHDRAW : .DEPOSIT
-    guard let index = entries.lastIndex(where: {
-        $0.date == original.date && $0.action == mirrored
-            && abs(($0.amount ?? 0) - amount) < FundMath.currencyTolerance / 2
-            && $0.notes?.hasPrefix("Auto: \(action.rawValue) \(source.ticker.uppercased()) ") == true
-    }) else { return nil }
+    let candidates = entries.indices.filter {
+        matches(entries[$0], mirrored) && entries[$0].notes?.hasPrefix("Auto: \(action.rawValue) \(ticker) ") == true
+    }
+    guard let index = candidates.last else { return .unchanged }
+    let trades = funds.filter {
+        !$0.config.managesOwnCash && $0.ticker.uppercased() == ticker
+            && resolveCashFundId(config: $0.config, platform: $0.platform) == cashFund.id
+    }.reduce(0) { $0 + $1.entries.filter { matches($0, action) }.count }
+    guard trades == candidates.count else { return .needsReview }
 
     func shiftBalances(from start: Int, by change: Double) {
         for i in entries.indices.dropFirst(start) {
             guard entries[i].action != nil else { return }
-            let balance = max(0, ((entries[i].cashFundBalance + change) * 100).rounded() / 100)
+            let balance = ((entries[i].cashFundBalance + change) * 100).rounded() / 100
             entries[i].value = balance
             entries[i].cash = balance
         }
     }
+    /// A withdrawal larger than the cash held is saved with a zero balance, so the balances
+    /// after it don't reflect its full amount.
+    func isClamped(at index: Int) -> Bool {
+        let before = index > 0 ? entries[index - 1].cashFundBalance : 0
+        return entries[index].action == .WITHDRAW && entries[index].cashFundBalance == 0
+            && before + FundMath.currencyTolerance / 2 < (entries[index].amount ?? 0)
+    }
+    guard !isClamped(at: index) else { return .needsReview }
     entries.remove(at: index)
     shiftBalances(from: index, by: action == .BUY ? amount : -amount)
 
@@ -329,11 +357,13 @@ func cashEntriesAfterTradeEdit(
         if case .success(let write) = buildCashSyncEntry(source: source, entry: updated, cashFund: adjusted) {
             insertChronologically(write.entry, into: &entries)
             let position = (entries.lastIndex { $0.date <= write.entry.date } ?? entries.count - 1) + 1
+            guard !isClamped(at: position - 1) else { return .needsReview }
             let moved = write.entry.amount ?? 0
             shiftBalances(from: position, by: write.entry.action == .WITHDRAW ? -moved : moved)
         }
     }
-    return entries
+    // Recorded amounts that can't explain the balances need a person to look.
+    return entries.contains { $0.cashFundBalance < 0 } ? .needsReview : .updated(entries)
 }
 
 // MARK: - Live Recommendation

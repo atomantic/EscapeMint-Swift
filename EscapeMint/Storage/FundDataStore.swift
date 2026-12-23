@@ -126,6 +126,7 @@ final class FundDataStore {
     /// Set whenever a mutation's disk write fails. The root view observes this
     /// and shows a toast so the user knows their change didn't persist, instead
     /// of discovering it silently on next relaunch / iCloud reload.
+    /// Also used when a trade was saved but its cash entry needs checking by hand.
     var lastDiskWriteError: String?
 
     private func recordDiskError(_ context: String, _ error: Error) {
@@ -969,21 +970,31 @@ final class FundDataStore {
         let source: FundData
         let original: FundEntry
         let updated: FundEntry?
+        let funds: [FundData]
     }
 
     /// The trade as it was before the edit, for updating its automatic cash entry afterwards.
     private func cashEditForTrade(fundId: String, original: FundEntry, updated: FundEntry?) -> TradeCashEdit? {
-        fund(byId: fundId).map { TradeCashEdit(source: $0, original: original, updated: updated) }
+        fund(byId: fundId).map { TradeCashEdit(source: $0, original: original, updated: updated, funds: funds) }
     }
 
     /// Reads the cash fund when it runs, so a change made during the trade's write is kept.
     private func applyCashEdit(_ edit: TradeCashEdit?) async {
         guard let edit,
-              let cashFund = fund(byId: resolveCashFundId(config: edit.source.config, platform: edit.source.platform)),
-              let entries = cashEntriesAfterTradeEdit(
-                source: edit.source, original: edit.original, updated: edit.updated, cashFund: cashFund
-              ) else { return }
-        await replaceEntries(fundId: cashFund.id, entries: entries, allowClearingEntries: true)
+              let cashFund = fund(byId: resolveCashFundId(config: edit.source.config, platform: edit.source.platform))
+        else { return }
+        switch cashEntriesAfterTradeEdit(
+            source: edit.source, original: edit.original, updated: edit.updated, cashFund: cashFund, funds: edit.funds
+        ) {
+        case .unchanged: break
+        case .updated(let entries):
+            await replaceEntries(fundId: cashFund.id, entries: entries, allowClearingEntries: true)
+        case .needsReview:
+            // Don't hide a failed write of the trade itself.
+            if lastDiskWriteError == nil {
+                lastDiskWriteError = "Trade saved. \(cashFund.id) was left as it was, so check its cash balance."
+            }
+        }
     }
 
     /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
