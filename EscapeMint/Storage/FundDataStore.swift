@@ -992,7 +992,7 @@ final class FundDataStore {
         case .needsReview:
             // Don't hide a failed write of the trade itself.
             if lastDiskWriteError == nil {
-                lastDiskWriteError = "Trade saved. \(cashFund.id) was left as it was, so check its cash balance."
+                lastDiskWriteError = "Your change was saved. \(cashFund.id) was left as it was, so check its cash balance."
             }
         }
     }
