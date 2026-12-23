@@ -109,6 +109,11 @@ struct GuidedAddEntryView: View {
         }
     }
 
+    private var numbersAreValid: Bool {
+        [enteredEquity, sharesForDca, actualAmount, actualShares, equityBeforeOverride, equityAfterOverride,
+         dividendStr, marginAvailableStr, marginBorrowedStr, cashInterestStr, feeStr].allSatisfy { isValidFormulaInput($0) }
+    }
+
     /// The cash-fund entry for the current fields, starting from the step-3 balance when it was
     /// filled in. Nil when the withdrawal is larger than that balance.
     private func cashEntry(for fund: FundData) -> FundEntry? {
@@ -247,7 +252,7 @@ struct GuidedAddEntryView: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(step == 1 && !canAdvanceFromStep1)
+                .disabled(!numbersAreValid || (step == 1 && !canAdvanceFromStep1))
             } else {
                 if withdrawalIsTooLarge {
                     Text(cashWithdrawalTooLargeMessage)
@@ -262,7 +267,7 @@ struct GuidedAddEntryView: View {
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || withdrawalIsTooLarge)
+                .disabled(isSaving || !numbersAreValid || withdrawalIsTooLarge)
             }
         }
         .padding(.horizontal)

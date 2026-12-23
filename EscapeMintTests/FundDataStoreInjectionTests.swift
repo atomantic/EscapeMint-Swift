@@ -381,6 +381,59 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(notified, 1, "An empty portfolio must invalidate snapshots from a prior launch")
     }
 
+    func testNewDayRecomputesOnceTheDateChanges() async {
+        let fund = makeFund(platform: "fakestore", ticker: "btc", entries: sampleEntries())
+        let store = FundDataStore(store: FakeFundStore(seed: [fund]))
+        await store.loadIfNeeded()
+        let revision = store.revision
+
+        await store.refreshForNewDay(today: todayString())
+        XCTAssertEqual(store.revision, revision)
+        await store.refreshForNewDay(today: "2999-01-01")
+        XCTAssertGreaterThan(store.revision, revision)
+    }
+
+    func testDeletingTradeUpdatesPlatformCash() async throws {
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        let trading = FundData(platform: "fakestore", ticker: "vti",
+                               config: FundConfig(fund_type: .stock, manage_cash: false), entries: [buy])
+        let cash = FundData(platform: "fakestore", ticker: "cash", config: FundConfig(fund_type: .cash), entries: [
+            FundEntry(date: "2025-01-01", value: 1000, cash: 1000),
+            FundEntry(date: "2025-02-01", value: 700, cash: 700, action: .WITHDRAW, amount: 300, notes: "Auto: BUY VTI $300"),
+        ])
+        let fake = FakeFundStore(seed: [trading, cash])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let deleted = await store.deleteEntry(fundId: trading.id, original: buy, index: 0)
+
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(store.fund(byId: cash.id)?.entries.map(\.cashFundBalance), [1000])
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries.count, 1)
+    }
+
+    func testDeletingImportedTwinLeavesCashAndAsksForReview() async throws {
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        var imported = buy
+        imported.notes = "Imported"
+        let trading = FundData(platform: "fakestore", ticker: "vti",
+                               config: FundConfig(fund_type: .stock, manage_cash: false), entries: [buy, imported])
+        let cash = FundData(platform: "fakestore", ticker: "cash", config: FundConfig(fund_type: .cash), entries: [
+            FundEntry(date: "2025-01-01", value: 1000, cash: 1000),
+            FundEntry(date: "2025-02-01", value: 700, cash: 700, action: .WITHDRAW, amount: 300, notes: "Auto: BUY VTI $300"),
+        ])
+        let fake = FakeFundStore(seed: [trading, cash])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let deleted = await store.deleteEntry(fundId: trading.id, original: imported, index: 1)
+
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy])
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries, cash.entries)
+        XCTAssertNotNil(store.lastDiskWriteError)
+    }
+
     /// loadIfNeeded streams configs + entries from the injected fake and recomputes
     /// derived state — no real filesystem touched.
     func testLoadIfNeededReadsFromInjectedFake() async throws {

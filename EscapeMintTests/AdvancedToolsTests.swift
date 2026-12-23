@@ -105,10 +105,29 @@ final class AdvancedToolsTests: XCTestCase {
         ]
 
         let result = recalculateFundSize(entries: entries, config: config)
-        // value should be recalculated: 20 shares * 50 = 1000
-        XCTAssertEqual(result[0].value, 1000, accuracy: 0.01)
+        // Equity before the first buy is 0; the engine adds the $1,000 trade itself.
+        XCTAssertEqual(result[0].value, 0, accuracy: 0.01)
+        XCTAssertEqual(result[0].postActionValue, 1000, accuracy: 0.01)
         // 20 shares * 55 = 1100
         XCTAssertEqual(result[1].value, 1100, accuracy: 0.01)
+    }
+
+    func testRecalculateValueIsEquityBeforeTheTrade() {
+        let config = FundConfig(fund_type: .stock, status: .active, accumulate: true)
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000, shares: 20, price: 50),
+            FundEntry(date: "2025-01-08", value: 0, action: .BUY, amount: 600, shares: 10, price: 60),
+            FundEntry(date: "2025-01-15", value: 0, action: .SELL, amount: 350, shares: 5, price: 70),
+        ]
+        let result = recalculateFundSize(entries: entries, config: config)
+        XCTAssertEqual(result.map(\.value), [0, 1200, 2100])
+        XCTAssertEqual(result.map(\.postActionValue), [1000, 1800, 1750])
+    }
+
+    func testRecalculateKeepsValueWithoutShareRecords() {
+        let entries = [FundEntry(date: "2025-01-01", value: 1234, action: .HOLD, price: 50)]
+        let result = recalculateFundSize(entries: entries, config: FundConfig(fund_type: .stock))
+        XCTAssertEqual(result[0].value, 1234)
     }
 
     func testRecalculatePreservesOriginalOrder() {

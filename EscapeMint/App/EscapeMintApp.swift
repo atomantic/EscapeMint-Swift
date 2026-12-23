@@ -132,9 +132,9 @@ struct EscapeMintApp: App {
         }
         #endif
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background, !RuntimeEnvironment.isRunningUnitTests {
-                AuthManager.shared.lock()
-            }
+            guard !RuntimeEnvironment.isRunningUnitTests else { return }
+            if newPhase == .background { AuthManager.shared.lock() }
+            if newPhase == .active { Task { await FundDataStore.shared.refreshForNewDay() } }
         }
         #if os(macOS)
         Settings {
@@ -228,7 +228,7 @@ struct ContentView: View {
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let fundId = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
-            NotificationCenter.default.postSelectFund(id: fundId)
+            PendingFundLink.open(id: fundId)
         }
         .sheet(isPresented: $showIntroGuide) {
             IntroGuideView(isPresented: $showIntroGuide)
@@ -312,6 +312,13 @@ struct ContentView: View {
         }
     }
 
+    private func showFund(_ id: String) {
+        _ = PendingFundLink.take()
+        selectedTab = 0
+        dashboardPath = NavigationPath()
+        dashboardPath.append(id)
+    }
+
     @ViewBuilder
     private var tabContent: some View {
         if #available(iOS 18.0, *) {
@@ -338,11 +345,8 @@ struct ContentView: View {
                 }
             }
             .liquidGlassTabBar()
-            .onReceive(NotificationCenter.default.selectFundPublisher()) { id in
-                selectedTab = 0
-                dashboardPath = NavigationPath()
-                dashboardPath.append(id)
-            }
+            .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
+            .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         } else {
             TabView(selection: $selectedTab) {
                 NavigationStack(path: $dashboardPath) {
@@ -366,11 +370,8 @@ struct ContentView: View {
                     .tabItem { Label("Settings", systemImage: "gear") }
                     .tag(4)
             }
-            .onReceive(NotificationCenter.default.selectFundPublisher()) { id in
-                selectedTab = 0
-                dashboardPath = NavigationPath()
-                dashboardPath.append(id)
-            }
+            .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
+            .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         }
     }
     #endif
@@ -485,6 +486,20 @@ struct MacContentView: View {
         saveSidebarCollapsedState()
     }
 
+    private func showFund(_ id: String) {
+        _ = PendingFundLink.take()
+        selectedNav = .fund(id)
+        // Auto-expand platform if collapsed
+        if let fund = store.funds.first(where: { $0.id == id }) {
+            let closed = fund.config.status == .closed
+            let key = sidebarPlatformKey(fund.platform, closed: closed)
+            if collapsedPlatforms.contains(key) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { _ = collapsedPlatforms.remove(key) }
+                saveSidebarCollapsedState()
+            }
+        }
+    }
+
     private func saveSidebarCollapsedState() {
         UserDefaults.standard.set(Array(collapsedPlatforms), forKey: AppStorageKeys.sidebarCollapsed)
     }
@@ -508,18 +523,8 @@ struct MacContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
-        .onReceive(NotificationCenter.default.selectFundPublisher()) { id in
-            selectedNav = .fund(id)
-            // Auto-expand platform if collapsed
-            if let fund = store.funds.first(where: { $0.id == id }) {
-                let closed = fund.config.status == .closed
-                let key = sidebarPlatformKey(fund.platform, closed: closed)
-                if collapsedPlatforms.contains(key) {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { _ = collapsedPlatforms.remove(key) }
-                    saveSidebarCollapsedState()
-                }
-            }
-        }
+        .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
+        .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         .onReceive(NotificationCenter.default.showAddEntryPublisher()) { id in
             pendingAddEntryFundId = id
         }

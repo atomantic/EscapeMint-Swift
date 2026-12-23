@@ -13,6 +13,26 @@ enum NotificationUserInfoKey {
     static let fundId = "fundId"
 }
 
+// MARK: - Links From Outside the App
+
+/// A fund opened from a reminder or Spotlight. The main view isn't on screen while the app
+/// is loading or locked and would miss the notification, so it also checks here when it appears.
+@MainActor
+enum PendingFundLink {
+    private static var fundId: String?
+
+    static func open(id: String) {
+        fundId = id
+        NotificationCenter.default.postSelectFund(id: id)
+    }
+
+    /// The waiting fund, if any. Clears it, so a link opens once.
+    static func take() -> String? {
+        defer { fundId = nil }
+        return fundId
+    }
+}
+
 // MARK: - Typed Post Helpers
 
 /// Typed wrappers around the navigation notifications so call sites don't pass a

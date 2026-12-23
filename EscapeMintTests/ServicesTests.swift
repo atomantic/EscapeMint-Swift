@@ -260,6 +260,30 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(got.minute, 0)
     }
 
+    /// Before 9 AM on the due day, that day's reminder is still ahead and must be kept.
+    @MainActor
+    func testReminderStaysOnDueDayUntilItFires() throws {
+        let manager = makeDCAManager()
+        let fund = FundData(
+            platform: "test", ticker: "ETH", config: FundConfig(fund_type: .crypto, interval_days: 7),
+            entries: [FundEntry(date: "2026-01-01", value: 1000)]
+        )
+        let cal = Calendar.current
+        let dueDay = try XCTUnwrap(isoDateFormatter.date(from: "2026-01-08"))
+        func at(_ hour: Int) throws -> Date { try XCTUnwrap(cal.date(bySettingHour: hour, minute: 0, second: 0, of: dueDay)) }
+
+        XCTAssertEqual(manager.computeNextDCADate(fund: fund, intervalDays: 7, now: try at(7)), try at(9))
+        XCTAssertEqual(manager.computeNextDCADate(fund: fund, intervalDays: 7, now: try at(10)),
+                       cal.date(byAdding: .day, value: 1, to: try at(9)))
+    }
+
+    @MainActor
+    func testPendingFundLinkOpensOnce() {
+        PendingFundLink.open(id: "broker-vti")
+        XCTAssertEqual(PendingFundLink.take(), "broker-vti")
+        XCTAssertNil(PendingFundLink.take())
+    }
+
     /// No entries → schedule tomorrow at 09:00. Pinned relative to `now` as a fixed
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).
     @MainActor

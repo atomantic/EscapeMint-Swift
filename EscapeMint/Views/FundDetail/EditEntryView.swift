@@ -31,6 +31,11 @@ struct EditEntryView: View {
 
     private var isCash: Bool { fundType == .cash }
 
+    private var numbersAreValid: Bool {
+        [value, amount, shares, price, dividend, expense, marginAvailable, marginBorrowed,
+         fundSizeText, cashInterest].allSatisfy { isValidFormulaInput($0) }
+    }
+
     init(entry: FundEntry, entryIndex: Int, fundId: String, fundType: FundType, fundConfig: FundConfig, existingEntries: [FundEntry] = [], onSaved: @escaping () -> Void) {
         self.entry = entry
         self.entryIndex = entryIndex
@@ -88,7 +93,7 @@ struct EditEntryView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(isSaving)
+                        .disabled(isSaving || !numbersAreValid)
                 }
             }
             .confirmationDialog("Delete this entry?", isPresented: $showDeleteConfirm) {

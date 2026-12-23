@@ -49,7 +49,11 @@ struct NumericFieldRow: View {
                         text = newValue.replacingOccurrences(of: "-", with: "")
                     }
                 }
-            if let formulaHint {
+            if !isValidFormulaInput(text) {
+                Text("Check number")
+                    .font(.caption)
+                    .foregroundColor(.red)
+            } else if let formulaHint {
                 Text(formulaHint)
                     .font(.caption)
                     .foregroundColor(.mint)
@@ -145,6 +149,11 @@ struct AddEntryView: View {
 
     private var isCash: Bool { isCashFund(fundType) }
 
+    private var numbersAreValid: Bool {
+        [value, amount, shares, price, deposit, withdrawal, dividend, cashInterest, fee,
+         marginAvailable, marginBorrowed, fundSizeOverride].allSatisfy { isValidFormulaInput($0) }
+    }
+
     /// Nil when the typed withdrawal is larger than the typed balance.
     private var cashEntry: FundEntry? {
         cashBalanceEntry(
@@ -180,7 +189,7 @@ struct AddEntryView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { isCash ? saveCash() : save() }
-                        .disabled(isSaving || (isCash && cashEntry == nil))
+                        .disabled(isSaving || !numbersAreValid || (isCash && cashEntry == nil))
                 }
             }
             .onAppear {

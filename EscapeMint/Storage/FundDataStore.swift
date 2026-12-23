@@ -126,6 +126,7 @@ final class FundDataStore {
     /// Set whenever a mutation's disk write fails. The root view observes this
     /// and shows a toast so the user knows their change didn't persist, instead
     /// of discovering it silently on next relaunch / iCloud reload.
+    /// Also used when a trade was saved but its cash entry needs checking by hand.
     var lastDiskWriteError: String?
 
     /// Funds edited here and on another device whose changes couldn't be combined.
@@ -152,6 +153,8 @@ final class FundDataStore {
     private var fundVersions: [String: Int] = [:]
     private struct CachedFundMetrics {
         let version: Int
+        /// Date the metrics were computed for; targets, APY, and due status depend on it.
+        let asOfDate: String
         let metrics: FundMetrics
         let state: FundState
     }
@@ -244,6 +247,7 @@ final class FundDataStore {
     // MARK: - Initial Load (Progressive)
 
     func loadIfNeeded() async {
+        observeDayChange()
         if let startupTask {
             await startupTask.value
             return
@@ -950,7 +954,9 @@ final class FundDataStore {
     @discardableResult
     func replaceEntry(fundId: String, original: FundEntry, index: Int, with updated: FundEntry) async -> Bool {
         guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: { $0 = updated }) else { return false }
+        let cashEdit = cashEditForTrade(fundId: fundId, original: original, updated: updated)
         await replaceEntries(fundId: fundId, entries: entries)
+        await applyCashEdit(cashEdit)
         return true
     }
 
@@ -959,9 +965,42 @@ final class FundDataStore {
     @discardableResult
     func deleteEntry(fundId: String, original: FundEntry, index: Int) async -> Bool {
         guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: nil) else { return false }
+        let cashEdit = cashEditForTrade(fundId: fundId, original: original, updated: nil)
         // Deleting the only entry is an explicit, user-requested clear.
         await replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: true)
+        await applyCashEdit(cashEdit)
         return true
+    }
+
+    private struct TradeCashEdit {
+        let source: FundData
+        let original: FundEntry
+        let updated: FundEntry?
+        let funds: [FundData]
+    }
+
+    /// The trade as it was before the edit, for updating its automatic cash entry afterwards.
+    private func cashEditForTrade(fundId: String, original: FundEntry, updated: FundEntry?) -> TradeCashEdit? {
+        fund(byId: fundId).map { TradeCashEdit(source: $0, original: original, updated: updated, funds: funds) }
+    }
+
+    /// Reads the cash fund when it runs, so a change made during the trade's write is kept.
+    private func applyCashEdit(_ edit: TradeCashEdit?) async {
+        guard let edit,
+              let cashFund = fund(byId: resolveCashFundId(config: edit.source.config, platform: edit.source.platform))
+        else { return }
+        switch cashEntriesAfterTradeEdit(
+            source: edit.source, original: edit.original, updated: edit.updated, cashFund: cashFund, funds: edit.funds
+        ) {
+        case .unchanged: break
+        case .updated(let entries):
+            await replaceEntries(fundId: cashFund.id, entries: entries, allowClearingEntries: true)
+        case .needsReview:
+            // Don't hide a failed write of the trade itself.
+            if lastDiskWriteError == nil {
+                lastDiskWriteError = "Your change was saved. \(cashFund.id) was left as it was, so check its cash balance."
+            }
+        }
     }
 
     /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
@@ -1092,6 +1131,25 @@ final class FundDataStore {
         let freshMetrics: [(FundMetrics, FundState)]
     }
 
+    /// Date of the derived state on screen, or nil before the first recompute.
+    private var computedDate: String?
+    private var dayChangeObserver: (any NSObjectProtocol)?
+
+    /// Due status, targets, and APY move with the date even when no file changes.
+    func refreshForNewDay(today: String = todayString()) async {
+        guard isLoaded, let computedDate, computedDate != today else { return }
+        await recompute()
+    }
+
+    private func observeDayChange() {
+        guard dayChangeObserver == nil else { return }
+        dayChangeObserver = NotificationCenter.default.addObserver(
+            forName: .NSCalendarDayChanged, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refreshForNewDay() }
+        }
+    }
+
     private func recompute() async {
         await recomputeWith(funds, generation: mutationGeneration)
     }
@@ -1135,7 +1193,7 @@ final class FundDataStore {
         stale.reserveCapacity(snapshot.count)
         for (i, fund) in snapshot.enumerated() {
             let version = fundVersions[fund.id, default: 0]
-            if let cached = fundMetricsCache[fund.id], cached.version == version {
+            if let cached = fundMetricsCache[fund.id], cached.version == version, cached.asOfDate == today {
                 cachedPerFund[i] = (cached.metrics, cached.state)
             } else {
                 stale.append((i, fund.id, version))
@@ -1182,10 +1240,12 @@ final class FundDataStore {
         // Update per-fund cache with fresh metrics, drop entries for vanished funds.
         for (j, entry) in stale.enumerated() {
             let (m, s) = result.freshMetrics[j]
-            fundMetricsCache[entry.fundId] = CachedFundMetrics(version: entry.version, metrics: m, state: s)
+            fundMetricsCache[entry.fundId] = CachedFundMetrics(version: entry.version, asOfDate: today, metrics: m, state: s)
         }
         let liveIds = Set(snapshot.map(\.id))
         fundMetricsCache = fundMetricsCache.filter { liveIds.contains($0.key) }
+
+        computedDate = today
 
         // `funds` was committed synchronously before detached work began. Only
         // install derived state here; assigning the captured snapshot would make
