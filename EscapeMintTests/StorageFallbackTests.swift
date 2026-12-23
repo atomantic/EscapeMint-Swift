@@ -618,6 +618,36 @@ extension StorageFallbackTests {
         XCTAssertEqual(result.saved?.entries.compactMap(\.amount), [120])
     }
 
+    func testTradeEditedHereAndDeletedElsewhereIsReported() async throws {
+        var base = recoveryFund("broker-asset", value: 10)
+        base.entries.append(entry("2025-01-05", 100))
+        var edited = base, deleted = base
+        edited.entries[1].amount = 130
+        deleted.entries.removeLast()
+
+        let result = try await syncDivergentEdits(base: base, local: edited, cloud: deleted)
+
+        XCTAssertEqual(result.conflicts, [base.id])
+        XCTAssertTrue(result.cloudUnchanged, "A trade deleted in iCloud must not reappear")
+        XCTAssertEqual(result.inUse?.entries.count, 1)
+        XCTAssertEqual(result.saved?.entries.compactMap(\.amount), [130])
+    }
+
+    func testTradeDeletedHereAndEditedElsewhereIsReported() async throws {
+        var base = recoveryFund("broker-asset", value: 10)
+        base.entries.append(entry("2025-01-05", 100))
+        var edited = base, deleted = base
+        edited.entries[1].amount = 130
+        deleted.entries.removeLast()
+
+        let result = try await syncDivergentEdits(base: base, local: deleted, cloud: edited)
+
+        XCTAssertEqual(result.conflicts, [base.id])
+        XCTAssertTrue(result.cloudUnchanged)
+        XCTAssertEqual(result.inUse?.entries.compactMap(\.amount), [130])
+        XCTAssertEqual(result.saved?.entries.count, 1)
+    }
+
     func testCashMovedOnTwoDevicesIsNotCombined() async throws {
         var base = recoveryFund("broker-asset", value: 1_000)
         base.config.fund_type = .cash

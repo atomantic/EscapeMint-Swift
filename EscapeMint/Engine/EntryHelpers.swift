@@ -45,9 +45,10 @@ func insertChronologically(_ entry: FundEntry, into entries: inout [FundEntry]) 
 /// Rows are compared by content. A row added or removed on either side stays added or
 /// removed, and the same change made on both sides counts once, so merging twice is safe.
 ///
-/// Returns nil when both sides replaced the same row with different ones. Keeping both would
-/// count one trade twice, so the caller must keep them apart. An edited row is a removal plus
-/// an addition, so an unrelated new row on each side of a shared deletion is also refused.
+/// Returns nil when both sides removed the same row and either has a new row the other lacks.
+/// That may be two different edits of one trade, which would count twice, or an edit of a
+/// trade the other side deleted. The caller must keep the versions apart. An edited row is a
+/// removal plus an addition, so an unrelated new row beside a shared deletion is also refused.
 func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntry]) -> [FundEntry]? {
     func counts(_ entries: [FundEntry]) -> [String: Int] {
         entries.reduce(into: [:]) { $0[serializeEntry($1), default: 0] += 1 }
@@ -68,7 +69,7 @@ func mergeOfflineEntries(base: [FundEntry], local: [FundEntry], cloud: [FundEntr
         if localChange > max(0, cloudChange) { onlyLocalAdded = true }
         if cloudChange > max(0, localChange) { onlyCloudAdded = true }
     }
-    if bothRemoved && onlyLocalAdded && onlyCloudAdded { return nil }
+    if bothRemoved && (onlyLocalAdded || onlyCloudAdded) { return nil }
 
     var merged: [FundEntry] = []
     for entry in cloud {
