@@ -202,9 +202,12 @@ struct EditEntryView: View {
             let ci = r(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
         } else {
             updated.value = parsedValue
-            updated.action = action
+            // The picker shows an entry without an action as HOLD; don't turn it into one.
+            updated.action = entry.action == nil && action == .HOLD ? nil : action
             let amt = r(parseFormulaValue(amount)); updated.amount = amt != 0 ? amt : nil
             let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
+            // An entry that was already a HOLD may carry a deliberate cash amount; keep it.
+            if entry.action != .HOLD { updated.clearTradeOnHold() }
             let pr = parseFormulaValue(price); updated.price = pr != 0 ? pr : nil
             let div = r(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
             let fs = r(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil

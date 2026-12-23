@@ -11,6 +11,7 @@ import Foundation
 struct WidgetSnapshot: Codable {
     let totalValue: Double
     let totalGainUsd: Double
+    /// Whole percent: 15 means 15%.
     let totalGainPct: Double
     let activeFunds: Int
     let actionableCount: Int
@@ -22,6 +23,7 @@ struct WidgetFundSnapshot: Codable {
     let ticker: String
     let platform: String
     let value: Double
+    /// Whole percent: 15 means 15%.
     let gainPct: Double
     let isDueForAction: Bool
     let recommendedAction: String?

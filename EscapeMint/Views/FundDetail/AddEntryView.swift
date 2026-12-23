@@ -154,6 +154,15 @@ struct AddEntryView: View {
          marginAvailable, marginBorrowed, fundSizeOverride].allSatisfy { isValidFormulaInput($0) }
     }
 
+    /// Nil when the typed withdrawal is larger than the typed balance.
+    private var cashEntry: FundEntry? {
+        cashBalanceEntry(
+            date: isoDateFormatter.string(from: date),
+            startingBalance: parseFormulaValue(value),
+            change: parseFormulaValue(amount)
+        )
+    }
+
     private var features: FundTypeFeatures {
         getFeatures(fundType)
     }
@@ -180,7 +189,7 @@ struct AddEntryView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { isCash ? saveCash() : save() }
-                        .disabled(isSaving || !numbersAreValid)
+                        .disabled(isSaving || !numbersAreValid || (isCash && cashEntry == nil))
                 }
             }
             .onAppear {
@@ -220,7 +229,11 @@ struct AddEntryView: View {
             NumericFieldRow(label: "Cash Balance ($)", text: $value, autoFocus: true)
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $amount)
         } footer: {
-            Text("Positive amount = deposit, negative = withdraw")
+            if cashEntry == nil {
+                Text(cashWithdrawalTooLargeMessage).foregroundColor(.red)
+            } else {
+                Text("Positive amount = deposit, negative = withdraw")
+            }
         }
 
         Section("Details") {
@@ -293,21 +306,9 @@ struct AddEntryView: View {
     }
 
     private func saveCash() {
-        guard !isSaving else { return }
+        guard !isSaving, var entry = cashEntry else { return }
         isSaving = true
         func r(_ v: Double) -> Double { (v * 100).rounded() / 100 }
-        let cashBalance = r(parseFormulaValue(value))
-        let amt = r(parseFormulaValue(amount))
-        // Adjust cash balance by the amount (positive = deposit, negative = withdraw)
-        let adjustedCash = r(max(0, cashBalance + amt))
-        let entryAction: FundAction? = amt > 0 ? .DEPOSIT : amt < 0 ? .WITHDRAW : nil
-        var entry = FundEntry(
-            date: isoDateFormatter.string(from: date),
-            value: adjustedCash,
-            cash: adjustedCash,
-            action: entryAction,
-            amount: amt != 0 ? abs(amt) : nil
-        )
         let ci = r(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
         let f = r(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
         let ma = r(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
@@ -337,13 +338,14 @@ struct AddEntryView: View {
         )
         let amt = r(parseFormulaValue(amount)); if amt != 0 { entry.amount = amt }
         let s = parseFormulaValue(shares); if s != 0 { entry.shares = s }
+        entry.clearTradeOnHold()
         let p = parseFormulaValue(price); if p != 0 { entry.price = p }
         let d = r(parseFormulaValue(deposit)); if d != 0 {
-            let depNote = "Deposit: \(formatCurrency(d))"
+            let depNote = cashMovementNote("Deposit", amount: d)
             notes = notes.isEmpty ? depNote : "\(notes) | \(depNote)"
         }
         let w = r(parseFormulaValue(withdrawal)); if w != 0 {
-            let wNote = "Withdrawal: \(formatCurrency(w))"
+            let wNote = cashMovementNote("Withdrawal", amount: w)
             notes = notes.isEmpty ? wNote : "\(notes) | \(wNote)"
         }
         let dv = r(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }

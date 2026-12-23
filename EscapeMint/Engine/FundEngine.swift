@@ -35,10 +35,12 @@ func isShareOrValueLiquidation(shares: Double?, remainingShares: Double, value: 
 
 /// Whether a SELL closes the position. When no equity was recorded, it is also closed once
 /// sells meet or exceed buys. With recorded equity that dollar test is skipped: taking out
-/// more than the original cost leaves a profitable position open.
+/// more than the original cost leaves a profitable position open. It is also skipped when
+/// the sale recorded its shares and some are still held.
 func isFullLiquidation(shares: Double?, value: Double, amount: Double, sumShares: Double, totalBuys: Double, totalSells: Double) -> Bool {
-    isShareOrValueLiquidation(shares: shares, remainingShares: sumShares, value: value, amount: amount)
-        || (value <= 0 && totalSells >= totalBuys)
+    if isShareOrValueLiquidation(shares: shares, remainingShares: sumShares, value: value, amount: amount) { return true }
+    let stillHoldsShares = (shares ?? 0) != 0 && sumShares >= FundMath.shareDustThreshold
+    return value <= 0 && totalSells >= totalBuys && !stillHoldsShares
 }
 
 func detectFullLiquidation(trade: Trade, sumShares: Double, totalBuys: Double, totalSells: Double) -> Bool {
@@ -432,6 +434,14 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
 }
 
 // MARK: - Cash Fund Resolution
+
+/// Existing cash fund that a new fund on `platform` should use, or nil when the platform
+/// has none. The default id wins; a renamed or custom-named cash fund is used otherwise.
+func existingCashFundId(platform: String, funds: [FundData]) -> String? {
+    let cashFunds = funds.filter { $0.platform.lowercased() == platform && $0.config.fund_type == .cash }
+    let defaultId = resolveCashFundId(config: FundConfig(), platform: platform)
+    return (cashFunds.first { $0.id == defaultId } ?? cashFunds.first)?.id
+}
 
 /// Resolve the cash fund ID for a fund that doesn't manage its own cash.
 func resolveCashFundId(config: FundConfig, platform: String) -> String {

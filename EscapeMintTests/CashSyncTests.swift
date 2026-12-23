@@ -415,3 +415,149 @@ final class EditEntryTests: XCTestCase {
         XCTAssertEqual(saved.amount, 25.75)
     }
 }
+
+/// Rules shared by the entry, edit, and create forms: what a saved row records for the
+/// values the user sees on screen.
+final class EntryFormRulesTests: XCTestCase {
+
+    // MARK: - Cash deposits and withdrawals
+
+    func testCashDepositRaisesSavedBalance() throws {
+        let entry = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 500))
+
+        XCTAssertEqual(entry.value, 1500)
+        XCTAssertEqual(entry.cash, 1500)
+        XCTAssertEqual(entry.action, .DEPOSIT)
+        XCTAssertEqual(entry.amount, 500)
+        XCTAssertEqual(entry.cashFundBalance, 1500)
+    }
+
+    func testCashWithdrawalLowersSavedBalance() throws {
+        let partial = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: -250.25))
+        XCTAssertEqual(partial.cash, 749.75)
+        XCTAssertEqual(partial.action, .WITHDRAW)
+        XCTAssertEqual(partial.amount, 250.25)
+
+        let everything = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -100))
+        XCTAssertEqual(everything.cash, 0)
+        XCTAssertEqual(everything.amount, 100)
+    }
+
+    func testCashWithdrawalLargerThanBalanceIsRefused() {
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -150))
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 100, change: -100.01))
+        XCTAssertNil(cashBalanceEntry(date: "2026-01-02", startingBalance: 0, change: -1))
+    }
+
+    func testCashEntryWithoutMovementOnlyRecordsBalance() throws {
+        let entry = try XCTUnwrap(cashBalanceEntry(date: "2026-01-02", startingBalance: 1000, change: 0))
+        XCTAssertEqual(entry.cash, 1000)
+        XCTAssertNil(entry.action)
+        XCTAssertNil(entry.amount)
+    }
+
+    // MARK: - HOLD
+
+    func testHoldDropsLeftoverTradeAndAddsNoCash() {
+        var hold = FundEntry(date: "2026-01-02", value: 1000, action: .HOLD, amount: 150, shares: 3, price: 50)
+        hold.clearTradeOnHold()
+
+        XCTAssertNil(hold.amount)
+        XCTAssertNil(hold.shares)
+        XCTAssertEqual(hold.price, 50)
+        XCTAssertTrue(entriesToCashFlows([hold]).isEmpty)
+
+        var buy = FundEntry(date: "2026-01-02", value: 1000, action: .BUY, amount: 150, shares: 3)
+        buy.clearTradeOnHold()
+        XCTAssertEqual(buy.amount, 150)
+        XCTAssertEqual(buy.shares, 3)
+    }
+
+    @MainActor
+    func testEditingAHoldKeepsItsRecordedCashAmount() {
+        let entry = FundEntry(date: "2026-01-02", value: 1000, action: .HOLD, amount: 150)
+        let view = EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
+                                 fundType: .stock, fundConfig: FundConfig(fund_type: .stock)) {}
+        let saved = view.updatedEntry(amount: view.amount, notes: "Corrected note")
+        XCTAssertEqual(saved.action, .HOLD)
+        XCTAssertEqual(saved.amount, 150)
+    }
+
+    @MainActor
+    func testEditingAnEntryWithoutActionDoesNotCreateADeposit() {
+        let entry = FundEntry(date: "2026-01-02", value: 1000, amount: 150)
+        let view = EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
+                                 fundType: .stock, fundConfig: FundConfig(fund_type: .stock)) {}
+        let saved = view.updatedEntry(amount: view.amount, notes: "Corrected note")
+        XCTAssertNil(saved.action)
+        XCTAssertEqual(saved.amount, 150)
+        XCTAssertTrue(entriesToCashFlows([saved]).isEmpty)
+    }
+
+    // MARK: - Deposit and withdrawal notes
+
+    func testFundSizeReadsFullAmountFromNotes() {
+        let config = FundConfig(fund_type: .stock, manage_cash: true)
+        let existing = [FundEntry(date: "2026-01-01", value: 5000, action: .HOLD, fund_size: 5000)]
+        func fundSize(_ notes: String) -> Double {
+            let entry = FundEntry(date: "2026-01-02", value: 5000, action: .HOLD, notes: notes)
+            return computeFundSizeForEntry(entry, existingEntries: existing, config: config)
+        }
+
+        XCTAssertEqual(fundSize(cashMovementNote("Deposit", amount: 1000)), 6000)
+        XCTAssertEqual(fundSize("Monthly top-up | " + cashMovementNote("Withdrawal", amount: 1250.5)), 3749.5)
+        XCTAssertEqual(fundSize("Deposit: $1,000 | Withdrawal: $2,500.50"), 3499.5, "Notes saved by earlier versions")
+    }
+
+    // MARK: - Settings missing from older files
+
+    func testMissingSettingsUseEngineDefaults() {
+        XCTAssertTrue(FundConfig().managesOwnCash)
+        XCTAssertFalse(FundConfig().accumulates)
+        XCTAssertFalse(FundConfig(manage_cash: false).managesOwnCash)
+        XCTAssertTrue(FundConfig(accumulate: true).accumulates)
+    }
+
+    @MainActor
+    func testEditFundStartsFromEngineDefaults() {
+        let fund = FundData(platform: "broker", ticker: "tqqq", config: FundConfig(fund_type: .stock), entries: [])
+        let view = EditFundView(fund: fund, onSaved: {})
+        XCTAssertTrue(view.manageCash)
+        XCTAssertFalse(view.accumulate)
+    }
+
+    // MARK: - Cash fund for a new fund
+
+    func testNewFundFindsRenamedOrCustomCashFund() {
+        func fund(_ platform: String, _ ticker: String, _ type: FundType, id: String? = nil) -> FundData {
+            var config = FundConfig(fund_type: type)
+            config.fund_id = id
+            return FundData(platform: platform, ticker: ticker, config: config, entries: [])
+        }
+        let renamed = fund("fidelity", "cash", .cash, id: "oldbroker-cash")
+        let custom = fund("schwab", "sweep", .cash)
+        let funds = [renamed, custom, fund("robinhood", "tqqq", .stock)]
+
+        XCTAssertEqual(existingCashFundId(platform: "fidelity", funds: funds), "oldbroker-cash")
+        XCTAssertEqual(existingCashFundId(platform: "schwab", funds: funds), "schwab-sweep")
+        XCTAssertNil(existingCashFundId(platform: "robinhood", funds: funds))
+
+        let withDefault = [custom, fund("schwab", "cash", .cash)]
+        XCTAssertEqual(existingCashFundId(platform: "schwab", funds: withDefault), "schwab-cash")
+    }
+
+    // MARK: - Partial sale without recorded equity
+
+    func testPartialSaleWithoutEquityKeepsRemainingShares() {
+        var acc = FundAccumulator(config: FundConfig(fund_type: .stock, accumulate: true))
+        acc.apply(FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000, shares: 100))
+        let partial = acc.apply(FundEntry(date: "2026-06-01", value: 0, action: .SELL, amount: 1200, shares: 40))
+        XCTAssertFalse(partial.closedPosition)
+        XCTAssertEqual(acc.sumShares, 60)
+        XCTAssertEqual(acc.costBasis, 1000)
+
+        let final = acc.apply(FundEntry(date: "2026-07-01", value: 0, action: .SELL, amount: 1800, shares: 60))
+        XCTAssertTrue(final.closedPosition)
+        XCTAssertEqual(acc.costBasis, 0)
+    }
+}
