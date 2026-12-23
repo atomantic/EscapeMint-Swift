@@ -129,6 +129,10 @@ final class FundDataStore {
     /// Also used when a trade was saved but its cash entry needs checking by hand.
     var lastDiskWriteError: String?
 
+    /// Funds edited here and on another device whose changes couldn't be combined.
+    /// The root view explains where both versions were saved, then clears this.
+    var syncConflicts: [String] = []
+
     private func recordDiskError(_ context: String, _ error: Error) {
         Self.logger.error("\(context, privacy: .public) disk op failed: \(error)")
         lastDiskWriteError = "Couldn't save changes (\(context)). Changes may be lost on next launch."
@@ -313,6 +317,7 @@ final class FundDataStore {
         } catch {
             recordDiskError("migrating local funds to iCloud", error)
         }
+        syncConflicts += await store.takeSyncConflicts()
 
         // Phase 1: Load configs off the main thread (nonisolated does synchronous file I/O)
         loadingPhase = .loadingConfigs
@@ -446,6 +451,7 @@ final class FundDataStore {
             } catch {
                 recordDiskError("migrating local funds to iCloud", error)
             }
+            syncConflicts += await store.takeSyncConflicts()
             await self.reload()
             ICloudSyncMonitor.shared.startMonitoring()
         }
