@@ -151,7 +151,7 @@ final class BackupRoundTripTests: XCTestCase {
         }
 
         let invalidBackup = FileManager.default.temporaryDirectory
-            .appendingPathComponent("invalid-replace-\(UUID().uuidString).json")
+            .appending(path: "invalid-replace-\(UUID().uuidString).json", directoryHint: .notDirectory)
         defer { try? FileManager.default.removeItem(at: invalidBackup) }
         let json = #"{"version":"1.0.0","funds":[{"id":"../escape","platform":"real","ticker":"btc","config":{},"entries":[]}]}"#
         try Data(json.utf8).write(to: invalidBackup)

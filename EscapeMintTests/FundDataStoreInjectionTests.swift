@@ -342,7 +342,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         func backupFund(id: String) async throws -> URL {
             lock.withLock { $0.backupCount += 1 }
-            return URL(fileURLWithPath: "/dev/null/\(id)")
+            return URL(filePath: "/dev/null/\(id)", directoryHint: .isDirectory)
         }
 
         // Bulk import/export + test-data facade operations. The injection tests don't
@@ -358,7 +358,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func backupJSONFundCount(_ jsonURL: URL) async throws -> Int { 0 }
         func importFromBackupJSON(_ jsonURL: URL) async throws -> Int { 0 }
         func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int { 0 }
-        func exportToBackupJSON() async throws -> URL { URL(fileURLWithPath: "/dev/null/backup.json") }
+        func exportToBackupJSON() async throws -> URL { URL(filePath: "/dev/null/backup.json", directoryHint: .notDirectory) }
         func loadTestData() async throws -> Int { 0 }
         func deleteTestFunds() async throws -> Int {
             lock.withLock { state in

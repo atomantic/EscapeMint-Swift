@@ -48,45 +48,50 @@ final class ICloudSyncMonitorTests: XCTestCase {
     // MARK: - URL-to-fund-ID extraction
 
     func testFundIDExtractionNormalizesFundFilesAndICloudPlaceholders() {
-        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let dir = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .isDirectory)
+        let dirWithoutTrailingSlash = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .notDirectory)
 
         XCTAssertEqual(
-            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("coinbase-btc.tsv"), in: dir),
+            ICloudSyncMonitor.fundID(from: dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory), in: dir),
             "coinbase-btc"
         )
         XCTAssertEqual(
-            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("coinbase-btc.json"), in: dir),
+            ICloudSyncMonitor.fundID(from: dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory), in: dirWithoutTrailingSlash),
             "coinbase-btc"
         )
         XCTAssertEqual(
-            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".coinbase-btc.tsv.icloud"), in: dir),
+            ICloudSyncMonitor.fundID(from: dir.appending(path: "coinbase-btc.json", directoryHint: .notDirectory), in: dir),
             "coinbase-btc"
         )
         XCTAssertEqual(
-            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".robinhood-tqqq.json.icloud"), in: dir),
+            ICloudSyncMonitor.fundID(from: dir.appending(path: ".coinbase-btc.tsv.icloud", directoryHint: .notDirectory), in: dir),
+            "coinbase-btc"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.fundID(from: dir.appending(path: ".robinhood-tqqq.json.icloud", directoryHint: .notDirectory), in: dir),
             "robinhood-tqqq"
         )
     }
 
     func testFundIDExtractionRejectsOutsideDirectoryNonFundAndUnsafeNames() {
-        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
-        let otherDir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/Backups", isDirectory: true)
+        let dir = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .isDirectory)
+        let otherDir = URL(filePath: "/tmp/test-icloud/Documents/Backups", directoryHint: .isDirectory)
 
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: otherDir.appendingPathComponent("coinbase-btc.tsv"), in: dir))
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("subdir/coinbase-btc.tsv"), in: dir))
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("notes.txt"), in: dir))
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".coinbase-btc.stage"), in: dir))
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("..icloud"), in: dir))
-        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".tsv"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: otherDir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appending(path: "subdir/coinbase-btc.tsv", directoryHint: .notDirectory), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appending(path: "notes.txt", directoryHint: .notDirectory), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appending(path: ".coinbase-btc.stage", directoryHint: .notDirectory), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appending(path: "..icloud", directoryHint: .notDirectory), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appending(path: ".tsv", directoryHint: .notDirectory), in: dir))
     }
 
     func testReloadScopeMapsTargetedFundsAndEscalatesUnattributedUpdates() {
-        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
-        let otherDir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/Backups", isDirectory: true)
+        let dir = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .isDirectory)
+        let otherDir = URL(filePath: "/tmp/test-icloud/Documents/Backups", directoryHint: .isDirectory)
 
         XCTAssertEqual(
             ICloudSyncMonitor.reloadScope(
-                for: [dir.appendingPathComponent("coinbase-btc.tsv")],
+                for: [dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory)],
                 in: dir
             ),
             .targeted(["coinbase-btc"])
@@ -94,9 +99,9 @@ final class ICloudSyncMonitorTests: XCTestCase {
         XCTAssertEqual(
             ICloudSyncMonitor.reloadScope(
                 for: [
-                    dir.appendingPathComponent(".coinbase-btc.tsv.icloud"),
-                    dir.appendingPathComponent("robinhood-tqqq.json"),
-                    otherDir.appendingPathComponent("backup.json"),
+                    dir.appending(path: ".coinbase-btc.tsv.icloud", directoryHint: .notDirectory),
+                    dir.appending(path: "robinhood-tqqq.json", directoryHint: .notDirectory),
+                    otherDir.appending(path: "backup.json", directoryHint: .notDirectory),
                 ],
                 in: dir
             ),
@@ -107,7 +112,7 @@ final class ICloudSyncMonitorTests: XCTestCase {
         XCTAssertEqual(ICloudSyncMonitor.reloadScope(for: [nil], in: dir), .full)
         XCTAssertEqual(
             ICloudSyncMonitor.reloadScope(
-                for: [otherDir.appendingPathComponent("backup.json")],
+                for: [otherDir.appending(path: "backup.json", directoryHint: .notDirectory)],
                 in: dir
             ),
             .full
@@ -115,8 +120,8 @@ final class ICloudSyncMonitorTests: XCTestCase {
         XCTAssertEqual(
             ICloudSyncMonitor.reloadScope(
                 for: [
-                    dir.appendingPathComponent("coinbase-btc.tsv"),
-                    dir.appendingPathComponent("unexpected.txt"),
+                    dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory),
+                    dir.appending(path: "unexpected.txt", directoryHint: .notDirectory),
                 ],
                 in: dir
             ),
@@ -127,12 +132,12 @@ final class ICloudSyncMonitorTests: XCTestCase {
     // MARK: - Startup gathering suppression
 
     func testGatheringSkipsRedundantReloadWhenStartupAlreadyLoadedAllGatheredFunds() {
-        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let dir = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .isDirectory)
         let urls: [URL?] = [
-            dir.appendingPathComponent("coinbase-btc.json"),
-            dir.appendingPathComponent("coinbase-btc.tsv"),
-            dir.appendingPathComponent("robinhood-tqqq.json"),
-            dir.appendingPathComponent("robinhood-tqqq.tsv"),
+            dir.appending(path: "coinbase-btc.json", directoryHint: .notDirectory),
+            dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory),
+            dir.appending(path: "robinhood-tqqq.json", directoryHint: .notDirectory),
+            dir.appending(path: "robinhood-tqqq.tsv", directoryHint: .notDirectory),
         ]
 
         let shouldReload = ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
@@ -149,10 +154,10 @@ final class ICloudSyncMonitorTests: XCTestCase {
     }
 
     func testGatheringSchedulesReloadWhenDownloadsRequestedOrFundsDifferOrPending() {
-        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let dir = URL(filePath: "/tmp/test-icloud/Documents/funds", directoryHint: .isDirectory)
         let urls: [URL?] = [
-            dir.appendingPathComponent("coinbase-btc.json"),
-            dir.appendingPathComponent("coinbase-btc.tsv"),
+            dir.appending(path: "coinbase-btc.json", directoryHint: .notDirectory),
+            dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory),
         ]
 
         // Not-downloaded file discovered during gathering.
@@ -162,7 +167,7 @@ final class ICloudSyncMonitorTests: XCTestCase {
         ))
         // Extra remote fund missing from memory.
         XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
-            gatheredURLs: urls + [dir.appendingPathComponent("new-fund.json")],
+            gatheredURLs: urls + [dir.appending(path: "new-fund.json", directoryHint: .notDirectory)],
             in: dir, requestedDownloadCount: 0,
             isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: []
         ))

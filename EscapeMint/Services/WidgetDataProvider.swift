@@ -123,7 +123,7 @@ final class WidgetDataProvider {
                 return
             }
 
-            let fileURL = resolvedContainer.appendingPathComponent(WidgetSnapshotTransport.fileName)
+            let fileURL = resolvedContainer.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
             let didWrite: Bool = ioLock.withLock {
                 guard isCurrent(jobGeneration) else { return false }
                 do {
@@ -138,7 +138,7 @@ final class WidgetDataProvider {
                     do {
                         try FileManager.default.setAttributes(
                             [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                            ofItemAtPath: fileURL.path
+                            ofItemAtPath: fileURL.path(percentEncoded: false)
                         )
                     } catch {
                         WidgetDataProvider.logger.warning("Failed to apply file protection to widget snapshot: \(error.localizedDescription, privacy: .public)")
@@ -171,10 +171,10 @@ final class WidgetDataProvider {
                 return
             }
 
-            let fileURL = resolvedContainer.appendingPathComponent(WidgetSnapshotTransport.fileName)
+            let fileURL = resolvedContainer.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
             ioLock.withLock {
                 do {
-                    if FileManager.default.fileExists(atPath: fileURL.path) {
+                    if FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) {
                         try FileManager.default.removeItem(at: fileURL)
                     }
                 } catch {

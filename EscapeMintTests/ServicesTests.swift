@@ -1011,26 +1011,26 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testLockedSnapshotPublicationRedactsSavedFileEvenBeforeLoading() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-redaction-\(UUID().uuidString)")
+            .appending(path: "widget-redaction-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try Data("previous sensitive snapshot".utf8).write(to: fileURL)
 
         WidgetDataProvider.shared.updateSnapshot(
             store: FundDataStore(store: makeIsolatedFundStore()), containerURL: dir, externalAccessIsLocked: true
         )
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
     }
 
     @MainActor
     func testSnapshotPublicationPreservesExistingFileUntilPortfolioIsReady() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-startup-\(UUID().uuidString)")
+            .appending(path: "widget-startup-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         let saved = WidgetSnapshot(
             totalValue: 4242.42, totalGainUsd: 424.24, totalGainPct: 11.1,
             activeFunds: 2, actionableCount: 1, topFunds: [], updatedAt: Date()
@@ -1054,7 +1054,7 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testSnapshotGainsAreWholePercents() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-percent-\(UUID().uuidString)")
+            .appending(path: "widget-percent-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = FundDataStore(store: makeIsolatedFundStore())
@@ -1080,7 +1080,7 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testWidgetDataProviderWritesOffMainActorAndSkipsUnchangedSnapshot() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-off-main-\(UUID().uuidString)")
+            .appending(path: "widget-off-main-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1126,10 +1126,10 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testWidgetDataProviderLockRedactionCannotBeOverwrittenByPendingWrite() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-lock-race-\(UUID().uuidString)")
+            .appending(path: "widget-lock-race-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try Data("stale sensitive snapshot".utf8).write(to: fileURL)
 
         let workerEntered = DispatchSemaphore(value: 0)
@@ -1159,14 +1159,14 @@ final class ServicesTests: XCTestCase {
 
         // Lock while the earlier write is still in flight.
         provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: makeScratchDefaults())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path),
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
                        "Locking must immediately redact the saved widget snapshot")
 
         // Release the older background write and verify it cannot restore the file.
         allowWorkerToFinish.signal()
         await provider.flush()
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path),
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
                        "An earlier pending write must never overwrite a lock redaction")
         XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
     }
@@ -1174,7 +1174,7 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testPostRecomputeEntryOnlyEditBenchmark50Funds() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-bench-50-\(UUID().uuidString)")
+            .appending(path: "widget-bench-50-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1290,7 +1290,7 @@ final class ServicesTests: XCTestCase {
     /// without depending on app-only services.
     func testReadSnapshotFromDirectoryDecodesSeededSnapshot() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-\(UUID().uuidString)")
+            .appending(path: "widget-seam-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1307,7 +1307,7 @@ final class ServicesTests: XCTestCase {
             ],
             updatedAt: Date(timeIntervalSince1970: 762_048_000)
         )
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try JSONEncoder().encode(seeded).write(to: fileURL)
 
         let read = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false),
@@ -1323,7 +1323,7 @@ final class ServicesTests: XCTestCase {
     /// first-launch widget read before any snapshot has been written.
     func testReadSnapshotFromDirectoryReturnsNilWhenFileMissing() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-empty-\(UUID().uuidString)")
+            .appending(path: "widget-seam-empty-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1335,11 +1335,11 @@ final class ServicesTests: XCTestCase {
     /// swallows decode failures) rather than crashing the widget timeline refresh.
     func testReadSnapshotFromDirectoryReturnsNilForGarbage() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-garbage-\(UUID().uuidString)")
+            .appending(path: "widget-seam-garbage-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try Data("{\"not\":\"a snapshot\"}".utf8).write(to: fileURL)
 
         XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false),
@@ -1348,7 +1348,7 @@ final class ServicesTests: XCTestCase {
 
     func testReadSnapshotFromDirectoryRejectsSensitiveDataWhenExternalAccessLocked() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-locked-\(UUID().uuidString)")
+            .appending(path: "widget-seam-locked-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1356,7 +1356,7 @@ final class ServicesTests: XCTestCase {
             totalValue: 4242.42, totalGainUsd: 424.24, totalGainPct: 11.1,
             activeFunds: 2, actionableCount: 1, topFunds: [], updatedAt: Date()
         )
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try JSONEncoder().encode(seeded).write(to: fileURL)
 
         XCTAssertNil(

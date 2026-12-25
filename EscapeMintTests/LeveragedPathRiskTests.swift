@@ -4,10 +4,10 @@ import XCTest
 final class LeveragedPathRiskTests: XCTestCase {
 
     private func resourceURL(_ name: String) -> URL {
-        URL(fileURLWithPath: #filePath)
+        URL(filePath: #filePath, directoryHint: .notDirectory)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("EscapeMint/Resources/\(name)")
+            .appending(path: "EscapeMint/Resources/\(name)", directoryHint: .notDirectory)
     }
 
     private func loadWeekly(_ name: String) throws -> HistoricalData {

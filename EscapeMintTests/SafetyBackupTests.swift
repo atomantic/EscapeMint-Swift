@@ -13,9 +13,9 @@ final class SafetyBackupTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EscapeMintSafetyBackupTests-\(UUID().uuidString)")
-        fundsDir = root.appendingPathComponent("icloud/Documents/funds")
-        backupsDir = root.appendingPathComponent("local/Documents/Backups")
+            .appending(path: "EscapeMintSafetyBackupTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        fundsDir = root.appending(path: "icloud/Documents/funds", directoryHint: .isDirectory)
+        backupsDir = root.appending(path: "local/Documents/Backups", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
     }
 
@@ -41,17 +41,17 @@ final class SafetyBackupTests: XCTestCase {
 
         let url = try await store.exportToBackupJSON()
         defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
 
         // Restore into a fresh store: every fund comes back.
-        let freshFunds = root.appendingPathComponent("fresh/funds")
+        let freshFunds = root.appending(path: "fresh/funds", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: freshFunds, withIntermediateDirectories: true)
         let fresh = FundStore(fundsDirectory: freshFunds, backupsDirectory: backupsDir)
         let count = try await fresh.importFromBackupJSON(url)
         XCTAssertEqual(count, ids.count)
         for id in ids {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appendingPathComponent("\(id).json").path), id)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appendingPathComponent("\(id).tsv").path), id)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)), id)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: freshFunds.appending(path: "\(id).tsv", directoryHint: .notDirectory).path(percentEncoded: false)), id)
         }
     }
 
@@ -60,12 +60,12 @@ final class SafetyBackupTests: XCTestCase {
         try await seed(store, ["btc"])
 
         let dir = try await store.backupFund(id: "coinbase-btc")
-        XCTAssertEqual(dir.deletingLastPathComponent().standardizedFileURL.path,
-                       backupsDir.standardizedFileURL.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("coinbase-btc.tsv").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("coinbase-btc.json").path))
+        XCTAssertEqual(dir.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false),
+                       backupsDir.standardizedFileURL.path(percentEncoded: false))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appending(path: "coinbase-btc.tsv", directoryHint: .notDirectory).path(percentEncoded: false)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appending(path: "coinbase-btc.json", directoryHint: .notDirectory).path(percentEncoded: false)))
         XCTAssertFalse(FileManager.default.fileExists(
-            atPath: fundsDir.deletingLastPathComponent().appendingPathComponent("backups").path))
+            atPath: fundsDir.deletingLastPathComponent().appending(path: "backups", directoryHint: .isDirectory).path(percentEncoded: false)))
     }
 
     func testIncompletePairsBlockExportAndClearWithoutLosingReadableFunds() async throws {
@@ -79,17 +79,17 @@ final class SafetyBackupTests: XCTestCase {
         try await seed(store, ["btc", "eth"])
         let intact = try bytes()
         let cases: [(name: String, damage: () throws -> Void)] = [
-            ("missing history", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
-            ("missing config", { try fm.removeItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
-            ("empty history", { try Data().write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
-            ("truncated row", { try Data("date\tvalue\n2025-03-01".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
-            ("invalid value", { try Data("date\tvalue\n2025-03-01\tbad".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
-            ("nonfinite value", { try Data("date\tvalue\n2025-03-01\tinf".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.tsv")) }),
-            ("damaged config", { try Data("bad".utf8).write(to: self.fundsDir.appendingPathComponent("coinbase-eth.json")) }),
+            ("missing history", { try fm.removeItem(at: self.fundsDir.appending(path: "coinbase-eth.tsv", directoryHint: .notDirectory)) }),
+            ("missing config", { try fm.removeItem(at: self.fundsDir.appending(path: "coinbase-eth.json", directoryHint: .notDirectory)) }),
+            ("empty history", { try Data().write(to: self.fundsDir.appending(path: "coinbase-eth.tsv", directoryHint: .notDirectory)) }),
+            ("truncated row", { try Data("date\tvalue\n2025-03-01".utf8).write(to: self.fundsDir.appending(path: "coinbase-eth.tsv", directoryHint: .notDirectory)) }),
+            ("invalid value", { try Data("date\tvalue\n2025-03-01\tbad".utf8).write(to: self.fundsDir.appending(path: "coinbase-eth.tsv", directoryHint: .notDirectory)) }),
+            ("nonfinite value", { try Data("date\tvalue\n2025-03-01\tinf".utf8).write(to: self.fundsDir.appending(path: "coinbase-eth.tsv", directoryHint: .notDirectory)) }),
+            ("damaged config", { try Data("bad".utf8).write(to: self.fundsDir.appending(path: "coinbase-eth.json", directoryHint: .notDirectory)) }),
             ("evicted pair", {
                 for ext in ["json", "tsv"] {
-                    try fm.moveItem(at: self.fundsDir.appendingPathComponent("coinbase-eth.\(ext)"),
-                                    to: self.fundsDir.appendingPathComponent(".coinbase-eth.\(ext).icloud"))
+                    try fm.moveItem(at: self.fundsDir.appending(path: "coinbase-eth.\(ext)", directoryHint: .notDirectory),
+                                    to: self.fundsDir.appending(path: ".coinbase-eth.\(ext).icloud", directoryHint: .notDirectory))
                 }
             })
         ]
@@ -107,9 +107,9 @@ final class SafetyBackupTests: XCTestCase {
             XCTAssertEqual(try bytes(), damaged, name)
             XCTAssertEqual(facade.pendingFundIds, ["coinbase-eth"], name)
             XCTAssertEqual(facade.funds.map(\.id), ["coinbase-btc"], name)
-            for (file, data) in intact { try data.write(to: fundsDir.appendingPathComponent(file)) }
+            for (file, data) in intact { try data.write(to: fundsDir.appending(path: file, directoryHint: .notDirectory)) }
         }
-        XCTAssertFalse(fm.fileExists(atPath: backupsDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: backupsDir.path(percentEncoded: false)))
     }
 
     func testClearAllDataWithBackupReturnsURLUnderBackups() async throws {
@@ -122,8 +122,8 @@ final class SafetyBackupTests: XCTestCase {
         XCTAssertEqual(result.count, ids.count)
         let url = try XCTUnwrap(result.backupURL)
         XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "Backups")
-        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
-                       backupsDir.standardizedFileURL.path)
+        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false),
+                       backupsDir.standardizedFileURL.path(percentEncoded: false))
 
         let restored = try await store.importFromBackupJSON(url)
         XCTAssertEqual(restored, ids.count)

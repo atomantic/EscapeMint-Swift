@@ -76,7 +76,7 @@ final class EntryOrderTests: XCTestCase {
         let expected = ["first", "backfill", "newest", "same-day"]
         XCTAssertEqual(try XCTUnwrap(store.fund(byId: fund.id)).entries.map(\.notes), expected)
 
-        let tsvURL = disk.fundsDirectory.appendingPathComponent("\(fund.id).tsv")
+        let tsvURL = disk.fundsDirectory.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
         let rows = try String(contentsOf: tsvURL, encoding: .utf8).split(separator: "\n").dropFirst()
         XCTAssertEqual(rows.map { String($0.prefix(10)) }, ["2025-01-01", "2025-01-08", "2025-01-15", "2025-01-15"],
                        "TSV rows themselves should be in date order")
@@ -86,7 +86,7 @@ final class EntryOrderTests: XCTestCase {
     func testInOrderAppendStaysAFastAppend() async throws {
         let fund = makeFund(ticker: "bbb", entries: [FundEntry(date: "2025-01-01", value: 1000)])
         await store.addFund(fund)
-        let tsvURL = disk.fundsDirectory.appendingPathComponent("\(fund.id).tsv")
+        let tsvURL = disk.fundsDirectory.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
         let before = try Data(contentsOf: tsvURL)
 
         try await disk.appendEntry(fundId: fund.id, entry: FundEntry(date: "2025-01-01", value: 1010))
