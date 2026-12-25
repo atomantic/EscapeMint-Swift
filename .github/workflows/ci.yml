@@ -62,10 +62,11 @@ jobs:
 
       - name: Build iOS tests
         run: |
+          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
+          # so UI test compile errors are caught in CI before local deploys.
           xcodebuild build-for-testing \
             -project EscapeMint.xcodeproj \
             -scheme EscapeMint_iOS \
-            -only-testing:EscapeMintTests_iOS \
             -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
             -configuration Debug \
             -derivedDataPath build \
