@@ -258,6 +258,14 @@ final class AuthManager {
         syncExternalPortfolioAccess(locked: true)
     }
 
+    /// Locks only when currently unlocked, avoiding cancellation of an active
+    /// authentication prompt (for example, macOS resigning active while the
+    /// system Touch ID modal is presented).
+    func lockIfUnlocked() {
+        guard isEnabled, isUnlocked else { return }
+        lock()
+    }
+
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
         cancelAuthenticationAttempt()
