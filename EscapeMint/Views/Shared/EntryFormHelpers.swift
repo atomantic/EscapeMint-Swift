@@ -200,7 +200,8 @@ func isValidFundIdentity(platform: String, ticker: String) -> Bool {
     fundIdentityValidationError(platform: platform, ticker: ticker) == nil
 }
 
-/// Human-readable reason why a fund identity is invalid, or nil when valid.
+/// Inline validation reason for fund platform and ticker, shared by create and edit forms.
+/// Returns nil when both values are present and form a safe file-backed fund identifier.
 func fundIdentityValidationError(platform: String, ticker: String) -> String? {
     let cleanPlatform = platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanTicker = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -257,6 +258,98 @@ struct FormValidationBanner: View {
                 .padding(.vertical, 2)
             }
         }
+    }
+}
+
+/// Shared tab-level validation state for segmented fund forms (`CreateFundView`, `EditFundView`).
+/// Surfaces an indicator on inactive tabs that contain invalid fields so disabled primary buttons
+/// are always explained.
+struct FormTabValidation: Equatable, Sendable {
+    let invalidTabs: Set<Int>
+
+    var hasErrors: Bool { !invalidTabs.isEmpty }
+
+    func hasError(inTab tab: Int) -> Bool {
+        invalidTabs.contains(tab)
+    }
+
+    func hasInactiveTabError(selectedTab: Int) -> Bool {
+        invalidTabs.contains { $0 != selectedTab }
+    }
+
+    /// Title for a segmented tab, appending an error marker when an inactive tab has invalid fields.
+    func tabTitle(_ title: String, tab: Int, selectedTab: Int) -> String {
+        tab != selectedTab && hasError(inTab: tab) ? "\(title) (!)" : title
+    }
+
+    static func validate(
+        tabs: [Int: [(String, NumericFieldKind)]],
+        extraInvalidTabs: Set<Int> = [],
+        locale: Locale = .current
+    ) -> FormTabValidation {
+        var invalid = extraInvalidTabs
+        for (tab, checks) in tabs {
+            if !checks.allSatisfy({ isValidNumericInput($0.0, kind: $0.1, locale: locale) }) {
+                invalid.insert(tab)
+            }
+        }
+        return FormTabValidation(invalidTabs: invalid)
+    }
+}
+
+/// Strip a redundant leading minus sign on plain numbers when a field already displays
+/// a fixed sign prefix (e.g. Fee, Expense, Margin Borrowed, Withdrawal), while preserving
+/// subtraction operators and formulas (e.g. "10-2", "=10-2", "-10+20").
+func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
+    guard sign != nil else { return input }
+    let trimmed = input.trimmingCharacters(in: .whitespaces)
+    guard trimmed.hasPrefix("-"), !isFormula(trimmed) else { return input }
+    if let dashIndex = input.firstIndex(of: "-") {
+        var result = input
+        result.remove(at: dashIndex)
+        return result
+    }
+    return input
+}
+
+/// Per-step formula validation for `GuidedAddEntryView`.
+/// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
+func guidedStepNumbersAreValid(
+    step: Int,
+    equityInput: EquityInputMethod,
+    enteredEquity: String,
+    sharesForDca: String,
+    actualAmount: String,
+    actualShares: String,
+    equityBeforeOverride: String,
+    equityAfterOverride: String,
+    dividend: String,
+    marginAvailable: String,
+    marginBorrowed: String,
+    cashInterest: String,
+    fee: String,
+    locale: Locale = .current
+) -> Bool {
+    switch step {
+    case 1:
+        switch equityInput {
+        case .direct:
+            return isValidFormulaInput(enteredEquity, locale: locale)
+        case .shares_price:
+            return isValidFormulaInput(sharesForDca, locale: locale)
+        }
+    case 2:
+        var fields = [actualAmount]
+        if equityInput == .shares_price {
+            fields.append(actualShares)
+        }
+        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
+    default:
+        return [
+            enteredEquity, sharesForDca, actualAmount, actualShares,
+            equityBeforeOverride, equityAfterOverride,
+            dividend, marginAvailable, marginBorrowed, cashInterest, fee,
+        ].allSatisfy { isValidFormulaInput($0, locale: locale) }
     }
 }
 

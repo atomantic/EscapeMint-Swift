@@ -19,8 +19,53 @@ struct EditFundView: View {
     @State private var dollarDecimals: String
     @State private var equityInput: EquityInputMethod
     @State private var showDeleteConfirm = false
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
     @State private var isSaving = false
     @State private var selectedTab = 0
+    private let baselineSnapshot: FormSnapshot
+
+    private struct FormSnapshot: Equatable {
+        var platform: String
+        var ticker: String
+        var fields: FundFormFields
+        var category: FundCategory
+        var status: FundStatus
+        var dividendReinvest: Bool
+        var interestReinvest: Bool
+        var expenseFromFund: Bool
+        var dollarDecimals: String
+        var equityInput: EquityInputMethod
+    }
+
+    private var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            platform: platform,
+            ticker: ticker,
+            fields: fields,
+            category: category,
+            status: status,
+            dividendReinvest: dividendReinvest,
+            interestReinvest: interestReinvest,
+            expenseFromFund: expenseFromFund,
+            dollarDecimals: dollarDecimals,
+            equityInput: equityInput
+        )
+    }
+
+    private var isDirty: Bool {
+        currentSnapshot != baselineSnapshot
+    }
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
 
     var accumulate: Bool { fields.accumulate }
     var manageCash: Bool { fields.manageCash }
@@ -29,17 +74,40 @@ struct EditFundView: View {
         self.fund = fund
         self.onSaved = onSaved
         self.onDeleted = onDeleted
-        _platform = State(initialValue: fund.platform)
-        _ticker = State(initialValue: fund.ticker)
-        _fields = State(initialValue: FundFormFields(from: fund))
-        _category = State(initialValue: fund.config.category ?? .volatility)
-        _status = State(initialValue: fund.config.status ?? .active)
+        let initialPlatform = fund.platform
+        let initialTicker = fund.ticker
+        let initialFields = FundFormFields(from: fund)
+        let initialCategory = fund.config.category ?? .volatility
+        let initialStatus = fund.config.status ?? .active
         // Engine treats a missing flag as on (`!= false`), so default to true here too.
-        _dividendReinvest = State(initialValue: fund.config.dividend_reinvest ?? true)
-        _interestReinvest = State(initialValue: fund.config.interest_reinvest ?? true)
-        _expenseFromFund = State(initialValue: fund.config.expense_from_fund ?? true)
-        _dollarDecimals = State(initialValue: fund.config.dollar_decimals.map(String.init) ?? "2")
-        _equityInput = State(initialValue: fund.config.effectiveEquityInput)
+        let initialDividendReinvest = fund.config.dividend_reinvest ?? true
+        let initialInterestReinvest = fund.config.interest_reinvest ?? true
+        let initialExpenseFromFund = fund.config.expense_from_fund ?? true
+        let initialDollarDecimals = fund.config.dollar_decimals.map(String.init) ?? "2"
+        let initialEquityInput = fund.config.effectiveEquityInput
+
+        _platform = State(initialValue: initialPlatform)
+        _ticker = State(initialValue: initialTicker)
+        _fields = State(initialValue: initialFields)
+        _category = State(initialValue: initialCategory)
+        _status = State(initialValue: initialStatus)
+        _dividendReinvest = State(initialValue: initialDividendReinvest)
+        _interestReinvest = State(initialValue: initialInterestReinvest)
+        _expenseFromFund = State(initialValue: initialExpenseFromFund)
+        _dollarDecimals = State(initialValue: initialDollarDecimals)
+        _equityInput = State(initialValue: initialEquityInput)
+        baselineSnapshot = FormSnapshot(
+            platform: initialPlatform,
+            ticker: initialTicker,
+            fields: initialFields,
+            category: initialCategory,
+            status: initialStatus,
+            dividendReinvest: initialDividendReinvest,
+            interestReinvest: initialInterestReinvest,
+            expenseFromFund: initialExpenseFromFund,
+            dollarDecimals: initialDollarDecimals,
+            equityInput: initialEquityInput
+        )
     }
 
     init(fund: FundData, onSaved: @escaping () -> Void, onDeleted: (() -> Void)? = nil) {
@@ -59,9 +127,9 @@ struct EditFundView: View {
             Form {
                 if isTradingFund {
                     Picker("", selection: $selectedTab) {
-                        Text("General").tag(0)
-                        Text("DCA").tag(1)
-                        Text("Options").tag(2)
+                        Text(tabValidation.tabTitle("General", tab: 0, selectedTab: selectedTab)).tag(0)
+                        Text(tabValidation.tabTitle("DCA", tab: 1, selectedTab: selectedTab)).tag(1)
+                        Text(tabValidation.tabTitle("Options", tab: 2, selectedTab: selectedTab)).tag(2)
                     }
                     .pickerStyle(.segmented)
                     .accessibilityLabel("Edit Fund Section")
@@ -93,7 +161,8 @@ struct EditFundView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { handleCancel() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
@@ -107,6 +176,8 @@ struct EditFundView: View {
             }
             .debouncedErrorAnnouncement(identityError)
         }
+        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save fund changes. Please try again.", severity: .error)
     }
 
     // MARK: - Tabs
@@ -283,13 +354,32 @@ struct EditFundView: View {
         return issues
     }
 
-    /// Save is blocked while the identity is unsafe or any number field can't be read.
-    private var canSave: Bool {
-        identityError == nil && numericFieldsValid
+    private var tabValidation: FormTabValidation {
+        var tabs: [Int: [(String, NumericFieldKind)]] = [
+            0: [(dollarDecimals, .integer)],
+        ]
+        if isTradingFund {
+            tabs[1] = [
+                (fields.targetApy, .decimal), (fields.intervalDays, .integer), (fields.inputMin, .decimal),
+                (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
+            ]
+            var optionsChecks: [(String, NumericFieldKind)] = [
+                (fields.minProfit, .decimal),
+            ]
+            if fields.fallbackEnabled {
+                optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .integer)]
+            }
+            tabs[2] = optionsChecks
+        }
+        return FormTabValidation.validate(
+            tabs: tabs,
+            extraInvalidTabs: identityError != nil ? [0] : []
+        )
     }
 
-    private var numericFieldsValid: Bool {
-        fields.numericFieldsValid(isTradingFund: isTradingFund, extraChecks: [(dollarDecimals, .integer)])
+    /// Save is blocked while the identity is unsafe or any number field can't be read.
+    private var canSave: Bool {
+        !tabValidation.hasErrors
     }
 
     private func save() {
@@ -326,14 +416,13 @@ struct EditFundView: View {
         let normalizedNewId = "\(cleanPlatform)-\(cleanTicker)"
         let identityChanged = (platformChanged || tickerChanged) && normalizedNewId != normalizedOldId
 
-        dismiss()
-
         let store = FundDataStore.shared
         Task {
+            let ok: Bool
             let resultingId: String
             if identityChanged {
                 // Metadata only: the store applies it to the live fund's current entries.
-                await store.renameFund(from: oldId, platform: cleanPlatform, ticker: cleanTicker, config: config)
+                ok = await store.renameFund(from: oldId, platform: cleanPlatform, ticker: cleanTicker, config: config)
                 if store.fund(byId: oldId) != nil {
                     resultingId = oldId
                 } else if let renamed = store.funds.first(where: { $0.platform == cleanPlatform && $0.ticker == cleanTicker }) {
@@ -342,10 +431,17 @@ struct EditFundView: View {
                     resultingId = normalizedNewId
                 }
             } else {
-                await store.updateConfig(fundId: oldId, config: config)
+                ok = await store.updateConfig(fundId: oldId, config: config)
                 resultingId = oldId
             }
-            onSaved(resultingId)
+            if ok {
+                onSaved(resultingId)
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = store.lastDiskWriteError ?? "Couldn't save fund changes. Please try again."
+                showSaveError = true
+            }
         }
     }
 

@@ -786,7 +786,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(fake.readAllCount, 0, "reload must not snapshot partially persisted additions")
         XCTAssertNotNil(store.fund(byId: cash.id))
         await gate.release()
-        await adding.value
+        _ = await adding.value
         await reloading.value
 
         XCTAssertEqual(fake.batchWriteCount, 1)
@@ -813,7 +813,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let cashEntry = FundEntry(date: "2025-02-01", value: 900, action: .WITHDRAW, amount: 100)
         let replacement = [FundEntry(date: "2025-03-01", value: 750, action: .HOLD)]
 
-        async let appending: Void = store.appendEntries(writes: [
+        async let appending = store.appendEntries(writes: [
             (primary.id, primaryEntry),
             (cash.id, cashEntry),
         ])
@@ -822,7 +822,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         async let replacing: Void = store.replaceEntries(fundId: cash.id, entries: replacement)
         await gate.waitForReplacementAttempt()
         await gate.release()
-        await appending
+        _ = await appending
         await replacing
 
         XCTAssertEqual(fake.batchAppendCallCount, 1)
@@ -926,13 +926,13 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         var newerConfig = fund.config
         newerConfig.target_apy = 0.77
-        async let updating: Void = store.updateConfig(fundId: fund.id, config: newerConfig)
+        async let updating = store.updateConfig(fundId: fund.id, config: newerConfig)
         // The second call has committed its generation and passed the same
         // pre-apply seam; only then release the older result.
         await gate.waitForCalls(2)
         await gate.release()
         await adding
-        await updating
+        _ = await updating
 
         let live = try XCTUnwrap(store.fund(byId: fund.id))
         XCTAssertEqual(live.config.target_apy, 0.77)

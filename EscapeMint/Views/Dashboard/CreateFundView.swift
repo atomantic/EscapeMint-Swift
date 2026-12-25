@@ -6,32 +6,82 @@ struct CreateFundView: View {
     @Environment(\.dismiss) private var dismiss
     let onCreated: () -> Void
 
-    @State private var platform = ""
+    @State private var platform: String
     @State private var ticker = ""
     @State private var fundType: FundType = .stock
     @State private var category: FundCategory = .volatility
-    @State private var fields = FundFormFields()
+    @State private var fields: FundFormFields
     @State private var cashBalance = ""
     @State private var selectedTab = 0
     @State private var isSaving = false
     @State private var hasEditedIdentity = false
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
+    private let baselineSnapshot: FormSnapshot
+
+    var manageCash: Bool { fields.manageCash }
+
+    private struct FormSnapshot: Equatable {
+        var platform: String
+        var ticker: String
+        var fundType: FundType
+        var category: FundCategory
+        var fields: FundFormFields
+        var cashBalance: String
+    }
+
+    private var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            platform: platform,
+            ticker: ticker,
+            fundType: fundType,
+            category: category,
+            fields: fields,
+            cashBalance: cashBalance
+        )
+    }
+
+    private var isDirty: Bool {
+        currentSnapshot != baselineSnapshot
+    }
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
 
     init(initialPlatform: String = "", onCreated: @escaping () -> Void) {
         self.onCreated = onCreated
-        _platform = State(initialValue: initialPlatform.lowercased().trimmingCharacters(in: .whitespaces))
+        let cleanPlatform = initialPlatform.lowercased().trimmingCharacters(in: .whitespaces)
+        let initialFields = FundFormFields(defaultsFor: .stock)
+        _platform = State(initialValue: cleanPlatform)
+        _fields = State(initialValue: initialFields)
+        baselineSnapshot = FormSnapshot(
+            platform: cleanPlatform,
+            ticker: "",
+            fundType: .stock,
+            category: .volatility,
+            fields: initialFields,
+            cashBalance: ""
+        )
+    }
+
+    private var identityError: String? {
+        fundIdentityValidationError(platform: platform, ticker: ticker)
     }
 
     private var creationConflict: String? {
-        guard isValidFundIdentity(platform: platform, ticker: ticker) else { return nil }
+        guard identityError == nil else { return nil }
         let name = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let symbol = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var ids = ["\(name)-\(symbol)"]
         if needsPlatformCash && !platformCashExists { ids.append("\(name)-cash") }
         return FundDataStore.shared.creationConflict(for: ids)
-    }
-
-    private var identityError: String? {
-        fundIdentityValidationError(platform: platform, ticker: ticker)
     }
 
     private var platformAccessibilityHint: String {
@@ -109,6 +159,24 @@ struct CreateFundView: View {
         }
     }
 
+    private var tabValidation: FormTabValidation {
+        guard isTradingFund else { return FormTabValidation(invalidTabs: []) }
+        let dcaChecks: [(String, NumericFieldKind)] = [
+            (fields.targetApy, .decimal), (fields.intervalDays, .integer), (fields.inputMin, .decimal),
+            (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
+        ]
+        var optionsChecks: [(String, NumericFieldKind)] = [
+            (fields.minProfit, .decimal),
+        ]
+        if showPlatformCashField {
+            optionsChecks.append((cashBalance, .decimal))
+        }
+        if fields.fallbackEnabled {
+            optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .integer)]
+        }
+        return FormTabValidation.validate(tabs: [0: dcaChecks, 1: optionsChecks])
+    }
+
     private var offTabIssues: [TabValidationIssue] {
         guard isTradingFund else { return [] }
         let tabs: [(index: Int, name: String)] = [(0, "DCA"), (1, "Options")]
@@ -154,6 +222,8 @@ struct CreateFundView: View {
         }
         .debouncedErrorAnnouncement(creationConflict)
         .debouncedErrorAnnouncement(hasEditedIdentity ? identityError : nil)
+        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't create fund. Please try again.", severity: .error)
     }
 
     // MARK: - Auto-category
@@ -331,8 +401,8 @@ struct CreateFundView: View {
     @ViewBuilder
     private var tabbedDCAOptions: some View {
         Picker("", selection: $selectedTab) {
-            Text("DCA").tag(0)
-            Text("Options").tag(1)
+            Text(tabValidation.tabTitle("DCA", tab: 0, selectedTab: selectedTab)).tag(0)
+            Text(tabValidation.tabTitle("Options", tab: 1, selectedTab: selectedTab)).tag(1)
         }
         .pickerStyle(.segmented)
         .accessibilityLabel("Fund Configuration Section")
@@ -359,11 +429,12 @@ struct CreateFundView: View {
                 Text("Create Fund")
                     .font(.title3).fontWeight(.bold).foregroundColor(.textPrimary)
                 Spacer()
-                Button { dismiss() } label: {
+                Button { handleCancel() } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title3).foregroundColor(.textMuted)
                 }
                 .buttonStyle(.plain)
+                .disabled(isSaving)
                 .accessibilityLabel("Close")
             }
             .padding(20)
@@ -391,8 +462,9 @@ struct CreateFundView: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { handleCancel() }
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSaving)
                 Button("Create Fund") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate || isSaving)
@@ -441,7 +513,8 @@ struct CreateFundView: View {
         .navigationTitle("Create Fund")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { handleCancel() }
+                    .disabled(isSaving)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Create") { save() }
@@ -498,10 +571,16 @@ struct CreateFundView: View {
             fundsToCreate.append(cashFund)
         }
 
-        dismiss()
         Task {
-            await FundDataStore.shared.addFunds(fundsToCreate)
-            onCreated()
+            let ok = await FundDataStore.shared.addFunds(fundsToCreate)
+            if ok {
+                onCreated()
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't create fund. Please try again."
+                showSaveError = true
+            }
         }
     }
 }

@@ -27,7 +27,56 @@ struct EditEntryView: View {
     @State private var isSaving = false
     @State private var showConflict = false
     @State private var showDeleteConfirm = false
+    @State private var showDiscardConfirm = false
     @State private var showOptional = true
+    private let baselineSnapshot: FormSnapshot
+
+    private struct FormSnapshot: Equatable {
+        var date: String
+        var action: FundAction
+        var value: String
+        var amount: String
+        var shares: String
+        var price: String
+        var dividend: String
+        var expense: String
+        var marginAvailable: String
+        var marginBorrowed: String
+        var notes: String
+        var fundSizeText: String
+        var cashInterest: String
+    }
+
+    private var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            date: isoDateFormatter.string(from: date),
+            action: action,
+            value: value,
+            amount: amount,
+            shares: shares,
+            price: price,
+            dividend: dividend,
+            expense: expense,
+            marginAvailable: marginAvailable,
+            marginBorrowed: marginBorrowed,
+            notes: notes,
+            fundSizeText: fundSizeText,
+            cashInterest: cashInterest
+        )
+    }
+
+    private var isDirty: Bool {
+        currentSnapshot != baselineSnapshot
+    }
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
 
     private var isCash: Bool { fundType == .cash }
 
@@ -44,22 +93,51 @@ struct EditEntryView: View {
         self.fundConfig = fundConfig
         self.existingEntries = existingEntries
         self.onSaved = onSaved
-        _date = State(initialValue: parseISODate(entry.date))
-        _action = State(initialValue: entry.action ?? .HOLD)
+        let initialDate = parseISODate(entry.date)
+        let initialAction = entry.action ?? .HOLD
         let cashDisplay = fundType == .cash ? entry.cashFundBalance : entry.value
-        _value = State(initialValue: cleanNum(cashDisplay))
+        let initialValue = cleanNum(cashDisplay)
         let displayAmount = fundType == .cash && entry.action == .WITHDRAW
             ? entry.amount.map { -abs($0) } : entry.amount
-        _amount = State(initialValue: cleanNum(displayAmount))
-        _shares = State(initialValue: cleanShares(entry.shares))
-        _price = State(initialValue: cleanShares(entry.price))
-        _dividend = State(initialValue: cleanNum(entry.dividend))
-        _expense = State(initialValue: cleanNum(entry.expense))
-        _marginAvailable = State(initialValue: cleanNum(entry.margin_available))
-        _marginBorrowed = State(initialValue: cleanNum(entry.margin_borrowed))
-        _notes = State(initialValue: entry.notes ?? "")
-        _fundSizeText = State(initialValue: cleanNum(entry.fund_size))
-        _cashInterest = State(initialValue: cleanNum(entry.cash_interest))
+        let initialAmount = cleanNum(displayAmount)
+        let initialShares = cleanShares(entry.shares)
+        let initialPrice = cleanShares(entry.price)
+        let initialDividend = cleanNum(entry.dividend)
+        let initialExpense = cleanNum(entry.expense)
+        let initialMarginAvailable = cleanNum(entry.margin_available)
+        let initialMarginBorrowed = cleanNum(entry.margin_borrowed)
+        let initialNotes = entry.notes ?? ""
+        let initialFundSizeText = cleanNum(entry.fund_size)
+        let initialCashInterest = cleanNum(entry.cash_interest)
+
+        _date = State(initialValue: initialDate)
+        _action = State(initialValue: initialAction)
+        _value = State(initialValue: initialValue)
+        _amount = State(initialValue: initialAmount)
+        _shares = State(initialValue: initialShares)
+        _price = State(initialValue: initialPrice)
+        _dividend = State(initialValue: initialDividend)
+        _expense = State(initialValue: initialExpense)
+        _marginAvailable = State(initialValue: initialMarginAvailable)
+        _marginBorrowed = State(initialValue: initialMarginBorrowed)
+        _notes = State(initialValue: initialNotes)
+        _fundSizeText = State(initialValue: initialFundSizeText)
+        _cashInterest = State(initialValue: initialCashInterest)
+        baselineSnapshot = FormSnapshot(
+            date: isoDateFormatter.string(from: initialDate),
+            action: initialAction,
+            value: initialValue,
+            amount: initialAmount,
+            shares: initialShares,
+            price: initialPrice,
+            dividend: initialDividend,
+            expense: initialExpense,
+            marginAvailable: initialMarginAvailable,
+            marginBorrowed: initialMarginBorrowed,
+            notes: initialNotes,
+            fundSizeText: initialFundSizeText,
+            cashInterest: initialCashInterest
+        )
     }
 
     private var features: FundTypeFeatures { getFeatures(fundType) }
@@ -89,7 +167,8 @@ struct EditEntryView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { handleCancel() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
@@ -106,6 +185,7 @@ struct EditEntryView: View {
                 severity: .warning
             )
         }
+        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
     }
 
     // MARK: - Cash Fund Form

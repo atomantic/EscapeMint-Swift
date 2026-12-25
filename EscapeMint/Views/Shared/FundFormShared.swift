@@ -49,6 +49,10 @@ extension FundFormFields {
         fallbackMADays = String(fund.config.fallback_ma_days ?? 200)
     }
 
+    init(defaultsFor fundType: FundType) {
+        applyDefaults(for: fundType)
+    }
+
     mutating func applyDefaults(for fundType: FundType) {
         guard let defaults = fundTypeDefaults[fundType] else { return }
         targetApy = String(Int((defaults.target_apy ?? 0) * 100))
@@ -60,6 +64,7 @@ extension FundFormFields {
         maxAtPct = maxThresholdDisplay(stored: defaults.max_at_pct)
         accumulate = defaults.accumulate ?? true
         manageCash = defaults.manage_cash ?? true
+        marginEnabled = defaults.margin_enabled ?? false
     }
 
     /// Validates the 7 common DCA/sell fields, caller-specific `extraChecks`, and fallback fields when visible.

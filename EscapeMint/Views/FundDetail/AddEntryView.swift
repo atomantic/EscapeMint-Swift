@@ -50,8 +50,9 @@ struct NumericFieldRow: View {
                 .textFieldStyle(.roundedBorder)
                 #endif
                 .onChange(of: text) { _, newValue in
-                    if sign != nil && newValue.contains("-") {
-                        text = newValue.replacingOccurrences(of: "-", with: "")
+                    let sanitized = sanitizeSignedFieldInput(newValue, sign: sign)
+                    if sanitized != newValue {
+                        text = sanitized
                     }
                 }
             if let validationError {
@@ -133,7 +134,64 @@ struct AddEntryView: View {
     @State private var notes = ""
     @State private var fundSizeOverride = ""
     @State private var isSaving = false
+    @State private var didSeed = false
+    @State private var baselineSnapshot: FormSnapshot? = nil
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
     @State private var showOptional: Bool
+
+    private struct FormSnapshot: Equatable {
+        var date: String
+        var action: FundAction
+        var value: String
+        var amount: String
+        var shares: String
+        var price: String
+        var deposit: String
+        var withdrawal: String
+        var dividend: String
+        var cashInterest: String
+        var fee: String
+        var marginAvailable: String
+        var marginBorrowed: String
+        var notes: String
+        var fundSizeOverride: String
+    }
+
+    private var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            date: isoDateFormatter.string(from: date),
+            action: action,
+            value: value,
+            amount: amount,
+            shares: shares,
+            price: price,
+            deposit: deposit,
+            withdrawal: withdrawal,
+            dividend: dividend,
+            cashInterest: cashInterest,
+            fee: fee,
+            marginAvailable: marginAvailable,
+            marginBorrowed: marginBorrowed,
+            notes: notes,
+            fundSizeOverride: fundSizeOverride
+        )
+    }
+
+    private var isDirty: Bool {
+        guard let baselineSnapshot else { return false }
+        return currentSnapshot != baselineSnapshot
+    }
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
 
     init(fundId: String, fundType: FundType, fundConfig: FundConfig, existingEntries: [FundEntry] = [], recommendation: Recommendation? = nil, onSaved: @escaping () -> Void) {
         self.fundId = fundId
@@ -184,7 +242,8 @@ struct AddEntryView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { handleCancel() }
+                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { isCash ? saveCash() : save() }
@@ -192,6 +251,8 @@ struct AddEntryView: View {
                 }
             }
             .onAppear {
+                guard !didSeed else { return }
+                didSeed = true
                 if isCash {
                     // Pre-fill cash balance from last entry
                     if let last = existingEntries.last {
@@ -212,12 +273,15 @@ struct AddEntryView: View {
                         value = String(format: "%.2f", prefilledEquityValue(for: existingEntries))
                     }
                 }
+                baselineSnapshot = currentSnapshot
             }
             .onChange(of: showOptional) { _, newValue in
                 UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: fundId))
             }
             .debouncedErrorAnnouncement(isCash && cashEntry == nil ? cashWithdrawalTooLargeMessage : nil)
         }
+        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
     }
 
     // MARK: - Cash Fund Form
@@ -272,10 +336,16 @@ struct AddEntryView: View {
             entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
         }
 
-        dismiss()
         Task {
-            await FundDataStore.shared.appendEntry(fundId: fundId, entry: entry)
-            onSaved()
+            let ok = await FundDataStore.shared.appendEntry(fundId: fundId, entry: entry)
+            if ok {
+                onSaved()
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
+                showSaveError = true
+            }
         }
     }
 
@@ -291,18 +361,19 @@ struct AddEntryView: View {
         let s = parseFormulaValue(shares); if s != 0 { entry.shares = s }
         entry.clearTradeOnHold()
         let p = parseFormulaValue(price); if p != 0 { entry.price = p }
+        var entryNotes = notes
         let d = roundedCurrency(parseFormulaValue(deposit)); if d != 0 {
             let depNote = cashMovementNote("Deposit", amount: d)
-            notes = notes.isEmpty ? depNote : "\(notes) | \(depNote)"
+            entryNotes = entryNotes.isEmpty ? depNote : "\(entryNotes) | \(depNote)"
         }
         let w = roundedCurrency(parseFormulaValue(withdrawal)); if w != 0 {
             let wNote = cashMovementNote("Withdrawal", amount: w)
-            notes = notes.isEmpty ? wNote : "\(notes) | \(wNote)"
+            entryNotes = entryNotes.isEmpty ? wNote : "\(entryNotes) | \(wNote)"
         }
         let dv = roundedCurrency(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
         let ma = roundedCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
         let mb = roundedCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
-        if !notes.isEmpty { entry.notes = notes }
+        if !entryNotes.isEmpty { entry.notes = entryNotes }
 
         // Compute fund_size
         entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
@@ -310,10 +381,16 @@ struct AddEntryView: View {
         let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry)
         var writes: [(fundId: String, entry: FundEntry)] = [(fundId, entry)]
         if let cashWrite { writes.append(cashWrite) }
-        dismiss()
         Task {
-            await FundDataStore.shared.appendEntries(writes: writes)
-            onSaved()
+            let ok = await FundDataStore.shared.appendEntries(writes: writes)
+            if ok {
+                onSaved()
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
+                showSaveError = true
+            }
         }
     }
 }

@@ -65,7 +65,63 @@ struct GuidedAddEntryView: View {
     @State private var feeStr: String = ""
 
     @State private var didSeed: Bool = false
+    @State private var baselineSnapshot: FormSnapshot? = nil
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
     @State private var isSaving = false
+
+    private struct FormSnapshot: Equatable {
+        var date: String
+        var enteredEquity: String
+        var sharesForDca: String
+        var actualAction: FundAction
+        var actualAmount: String
+        var actualShares: String
+        var exitedPosition: Bool
+        var equityBeforeOverride: String
+        var equityAfterOverride: String
+        var notes: String
+        var dividendStr: String
+        var marginAvailableStr: String
+        var marginBorrowedStr: String
+        var cashInterestStr: String
+        var feeStr: String
+    }
+
+    private var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            date: isoDateFormatter.string(from: date),
+            enteredEquity: enteredEquity,
+            sharesForDca: sharesForDca,
+            actualAction: actualAction,
+            actualAmount: actualAmount,
+            actualShares: actualShares,
+            exitedPosition: exitedPosition,
+            equityBeforeOverride: equityBeforeOverride,
+            equityAfterOverride: equityAfterOverride,
+            notes: notes,
+            dividendStr: dividendStr,
+            marginAvailableStr: marginAvailableStr,
+            marginBorrowedStr: marginBorrowedStr,
+            cashInterestStr: cashInterestStr,
+            feeStr: feeStr
+        )
+    }
+
+    private var isDirty: Bool {
+        guard let baselineSnapshot else { return false }
+        return currentSnapshot != baselineSnapshot
+    }
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
 
     // MARK: Derived
 
@@ -110,9 +166,40 @@ struct GuidedAddEntryView: View {
         }
     }
 
-    private var numbersAreValid: Bool {
-        [enteredEquity, sharesForDca, actualAmount, actualShares, equityBeforeOverride, equityAfterOverride,
-         dividendStr, marginAvailableStr, marginBorrowedStr, cashInterestStr, feeStr].allSatisfy { isValidFormulaInput($0) }
+    private var currentStepNumbersValid: Bool {
+        guidedStepNumbersAreValid(
+            step: step,
+            equityInput: equityInput,
+            enteredEquity: enteredEquity,
+            sharesForDca: sharesForDca,
+            actualAmount: actualAmount,
+            actualShares: actualShares,
+            equityBeforeOverride: equityBeforeOverride,
+            equityAfterOverride: equityAfterOverride,
+            dividend: dividendStr,
+            marginAvailable: marginAvailableStr,
+            marginBorrowed: marginBorrowedStr,
+            cashInterest: cashInterestStr,
+            fee: feeStr
+        )
+    }
+
+    private var allNumbersValid: Bool {
+        guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: equityInput,
+            enteredEquity: enteredEquity,
+            sharesForDca: sharesForDca,
+            actualAmount: actualAmount,
+            actualShares: actualShares,
+            equityBeforeOverride: equityBeforeOverride,
+            equityAfterOverride: equityAfterOverride,
+            dividend: dividendStr,
+            marginAvailable: marginAvailableStr,
+            marginBorrowed: marginBorrowedStr,
+            cashInterest: cashInterestStr,
+            fee: feeStr
+        )
     }
 
     /// The cash-fund entry for the current fields, starting from the step-3 balance when it was
@@ -136,10 +223,12 @@ struct GuidedAddEntryView: View {
     private var canAdvanceFromStep1: Bool {
         switch equityInput {
         case .direct:
-            return !enteredEquity.trimmingCharacters(in: .whitespaces).isEmpty
+            return isValidFormulaInput(enteredEquity)
+                && !enteredEquity.trimmingCharacters(in: .whitespaces).isEmpty
                 && parseFormulaValue(enteredEquity) >= 0
         case .shares_price:
-            return parseFormulaValue(sharesForDca) > 0
+            return isValidFormulaInput(sharesForDca)
+                && parseFormulaValue(sharesForDca) > 0
         }
     }
 
@@ -210,13 +299,16 @@ struct GuidedAddEntryView: View {
             }
             .debouncedErrorAnnouncement(step == 3 && withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
+        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
     }
 
     @ViewBuilder
     private var topBar: some View {
         HStack {
-            Button("Cancel") { dismiss() }
+            Button("Cancel") { handleCancel() }
                 .foregroundColor(.mint)
+                .disabled(isSaving)
             Spacer()
             Text(stepTitle)
                 .font(.headline)
@@ -261,7 +353,7 @@ struct GuidedAddEntryView: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(!numbersAreValid || (step == 1 && !canAdvanceFromStep1))
+                .disabled(isSaving || !currentStepNumbersValid || (step == 1 && !canAdvanceFromStep1))
             } else {
                 if withdrawalIsTooLarge {
                     Text(cashWithdrawalTooLargeMessage)
@@ -276,7 +368,7 @@ struct GuidedAddEntryView: View {
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || !numbersAreValid || withdrawalIsTooLarge)
+                .disabled(isSaving || !allNumbersValid || withdrawalIsTooLarge)
             }
         }
         .padding(.horizontal)
@@ -321,6 +413,7 @@ struct GuidedAddEntryView: View {
                 marginBorrowedStr = String(format: "%.\(dd)f", mb)
             }
         }
+        baselineSnapshot = currentSnapshot
     }
 
     /// Picks a sensible $ reference amount for the step-1 shares-at-DCA question.
@@ -453,11 +546,12 @@ struct GuidedAddEntryView: View {
         assign(marginBorrowedStr, \.margin_borrowed)
         assign(cashInterestStr, \.cash_interest)
         assign(feeStr, \.expense)
+        var entryNotes = notes
         if fullExit {
             let marker = "Exited position"
-            notes = notes.isEmpty ? marker : "\(marker) | \(notes)"
+            entryNotes = entryNotes.isEmpty ? marker : "\(marker) | \(entryNotes)"
         }
-        if !notes.isEmpty { entry.notes = notes }
+        if !entryNotes.isEmpty { entry.notes = entryNotes }
 
         entry.fund_size = computeFundSizeForEntry(entry, existingEntries: fund.entries, config: fund.config)
 
@@ -466,10 +560,16 @@ struct GuidedAddEntryView: View {
             writes.append(cashWrite)
         }
 
-        dismiss()
         Task {
-            await FundDataStore.shared.appendEntries(writes: writes)
-            onSaved()
+            let ok = await FundDataStore.shared.appendEntries(writes: writes)
+            if ok {
+                onSaved()
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
+                showSaveError = true
+            }
         }
     }
 }
@@ -571,31 +671,48 @@ private struct BigDollarInput: View {
     @ScaledMetric(relativeTo: .largeTitle) private var prefixSize: CGFloat = 34
     @ScaledMetric(relativeTo: .largeTitle) private var fieldSize: CGFloat = 40
 
+    private var isValid: Bool { isValidFormulaInput(text) }
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(prefix)
-                .font(.system(size: prefixSize, weight: .regular, design: .rounded))
-                .foregroundColor(.textMuted)
-            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.textMuted.opacity(0.4)))
-                .font(.system(size: fieldSize, weight: .semibold, design: .rounded))
-                .foregroundColor(.textPrimary)
-                .multilineTextAlignment(.leading)
-                .formulaKeyboard()
-                .focused($focused)
-                .textFieldStyle(.plain)
-                .accessibilityLabel(accessibilityLabel)
-            if let suffix {
-                Text(suffix)
-                    .font(.title3)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(prefix)
+                    .font(.system(size: prefixSize, weight: .regular, design: .rounded))
                     .foregroundColor(.textMuted)
+                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.textMuted.opacity(0.4)))
+                    .font(.system(size: fieldSize, weight: .semibold, design: .rounded))
+                    .foregroundColor(.textPrimary)
+                    .multilineTextAlignment(.leading)
+                    .formulaKeyboard()
+                    .focused($focused)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel(accessibilityLabel)
+                    .accessibilityHint(isValid ? "" : "Check number")
+                if let suffix {
+                    Text(suffix)
+                        .font(.title3)
+                        .foregroundColor(.textMuted)
+                }
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.bgCard)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isValid ? Color.clear : Color.red.opacity(0.7), lineWidth: 1)
+            )
+
+            if !isValid {
+                Text("Check number")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .padding(.horizontal, 4)
             }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.bgCard)
-        )
+        .debouncedErrorAnnouncement(isValid ? nil : "\(accessibilityLabel): Check number")
         #if os(iOS)
         .onChange(of: focused) { _, isFocused in
             if isFocused {
@@ -931,8 +1048,8 @@ private struct GuidedStep3: View {
         let id: String
         let label: String
         let text: Binding<String>
-        /// Sign affix shown to the right of the value; when "-" is passed,
-        /// NumericFieldRow also strips user-entered minus signs.
+        /// Sign affix shown to the left of the value; when "-" is passed,
+        /// NumericFieldRow strips redundant leading minus signs on plain numbers.
         let sign: String?
         let placeholder: String
     }
