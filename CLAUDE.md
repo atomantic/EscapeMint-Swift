@@ -44,6 +44,13 @@ xcodebuild build -project EscapeMint.xcodeproj -scheme EscapeMint_iOS \
   -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
 xcodebuild build -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
   -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
+xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_iOS \
+  -only-testing:EscapeMintTests_iOS \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -configuration Debug CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
+  -only-testing:EscapeMintTests_macOS \
+  -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO
 ./deploy.sh          # TestFlight deployment
 ./deploy.sh --skip-tests
 ```
