@@ -25,7 +25,6 @@ struct FundDetailView: View {
     @State private var isRecalculating = false
     @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
-    @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
     @State private var viewModel = FundDetailViewModel()
 
     init(fundId: String, autoShowAddEntry: Bool = false) {
@@ -92,11 +91,7 @@ struct FundDetailView: View {
         }
         .sheet(isPresented: $showAddEntry) {
             if let fund {
-                if advancedEntryMode {
-                    AddEntryView(fundId: fund.id, fundType: fund.config.fund_type ?? .stock, fundConfig: fund.config, existingEntries: fund.entries, recommendation: summary?.isDueForAction == true ? summary?.recommendation : nil) {}
-                } else {
-                    GuidedAddEntryView(fundId: fund.id) {}
-                }
+                EntrySheetView(fund: fund) {}
             }
         }
         .sheet(isPresented: $showEditFund) {

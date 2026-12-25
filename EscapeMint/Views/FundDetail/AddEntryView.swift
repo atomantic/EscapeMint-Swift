@@ -109,179 +109,28 @@ func buildCashSyncWrite(fundId: String, entry: FundEntry) -> (fundId: String, en
     }
 }
 
-struct AddEntryView: View {
-    @Environment(\.dismiss) private var dismiss
-    let fundId: String
-    let fundType: FundType
-    let fundConfig: FundConfig
-    var existingEntries: [FundEntry] = []
-    var recommendation: Recommendation? = nil
-    let onSaved: () -> Void
-
-    @State private var date = Date()
-    @State private var action: FundAction = .BUY
-    @State private var value = ""
-    @State private var amount = ""
-    @State private var shares = ""
-    @State private var price = ""
-    @State private var deposit = ""
-    @State private var withdrawal = ""
-    @State private var dividend = ""
-    @State private var cashInterest = ""
-    @State private var fee = ""
-    @State private var marginAvailable = ""
-    @State private var marginBorrowed = ""
-    @State private var notes = ""
-    @State private var fundSizeOverride = ""
-    @State private var isSaving = false
-    @State private var didSeed = false
-    @State private var baselineSnapshot: FormSnapshot? = nil
-    @State private var showDiscardConfirm = false
-    @State private var saveError: String? = nil
-    @State private var showSaveError = false
+struct QuickEntryFormContent: View {
+    @Bindable var model: EntryFormModel
     @State private var showOptional: Bool
 
-    private struct FormSnapshot: Equatable {
-        var date: String
-        var action: FundAction
-        var value: String
-        var amount: String
-        var shares: String
-        var price: String
-        var deposit: String
-        var withdrawal: String
-        var dividend: String
-        var cashInterest: String
-        var fee: String
-        var marginAvailable: String
-        var marginBorrowed: String
-        var notes: String
-        var fundSizeOverride: String
-    }
-
-    private var currentSnapshot: FormSnapshot {
-        FormSnapshot(
-            date: isoDateFormatter.string(from: date),
-            action: action,
-            value: value,
-            amount: amount,
-            shares: shares,
-            price: price,
-            deposit: deposit,
-            withdrawal: withdrawal,
-            dividend: dividend,
-            cashInterest: cashInterest,
-            fee: fee,
-            marginAvailable: marginAvailable,
-            marginBorrowed: marginBorrowed,
-            notes: notes,
-            fundSizeOverride: fundSizeOverride
-        )
-    }
-
-    private var isDirty: Bool {
-        guard let baselineSnapshot else { return false }
-        return currentSnapshot != baselineSnapshot
-    }
-
-    private func handleCancel() {
-        guard !isSaving else { return }
-        if isDirty {
-            showDiscardConfirm = true
-        } else {
-            dismiss()
-        }
-    }
-
-    init(fundId: String, fundType: FundType, fundConfig: FundConfig, existingEntries: [FundEntry] = [], recommendation: Recommendation? = nil, onSaved: @escaping () -> Void) {
-        self.fundId = fundId
-        self.fundType = fundType
-        self.fundConfig = fundConfig
-        self.existingEntries = existingEntries
-        self.recommendation = recommendation
-        self.onSaved = onSaved
-        let key = AppStorageKeys.addEntryShowOptional(fundId: fundId)
+    init(model: EntryFormModel) {
+        self.model = model
+        let key = AppStorageKeys.addEntryShowOptional(fundId: model.fundId)
         _showOptional = State(initialValue: UserDefaults.standard.object(forKey: key) == nil ? true : UserDefaults.standard.bool(forKey: key))
     }
 
-    private var isCash: Bool { isCashFund(fundType) }
-
-    private var numbersAreValid: Bool {
-        [value, amount, shares, price, deposit, withdrawal, dividend, cashInterest, fee,
-         marginAvailable, marginBorrowed, fundSizeOverride].allSatisfy { isValidFormulaInput($0) }
-    }
-
-    /// Nil when the typed withdrawal is larger than the typed balance.
-    private var cashEntry: FundEntry? {
-        cashBalanceEntry(
-            date: isoDateFormatter.string(from: date),
-            startingBalance: parseFormulaValue(value),
-            change: parseFormulaValue(amount)
-        )
-    }
-
-    private var features: FundTypeFeatures {
-        getFeatures(fundType)
-    }
-
     var body: some View {
-        NavigationStack {
-            Form {
-                if isCash {
-                    cashForm
-                } else {
-                    tradingForm
-                }
+        Form {
+            if model.isCash {
+                cashForm
+            } else {
+                tradingForm
             }
-            .formStyle(.grouped)
-            .navigationTitle(isCash ? "Cash Balance Entry" : "Add Entry")
-            #if os(macOS)
-            // Trading funds have an Optional section that overflows the default
-            // window height when expanded, so give them a taller minimum.
-            .frame(minWidth: 420, minHeight: isCash ? 380 : 520)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { handleCancel() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { isCash ? saveCash() : save() }
-                        .disabled(isSaving || !numbersAreValid || (isCash && cashEntry == nil))
-                }
-            }
-            .onAppear {
-                guard !didSeed else { return }
-                didSeed = true
-                if isCash {
-                    // Pre-fill cash balance from last entry
-                    if let last = existingEntries.last {
-                        value = String(format: "%.2f", last.cashFundBalance)
-                    }
-                } else {
-                    if let rec = recommendation {
-                        action = rec.action
-                        if rec.amount > 0 {
-                            amount = String(format: "%.2f", rec.amount)
-                        }
-                    } else {
-                        action = .BUY
-                    }
-                    // A full exit leaves no equity for the next position; otherwise
-                    // carry forward the last recorded pre-action equity.
-                    if value.isEmpty {
-                        value = String(format: "%.2f", prefilledEquityValue(for: existingEntries))
-                    }
-                }
-                baselineSnapshot = currentSnapshot
-            }
-            .onChange(of: showOptional) { _, newValue in
-                UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: fundId))
-            }
-            .debouncedErrorAnnouncement(isCash && cashEntry == nil ? cashWithdrawalTooLargeMessage : nil)
         }
-        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
-        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
+        .formStyle(.grouped)
+        .onChange(of: showOptional) { _, newValue in
+            UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: model.fundId))
+        }
     }
 
     // MARK: - Cash Fund Form
@@ -289,18 +138,35 @@ struct AddEntryView: View {
     @ViewBuilder
     private var cashForm: some View {
         Section {
-            DatePicker("Date", selection: $date, displayedComponents: .date)
-            NumericFieldRow(label: "Cash Balance ($)", text: $value)
-            NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $amount)
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            NumericFieldRow(label: "Cash Balance Before ($)", text: $model.equity)
+            NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
+            HStack {
+                Text("Cash Balance After ($)")
+                    .foregroundColor(.textSecondary)
+                Spacer()
+                if let after = model.projectedCashBalanceAfter {
+                    Text(formatCurrency(after, decimals: model.dd))
+                        .fontWeight(.medium)
+                        .foregroundColor(.textPrimary)
+                } else {
+                    Text("—")
+                        .foregroundColor(.red)
+                }
+            }
         } footer: {
-            cashEntryAmountFooter(errorMessage: cashEntry == nil ? cashWithdrawalTooLargeMessage : nil)
+            cashEntryAmountFooter(errorMessage: model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
 
         Section("Details") {
             cashEntryDetailRows(
-                feeLabel: "Fee ($)", supportsMargin: features.supportsMargin,
-                cashInterest: $cashInterest, feeOrExpense: $fee,
-                marginAvailable: $marginAvailable, marginBorrowed: $marginBorrowed, notes: $notes
+                feeLabel: "Fee ($)",
+                supportsMargin: model.features.supportsMargin,
+                cashInterest: $model.cashInterest,
+                feeOrExpense: $model.fee,
+                marginAvailable: $model.marginAvailable,
+                marginBorrowed: $model.marginBorrowed,
+                notes: $model.notes
             )
         }
     }
@@ -309,78 +175,175 @@ struct AddEntryView: View {
 
     @ViewBuilder
     private var tradingForm: some View {
-        tradingEntryFormSections(
-            features: features, existingEntries: existingEntries, dollarDecimals: fundConfig.dollarDec,
-            showOptionalChevron: true,
-            date: $date, action: $action, value: $value, amount: $amount,
-            shares: $shares, price: $price, dividend: $dividend,
-            marginAvailable: $marginAvailable, marginBorrowed: $marginBorrowed,
-            notes: $notes, showOptional: $showOptional
-        ) {
-            NumericFieldRow(label: "Deposit ($)", text: $deposit)
-            NumericFieldRow(label: "Withdrawal ($)", text: $withdrawal, sign: "-")
+        if let rec = model.liveRecommendation {
+            Section {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("LIVE RECOMMENDATION")
+                            .font(.caption2).fontWeight(.semibold)
+                            .tracking(1)
+                            .foregroundColor(.textMuted)
+                        Text(recommendationTitle(rec, decimals: model.dd))
+                            .font(.headline).fontWeight(.bold)
+                            .foregroundColor(Color.forAction(rec.action))
+                        Text(rec.reasoning)
+                            .font(.caption)
+                            .foregroundColor(.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if recommendationDiffers(rec) {
+                        Button("Use") {
+                            model.applyLiveRecommendation()
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.mint)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
         }
-    }
 
-    private func saveCash() {
-        guard !isSaving, var entry = cashEntry else { return }
-        isSaving = true
-        let ci = roundedCurrency(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
-        let f = roundedCurrency(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
-        let ma = roundedCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
-        let mb = roundedCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
-        if !notes.isEmpty { entry.notes = notes }
-        let fs = roundedCurrency(parseFormulaValue(fundSizeOverride)); if fs > 0 {
-            entry.fund_size = fs
-        } else {
-            entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
+        Section {
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            Picker("Action", selection: $model.action) {
+                Text("BUY").tag(FundAction.BUY)
+                Text("SELL").tag(FundAction.SELL)
+                Text("HOLD").tag(FundAction.HOLD)
+            }
         }
 
-        Task {
-            let ok = await FundDataStore.shared.appendEntry(fundId: fundId, entry: entry)
-            if ok {
-                onSaved()
-                dismiss()
-            } else {
-                isSaving = false
-                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
-                showSaveError = true
+        Section {
+            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $model.equity)
+                .onChange(of: model.equity) { _, _ in
+                    model.markEquityEdited()
+                }
+            NumericFieldRow(label: "Amount ($)", placeholder: model.action == .HOLD ? "N/A" : "Buy/sell amount", text: $model.amount)
+                .disabled(model.action == .HOLD)
+                .opacity(model.action == .HOLD ? 0.5 : 1)
+            if model.action == .SELL {
+                Toggle(isOn: Binding(
+                    get: { model.exitedPosition },
+                    set: { model.setExitedPosition($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Exited position")
+                            .font(.subheadline).fontWeight(.medium)
+                        Text("Zero out remaining equity and close the cycle.")
+                            .font(.caption)
+                            .foregroundColor(.textMuted)
+                    }
+                }
+                .tint(.mint)
+            }
+        } header: {
+            Text("Action")
+        }
+
+        Section(isExpanded: $showOptional) {
+            if model.features.supportsShares {
+                NumericFieldRow(label: "Shares/Units", text: $model.shares)
+                NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price)
+                Button("Calc Price/Equity") { model.calcPriceEquity() }
+                    .font(.callout)
+                    .foregroundColor(.mint)
+            }
+            if model.features.supportsDividends {
+                NumericFieldRow(label: "Dividend ($)", text: $model.dividend)
+            }
+            NumericFieldRow(label: "Fee ($)", text: $model.fee, sign: "-")
+            if model.features.supportsMargin {
+                NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
+                NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
+            }
+            NumericFieldRow(label: "Deposit ($)", text: $model.deposit)
+            NumericFieldRow(label: "Withdrawal ($)", text: $model.withdrawal, sign: "-")
+            TextField("Notes", text: $model.notes)
+                .accessibilityLabel("Notes")
+        } header: {
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundColor(.textMuted)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
 
-    private func save() {
+    private func recommendationDiffers(_ rec: Recommendation) -> Bool {
+        if model.action != rec.action { return true }
+        if rec.action == .HOLD { return false }
+        return abs(parseFormulaValue(model.amount) - rec.amount) >= 0.01
+    }
+}
+
+struct AddEntryView: View {
+    @Environment(\.dismiss) private var dismiss
+    let fundId: String
+    let onSaved: () -> Void
+
+    @State private var model: EntryFormModel
+    @State private var isSaving = false
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
+
+    private func handleCancel() {
         guard !isSaving else { return }
+        if model.isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
+
+    init(fundId: String, fundType: FundType, fundConfig: FundConfig, existingEntries: [FundEntry] = [], platform: String = "", ticker: String = "", externalCashAvailable: Double? = nil, onSaved: @escaping () -> Void) {
+        self.fundId = fundId
+        self.onSaved = onSaved
+        let fund = FundData(platform: platform, ticker: ticker, config: fundConfig, entries: existingEntries)
+        _model = State(initialValue: EntryFormModel.forCreate(
+            fund: fund,
+            externalCashAvailable: externalCashAvailable,
+            startInQuickLayout: true
+        ))
+    }
+
+    var body: some View {
+        NavigationStack {
+            QuickEntryFormContent(model: model)
+                .navigationTitle(model.isCash ? "Cash Balance Entry" : "Add Entry")
+                #if os(macOS)
+                .frame(minWidth: 420, minHeight: model.isCash ? 400 : 540)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { handleCancel() }
+                            .disabled(isSaving)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { save() }
+                            .disabled(isSaving || !model.canSave)
+                    }
+                }
+                .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+        }
+        .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
+    }
+
+    private func save() {
+        guard !isSaving, let entry = model.buildNewEntry() else { return }
         isSaving = true
-        var entry = FundEntry(
-            date: isoDateFormatter.string(from: date),
-            value: roundedCurrency(parseFormulaValue(value)),
-            action: action
-        )
-        let amt = roundedCurrency(parseFormulaValue(amount)); if amt != 0 { entry.amount = amt }
-        let s = parseFormulaValue(shares); if s != 0 { entry.shares = s }
-        entry.clearTradeOnHold()
-        let p = parseFormulaValue(price); if p != 0 { entry.price = p }
-        var entryNotes = notes
-        let d = roundedCurrency(parseFormulaValue(deposit)); if d != 0 {
-            let depNote = cashMovementNote("Deposit", amount: d)
-            entryNotes = entryNotes.isEmpty ? depNote : "\(entryNotes) | \(depNote)"
-        }
-        let w = roundedCurrency(parseFormulaValue(withdrawal)); if w != 0 {
-            let wNote = cashMovementNote("Withdrawal", amount: w)
-            entryNotes = entryNotes.isEmpty ? wNote : "\(entryNotes) | \(wNote)"
-        }
-        let dv = roundedCurrency(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
-        let ma = roundedCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
-        let mb = roundedCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
-        if !entryNotes.isEmpty { entry.notes = entryNotes }
-
-        // Compute fund_size
-        entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
-
-        let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry)
         var writes: [(fundId: String, entry: FundEntry)] = [(fundId, entry)]
-        if let cashWrite { writes.append(cashWrite) }
+        if !model.isCash, let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry) {
+            writes.append(cashWrite)
+        }
         Task {
             let ok = await FundDataStore.shared.appendEntries(writes: writes)
             if ok {

@@ -16,324 +16,114 @@ import SwiftUI
 ///   2. Refined recommendation + actual transaction (dollars AND shares).
 ///   3. Review + save.
 ///
-/// Advanced users can switch to the original single-form `AddEntryView` via the
-/// Settings toggle `AppStorageKeys.advancedEntryMode`.
-struct GuidedAddEntryView: View {
-    @Environment(\.dismiss) private var dismiss
+/// Users can switch between Guided and Quick layouts in-sheet via `EntrySheetView`
+/// (synced to `AppStorageKeys.advancedEntryMode`).
+struct GuidedAddEntryContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let fundId: String
-    var onSaved: () -> Void
-
-    private var fund: FundData? { FundDataStore.shared.fund(byId: fundId) }
-
-    @State private var step: Int = 1
     @AccessibilityFocusState private var isStepTitleFocused: Bool
-    @State private var date = Date()
-
-    // Step 1 — direct mode
-    @State private var enteredEquity: String = ""
-
-    // Step 1 — shares-price mode
-    @State private var sharesForDca: String = ""
-    @State private var preliminaryDcaAmount: Double = 0
-
-    // Step 2
-    @State private var liveRecommendation: Recommendation? = nil
-    @State private var actualAction: FundAction = .BUY
-    @State private var actualAmount: String = ""
-    @State private var actualShares: String = ""
-    /// Marks this SELL as a full exit — forces post-action equity to 0 so the engine's
-    /// liquidation detection fires even when slippage makes actualAmount ≠ currentEquity.
-    @State private var exitedPosition: Bool = false
-    @State private var userTouchedExit: Bool = false
-
-    // Step 3 — editable summary overrides (seeded when advancing to step 3)
-    @State private var equityBeforeOverride: String = ""
-    @State private var equityAfterOverride: String = ""
-    /// Step-1 results that the later steps were last filled from. When the user goes back and
-    /// changes one, the fields that depend on it are filled again; otherwise edits are kept.
-    @State private var seededEquity: Double? = nil
-    @State private var seededShares: String = ""
-    @State private var didSeedStep2: Bool = false
-
-    // Step 3 — editable optional fields
-    @State private var notes: String = ""
-    @State private var dividendStr: String = ""
-    @State private var marginAvailableStr: String = ""
-    @State private var marginBorrowedStr: String = ""
-    @State private var cashInterestStr: String = ""
-    @State private var feeStr: String = ""
-
-    @State private var didSeed: Bool = false
-    @State private var baselineSnapshot: FormSnapshot? = nil
-    @State private var showDiscardConfirm = false
-    @State private var saveError: String? = nil
-    @State private var showSaveError = false
-    @State private var isSaving = false
-
-    private struct FormSnapshot: Equatable {
-        var date: String
-        var enteredEquity: String
-        var sharesForDca: String
-        var actualAction: FundAction
-        var actualAmount: String
-        var actualShares: String
-        var exitedPosition: Bool
-        var equityBeforeOverride: String
-        var equityAfterOverride: String
-        var notes: String
-        var dividendStr: String
-        var marginAvailableStr: String
-        var marginBorrowedStr: String
-        var cashInterestStr: String
-        var feeStr: String
-    }
-
-    private var currentSnapshot: FormSnapshot {
-        FormSnapshot(
-            date: isoDateFormatter.string(from: date),
-            enteredEquity: enteredEquity,
-            sharesForDca: sharesForDca,
-            actualAction: actualAction,
-            actualAmount: actualAmount,
-            actualShares: actualShares,
-            exitedPosition: exitedPosition,
-            equityBeforeOverride: equityBeforeOverride,
-            equityAfterOverride: equityAfterOverride,
-            notes: notes,
-            dividendStr: dividendStr,
-            marginAvailableStr: marginAvailableStr,
-            marginBorrowedStr: marginBorrowedStr,
-            cashInterestStr: cashInterestStr,
-            feeStr: feeStr
-        )
-    }
-
-    private var isDirty: Bool {
-        guard let baselineSnapshot else { return false }
-        return currentSnapshot != baselineSnapshot
-    }
-
-    private func handleCancel() {
-        guard !isSaving else { return }
-        if isDirty {
-            showDiscardConfirm = true
-        } else {
-            dismiss()
-        }
-    }
-
-    // MARK: Derived
-
-    private var equityInput: EquityInputMethod {
-        fund?.config.effectiveEquityInput ?? .direct
-    }
-
-    /// Derived current price in shares-price mode: preliminary DCA / sharesForDca.
-    private var derivedPrice: Double {
-        let s = parseFormulaValue(sharesForDca)
-        guard s > 0, preliminaryDcaAmount > 0 else { return 0 }
-        return preliminaryDcaAmount / s
-    }
-
-    /// Cumulative shares held before this new entry, including recorded same-day actions.
-    private var cumulativeSharesHeld: Double {
-        guard let fund else { return 0 }
-        return cumulativeSharesForNewEntry(
-            entries: fund.entries,
-            on: isoDateFormatter.string(from: date)
-        )
-    }
-
-    /// Single source of truth for "this entry fully closes the position."
-    private var isFullExit: Bool {
-        guard let fund else { return false }
-        return exitedPosition
-            && actualAction == .SELL
-            && !isCashFund(fund.config.fund_type)
-    }
-
-    /// The fund's current equity, derived from whichever step-1 inputs apply.
-    private var finalEquity: Double {
-        switch equityInput {
-        case .direct:
-            return max(0, parseFormulaValue(enteredEquity))
-        case .shares_price:
-            // Equity from shares already held × today's derived price.
-            // If first-ever entry (no shares yet), we need the user to also enter actualShares
-            // on step 2 — meanwhile show DCA as the sensible initial recommendation.
-            return max(0, cumulativeSharesHeld * derivedPrice)
-        }
-    }
-
-    private var currentStepNumbersValid: Bool {
-        guidedStepNumbersAreValid(
-            step: step,
-            equityInput: equityInput,
-            enteredEquity: enteredEquity,
-            sharesForDca: sharesForDca,
-            actualAmount: actualAmount,
-            actualShares: actualShares,
-            equityBeforeOverride: equityBeforeOverride,
-            equityAfterOverride: equityAfterOverride,
-            dividend: dividendStr,
-            marginAvailable: marginAvailableStr,
-            marginBorrowed: marginBorrowedStr,
-            cashInterest: cashInterestStr,
-            fee: feeStr
-        )
-    }
-
-    private var allNumbersValid: Bool {
-        guidedStepNumbersAreValid(
-            step: 3,
-            equityInput: equityInput,
-            enteredEquity: enteredEquity,
-            sharesForDca: sharesForDca,
-            actualAmount: actualAmount,
-            actualShares: actualShares,
-            equityBeforeOverride: equityBeforeOverride,
-            equityAfterOverride: equityAfterOverride,
-            dividend: dividendStr,
-            marginAvailable: marginAvailableStr,
-            marginBorrowed: marginBorrowedStr,
-            cashInterest: cashInterestStr,
-            fee: feeStr
-        )
-    }
-
-    /// The cash-fund entry for the current fields, starting from the step-3 balance when it was
-    /// filled in. Nil when the withdrawal is larger than that balance.
-    private func cashEntry(for fund: FundData) -> FundEntry? {
-        let override = equityBeforeOverride.trimmingCharacters(in: .whitespaces)
-        let amount = parseFormulaValue(actualAmount)
-        return cashBalanceEntry(
-            date: isoDateFormatter.string(from: date),
-            startingBalance: override.isEmpty ? finalEquity : max(0, parseFormulaValue(override)),
-            change: actualAction == .DEPOSIT ? amount : actualAction == .WITHDRAW ? -amount : 0,
-            decimals: fund.config.dollarDec
-        )
-    }
-
-    private var withdrawalIsTooLarge: Bool {
-        guard let fund, isCashFund(fund.config.fund_type) else { return false }
-        return cashEntry(for: fund) == nil
-    }
-
-    private var canAdvanceFromStep1: Bool {
-        switch equityInput {
-        case .direct:
-            return isValidFormulaInput(enteredEquity)
-                && !enteredEquity.trimmingCharacters(in: .whitespaces).isEmpty
-                && parseFormulaValue(enteredEquity) >= 0
-        case .shares_price:
-            return isValidFormulaInput(sharesForDca)
-                && parseFormulaValue(sharesForDca) > 0
-        }
-    }
-
-    // MARK: Body
+    @Bindable var model: EntryFormModel
+    let fund: FundData
+    let isSaving: Bool
+    let onSave: () -> Void
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let fund {
-                    switch step {
-                    case 1:
-                        GuidedStep1(
-                            fund: fund,
-                            date: $date,
-                            enteredEquity: $enteredEquity,
-                            sharesForDca: $sharesForDca,
-                            preliminaryDcaAmount: preliminaryDcaAmount,
-                            derivedPrice: derivedPrice,
-                            cumulativeShares: cumulativeSharesHeld,
-                            derivedEquity: finalEquity
-                        )
-                    case 2:
-                        GuidedStep2(
-                            fund: fund,
-                            recommendation: liveRecommendation,
-                            actualAction: $actualAction,
-                            actualAmount: $actualAmount,
-                            actualShares: $actualShares,
-                            capturesShares: equityInput == .shares_price,
-                            exitedPosition: Binding(
-                                get: { exitedPosition },
-                                set: { exitedPosition = $0; userTouchedExit = true }
-                            )
-                        )
-                    default:
-                        GuidedStep3(
-                            fund: fund,
-                            showShares: equityInput == .shares_price,
-                            exitedPosition: isFullExit,
-                            date: $date,
-                            action: $actualAction,
-                            actualAmount: $actualAmount,
-                            equityBefore: $equityBeforeOverride,
-                            equityAfter: $equityAfterOverride,
-                            sharesBinding: $actualShares,
-                            dividend: $dividendStr,
-                            marginAvailable: $marginAvailableStr,
-                            marginBorrowed: $marginBorrowedStr,
-                            cashInterest: $cashInterestStr,
-                            fee: $feeStr,
-                            notes: $notes
-                        )
-                    }
-                } else {
-                    ProgressView()
-                }
+        Group {
+            switch model.step {
+            case 1:
+                GuidedStep1(
+                    fund: fund,
+                    date: $model.date,
+                    enteredEquity: Binding(
+                        get: { model.equity },
+                        set: {
+                            model.equity = $0
+                            model.markEquityEdited()
+                        }
+                    ),
+                    sharesForDca: $model.sharesForDca,
+                    preliminaryDcaAmount: model.preliminaryDcaAmount,
+                    derivedPrice: model.derivedPrice,
+                    cumulativeShares: model.cumulativeSharesHeld,
+                    derivedEquity: model.currentEquity
+                )
+            case 2:
+                GuidedStep2(
+                    fund: fund,
+                    recommendation: model.liveRecommendation,
+                    actualAction: $model.action,
+                    actualAmount: $model.amount,
+                    actualShares: $model.shares,
+                    capturesShares: model.equityInput == .shares_price,
+                    exitedPosition: Binding(
+                        get: { model.exitedPosition },
+                        set: { model.setExitedPosition($0) }
+                    )
+                )
+            default:
+                GuidedStep3(
+                    fund: fund,
+                    showShares: model.equityInput == .shares_price,
+                    exitedPosition: model.isFullExit,
+                    date: $model.date,
+                    action: $model.action,
+                    actualAmount: $model.amount,
+                    equityBefore: Binding(
+                        get: { model.equity },
+                        set: {
+                            model.equity = $0
+                            model.markEquityEdited()
+                        }
+                    ),
+                    equityAfter: $model.equityAfter,
+                    sharesBinding: $model.shares,
+                    deposit: $model.deposit,
+                    withdrawal: $model.withdrawal,
+                    dividend: $model.dividend,
+                    marginAvailable: $model.marginAvailable,
+                    marginBorrowed: $model.marginBorrowed,
+                    cashInterest: $model.cashInterest,
+                    fee: $model.fee,
+                    notes: $model.notes
+                )
             }
-            #if os(macOS)
-            .frame(minWidth: 460, minHeight: 500)
-            #endif
-            .safeAreaInset(edge: .top) { topBar }
-            .safeAreaInset(edge: .bottom) { bottomBar }
-            .onAppear(perform: seedIfNeeded)
-            .onChange(of: step) { _, _ in
-                Task { @MainActor in
-                    isStepTitleFocused = true
-                }
-            }
-            .debouncedErrorAnnouncement(step == 3 && withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
-        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
-        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
+        #if os(iOS)
+        .safeAreaInset(edge: .top) { stepHeader }
+        #endif
+        .safeAreaInset(edge: .bottom) { bottomBar }
+        .onChange(of: model.step) { _, _ in
+            Task { @MainActor in
+                isStepTitleFocused = true
+            }
+        }
+        .debouncedErrorAnnouncement(model.step == 3 && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
     }
 
+    #if os(iOS)
     @ViewBuilder
-    private var topBar: some View {
-        HStack {
-            Button("Cancel") { handleCancel() }
-                .foregroundColor(.mint)
-                .disabled(isSaving)
-            Spacer()
-            Text(stepTitle)
+    private var stepHeader: some View {
+        VStack(spacing: 6) {
+            Text(model.stepTitle)
                 .font(.headline)
+                .foregroundColor(.textPrimary)
                 .sectionHeading()
                 .accessibilityFocused($isStepTitleFocused)
-            Spacer()
-            // Spacer balance so title stays centered
-            Text("Cancel").opacity(0).accessibilityHidden(true)
+            GuidedStepIndicator(step: model.step, total: 3)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .overlay(alignment: .bottom) {
-            GuidedStepIndicator(step: step, total: 3)
-                .padding(.bottom, 2)
-        }
-        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
         .background(Color.bg.ignoresSafeArea(edges: .top))
     }
+    #endif
 
     @ViewBuilder
     private var bottomBar: some View {
         HStack {
-            if step > 1 {
+            if model.step > 1 {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { step -= 1 }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        model.goBackGuidedStep()
+                    }
                 } label: {
                     Label("Back", systemImage: "chevron.left")
                         .labelStyle(.titleAndIcon)
@@ -341,9 +131,11 @@ struct GuidedAddEntryView: View {
                 .buttonStyle(.bordered)
             }
             Spacer()
-            if step < 3 {
+            if model.step < 3 {
                 Button {
-                    advance()
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        model.advanceGuidedStep()
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Text("Next")
@@ -353,230 +145,48 @@ struct GuidedAddEntryView: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || !currentStepNumbersValid || (step == 1 && !canAdvanceFromStep1))
+                .disabled(isSaving || !model.currentStepNumbersValid || (model.step == 1 && !model.canAdvanceFromStep1))
             } else {
-                if withdrawalIsTooLarge {
+                if model.withdrawalIsTooLarge {
                     Text(cashWithdrawalTooLargeMessage)
                         .font(.caption)
                         .foregroundColor(.red)
                 }
                 Button {
-                    save()
+                    onSave()
                 } label: {
                     Label("Save Entry", systemImage: "checkmark.circle.fill")
                         .fontWeight(.semibold)
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || !allNumbersValid || withdrawalIsTooLarge)
+                .disabled(isSaving || !model.canSave)
             }
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
         .background(Color.bg.ignoresSafeArea(edges: .bottom))
     }
+}
 
-    private var stepTitle: String {
-        switch step {
-        case 1: return equityInput == .shares_price ? "Price Check" : "Current Equity"
-        case 2: return "Recommended Action"
-        default: return "Review & Save"
-        }
-    }
+struct GuidedAddEntryView: View {
+    let fundId: String
+    var onSaved: () -> Void
 
-    // MARK: - Actions
+    private var fund: FundData? { FundDataStore.shared.fund(byId: fundId) }
 
-    private func seedIfNeeded() {
-        guard !didSeed, let fund else { return }
-        didSeed = true
-        switch fund.config.effectiveEquityInput {
-        case .direct:
-            if enteredEquity.isEmpty {
-                let lastValue = isCashFund(fund.config.fund_type)
-                    ? platformCashBalance(fund)
-                    : prefilledEquityValue(for: fund.entries)
-                enteredEquity = String(format: "%.\(fund.config.dollarDec)f", lastValue)
-            }
-        case .shares_price:
-            // Compute a preliminary recommendation from last-known equity so we can ask the user
-            // "how many shares would $X buy?" using a meaningful reference amount.
-            preliminaryDcaAmount = preliminaryDcaReference(fund: fund)
-        }
-        // Carry forward margin values from last entry so the user sees their current state
-        // and can nudge the numbers rather than retyping from scratch.
-        if let last = fund.entries.last {
-            let dd = fund.config.dollarDec
-            if let ma = last.margin_available, ma > 0 {
-                marginAvailableStr = String(format: "%.\(dd)f", ma)
-            }
-            if let mb = last.margin_borrowed, mb > 0 {
-                marginBorrowedStr = String(format: "%.\(dd)f", mb)
-            }
-        }
-        baselineSnapshot = currentSnapshot
-    }
-
-    /// Picks a sensible $ reference amount for the step-1 shares-at-DCA question.
-    /// Prefers the computed preliminary recommendation amount; falls back to config's mid DCA.
-    private func preliminaryDcaReference(fund: FundData) -> Double {
-        let last = prefilledEquityValue(for: fund.entries)
-        if let rec = recommendationForLiveEquity(fund: fund, currentEquity: last), rec.amount > 0 {
-            return rec.amount
-        }
-        return fund.config.input_mid_usd ?? fund.config.input_min_usd ?? 100
-    }
-
-    private func advance() {
-        guard let fund else { return }
-        if step == 1 {
-            // Compute the real recommendation now that we know today's equity.
-            let rec = recommendationForLiveEquity(fund: fund, currentEquity: finalEquity)
-            let recChanged = !didSeedStep2
-                || rec?.action != liveRecommendation?.action || rec?.amount != liveRecommendation?.amount
-            liveRecommendation = rec
-            didSeedStep2 = true
-            if let rec {
-                if recChanged {
-                    actualAction = rec.action
-                    actualAmount = rec.amount > 0 ? String(format: "%.\(fund.config.dollarDec)f", rec.amount) : ""
-                }
-                // In shares-price mode, default actualShares to sharesForDca — if the user buys
-                // exactly the recommended amount, they'd get exactly the shares they just priced.
-                if equityInput == .shares_price && (actualShares.isEmpty || actualShares == seededShares) {
-                    actualShares = sharesForDca
-                    seededShares = sharesForDca
-                }
-                // Auto-toggle "Exited position" when the engine recommends a full harvest:
-                // non-accumulate mode + SELL at (or above) current equity. Don't clobber a
-                // user override once they've interacted with the toggle.
-                if !userTouchedExit
-                   && !isCashFund(fund.config.fund_type)
-                   && rec.action == .SELL
-                   && fund.config.accumulate != true
-                   && finalEquity > 0
-                   && rec.amount >= finalEquity - 0.01 {
-                    exitedPosition = true
-                } else if !userTouchedExit {
-                    exitedPosition = false
-                }
-            } else {
-                if recChanged { actualAction = isCashFund(fund.config.fund_type) ? .DEPOSIT : .HOLD }
-                if !userTouchedExit { exitedPosition = false }
-            }
-        }
-        if step == 2 {
-            let dd = fund.config.dollarDec
-            if seededEquity != finalEquity {
-                seededEquity = finalEquity
-                equityBeforeOverride = String(format: "%.\(dd)f", finalEquity)
-            }
-            let before = parseFormulaValue(equityBeforeOverride)
-            let amt = parseFormulaValue(actualAmount)
-            let after: Double
-            switch actualAction {
-            case .BUY, .DEPOSIT: after = before + amt
-            case .SELL, .WITHDRAW: after = isFullExit ? 0 : max(0, before - amt)
-            default: after = before
-            }
-            equityAfterOverride = String(format: "%.\(dd)f", max(0, after))
-        }
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { step += 1 }
-    }
-
-    private func save() {
-        guard !isSaving, !withdrawalIsTooLarge, let fund else { return }
-        isSaving = true
-        let dd = fund.config.dollarDec
-
-        let amt = roundedCurrency(parseFormulaValue(actualAmount), decimals: dd)
-        var shares = parseFormulaValue(actualShares)
-        let fullExit = isFullExit && amt > 0
-
-        // Execution price for shares-price mode: prefer actual dollars/shares, fall back
-        // to the step-1 derived price if only one was captured.
-        var execPrice: Double = 0
-        if equityInput == .shares_price {
-            if amt > 0 && shares > 0 { execPrice = amt / abs(shares) }
-            else { execPrice = derivedPrice }
-        }
-
-        // Entry.value stores PRE-action equity — the engine applies the action's `amount`
-        // itself to derive post-action state (see FundEngine.computeFundMetricsForFund).
-        // Resolution order for pre-action equity: user override in step 3 wins, else
-        // shares-price mode recomputes from real execution price, else step-1 value.
-        var equityForEntry = finalEquity
-        if equityInput == .shares_price && execPrice > 0 {
-            equityForEntry = cumulativeSharesHeld * execPrice
-        }
-        if !equityBeforeOverride.trimmingCharacters(in: .whitespaces).isEmpty {
-            equityForEntry = max(0, parseFormulaValue(equityBeforeOverride))
-        }
-
-        // Full exit: force the engine's liquidation detection to fire. `valueLiquidated`
-        // requires entry.value ≤ amount (pre-action equity sold for the exact SELL
-        // amount, leaving $0). For share-tracking funds, also force the sold share
-        // count to match the entire position so sumShares → 0 (sharesLiquidated path).
-        if fullExit {
-            equityForEntry = amt
-            if equityInput == .shares_price && cumulativeSharesHeld > 0 {
-                shares = cumulativeSharesHeld
-            }
-        }
-
-        var entry: FundEntry
-        if isCashFund(fund.config.fund_type), let cashEntry = cashEntry(for: fund) {
-            entry = cashEntry
+    var body: some View {
+        if let fund {
+            EntrySheetView(fund: fund, onSaved: onSaved)
         } else {
-            entry = FundEntry(
-                date: isoDateFormatter.string(from: date),
-                value: roundedCurrency(max(0, equityForEntry), decimals: dd),
-                action: actualAction
-            )
-            if amt != 0 { entry.amount = amt }
-            if shares != 0 { entry.shares = shares }
-            if execPrice > 0 { entry.price = roundedCurrency(execPrice, decimals: dd) }
-            entry.clearTradeOnHold()
-        }
-        func assign(_ str: String, _ keyPath: WritableKeyPath<FundEntry, Double?>) {
-            let v = roundedCurrency(parseFormulaValue(str), decimals: dd)
-            if v != 0 { entry[keyPath: keyPath] = v }
-        }
-        assign(dividendStr, \.dividend)
-        assign(marginAvailableStr, \.margin_available)
-        assign(marginBorrowedStr, \.margin_borrowed)
-        assign(cashInterestStr, \.cash_interest)
-        assign(feeStr, \.expense)
-        var entryNotes = notes
-        if fullExit {
-            let marker = "Exited position"
-            entryNotes = entryNotes.isEmpty ? marker : "\(marker) | \(entryNotes)"
-        }
-        if !entryNotes.isEmpty { entry.notes = entryNotes }
-
-        entry.fund_size = computeFundSizeForEntry(entry, existingEntries: fund.entries, config: fund.config)
-
-        var writes: [(fundId: String, entry: FundEntry)] = [(fundId, entry)]
-        if let cashWrite = buildCashSyncWrite(fundId: fundId, entry: entry) {
-            writes.append(cashWrite)
-        }
-
-        Task {
-            let ok = await FundDataStore.shared.appendEntries(writes: writes)
-            if ok {
-                onSaved()
-                dismiss()
-            } else {
-                isSaving = false
-                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
-                showSaveError = true
-            }
+            ProgressView()
         }
     }
 }
 
 // MARK: - Step indicator
 
-private struct GuidedStepIndicator: View {
+struct GuidedStepIndicator: View {
     let step: Int
     let total: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -750,12 +360,15 @@ private struct GuidedStep1: View {
 
     @ViewBuilder
     private var directBody: some View {
+        let isCash = isCashFund(fund.config.fund_type)
         GuidedQuestion(
             eyebrow: fund.ticker.uppercased(),
-            question: isCashFund(fund.config.fund_type)
+            question: isCash
                 ? "What's the current cash balance?"
                 : "What's your current equity?",
-            subtitle: "Enter the total value of this fund as shown on your trading platform right now.",
+            subtitle: isCash
+                ? "Enter the cash balance shown on your platform before this deposit or withdrawal."
+                : "Enter the total value of this fund as shown on your trading platform right now.",
             input: {
                 BigDollarInput(
                     text: $enteredEquity,
@@ -765,7 +378,8 @@ private struct GuidedStep1: View {
             footer: {
                 VStack(spacing: 16) {
                     if let last = fund.entries.last {
-                        Text("Last recorded: \(formatCurrency(last.value, decimals: dd)) on \(last.date)")
+                        let lastVal = isCash ? last.cashFundBalance : last.value
+                        Text("Last recorded: \(formatCurrency(lastVal, decimals: dd)) on \(last.date)")
                             .font(.caption)
                             .foregroundColor(.textMuted)
                     }
@@ -853,25 +467,29 @@ private struct GuidedStep2: View {
 
     private var dd: Int { fund.config.dollarDec }
 
+    private var isCash: Bool { isCashFund(fund.config.fund_type) }
+
     private var allowedActions: [FundAction] {
-        isCashFund(fund.config.fund_type)
+        isCash
             ? [.DEPOSIT, .WITHDRAW, .HOLD]
             : [.BUY, .SELL, .HOLD]
     }
 
     private var canExit: Bool {
-        !isCashFund(fund.config.fund_type) && actualAction == .SELL
+        !isCash && actualAction == .SELL
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                recommendationCard
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
+                if !isCash {
+                    recommendationCard
+                        .padding(.horizontal, 20)
+                        .padding(.top, 12)
+                }
 
                 VStack(spacing: 14) {
-                    Text("What did you actually do?")
+                    Text(isCash ? "Record cash movement" : "What did you actually do?")
                         .font(.subheadline).fontWeight(.medium)
                         .foregroundColor(.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -890,7 +508,7 @@ private struct GuidedStep2: View {
                         .opacity(actualAction == .HOLD ? 0.4 : 1)
                         .disabled(actualAction == .HOLD)
 
-                    if capturesShares {
+                    if capturesShares && !isCash {
                         BigDollarInput(
                             text: $actualShares,
                             prefix: "",
@@ -906,16 +524,18 @@ private struct GuidedStep2: View {
                         exitToggle
                     }
 
-                    Text(capturesShares
-                         ? "Enter the real dollars spent and shares received — market slippage means these often differ slightly from the recommendation."
-                         : "Enter the real executed amount — market slippage means a $100 buy might settle at $100.01.")
+                    Text(isCash
+                         ? "Enter the deposit or withdrawal amount, or choose HOLD to record a balance update only."
+                         : (capturesShares
+                            ? "Enter the real dollars spent and shares received — market slippage means these often differ slightly from the recommendation."
+                            : "Enter the real executed amount — market slippage means a $100 buy might settle at $100.01."))
                         .font(.caption)
                         .foregroundColor(.textMuted)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 4)
+                .padding(.top, isCash ? 16 : 4)
 
                 Spacer(minLength: 8)
             }
@@ -996,6 +616,8 @@ private struct GuidedStep3: View {
     @Binding var equityBefore: String
     @Binding var equityAfter: String
     @Binding var sharesBinding: String
+    @Binding var deposit: String
+    @Binding var withdrawal: String
     @Binding var dividend: String
     @Binding var marginAvailable: String
     @Binding var marginBorrowed: String
@@ -1069,6 +691,10 @@ private struct GuidedStep3: View {
         if isCash {
             rows.append(DetailRow(id: "cash_interest", label: "Interest earned ($)", text: $cashInterest, sign: nil, placeholder: "0.00"))
             rows.append(DetailRow(id: "fee", label: "Fee ($)", text: $fee, sign: "-", placeholder: "0.00"))
+        } else {
+            rows.append(DetailRow(id: "fee", label: "Fee ($)", text: $fee, sign: "-", placeholder: "0.00"))
+            rows.append(DetailRow(id: "deposit", label: "Deposit ($)", text: $deposit, sign: nil, placeholder: "0.00"))
+            rows.append(DetailRow(id: "withdrawal", label: "Withdrawal ($)", text: $withdrawal, sign: "-", placeholder: "0.00"))
         }
         return rows
     }
@@ -1117,7 +743,7 @@ private struct GuidedStep3: View {
                 }
             }
             Divider()
-            NumericFieldRow(label: "Equity before ($)", placeholder: "0.00", text: $equityBefore)
+            NumericFieldRow(label: isCash ? "Cash Balance Before ($)" : "Equity before ($)", placeholder: "0.00", text: $equityBefore)
                 .focused($focusedField, equals: .equityBefore)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -1189,7 +815,7 @@ private struct GuidedStep3: View {
                 color: .mint
             )
         } else {
-            NumericFieldRow(label: "Equity after ($)", placeholder: "0.00", text: $equityAfter)
+            NumericFieldRow(label: isCash ? "Cash Balance After ($)" : "Equity after ($)", placeholder: "0.00", text: $equityAfter)
                 .focused($focusedField, equals: .equityAfter)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)

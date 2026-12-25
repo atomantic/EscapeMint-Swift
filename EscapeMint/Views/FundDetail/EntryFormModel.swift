@@ -1,0 +1,762 @@
+import Foundation
+import Observation
+
+/// Presentation layout for creating a new entry inside the unified entry sheet.
+enum EntryFormLayout: Equatable {
+    case guided
+    case quick
+}
+
+/// Shared state, validation, live recommendation, and entry-building logic used by
+/// Guided create, Quick create, and Edit entry forms.
+@MainActor @Observable
+final class EntryFormModel {
+    enum Mode: Equatable {
+        case create
+        case edit(original: FundEntry, index: Int)
+
+        var isEditing: Bool {
+            if case .edit = self { return true }
+            return false
+        }
+    }
+
+    // MARK: - Immutable Fund Context
+
+    let fundId: String
+    let platform: String
+    let ticker: String
+    let fundType: FundType
+    let fundConfig: FundConfig
+    let existingEntries: [FundEntry]
+    let externalCashAvailable: Double?
+    let mode: Mode
+
+    // MARK: - Shared Form Fields
+
+    var layout: EntryFormLayout
+    var step: Int = 1
+    var date: Date = Date()
+    var action: FundAction = .BUY
+
+    /// Pre-action equity (trading funds) or pre-action cash balance (cash funds).
+    var equity: String = ""
+    /// Unsigned trade/cash amount in trading & Guided cash layouts; signed (`+` deposit, `-` withdraw)
+    /// in Quick & Edit cash layouts.
+    var amount: String = ""
+    var shares: String = ""
+    var price: String = ""
+
+    /// Guided Step 1 shares-price input.
+    var sharesForDca: String = ""
+    var preliminaryDcaAmount: Double = 0
+
+    /// Marks a trading SELL as a full position exit.
+    var exitedPosition: Bool = false
+    var userTouchedExit: Bool = false
+
+    /// Guided Step 3 editable post-action equity/balance.
+    var equityAfter: String = ""
+
+    /// Trading cash movement fields (appended to notes via `cashMovementNote` on save).
+    var deposit: String = ""
+    var withdrawal: String = ""
+
+    /// Optional fields shared across Guided, Quick, and Edit flows.
+    var dividend: String = ""
+    var cashInterest: String = ""
+    var fee: String = ""
+    var marginAvailable: String = ""
+    var marginBorrowed: String = ""
+    /// Only used in Edit mode for trading funds (never rendered or read during create).
+    var fundSizeText: String = ""
+    var notes: String = ""
+
+    // MARK: - Recommendation & Seeding Bookkeeping
+
+    private(set) var liveRecommendation: Recommendation? = nil
+    private var seededEquity: Double? = nil
+    private var seededShares: String = ""
+    private var didSeedStep2: Bool = false
+    private var userEditedEquity: Bool = false
+
+    struct FormSnapshot: Equatable {
+        var date: String
+        var action: FundAction
+        var equity: String
+        var amount: String
+        var shares: String
+        var price: String
+        var sharesForDca: String
+        var exitedPosition: Bool
+        var deposit: String
+        var withdrawal: String
+        var dividend: String
+        var cashInterest: String
+        var fee: String
+        var marginAvailable: String
+        var marginBorrowed: String
+        var fundSizeText: String
+        var notes: String
+    }
+
+    private var baselineSnapshot: FormSnapshot? = nil
+
+    var currentSnapshot: FormSnapshot {
+        FormSnapshot(
+            date: isoDateFormatter.string(from: date),
+            action: action,
+            equity: equity,
+            amount: amount,
+            shares: shares,
+            price: price,
+            sharesForDca: sharesForDca,
+            exitedPosition: exitedPosition,
+            deposit: deposit,
+            withdrawal: withdrawal,
+            dividend: dividend,
+            cashInterest: cashInterest,
+            fee: fee,
+            marginAvailable: marginAvailable,
+            marginBorrowed: marginBorrowed,
+            fundSizeText: fundSizeText,
+            notes: notes
+        )
+    }
+
+    var isDirty: Bool {
+        guard let baselineSnapshot else { return false }
+        return currentSnapshot != baselineSnapshot
+    }
+
+    // MARK: - Initializers
+
+    init(
+        fundId: String,
+        platform: String,
+        ticker: String,
+        fundType: FundType,
+        fundConfig: FundConfig,
+        existingEntries: [FundEntry],
+        externalCashAvailable: Double? = nil,
+        mode: Mode,
+        layout: EntryFormLayout = .guided
+    ) {
+        self.fundId = fundId
+        self.platform = platform
+        self.ticker = ticker
+        self.fundType = fundType
+        self.fundConfig = fundConfig
+        self.existingEntries = existingEntries
+        self.externalCashAvailable = externalCashAvailable
+        self.mode = mode
+        self.layout = layout
+
+        switch mode {
+        case .create:
+            seedForCreate()
+        case .edit(let original, _):
+            seedForEdit(original)
+        }
+        baselineSnapshot = currentSnapshot
+    }
+
+    static func forCreate(
+        fund: FundData,
+        externalCashAvailable: Double? = nil,
+        startInQuickLayout: Bool = false
+    ) -> EntryFormModel {
+        EntryFormModel(
+            fundId: fund.id,
+            platform: fund.platform,
+            ticker: fund.ticker,
+            fundType: fund.config.fund_type ?? .stock,
+            fundConfig: fund.config,
+            existingEntries: fund.entries,
+            externalCashAvailable: externalCashAvailable,
+            mode: .create,
+            layout: startInQuickLayout ? .quick : .guided
+        )
+    }
+
+    static func forEdit(
+        entry: FundEntry,
+        entryIndex: Int,
+        fundId: String,
+        fundType: FundType,
+        fundConfig: FundConfig,
+        existingEntries: [FundEntry] = [],
+        platform: String = "",
+        ticker: String = ""
+    ) -> EntryFormModel {
+        EntryFormModel(
+            fundId: fundId,
+            platform: platform,
+            ticker: ticker,
+            fundType: fundType,
+            fundConfig: fundConfig,
+            existingEntries: existingEntries,
+            externalCashAvailable: nil,
+            mode: .edit(original: entry, index: entryIndex),
+            layout: .quick
+        )
+    }
+
+    // MARK: - Derived Properties
+
+    var isCash: Bool { isCashFund(fundType) }
+    var features: FundTypeFeatures { getFeatures(fundType) }
+    var dd: Int { fundConfig.dollarDec }
+    var equityInput: EquityInputMethod { fundConfig.effectiveEquityInput }
+    var isEditing: Bool { mode.isEditing }
+
+    var fundSnapshot: FundData {
+        FundData(platform: platform, ticker: ticker, config: fundConfig, entries: existingEntries)
+    }
+
+    /// Derived current price in shares-price mode: preliminary DCA / sharesForDca.
+    var derivedPrice: Double {
+        let s = parseFormulaValue(sharesForDca)
+        guard s > 0, preliminaryDcaAmount > 0 else { return 0 }
+        return preliminaryDcaAmount / s
+    }
+
+    /// Cumulative shares held before a new entry on `date`.
+    var cumulativeSharesHeld: Double {
+        cumulativeSharesForNewEntry(
+            entries: existingEntries,
+            on: isoDateFormatter.string(from: date)
+        )
+    }
+
+    /// Single source of truth for "this entry fully closes the position."
+    var isFullExit: Bool {
+        exitedPosition && action == .SELL && !isCash
+    }
+
+    /// Pre-action equity (or cash balance) derived from the active inputs.
+    var currentEquity: Double {
+        if !isEditing && layout == .guided && equityInput == .shares_price && !userEditedEquity {
+            return max(0, cumulativeSharesHeld * derivedPrice)
+        }
+        return max(0, parseFormulaValue(equity))
+    }
+
+    /// Signed cash movement for cash funds: positive = deposit, negative = withdrawal.
+    var cashChange: Double {
+        cashChange(forAmountText: amount)
+    }
+
+    private func cashChange(forAmountText amountText: String) -> Double {
+        let raw = parseFormulaValue(amountText)
+        if !isEditing && layout == .guided {
+            let mag = abs(raw)
+            switch action {
+            case .DEPOSIT: return mag
+            case .WITHDRAW: return -mag
+            default: return 0
+            }
+        }
+        return raw
+    }
+
+    /// Validated cash balance entry using the shared `cashBalanceEntry` engine rule.
+    /// Returns `nil` when a withdrawal exceeds the pre-action cash balance.
+    var validatedCashEntry: FundEntry? {
+        validatedCashEntry(amountOverride: nil)
+    }
+
+    func validatedCashEntry(amountOverride: String?) -> FundEntry? {
+        guard isCash else { return nil }
+        let amtText = amountOverride ?? amount
+        return cashBalanceEntry(
+            date: isoDateFormatter.string(from: date),
+            startingBalance: max(0, parseFormulaValue(equity)),
+            change: cashChange(forAmountText: amtText),
+            decimals: dd
+        )
+    }
+
+    /// Post-action cash balance if the current cash inputs are valid, or `nil` if overdrawn.
+    var projectedCashBalanceAfter: Double? {
+        validatedCashEntry?.cashFundBalance
+    }
+
+    var withdrawalIsTooLarge: Bool {
+        isCash && validatedCashEntry == nil
+    }
+
+    var numbersAreValid: Bool {
+        var fields = [
+            equity, amount, shares, price, sharesForDca, equityAfter,
+            deposit, withdrawal, dividend, cashInterest, fee,
+            marginAvailable, marginBorrowed
+        ]
+        if isEditing {
+            fields.append(fundSizeText)
+        }
+        return fields.allSatisfy { isValidFormulaInput($0) }
+    }
+
+    var currentStepNumbersValid: Bool {
+        guidedStepNumbersAreValid(
+            step: step,
+            equityInput: equityInput,
+            enteredEquity: equity,
+            sharesForDca: sharesForDca,
+            actualAmount: amount,
+            actualShares: shares,
+            equityBeforeOverride: equity,
+            equityAfterOverride: equityAfter,
+            dividend: dividend,
+            marginAvailable: marginAvailable,
+            marginBorrowed: marginBorrowed,
+            cashInterest: cashInterest,
+            fee: fee
+        )
+    }
+
+    var canSave: Bool {
+        numbersAreValid && !withdrawalIsTooLarge
+    }
+
+    var canAdvanceFromStep1: Bool {
+        switch equityInput {
+        case .direct:
+            return isValidFormulaInput(equity)
+                && !equity.trimmingCharacters(in: .whitespaces).isEmpty
+                && parseFormulaValue(equity) >= 0
+        case .shares_price:
+            return isValidFormulaInput(sharesForDca)
+                && parseFormulaValue(sharesForDca) > 0
+        }
+    }
+
+    var stepTitle: String {
+        switch step {
+        case 1:
+            if isCash { return "Cash Balance" }
+            return equityInput == .shares_price ? "Price Check" : "Current Equity"
+        case 2:
+            return isCash ? "Cash Movement" : "Recommended Action"
+        default:
+            return "Review & Save"
+        }
+    }
+
+    // MARK: - Seeding
+
+    private func seedForCreate() {
+        if isCash {
+            let lastBalance = platformCashBalance(fundSnapshot)
+            equity = formatDecimal(lastBalance)
+            action = .DEPOSIT
+            liveRecommendation = nil
+        } else {
+            let prefilled = prefilledEquityValue(for: existingEntries)
+            equity = formatDecimal(prefilled)
+            if equityInput == .shares_price {
+                preliminaryDcaAmount = preliminaryDcaReference()
+            }
+            refreshLiveRecommendation(applyToFields: layout == .quick)
+            if layout == .quick && liveRecommendation == nil {
+                action = .BUY
+            }
+        }
+
+        // Carry forward margin values from last entry so the user can nudge rather than retype.
+        if let last = existingEntries.last {
+            if let ma = last.margin_available, ma > 0 {
+                marginAvailable = formatDecimal(ma)
+            }
+            if let mb = last.margin_borrowed, mb > 0 {
+                marginBorrowed = formatDecimal(mb)
+            }
+        }
+    }
+
+    private func seedForEdit(_ entry: FundEntry) {
+        date = parseISODate(entry.date)
+        action = entry.action ?? .HOLD
+        if isCash {
+            let postBalance = entry.cashFundBalance
+            let amt = abs(entry.amount ?? 0)
+            let preBalance: Double
+            switch entry.action {
+            case .DEPOSIT:
+                preBalance = max(0, postBalance - amt)
+            case .WITHDRAW:
+                preBalance = postBalance + amt
+            default:
+                preBalance = postBalance
+            }
+            equity = cleanNum(preBalance)
+            let signedAmount: Double? = entry.action == .WITHDRAW
+                ? entry.amount.map { -abs($0) }
+                : entry.amount
+            amount = cleanNum(signedAmount)
+        } else {
+            equity = cleanNum(entry.value)
+            amount = cleanNum(entry.amount)
+        }
+        shares = cleanShares(entry.shares)
+        price = cleanShares(entry.price)
+        dividend = cleanNum(entry.dividend)
+        fee = cleanNum(entry.expense)
+        marginAvailable = cleanNum(entry.margin_available)
+        marginBorrowed = cleanNum(entry.margin_borrowed)
+        notes = entry.notes ?? ""
+        fundSizeText = cleanNum(entry.fund_size)
+        cashInterest = cleanNum(entry.cash_interest)
+    }
+
+    private func preliminaryDcaReference() -> Double {
+        let last = prefilledEquityValue(for: existingEntries)
+        if let rec = recommendationForLiveEquity(
+            fund: fundSnapshot,
+            currentEquity: last,
+            externalCashAvailable: externalCashAvailable
+        ), rec.amount > 0 {
+            return rec.amount
+        }
+        return fundConfig.input_mid_usd ?? fundConfig.input_min_usd ?? 100
+    }
+
+    // MARK: - Layout Switching & Live Updates
+
+    /// Switch between Guided and Quick layouts while preserving all user-entered fields.
+    func switchLayout(toQuick: Bool) {
+        let target: EntryFormLayout = toQuick ? .quick : .guided
+        guard layout != target else { return }
+
+        if isCash {
+            if target == .quick {
+                // Convert Guided (action + unsigned amount) -> Quick (signed amount)
+                let trimmed = amount.trimmingCharacters(in: .whitespaces)
+                if action == .HOLD {
+                    amount = ""
+                } else if !trimmed.isEmpty {
+                    let unsigned = trimmed.hasPrefix("-") || trimmed.hasPrefix("+")
+                        ? String(trimmed.dropFirst())
+                        : trimmed
+                    amount = action == .WITHDRAW ? "-\(unsigned)" : unsigned
+                }
+            } else {
+                // Convert Quick (signed amount) -> Guided (action + unsigned amount)
+                let trimmed = amount.trimmingCharacters(in: .whitespaces)
+                if trimmed.isEmpty {
+                    if action != .DEPOSIT && action != .WITHDRAW && action != .HOLD {
+                        action = .DEPOSIT
+                    }
+                } else {
+                    let val = parseFormulaValue(trimmed)
+                    if val < 0 {
+                        action = .WITHDRAW
+                        amount = trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : cleanNum(abs(val))
+                    } else if val > 0 {
+                        action = .DEPOSIT
+                        amount = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
+                    } else {
+                        action = .HOLD
+                        amount = ""
+                    }
+                }
+            }
+        } else {
+            if target == .quick {
+                if equityInput == .shares_price && !userEditedEquity && derivedPrice > 0 {
+                    equity = formatDecimal(max(0, cumulativeSharesHeld * derivedPrice))
+                    if price.trimmingCharacters(in: .whitespaces).isEmpty {
+                        price = formatDecimal(derivedPrice)
+                    }
+                }
+            } else {
+                if step == 3 {
+                    syncEquityAfterFromAmountAndBefore()
+                }
+            }
+        }
+
+        layout = target
+        refreshLiveRecommendation(applyToFields: false)
+    }
+
+    func markEquityEdited() {
+        userEditedEquity = true
+        refreshLiveRecommendation(applyToFields: false)
+    }
+
+    func setExitedPosition(_ newValue: Bool) {
+        exitedPosition = newValue
+        userTouchedExit = true
+        if layout == .guided && step == 3 {
+            syncEquityAfterFromAmountAndBefore()
+        }
+    }
+
+    /// Recomputes `liveRecommendation` via `recommendationForLiveEquity` for trading funds,
+    /// regardless of `isDueForAction`. Always `nil` for cash funds.
+    func refreshLiveRecommendation(applyToFields: Bool = false) {
+        guard !isCash else {
+            liveRecommendation = nil
+            return
+        }
+        guard isValidFormulaInput(equity) else { return }
+
+        let eq = currentEquity
+        let rec = recommendationForLiveEquity(
+            fund: fundSnapshot,
+            currentEquity: eq,
+            externalCashAvailable: externalCashAvailable
+        )
+        let recChanged = !didSeedStep2
+            || rec?.action != liveRecommendation?.action
+            || rec?.amount != liveRecommendation?.amount
+        liveRecommendation = rec
+
+        if applyToFields {
+            didSeedStep2 = true
+            if let rec {
+                if recChanged {
+                    action = rec.action
+                    amount = rec.amount > 0 ? formatDecimal(rec.amount) : ""
+                }
+                if equityInput == .shares_price && (shares.isEmpty || shares == seededShares) {
+                    shares = sharesForDca
+                    seededShares = sharesForDca
+                }
+                updateAutoExitFlag(for: rec, equity: eq)
+            } else {
+                if recChanged { action = .HOLD }
+                if !userTouchedExit { exitedPosition = false }
+            }
+        } else if let rec {
+            updateAutoExitFlag(for: rec, equity: eq)
+        }
+    }
+
+    /// Applies the current `liveRecommendation` to `action` and `amount` (used by Quick mode banner).
+    func applyLiveRecommendation() {
+        guard let rec = liveRecommendation else { return }
+        action = rec.action
+        amount = rec.amount > 0 ? formatDecimal(rec.amount) : ""
+        updateAutoExitFlag(for: rec, equity: currentEquity)
+    }
+
+    private func updateAutoExitFlag(for rec: Recommendation, equity: Double) {
+        guard !userTouchedExit else { return }
+        if !isCash
+            && rec.action == .SELL
+            && fundConfig.accumulate != true
+            && equity > 0
+            && rec.amount >= equity - 0.01 {
+            exitedPosition = true
+        } else {
+            exitedPosition = false
+        }
+    }
+
+    // MARK: - Guided Wizard Navigation
+
+    func advanceGuidedStep() {
+        if step == 1 {
+            if isCash {
+                if !didSeedStep2 {
+                    didSeedStep2 = true
+                    if action != .DEPOSIT && action != .WITHDRAW && action != .HOLD {
+                        action = .DEPOSIT
+                    }
+                }
+            } else {
+                refreshLiveRecommendation(applyToFields: true)
+            }
+        } else if step == 2 {
+            let eq = currentEquity
+            if seededEquity != eq {
+                seededEquity = eq
+                if !userEditedEquity || equity.trimmingCharacters(in: .whitespaces).isEmpty {
+                    equity = formatDecimal(eq)
+                }
+            }
+            syncEquityAfterFromAmountAndBefore()
+        }
+        step = min(3, step + 1)
+    }
+
+    func goBackGuidedStep() {
+        step = max(1, step - 1)
+    }
+
+    /// Recomputes `equityAfter` from pre-action `equity`, `action`, `amount`, and `isFullExit`.
+    func syncEquityAfterFromAmountAndBefore() {
+        let before = max(0, parseFormulaValue(equity))
+        let amt = abs(parseFormulaValue(amount))
+        let after: Double
+        switch action {
+        case .BUY, .DEPOSIT: after = before + amt
+        case .SELL, .WITHDRAW: after = isFullExit ? 0 : max(0, before - amt)
+        default: after = before
+        }
+        equityAfter = formatDecimal(max(0, after))
+    }
+
+    /// Back-calculates `amount` when the user edits `equityAfter` directly in Guided Step 3.
+    func syncAmountFromEquityAfter() {
+        let before = max(0, parseFormulaValue(equity))
+        let after = max(0, parseFormulaValue(equityAfter))
+        let amt: Double
+        switch action {
+        case .BUY, .DEPOSIT: amt = max(0, after - before)
+        case .SELL, .WITHDRAW: amt = max(0, before - after)
+        default: amt = 0
+        }
+        amount = formatDecimal(amt)
+    }
+
+    func calcPriceEquity() {
+        guard let result = calcPriceAndEquity(
+            amount: amount,
+            shares: shares,
+            existingEntries: existingEntries,
+            date: date,
+            dollarDecimals: dd
+        ) else { return }
+        price = result.price
+        if !result.value.isEmpty {
+            equity = result.value
+            markEquityEdited()
+        }
+    }
+
+    // MARK: - Entry Construction
+
+    /// Builds a new `FundEntry` for create mode. Returns `nil` when a cash withdrawal overdraws the balance.
+    func buildNewEntry() -> FundEntry? {
+        guard canSave else { return nil }
+        let dateStr = isoDateFormatter.string(from: date)
+
+        if isCash {
+            guard var entry = validatedCashEntry else { return nil }
+            let ci = roundCurrency(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
+            let f = roundCurrency(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
+            let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
+            let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+            if !notes.isEmpty { entry.notes = notes }
+            entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
+            return entry
+        }
+
+        let amt = roundCurrency(parseFormulaValue(amount))
+        var parsedShares = parseFormulaValue(shares)
+        let fullExit = isFullExit && amt > 0
+
+        // Execution price: prefer explicit price field, else derive in shares-price mode.
+        let typedPrice = parseFormulaValue(price)
+        var execPrice = typedPrice
+        if execPrice == 0 && equityInput == .shares_price {
+            if amt > 0 && parsedShares > 0 { execPrice = amt / abs(parsedShares) }
+            else { execPrice = derivedPrice }
+        }
+
+        var equityForEntry = currentEquity
+        if !userEditedEquity && equityInput == .shares_price && execPrice > 0 {
+            equityForEntry = cumulativeSharesHeld * execPrice
+        }
+
+        // Full exit: force the engine's liquidation detection to fire.
+        if fullExit {
+            equityForEntry = amt
+            if cumulativeSharesHeld > 0 && (equityInput == .shares_price || parsedShares == 0) {
+                parsedShares = cumulativeSharesHeld
+            }
+        }
+
+        var entry = FundEntry(
+            date: dateStr,
+            value: roundCurrency(max(0, equityForEntry)),
+            action: action
+        )
+        if amt != 0 { entry.amount = amt }
+        if parsedShares != 0 { entry.shares = parsedShares }
+        if typedPrice != 0 { entry.price = typedPrice }
+        else if execPrice > 0 { entry.price = roundCurrency(execPrice) }
+        entry.clearTradeOnHold()
+
+        let dv = roundCurrency(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
+        let f = roundCurrency(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
+        let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
+        let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+
+        var finalNotes = notes
+        if fullExit && !finalNotes.contains("Exited position") {
+            let marker = "Exited position"
+            finalNotes = finalNotes.isEmpty ? marker : "\(marker) | \(finalNotes)"
+        }
+        let d = roundCurrency(parseFormulaValue(deposit))
+        if d != 0 {
+            let depNote = cashMovementNote("Deposit", amount: d)
+            finalNotes = finalNotes.isEmpty ? depNote : "\(finalNotes) | \(depNote)"
+        }
+        let w = roundCurrency(parseFormulaValue(withdrawal))
+        if w != 0 {
+            let wNote = cashMovementNote("Withdrawal", amount: w)
+            finalNotes = finalNotes.isEmpty ? wNote : "\(finalNotes) | \(wNote)"
+        }
+        if !finalNotes.isEmpty { entry.notes = finalNotes }
+
+        entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
+        return entry
+    }
+
+    /// Builds an updated `FundEntry` for edit mode. Returns `nil` when a cash withdrawal overdraws the balance.
+    func buildEditedEntry(amountOverride: String? = nil, notesOverride: String? = nil) -> FundEntry? {
+        guard case .edit(let original, _) = mode else { return nil }
+        let amtText = amountOverride ?? amount
+        let noteText = notesOverride ?? notes
+        var updated = original
+        updated.date = isoDateFormatter.string(from: date)
+
+        if isCash {
+            guard let cashEntry = validatedCashEntry(amountOverride: amtText) else { return nil }
+            updated.value = cashEntry.value
+            updated.cash = cashEntry.cash
+            updated.amount = cashEntry.amount
+            if let cashAction = cashEntry.action {
+                updated.action = cashAction
+            } else if let origAction = original.action, origAction != .DEPOSIT && origAction != .WITHDRAW {
+                updated.action = origAction
+            } else {
+                updated.action = nil
+            }
+            updated.fund_size = cashEntry.value > 0 ? cashEntry.value : nil
+            let ci = roundCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
+        } else {
+            updated.value = roundCurrency(parseFormulaValue(equity))
+            // The picker shows an entry without an action as HOLD; don't turn it into one.
+            updated.action = original.action == nil && action == .HOLD ? nil : action
+            let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt != 0 ? amt : nil
+            let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
+            // An entry that was already a HOLD may carry a deliberate cash amount; keep it.
+            if original.action != .HOLD { updated.clearTradeOnHold() }
+            let pr = parseFormulaValue(price); updated.price = pr != 0 ? pr : nil
+            let div = roundCurrency(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
+            let fs = roundCurrency(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil
+        }
+
+        let exp = roundCurrency(parseFormulaValue(fee)); updated.expense = exp != 0 ? exp : nil
+        let mav = roundCurrency(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
+        let mbr = roundCurrency(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
+        updated.notes = noteText.isEmpty ? nil : noteText
+        return updated
+    }
+
+    // MARK: - Formatting Helpers
+
+    func roundCurrency(_ value: Double) -> Double {
+        roundedCurrency(value, decimals: dd)
+    }
+
+    func formatDecimal(_ value: Double) -> String {
+        String(format: "%.\(dd)f", value)
+    }
+}
