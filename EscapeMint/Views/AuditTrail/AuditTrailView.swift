@@ -133,11 +133,12 @@ struct AuditTrailView: View {
 
     @ViewBuilder
     private func statsCards(_ s: Report) -> some View {
+        let netFlow = s.buys - s.sells
         MetricCard(label: "Entries", value: "\(s.entries.count)")
-        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red)
-        MetricCard(label: "Net Flow", value: formatCurrency(s.buys - s.sells), color: Color.gain(s.buys - s.sells))
-        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint)
+        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
+        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+        MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
+        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
     }
 
     // MARK: - macOS Filters

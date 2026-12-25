@@ -114,39 +114,61 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     @ViewBuilder
     private var allocationBar: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(allocationBarSegments, id: \.label) { segment in
-                    let width = geo.size.width * segment.pct
-                    if width > 0 {
-                        ZStack {
-                            Rectangle().fill(segment.color)
-                            // The bar is a fixed 20pt tall, so its labels can't scale with
-                            // Dynamic Type. Rather than shrink below legibility, show the
-                            // label only when the segment is wide enough to hold it, and
-                            // hide it entirely on narrow slices (the a11y label on the bar
-                            // conveys the full breakdown to VoiceOver).
-                            if segment.pct >= 0.20 {
-                                Text("\(segment.label) \(Int(segment.pct * 100))%")
-                                    .font(.caption2.weight(.bold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .foregroundColor(.white)
-                            } else if segment.pct >= 0.15 {
-                                Text("\(Int(segment.pct * 100))%")
-                                    .font(.caption2.weight(.bold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .foregroundColor(.white)
+        let segments = allocationBarSegments
+        let narrowSegments = segments.filter { $0.pct < 0.15 }
+
+        VStack(alignment: .leading, spacing: 4) {
+            GeometryReader { geo in
+                HStack(spacing: 0) {
+                    ForEach(segments, id: \.label) { segment in
+                        let width = geo.size.width * segment.pct
+                        if width > 0 {
+                            ZStack {
+                                Rectangle().fill(segment.color)
+                                Rectangle().stroke(Color.bgCard.opacity(0.6), lineWidth: 0.75)
+                                // The bar is a fixed 20pt tall, so its labels can't scale with
+                                // Dynamic Type. Show text inline on wide slices and list narrow
+                                // slices (< 15%) in the compact legend below so no slice relies
+                                // on color alone.
+                                if segment.pct >= 0.20 {
+                                    Text("\(segment.label) \(Int(segment.pct * 100))%")
+                                        .font(.caption2.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .foregroundColor(.white)
+                                } else if segment.pct >= 0.15 {
+                                    Text("\(Int(segment.pct * 100))%")
+                                        .font(.caption2.weight(.bold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .foregroundColor(.white)
+                                }
                             }
+                            .frame(width: width)
                         }
-                        .frame(width: width)
+                    }
+                }
+            }
+            .frame(height: 20)
+            .cornerRadius(4)
+
+            if !narrowSegments.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 6)], alignment: .leading, spacing: 3) {
+                    ForEach(narrowSegments, id: \.label) { segment in
+                        HStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(segment.color)
+                                .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75))
+                                .frame(width: 8, height: 8)
+                            Text("\(segment.label) \(Int(segment.pct * 100))%")
+                                .font(.caption2)
+                                .foregroundColor(.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
         }
-        .frame(height: 20)
-        .cornerRadius(4)
     }
 
     private var allocationBarSegments: [(label: String, pct: Double, color: Color)] {
@@ -243,18 +265,29 @@ struct BacktestConfigPanel: View, SizeClassAware {
             Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
 
             // Accumulate / Harvest toggle
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 Button {
                     draftConfig.accumulate = true
                     commitDraft()
                 } label: {
-                    Text("Accumulate")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(draftConfig.accumulate ? Color.blue : Color.bgInput)
-                        .foregroundColor(draftConfig.accumulate ? .white : .textMuted)
-                        .cornerRadius(4)
+                    HStack(spacing: 4) {
+                        if draftConfig.accumulate {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .accessibilityHidden(true)
+                        }
+                        Text("Accumulate")
+                            .font(.caption.weight(draftConfig.accumulate ? .semibold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(draftConfig.accumulate ? Color.blue : Color.bgInput)
+                    .foregroundColor(draftConfig.accumulate ? .white : .textMuted)
+                    .cornerRadius(4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Accumulate mode")
@@ -265,13 +298,24 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     draftConfig.accumulate = false
                     commitDraft()
                 } label: {
-                    Text("Harvest")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(!draftConfig.accumulate ? Color.orange : Color.bgInput)
-                        .foregroundColor(!draftConfig.accumulate ? .white : .textMuted)
-                        .cornerRadius(4)
+                    HStack(spacing: 4) {
+                        if !draftConfig.accumulate {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .accessibilityHidden(true)
+                        }
+                        Text("Harvest")
+                            .font(.caption.weight(!draftConfig.accumulate ? .semibold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(!draftConfig.accumulate ? Color.orange : Color.bgInput)
+                    .foregroundColor(!draftConfig.accumulate ? .white : .textMuted)
+                    .cornerRadius(4)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(!draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Harvest mode")
@@ -316,6 +360,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
             LazyVGrid(columns: columns, spacing: 4) {
                 ForEach(BacktestPreset.allCases) { preset in
+                    let isSelected = selectedPreset == preset
                     Button {
                         selectedPreset = preset
                         var presetConfig = preset.config(accumulate: draftConfig.accumulate)
@@ -323,20 +368,34 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         draftConfig = presetConfig
                         commitDraft()
                     } label: {
-                        Text(preset.rawValue)
-                            .font(.caption2.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .background(selectedPreset == preset
-                                        ? (draftConfig.accumulate ? Color.blue : Color.orange)
-                                        : Color.bgInput)
-                            .foregroundColor(selectedPreset == preset ? .white : .textSecondary)
-                            .cornerRadius(4)
-                            .minAccessibleTarget()
+                        HStack(spacing: 2) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .accessibilityHidden(true)
+                            }
+                            Text(preset.rawValue)
+                                .font(.caption2.weight(isSelected ? .bold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .background(isSelected
+                                    ? (draftConfig.accumulate ? Color.blue : Color.orange)
+                                    : Color.bgInput)
+                        .foregroundColor(isSelected ? .white : .textSecondary)
+                        .cornerRadius(4)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(isSelected ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                        )
+                        .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Preset \(preset.rawValue)")
-                    .accessibilityAddTraits(selectedPreset == preset ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("preset-\(preset.rawValue.lowercased())")
                 }
             }

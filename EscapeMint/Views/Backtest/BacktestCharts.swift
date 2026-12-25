@@ -145,10 +145,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Value & Allocation") {
-                LegendDot(color: .orange, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
-                LegendDot(color: .purple, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
-                LegendDot(color: .green, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
-                LegendDot(color: .cyan, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
+                LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
+                LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
+                LegendLine(color: .green, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
+                LegendLine(color: .cyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
             }
 
             Chart {
@@ -159,13 +159,22 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     AreaMark(x: .value("Date", entry.dateValue), y: .value("Amount", entry.cash), stacking: .standard)
                         .foregroundStyle(by: .value("Fill", "Cash"))
                         .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", entry.dateValue), y: .value("InvestedTop", entry.invested), series: .value("Series", "InvestedBoundary"))
+                        .foregroundStyle(Color.purple)
+                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
+                        .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", entry.dateValue), y: .value("CashTop", entry.invested + entry.cash), series: .value("Series", "CashBoundary"))
+                        .foregroundStyle(Color.green)
+                        .lineStyle(ChartSeriesStyle.dashDot.strokeStyle)
+                        .interpolationMethod(.linear)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("Value", entry.equity), series: .value("Series", "Value"))
                         .foregroundStyle(Color.orange)
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("Target", entry.expectedTarget), series: .value("Series", "Target"))
                         .foregroundStyle(Color.cyan)
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(dash: [4, 3]))
                 }
             }
             .chartForegroundStyleScale(["Invested": Color.purple, "Cash": Color.green.opacity(0.6)])
@@ -194,23 +203,26 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Captured Profit") {
-                LegendDot(color: .blue, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
-                LegendDot(color: .cyan, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
-                LegendDot(color: .mint, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
+                LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
+                LegendLine(color: .cyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
+                LegendLine(color: .mint, style: .dotted, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
             }
 
             Chart(entries) { entry in
                 AreaMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted))
                     .foregroundStyle(Color.blue.opacity(0.15))
                     .interpolationMethod(.linear)
-                LineMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted))
+                LineMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted), series: .value("Series", "Extracted"))
                     .foregroundStyle(Color.blue)
+                    .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                     .interpolationMethod(.monotone)
-                LineMark(x: .value("Date", entry.dateValue), y: .value("Interest", entry.sumCashInterest))
+                LineMark(x: .value("Date", entry.dateValue), y: .value("Interest", entry.sumCashInterest), series: .value("Series", "Interest"))
                     .foregroundStyle(Color.cyan)
+                    .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
-                LineMark(x: .value("Date", entry.dateValue), y: .value("Dividends", entry.sumDividends))
+                LineMark(x: .value("Date", entry.dateValue), y: .value("Dividends", entry.sumDividends), series: .value("Series", "Dividends"))
                     .foregroundStyle(Color.mint)
+                    .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     .interpolationMethod(.monotone)
             }
             .chartXAxis { emDateAxisTemporal() }
@@ -237,21 +249,24 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Gain Breakdown") {
-                LegendDot(color: .purple, label: "Liquid")
-                LegendDot(color: .orange, label: "Unrealized")
-                LegendDot(color: .mint, label: "Realized")
+                LegendLine(color: .purple, style: .solid, label: "Liquid")
+                LegendLine(color: .orange, style: .dashed, label: "Unrealized")
+                LegendLine(color: .mint, style: .dotted, label: "Realized")
             }
 
             Chart {
                 ForEach(entries) { e in
                     LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.liquidPnL))
                         .foregroundStyle(by: .value("Series", "Liquid"))
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.unrealized))
                         .foregroundStyle(by: .value("Series", "Unrealized"))
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.realized))
                         .foregroundStyle(by: .value("Series", "Realized"))
+                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
                 if prepared.hasNegativeGain { emZeroLine() }
@@ -281,21 +296,24 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "APY Breakdown") {
-                LegendDot(color: .purple, label: "Liquid")
-                LegendDot(color: .orange, label: "Unrealized")
-                LegendDot(color: .mint, label: "Realized")
+                LegendLine(color: .purple, style: .solid, label: "Liquid")
+                LegendLine(color: .orange, style: .dashed, label: "Unrealized")
+                LegendLine(color: .mint, style: .dotted, label: "Realized")
             }
 
             Chart {
                 ForEach(apyEntries) { e in
                     LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.liquidAPY))
                         .foregroundStyle(by: .value("Series", "Liquid"))
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.unrealizedAPY))
                         .foregroundStyle(by: .value("Series", "Unrealized"))
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.realizedAPY))
                         .foregroundStyle(by: .value("Series", "Realized"))
+                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
                 if prepared.hasNegativeAPY { emZeroLine() }

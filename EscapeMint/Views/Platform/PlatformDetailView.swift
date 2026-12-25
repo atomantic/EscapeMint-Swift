@@ -98,9 +98,9 @@ struct PlatformDetailView: View {
                 StatBox(label: "Total Fund Size", value: formatCurrency(totalFundSize))
                 StatBox(label: "Current Value", value: formatCurrency(totalValue), color: .mint)
                 StatBox(label: "Total Invested", value: formatCurrency(totalInvested))
-                StatBox(label: "Unrealized", value: formatCurrency(totalUnrealized), color: Color.gain(totalUnrealized))
-                StatBox(label: "Realized", value: formatCurrency(totalRealized), color: Color.gain(totalRealized, includingZero: false))
-                StatBox(label: "Liquid P&L", value: "\(formatCurrency(liquidPL)) (\(formatPercent(liquidPct)))", color: Color.gain(liquidPL))
+                StatBox(label: "Unrealized", value: formatCurrencySigned(totalUnrealized), color: Color.gain(totalUnrealized), trend: MetricTrend.forValue(totalUnrealized))
+                StatBox(label: "Realized", value: formatCurrencySigned(totalRealized), color: Color.gain(totalRealized, includingZero: false), trend: MetricTrend.forValue(totalRealized))
+                StatBox(label: "Liquid P&L", value: "\(formatCurrencySigned(liquidPL)) (\(formatPercentSigned(liquidPct)))", color: Color.gain(liquidPL), trend: MetricTrend.forValue(liquidPL))
             }
         }
         .padding(12)
@@ -122,9 +122,9 @@ struct PlatformDetailView: View {
         let cols = platformAdaptiveColumns()
         LazyVGrid(columns: cols, spacing: 10) {
             StatBox(label: "Cash", value: formatCurrency(totalCash))
-            StatBox(label: "Dividends", value: formatCurrency(totalDividends), color: totalDividends > 0 ? .mint : .textMuted)
-            StatBox(label: "Expenses", value: formatCurrency(totalExpenses), color: totalExpenses > 0 ? .red : .textMuted)
-            StatBox(label: "Interest", value: formatCurrency(totalInterest), color: totalInterest > 0 ? .mint : .textMuted)
+            StatBox(label: "Dividends", value: formatCurrency(totalDividends), color: totalDividends > 0 ? .mint : .textMuted, trend: totalDividends > 0 ? .inflow : .neutral)
+            StatBox(label: "Expenses", value: formatCurrency(totalExpenses), color: totalExpenses > 0 ? .red : .textMuted, trend: totalExpenses > 0 ? .outflow : .neutral)
+            StatBox(label: "Interest", value: formatCurrency(totalInterest), color: totalInterest > 0 ? .mint : .textMuted, trend: totalInterest > 0 ? .inflow : .neutral)
             StatBox(label: "Funds", value: "\(activeSummaries.count) / \(closedSummaries.count)")
         }
     }
@@ -167,8 +167,7 @@ struct PlatformDetailView: View {
                         Grid(horizontalSpacing: 8) {
                             GridRow {
                                 HStack(spacing: 4) {
-                                    Circle().fill(Color.forCategory(s.fund.config.category)).frame(width: 6, height: 6)
-                                        .accessibilityHidden(true)
+                                    CategoryBadge(category: s.fund.config.category, size: 9)
                                     Text(s.fund.ticker.uppercased()).fontWeight(.medium)
                                     if s.fund.config.status == .closed {
                                         Text("Closed").font(.caption2).foregroundColor(.textMuted)
@@ -185,18 +184,26 @@ struct PlatformDetailView: View {
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.metrics.startInput))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.unrealizedGains))
-                                    .foregroundColor(Color.gain(s.unrealizedGains))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.effectiveRealized))
-                                    .foregroundColor(Color.gain(s.effectiveRealized, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.effectiveRealizedAPY))
-                                    .foregroundColor(Color.gain(s.effectiveRealizedAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.effectiveLiquidAPY))
-                                    .foregroundColor(Color.gain(s.effectiveLiquidAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                trendTableCell(
+                                    value: formatCurrencySigned(s.unrealizedGains),
+                                    color: Color.gain(s.unrealizedGains),
+                                    trend: MetricTrend.forValue(s.unrealizedGains)
+                                )
+                                trendTableCell(
+                                    value: formatCurrencySigned(s.effectiveRealized),
+                                    color: Color.gain(s.effectiveRealized, includingZero: false),
+                                    trend: MetricTrend.forValue(s.effectiveRealized)
+                                )
+                                trendTableCell(
+                                    value: formatPercentSigned(s.effectiveRealizedAPY),
+                                    color: Color.gain(s.effectiveRealizedAPY, includingZero: false),
+                                    trend: MetricTrend.forValue(s.effectiveRealizedAPY)
+                                )
+                                trendTableCell(
+                                    value: formatPercentSigned(s.effectiveLiquidAPY),
+                                    color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
+                                    trend: MetricTrend.forValue(s.effectiveLiquidAPY)
+                                )
                                 Text("\(s.fund.entries.count)").foregroundColor(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
@@ -259,8 +266,7 @@ struct PlatformDetailView: View {
                 NavigationLink(destination: FundDetailView(fundId: s.fund.id)) {
                     VStack(spacing: 6) {
                         HStack {
-                            Circle().fill(Color.forCategory(s.fund.config.category)).frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
+                            CategoryBadge(category: s.fund.config.category, size: 10)
                             Text(s.fund.ticker.uppercased())
                                 .font(.callout).fontWeight(.semibold).foregroundColor(.textPrimary)
                             Text(s.features.label)
@@ -279,8 +285,13 @@ struct PlatformDetailView: View {
 
                         LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 4) {
                             fundMiniStat("Value", formatCurrency(s.currentValue))
-                            fundMiniStat("Realized", formatCurrency(s.effectiveRealized), color: Color.gain(s.effectiveRealized, includingZero: false))
-                            fundMiniStat("L.APY", formatPercent(s.effectiveLiquidAPY), color: Color.gain(s.effectiveLiquidAPY, includingZero: false), accessibilityLabel: "Liquid APY")
+                            fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
+                                         color: Color.gain(s.effectiveRealized, includingZero: false),
+                                         trend: MetricTrend.forValue(s.effectiveRealized))
+                            fundMiniStat("L.APY", formatPercentSigned(s.effectiveLiquidAPY),
+                                         color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
+                                         trend: MetricTrend.forValue(s.effectiveLiquidAPY),
+                                         accessibilityLabel: "Liquid APY")
                         }
                     }
                     .padding(12)
@@ -294,18 +305,40 @@ struct PlatformDetailView: View {
     }
 
     @ViewBuilder
-    private func fundMiniStat(_ label: String, _ value: String, color: Color = .textPrimary, accessibilityLabel: String? = nil) -> some View {
-        let directionSuffix: String = {
-            guard color == .mint || color == .red else { return "" }
-            return value.trimmingCharacters(in: .whitespaces).hasPrefix("-") ? ", loss" : ", gain"
-        }()
+    private func trendTableCell(value: String, color: Color, trend: MetricTrend) -> some View {
+        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        HStack(spacing: 2) {
+            if let symbolName = trend.symbolName {
+                Image(systemName: symbolName)
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(value)
+        }
+        .foregroundColor(color)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(value)\(suffix)")
+    }
+
+    @ViewBuilder
+    private func fundMiniStat(_ label: String, _ value: String, color: Color = .textPrimary, trend: MetricTrend = .neutral, accessibilityLabel: String? = nil) -> some View {
+        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
         VStack(spacing: 1) {
             Text(label).font(.caption2).foregroundColor(.textMuted)
-            Text(value).font(.caption).fontWeight(.medium).foregroundColor(color)
+            HStack(spacing: 2) {
+                if let symbolName = trend.symbolName {
+                    Image(systemName: symbolName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(color)
+                        .accessibilityHidden(true)
+                }
+                Text(value).font(.caption).fontWeight(.medium).foregroundColor(color)
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel ?? label)
-        .accessibilityValue("\(value)\(directionSuffix)")
+        .accessibilityValue("\(value)\(suffix)")
     }
 
     private func platformAdaptiveColumns() -> [GridItem] {

@@ -121,6 +121,7 @@ struct IntroGuideView: View {
     private var progressButtons: some View {
         HStack(spacing: 4) {
             ForEach(1...totalSteps, id: \.self) { step in
+                let state = IntroStepState.state(for: step, currentStep: currentStep)
                 Button {
                     if reduceMotion {
                         currentStep = step
@@ -130,16 +131,30 @@ struct IntroGuideView: View {
                         }
                     }
                 } label: {
-                    Capsule()
-                        .fill(step == currentStep ? Color.mint : step < currentStep ? Color.mint.opacity(0.5) : Color.textMuted.opacity(0.3))
-                        .frame(width: step == currentStep ? 20 : 8, height: 8)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        switch state {
+                        case .current:
+                            Capsule()
+                                .fill(Color.mint)
+                                .overlay(Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1))
+                                .frame(width: 20, height: 8)
+                        case .completed:
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.mint)
+                        case .upcoming:
+                            Circle()
+                                .stroke(Color.textMuted, lineWidth: 1.5)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Step \(step) of \(totalSteps)")
-                .accessibilityValue(step == currentStep ? "Current step" : "")
-                .accessibilityAddTraits(step == currentStep ? .isSelected : [])
+                .accessibilityValue(state.accessibilityValue)
+                .accessibilityAddTraits(state == .current ? .isSelected : [])
                 .id(step)
                 #if os(macOS)
                 .focusable()

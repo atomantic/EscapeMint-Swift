@@ -216,13 +216,9 @@ struct ValueChartView: View {
         EMChartCard(title: "Value & Allocation") {
             if let last = points?.last {
                 let d = config.dollarDec
-                LegendDot(color: .mint, label: "Value \(formatCurrency(last.value, decimals: d))")
-                LegendDot(color: .purple, label: "Invested \(formatCurrency(last.invested, decimals: d))")
-                LegendLine(
-                    color: .green,
-                    dash: [4, 4],
-                    label: "Target \(formatCurrency(last.target, decimals: d))"
-                )
+                LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
+                LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
+                LegendLine(color: .green, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
             }
         } chart: {
             if let points {
@@ -239,14 +235,16 @@ struct ValueChartView: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Value", pt.value))
                             .foregroundStyle(by: .value("Type", "Value"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Invested", pt.invested))
                             .foregroundStyle(by: .value("Type", "Invested"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Target", pt.target))
                             .foregroundStyle(by: .value("Type", "Target"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(dash: [4, 4]))
                     }
                 }
                 .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.purple, "Target": Color.green])
@@ -296,8 +294,8 @@ struct PLChartView: View {
         EMChartCard(title: "P&L Over Time") {
             if let last = points?.last {
                 let d = config.dollarDec
-                LegendDot(color: .mint, label: "R: \(formatCurrency(last.realized, decimals: d))")
-                LegendDot(color: .blue, label: "L: \(formatCurrency(last.liquid, decimals: d))")
+                LegendLine(color: .mint, style: .solid, label: "R: \(formatCurrency(last.realized, decimals: d))")
+                LegendLine(color: .blue, style: .dashed, label: "L: \(formatCurrency(last.liquid, decimals: d))")
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds)
         } chart: {
@@ -315,9 +313,11 @@ struct PLChartView: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Realized", domain.clamping(pt.realized)))
                             .foregroundStyle(by: .value("Type", "Realized"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Liquid", domain.clamping(pt.liquid)))
                             .foregroundStyle(by: .value("Type", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if metadata.hasNegative { emZeroLine() }
@@ -372,8 +372,8 @@ struct APYChartView: View {
     var body: some View {
         EMChartCard(title: "APY Over Time") {
             if let last = points?.last {
-                LegendDot(color: .mint, label: "R: \(formatPercent(last.realizedAPY))")
-                LegendDot(color: .blue, label: "L: \(formatPercent(last.liquidAPY))")
+                LegendLine(color: .mint, style: .solid, label: "R: \(formatPercent(last.realizedAPY))")
+                LegendLine(color: .blue, style: .dashed, label: "L: \(formatPercent(last.liquidAPY))")
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds)
         } chart: {
@@ -391,9 +391,11 @@ struct APYChartView: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("R.APY", rAPY))
                             .foregroundStyle(by: .value("Type", "Realized"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("L.APY", lAPY))
                             .foregroundStyle(by: .value("Type", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if metadata.hasNegative { emZeroLine() }
@@ -442,13 +444,13 @@ struct CapturedProfitChartView: View {
             if let last {
                 let dd = config.dollarDec
                 if hasExtracted {
-                    LegendDot(color: .mint, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
+                    LegendLine(color: .mint, style: .solid, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
                 }
                 if hasDividends {
-                    LegendDot(color: .green, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
+                    LegendLine(color: .green, style: .dashed, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
                 }
                 if hasInterest {
-                    LegendDot(color: .yellow, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
+                    LegendLine(color: .yellow, style: .dotted, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
                 }
             }
         } chart: {
@@ -461,16 +463,19 @@ struct CapturedProfitChartView: View {
                     if hasExtracted {
                         LineMark(x: .value("Date", d), y: .value("Extracted", pt.cumExtracted))
                             .foregroundStyle(by: .value("Type", "Extracted"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasDividends {
                         LineMark(x: .value("Date", d), y: .value("Dividends", pt.cumDividend))
                             .foregroundStyle(by: .value("Type", "Dividends"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasInterest {
                         LineMark(x: .value("Date", d), y: .value("Interest", pt.cumInterest))
                             .foregroundStyle(by: .value("Type", "Interest"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                 }

@@ -707,35 +707,13 @@ struct MacContentView: View {
             Section("Active Funds") {
                 ForEach(groupedActive, id: \.0) { platform, platformFunds in
                     // Platform header — navigates AND toggles collapse
-                    CollapsibleSectionHeader(isExpanded: !isSidebarCollapsed(platform, closed: false)) {
-                        selectedNav = .platform(platform)
-                        toggleSidebarPlatform(platform, closed: false)
-                    } label: {
-                        HStack {
-                            Image(systemName: isSidebarCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                                .accessibilityHidden(true)
-                            Image(systemName: "building.2")
-                                .font(.caption).foregroundColor(.textMuted)
-                                .accessibilityHidden(true)
-                            Text(platform.capitalized)
-                                .font(.callout).fontWeight(.medium)
-                                .foregroundColor(selectedNav == .platform(platform) ? .mint : .textPrimary)
-                            Spacer()
-                            Text("\(platformFunds.count)")
-                                .font(.caption2)
-                                .foregroundColor(.textMuted)
-                        }
-                    }
+                    sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: false)
 
                     // Individual funds (collapsible)
                     if !isSidebarCollapsed(platform, closed: false) {
                         ForEach(platformFunds) { fund in
                             HStack(spacing: 6) {
-                                Circle()
-                                    .fill(Color.forCategory(fund.config.category))
-                                    .frame(width: 6, height: 6)
+                                CategoryBadge(category: fund.config.category, size: 9)
                                 Text(fund.ticker.uppercased())
                                     .font(.callout)
                                 Spacer()
@@ -763,34 +741,12 @@ struct MacContentView: View {
             if !closedFunds.isEmpty {
                 Section("Closed Funds") {
                     ForEach(groupedClosed, id: \.0) { platform, platformFunds in
-                        CollapsibleSectionHeader(isExpanded: !isSidebarCollapsed(platform, closed: true)) {
-                            selectedNav = .platform(platform)
-                            toggleSidebarPlatform(platform, closed: true)
-                        } label: {
-                            HStack {
-                                Image(systemName: isSidebarCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                    .font(.caption2).foregroundColor(.textMuted)
-                                    .frame(width: 12)
-                                    .accessibilityHidden(true)
-                                Image(systemName: "building.2")
-                                    .font(.caption).foregroundColor(.textMuted)
-                                    .accessibilityHidden(true)
-                                Text(platform.capitalized)
-                                    .font(.callout).fontWeight(.medium)
-                                    .foregroundColor(selectedNav == .platform(platform) ? .mint : .textMuted)
-                                Spacer()
-                                Text("\(platformFunds.count)")
-                                    .font(.caption2)
-                                    .foregroundColor(.textMuted)
-                            }
-                        }
+                        sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: true)
 
                         if !isSidebarCollapsed(platform, closed: true) {
                             ForEach(platformFunds) { fund in
                                 HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(Color.forCategory(fund.config.category))
-                                        .frame(width: 6, height: 6)
+                                    CategoryBadge(category: fund.config.category, size: 9)
                                     Text(fund.ticker.uppercased())
                                         .font(.callout)
                                         .foregroundColor(.textMuted)
@@ -827,6 +783,50 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
+    }
+
+    @ViewBuilder
+    private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
+        let isSelected = selectedNav == .platform(platform)
+        let isCollapsed = isSidebarCollapsed(platform, closed: closed)
+        CollapsibleSectionHeader(isExpanded: !isCollapsed) {
+            selectedNav = .platform(platform)
+            toggleSidebarPlatform(platform, closed: closed)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2).foregroundColor(.textMuted)
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+                Image(systemName: isSelected ? "building.2.fill" : "building.2")
+                    .font(.caption).foregroundColor(isSelected ? .mint : .textMuted)
+                    .accessibilityHidden(true)
+                Text(platform.capitalized)
+                    .font(.callout).fontWeight(isSelected ? .bold : .medium)
+                    .foregroundColor(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundColor(.mint)
+                        .accessibilityHidden(true)
+                }
+                Spacer()
+                Text("\(count)")
+                    .font(.caption2)
+                    .foregroundColor(.textMuted)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(isSelected ? Color.mint.opacity(0.12) : .clear)
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
+            )
+        }
+        .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Selects \(platform.capitalized) and toggles fund list")
     }
 
     @ViewBuilder

@@ -32,8 +32,8 @@ struct ClosedFundStateCard: View {
                     StatBox(label: "Total Returned", value: formatCurrencyFull(cm.totalReturnedUsd, decimals: d), showCard: false)
                 }
                 GridRow {
-                    StatBox(label: "Net Gain/Loss", value: "\(formatCurrencyFull(cm.netGainUsd, decimals: d)) (\(formatPercent(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false)
-                    StatBox(label: "Annualized Return", value: formatPercent(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false)
+                    StatBox(label: "Net Gain/Loss", value: "\(formatCurrencySigned(cm.netGainUsd, decimals: d)) (\(formatPercentSigned(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false, trend: MetricTrend.forValue(cm.netGainUsd))
+                    StatBox(label: "Annualized Return", value: formatPercentSigned(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false, trend: MetricTrend.forValue(cm.apy))
                 }
                 GridRow {
                     StatBox(label: "Dividends", value: formatCurrencyFull(cm.totalDividendsUsd, decimals: d), showCard: false)
@@ -41,7 +41,7 @@ struct ClosedFundStateCard: View {
                 }
                 GridRow {
                     StatBox(label: "Duration", value: "\(cm.durationDays) days", showCard: false)
-                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .red : .textPrimary, showCard: false)
+                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .red : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
                 }
             }
         }
@@ -65,18 +65,18 @@ struct ActiveFundStateCard: View {
                     StatBox(label: "Asset Value", value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
                 }
                 GridRow {
-                    StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false)
+                    StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false, trend: MetricTrend.forValue(summary.unrealizedGains))
                     if manageCash {
                         StatBox(label: "Cash", value: formatCurrencyFull(summary.metrics.cash, decimals: d), showCard: false)
                     }
                 }
                 GridRow {
-                    StatBox(label: "Realized", value: formatCurrencyFull(state.realizedGainsUsd, decimals: d), color: state.realizedGainsUsd > 0 ? .mint : .textPrimary, showCard: false)
-                    StatBox(label: "Realized APY", value: formatPercent(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false)
+                    StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: state.realizedGainsUsd > 0 ? .mint : .textPrimary, showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
+                    StatBox(label: "Realized APY", value: formatPercentSigned(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.realizedAPY))
                 }
                 GridRow {
-                    StatBox(label: "Liquid P&L", value: formatCurrencyFull(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false)
-                    StatBox(label: "Liquid APY", value: formatPercent(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false)
+                    StatBox(label: "Liquid P&L", value: formatCurrencySigned(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false, trend: MetricTrend.forValue(summary.liquidGain))
+                    StatBox(label: "Liquid APY", value: formatPercentSigned(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.liquidAPY))
                 }
             }
         }
@@ -193,8 +193,8 @@ struct DerivativesPLChart: View {
 
     var body: some View {
         EMChartCard(title: "P&L") {
-            LegendDot(color: .orange, label: "Liquid")
-            LegendDot(color: .mint, label: "Realized")
+            LegendLine(color: .orange, style: .solid, label: "Liquid")
+            LegendLine(color: .mint, style: .dashed, label: "Realized")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds) }
         } chart: {
             if !points.isEmpty {
@@ -204,9 +204,11 @@ struct DerivativesPLChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("Liquid", pt.liquidPL))
                             .foregroundStyle(by: .value("Series", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Realized", pt.capturedProfit))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }
@@ -241,8 +243,8 @@ struct DerivativesAPYChart: View {
 
     var body: some View {
         EMChartCard(title: "APY") {
-            LegendDot(color: .orange, label: "Liquid")
-            LegendDot(color: .mint, label: "Realized")
+            LegendLine(color: .orange, style: .solid, label: "Liquid")
+            LegendLine(color: .mint, style: .dashed, label: "Realized")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds) }
         } chart: {
             if !points.isEmpty {
@@ -252,9 +254,11 @@ struct DerivativesAPYChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
                             .foregroundStyle(by: .value("Series", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("R.APY", pt.realizedAPY))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }
@@ -287,9 +291,9 @@ struct DerivativesValueChart: View {
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
-            LegendDot(color: .purple, label: "Notional")
-            LegendDot(color: .blue, label: "Cost Basis")
-            LegendDot(color: .mint, label: "Position Value")
+            LegendLine(color: .purple, style: .solid, label: "Notional")
+            LegendLine(color: .blue, style: .dashed, label: "Cost Basis")
+            LegendLine(color: .mint, style: .dotted, label: "Position Value")
         } chart: {
             if !points.isEmpty {
                 Chart {
@@ -300,13 +304,15 @@ struct DerivativesValueChart: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Notional", pt.costBasis))
                             .foregroundStyle(by: .value("Series", "Notional"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Cost Basis", pt.costBasis))
                             .foregroundStyle(by: .value("Series", "Cost Basis"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
                         LineMark(x: .value("Date", d), y: .value("Position Value", pt.positionValue))
                             .foregroundStyle(by: .value("Series", "Position Value"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                 }
@@ -376,8 +382,8 @@ struct DerivativesPriceChart: View {
 
     var body: some View {
         EMChartCard(title: "Price & Liquidation") {
-            LegendDot(color: .orange, label: "Avg Entry")
-            LegendDot(color: .mint, label: "Liq Price")
+            LegendLine(color: .orange, style: .solid, label: "Avg Entry")
+            LegendLine(color: .mint, style: .dashed, label: "Liq Price")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "derivativesPrice", isPercent: false, bounds: bounds) }
         } chart: {
             if let prepared {
@@ -386,11 +392,12 @@ struct DerivativesPriceChart: View {
                         ForEach(prepared.clampedPoints) { pt in
                             LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
                                 .foregroundStyle(by: .value("Series", "Avg Entry"))
+                                .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                                 .interpolationMethod(.monotone)
                             LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
                                 .foregroundStyle(by: .value("Series", "Liq Price"))
+                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                                 .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
                         }
                     }
                     .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
@@ -445,9 +452,11 @@ struct DerivativesMarginChart: View {
                     .interpolationMethod(.linear)
                 LineMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
                     .foregroundStyle(by: .value("Series", "Cash"))
+                    .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                     .interpolationMethod(.monotone)
                 LineMark(x: .value("Date", d), y: .value("Margin Locked", pt.marginLocked))
                     .foregroundStyle(by: .value("Series", "Margin Locked"))
+                    .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     .interpolationMethod(.monotone)
             }
         }
@@ -463,8 +472,8 @@ struct DerivativesMarginChart: View {
                 let d = pt.dateValue
                 LineMark(x: .value("Date", d), y: .value("Leverage", pt.leverage))
                     .foregroundStyle(Color.green)
+                    .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
             }
         }
         .chartXAxis(.hidden)
@@ -476,9 +485,9 @@ struct DerivativesMarginChart: View {
 
     var body: some View {
         EMChartCard(title: "Capital & Leverage") {
-            LegendDot(color: .blue, label: "Cash")
-            LegendDot(color: .orange, label: "Margin Locked")
-            LegendDot(color: .green, label: "Leverage")
+            LegendLine(color: .blue, style: .solid, label: "Cash")
+            LegendLine(color: .orange, style: .dotted, label: "Margin Locked")
+            LegendLine(color: .green, style: .dashed, label: "Leverage")
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
@@ -513,11 +522,11 @@ struct DerivativesCapturedProfitChart: View {
 
     var body: some View {
         EMChartCard(title: "Captured Profit") {
-            LegendDot(color: .green, label: "Realized")
-            LegendDot(color: .blue, label: "Funding")
-            LegendDot(color: .purple, label: "Interest")
-            LegendDot(color: .cyan, label: "Rebates")
-            LegendDot(color: .red, label: "Fees")
+            LegendLine(color: .green, style: ChartSeriesStyle.style(for: 0), label: "Realized")
+            LegendLine(color: .blue, style: ChartSeriesStyle.style(for: 1), label: "Funding")
+            LegendLine(color: .purple, style: ChartSeriesStyle.style(for: 2), label: "Interest")
+            LegendLine(color: .cyan, style: ChartSeriesStyle.style(for: 3), label: "Rebates")
+            LegendLine(color: .red, style: ChartSeriesStyle.style(for: 4), label: "Fees")
         } chart: {
             if !points.isEmpty {
                 let hasNeg = points.contains { $0.sumFunding < 0 || $0.sumFees > 0 }
@@ -526,18 +535,23 @@ struct DerivativesCapturedProfitChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("Realized", pt.sumRealized))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.style(for: 0).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Funding", pt.sumFunding))
                             .foregroundStyle(by: .value("Series", "Funding"))
+                            .lineStyle(ChartSeriesStyle.style(for: 1).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Interest", pt.sumInterest))
                             .foregroundStyle(by: .value("Series", "Interest"))
+                            .lineStyle(ChartSeriesStyle.style(for: 2).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Rebates", pt.sumRebates))
                             .foregroundStyle(by: .value("Series", "Rebates"))
+                            .lineStyle(ChartSeriesStyle.style(for: 3).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Fees", -pt.sumFees))
                             .foregroundStyle(by: .value("Series", "Fees"))
+                            .lineStyle(ChartSeriesStyle.style(for: 4).strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }

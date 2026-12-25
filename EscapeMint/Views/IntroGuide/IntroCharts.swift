@@ -189,9 +189,33 @@ private func zoneBackground(proxy: ChartProxy, data: [PriceTargetPoint], visible
                 }
 
                 if showBuyZone {
-                    context.fill(buyPath, with: .color(.mint.opacity(0.4)))
+                    context.fill(buyPath, with: .color(.mint.opacity(0.35)))
+                    var buyCtx = context
+                    buyCtx.clip(to: buyPath)
+                    var hatch = Path()
+                    let step: CGFloat = 8
+                    var x = plotArea.minX - plotArea.height
+                    while x < plotArea.maxX + plotArea.height {
+                        hatch.move(to: CGPoint(x: x, y: plotArea.maxY))
+                        hatch.addLine(to: CGPoint(x: x + plotArea.height, y: plotArea.minY))
+                        x += step
+                    }
+                    buyCtx.stroke(hatch, with: .color(.mint.opacity(0.75)), lineWidth: 1)
+                    context.stroke(buyPath, with: .color(.mint), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                 }
-                context.fill(sellPath, with: .color(sellColor.opacity(0.4)))
+                context.fill(sellPath, with: .color(sellColor.opacity(0.35)))
+                var sellCtx = context
+                sellCtx.clip(to: sellPath)
+                var sellHatch = Path()
+                let sellStep: CGFloat = 8
+                var sxStart = plotArea.minX - plotArea.height
+                while sxStart < plotArea.maxX + plotArea.height {
+                    sellHatch.move(to: CGPoint(x: sxStart, y: plotArea.minY))
+                    sellHatch.addLine(to: CGPoint(x: sxStart + plotArea.height, y: plotArea.maxY))
+                    sxStart += sellStep
+                }
+                sellCtx.stroke(sellHatch, with: .color(sellColor.opacity(0.75)), lineWidth: 1)
+                context.stroke(sellPath, with: .color(sellColor), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
             }
         }
     }
@@ -397,8 +421,8 @@ struct VolatilityComparisonChart: View {
             .frame(height: 220)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                LegendDot(color: .textMuted, label: "Expected (10%)")
-                LegendDot(color: .mint, label: "Reality")
+                LegendLine(color: .textMuted, style: .dashed, label: "Expected (10%)")
+                LegendLine(color: .mint, style: .solid, label: "Reality")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -462,11 +486,8 @@ struct TraditionalDCAChart: View {
             .frame(height: 220)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.orange.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Missed sell opportunity").font(.caption2).foregroundColor(.textMuted)
-                }
-                LegendDot(color: .orange, label: "Target growth")
+                LegendAreaSwatch(color: .orange, label: "Missed sell opportunity", dash: [5, 3], hatch: .backSlash)
+                LegendLine(color: .orange, style: .dashed, label: "Target growth")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -524,14 +545,8 @@ struct BuySellZonesChart: View {
             .frame(height: 220)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.mint.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Buy zone (below target)").font(.caption2).foregroundColor(.textMuted)
-                }
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.red.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Sell zone (above target)").font(.caption2).foregroundColor(.textMuted)
-                }
+                LegendAreaSwatch(color: .mint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
+                LegendAreaSwatch(color: .red, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -615,9 +630,9 @@ struct LeverageComparisonChart: View {
                 ForEach(visible) { point in
                     let date = point.dateValue
                     LineMark(x: .value("Date", date), y: .value("BRGNX", point.brgnx), series: .value("Series", "BRGNX"))
-                        .foregroundStyle(Color.blue).lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.monotone)
+                        .foregroundStyle(Color.blue).lineStyle(ChartSeriesStyle.solid.strokeStyle).interpolationMethod(.monotone)
                     LineMark(x: .value("Date", date), y: .value("SPXL", point.spxl), series: .value("Series", "SPXL"))
-                        .foregroundStyle(Color.mint).lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.monotone)
+                        .foregroundStyle(Color.mint).lineStyle(ChartSeriesStyle.dashed.strokeStyle).interpolationMethod(.monotone)
                 }
             }
             .chartXAxis { emDateAxisTemporal() }
@@ -628,8 +643,8 @@ struct LeverageComparisonChart: View {
             .frame(height: 220)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                LegendDot(color: .blue, label: "BRGNX (Russell 1000)")
-                LegendDot(color: .mint, label: "SPXL (3x leveraged)")
+                LegendLine(color: .blue, style: .solid, label: "BRGNX (Russell 1000)")
+                LegendLine(color: .mint, style: .dashed, label: "SPXL (3x leveraged)")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -705,10 +720,10 @@ struct ModeComparisonChart: View {
                 }
 
                 FlowLayout(spacing: 12, lineSpacing: 4, alignment: .center) {
-                    legendItem(color: .orange, label: "Value", style: .line)
-                    legendItem(color: .investedPurple, label: "Invested", style: .square)
-                    legendItem(color: .mint, label: "Cash", style: .square)
-                    legendItem(color: .cyan, label: "Target", style: .dashed)
+                    LegendLine(color: .orange, style: .solid, label: "Value")
+                    LegendLine(color: .investedPurple, style: .dotted, label: "Invested")
+                    LegendLine(color: .mint, style: .dashDot, label: "Cash")
+                    LegendLine(color: .cyan, style: .dashed, label: "Target")
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
             } else {
@@ -717,25 +732,6 @@ struct ModeComparisonChart: View {
             }
         }
         .introCardStyle()
-    }
-
-    private enum LegendStyle { case line, square, dashed }
-
-    @ViewBuilder
-    private func legendItem(color: Color, label: String, style: LegendStyle) -> some View {
-        HStack(spacing: 4) {
-            switch style {
-            case .line:
-                RoundedRectangle(cornerRadius: 1).fill(color).frame(width: 12, height: 2)
-            case .square:
-                RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.6)).frame(width: 8, height: 8)
-            case .dashed:
-                HStack(spacing: 1) {
-                    ForEach(0..<3, id: \.self) { _ in Rectangle().fill(color).frame(width: 3, height: 2) }
-                }
-            }
-            Text(label).font(.caption2).foregroundColor(.textMuted)
-        }
     }
 
     @ViewBuilder
@@ -765,15 +761,24 @@ struct ModeComparisonChart: View {
                     AreaMark(x: .value("Date", date), y: .value("Amount", entry.cash), stacking: .standard)
                         .foregroundStyle(by: .value("Fill", "Cash"))
                         .interpolationMethod(.linear)
+                    // Distinct boundary strokes for stacked areas
+                    LineMark(x: .value("Date", date), y: .value("InvestedTop", entry.invested), series: .value("Series", "InvestedBoundary"))
+                        .foregroundStyle(Color.investedPurple)
+                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
+                        .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", date), y: .value("CashTop", entry.invested + entry.cash), series: .value("Series", "CashBoundary"))
+                        .foregroundStyle(Color.mint)
+                        .lineStyle(ChartSeriesStyle.dashDot.strokeStyle)
+                        .interpolationMethod(.linear)
                     // Target line (dashed cyan)
                     LineMark(x: .value("Date", date), y: .value("Target", entry.expectedTarget), series: .value("Series", "Target"))
                         .foregroundStyle(Color.cyan)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
-                    // Value/equity line (orange)
+                    // Value/equity line (solid orange)
                     LineMark(x: .value("Date", date), y: .value("Value", entry.equity), series: .value("Series", "Value"))
                         .foregroundStyle(Color.orange)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
             }
@@ -833,13 +838,13 @@ struct PathRiskChart: View {
                     ForEach(visible) { point in
                         LineMark(x: .value("Date", point.date), y: .value("3x only", point.leveraged), series: .value("Series", "3x only"))
                             .foregroundStyle(Color.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         LineMark(x: .value("Date", point.date), y: .value("1x fallback", point.fallback), series: .value("Series", "1x fallback"))
                             .foregroundStyle(Color.mint)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         LineMark(x: .value("Date", point.date), y: .value("VTI", point.benchmark), series: .value("Series", "VTI"))
                             .foregroundStyle(Color.blue)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     }
                 }
                 .chartXScale(domain: xDomain)
@@ -851,9 +856,9 @@ struct PathRiskChart: View {
                 .accessibilityLabel(summary)
 
                 FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                    LegendDot(color: .orange, label: "3x only")
-                    LegendDot(color: .mint, label: "1x fallback")
-                    LegendDot(color: .blue, label: "VTI")
+                    LegendLine(color: .orange, style: .solid, label: "3x only")
+                    LegendLine(color: .mint, style: .dashed, label: "1x fallback")
+                    LegendLine(color: .blue, style: .dotted, label: "VTI")
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
 

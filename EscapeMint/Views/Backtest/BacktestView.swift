@@ -314,27 +314,33 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Final Value",
                            value: formatCurrency(result.finalValue),
                            sub: formatPercentSigned(result.liquidGain / max(1, config.initialCash)),
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Liquid APY",
-                           value: formatPercent(result.liquidAPY),
+                           value: formatPercentSigned(result.liquidAPY),
                            sub: "annualized",
-                           color: Color.gain(result.liquidAPY))
+                           color: Color.gain(result.liquidAPY),
+                           trend: MetricTrend.forValue(result.liquidAPY))
                 MetricCard(label: "Realized APY",
-                           value: formatPercent(result.realizedAPY),
+                           value: formatPercentSigned(result.realizedAPY),
                            sub: "from extractions",
-                           color: Color.gain(result.realizedAPY))
+                           color: Color.gain(result.realizedAPY),
+                           trend: MetricTrend.forValue(result.realizedAPY))
                 MetricCard(label: "Unrealized Gain",
-                           value: formatCurrency(result.unrealizedGain),
+                           value: formatCurrencySigned(result.unrealizedGain),
                            sub: "paper gains",
-                           color: Color.gain(result.unrealizedGain))
+                           color: Color.gain(result.unrealizedGain),
+                           trend: MetricTrend.forValue(result.unrealizedGain))
                 MetricCard(label: "Realized Gain",
-                           value: formatCurrency(result.realizedGain),
+                           value: formatCurrencySigned(result.realizedGain),
                            sub: "extracted profits",
-                           color: Color.gain(result.realizedGain))
+                           color: Color.gain(result.realizedGain),
+                           trend: MetricTrend.forValue(result.realizedGain))
                 MetricCard(label: "Liquid P&L",
-                           value: formatCurrency(result.liquidGain),
+                           value: formatCurrencySigned(result.liquidGain),
                            sub: "total gain/loss",
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Total Invested",
                            value: formatCurrency(result.totalInvested),
                            sub: "\(result.totalBuys) buys",
@@ -342,7 +348,8 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Total Extracted",
                            value: formatCurrency(result.totalExtracted),
                            sub: "\(result.totalSells) sells",
-                           color: .mint)
+                           color: .mint,
+                           trend: result.totalExtracted > 0 ? .inflow : .neutral)
             }
             .background(metricsGridWidthReader)
         } else if isRunning {
