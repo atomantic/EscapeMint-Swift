@@ -139,6 +139,7 @@ protocol FundStoreProtocol: Sendable {
     /// Replace a fund's entries; an empty list over a non-empty or unreadable TSV is
     /// refused unless `allowClearingEntries` is set (deleting the last entry).
     func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws
+    func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) async throws -> Bool
     @discardableResult
@@ -200,6 +201,18 @@ extension FundStoreProtocol {
     func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
         for write in writes {
             try await appendEntry(fundId: write.fundId, entry: write.entry)
+        }
+    }
+
+    /// Default composition keeps injected stores source-compatible. FundStore
+    /// overrides this so the complete logical batch occupies one actor turn.
+    func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws {
+        for write in writes {
+            try await replaceEntries(
+                fundId: write.fundId,
+                entries: write.entries,
+                allowClearingEntries: write.allowClearingEntries
+            )
         }
     }
 }
@@ -1213,16 +1226,30 @@ actor FundStore {
     }
 
     func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) throws {
+        try replaceEntries([(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)])
+    }
+
+    /// Replace entries across a logical multi-fund transaction (for example, a
+    /// trading fund and its platform cash fund) in one non-suspending actor
+    /// operation. Pre-validate every destination before writing the first file.
+    func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) throws {
         resolveStorageLocation()
-        try requireSafeFundID(fundId)
-        let tsvURL = try existingTSVURL(fundId: fundId)
-        if entries.isEmpty, !allowClearingEntries {
-            try requireNoEntriesToClear(fundId: fundId)
+        var targets: [(tsvURL: URL, entries: [FundEntry])] = []
+        targets.reserveCapacity(writes.count)
+        for write in writes {
+            try requireSafeFundID(write.fundId)
+            let tsvURL = try existingTSVURL(fundId: write.fundId)
+            if write.entries.isEmpty, !write.allowClearingEntries {
+                try requireNoEntriesToClear(fundId: write.fundId)
+            }
+            targets.append((tsvURL: tsvURL, entries: write.entries))
         }
-        let tsv = buildTSV(entries)
-        try tsv.write(to: tsvURL, atomically: true, encoding: .utf8)
-        // Re-apply file protection after atomic write (atomic creates a new file via rename)
-        applyCompleteProtection(to: tsvURL)
+        for target in targets {
+            let tsv = buildTSV(target.entries)
+            try tsv.write(to: target.tsvURL, atomically: true, encoding: .utf8)
+            // Re-apply file protection after atomic write (atomic creates a new file via rename)
+            applyCompleteProtection(to: target.tsvURL)
+        }
     }
 
     /// Updates a fund's config JSON. Returns `false` (without throwing) when the fund's
