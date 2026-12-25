@@ -186,6 +186,76 @@ final class ICloudSyncMonitorTests: XCTestCase {
             isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: [], hasReadError: true
         ))
     }
+
+    // MARK: - Monitoring startup error & retry
+
+    @MainActor
+    func testStartMonitoringSetsErrorOnFailureAndClearsOnRetrySuccess() {
+        var shouldStart = false
+        let monitor = ICloudSyncMonitor(
+            isICloudEnabled: { true },
+            startQuery: { _ in shouldStart }
+        )
+
+        monitor.startMonitoring()
+        XCTAssertNotNil(monitor.monitoringError, "Failed metadataQuery.start() must publish an error")
+
+        shouldStart = true
+        monitor.retryMonitoring()
+        XCTAssertNil(monitor.monitoringError, "Successful retry must clear monitoringError")
+
+        monitor.stopMonitoring()
+    }
+
+    // MARK: - Manual sync status feedback
+
+    func testManualSyncStatusMessagePrioritizesErrorsAndPendingState() {
+        XCTAssertEqual(
+            ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: "Couldn't read iCloud Drive",
+                unreadableFundCount: 2,
+                pendingFundCount: 3,
+                isICloud: true
+            ),
+            "Couldn't read iCloud Drive"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: nil,
+                unreadableFundCount: 1,
+                pendingFundCount: 2,
+                isICloud: true
+            ),
+            "Some fund files are damaged and couldn’t be read. See the dashboard for their names."
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: nil,
+                unreadableFundCount: 0,
+                pendingFundCount: 1,
+                isICloud: true
+            ),
+            "Some files are still unavailable. Sync again after they download."
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: nil,
+                unreadableFundCount: 0,
+                pendingFundCount: 0,
+                isICloud: true
+            ),
+            "Portfolio refreshed from iCloud Drive"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: nil,
+                unreadableFundCount: 0,
+                pendingFundCount: 0,
+                isICloud: false
+            ),
+            "Portfolio refreshed"
+        )
+    }
 }
 
 @MainActor

@@ -30,6 +30,8 @@ struct WidgetSnapshot: Codable, Sendable {
 }
 
 struct WidgetFundSnapshot: Codable, Equatable, Sendable {
+    /// Optional for backward compatibility with App Group snapshots written before deep linking.
+    let fundId: String?
     let ticker: String
     let platform: String
     let value: Double
@@ -38,6 +40,69 @@ struct WidgetFundSnapshot: Codable, Equatable, Sendable {
     let isDueForAction: Bool
     let recommendedAction: String?
     let recommendedAmount: Double?
+
+    init(
+        fundId: String? = nil,
+        ticker: String,
+        platform: String,
+        value: Double,
+        gainPct: Double,
+        isDueForAction: Bool,
+        recommendedAction: String?,
+        recommendedAmount: Double?
+    ) {
+        self.fundId = fundId
+        self.ticker = ticker
+        self.platform = platform
+        self.value = value
+        self.gainPct = gainPct
+        self.isDueForAction = isDueForAction
+        self.recommendedAction = recommendedAction
+        self.recommendedAmount = recommendedAmount
+    }
+}
+
+// MARK: - Widget & App Deep Links
+
+/// Shared custom-URL routing between the widget extension and main app.
+enum EscapeMintDeepLink: Equatable, Sendable {
+    static let scheme = "escapemint"
+
+    case dashboard
+    case fund(id: String)
+
+    var url: URL {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        switch self {
+        case .dashboard:
+            components.host = "dashboard"
+        case .fund(let id):
+            components.host = "fund"
+            components.path = "/\(id)"
+        }
+        return components.url ?? URL(string: "\(Self.scheme)://dashboard")!
+    }
+
+    static var dashboardURL: URL { EscapeMintDeepLink.dashboard.url }
+
+    static func fundURL(id: String) -> URL {
+        EscapeMintDeepLink.fund(id: id).url
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == Self.scheme else { return nil }
+        switch url.host?.lowercased() {
+        case "dashboard", nil, "":
+            self = .dashboard
+        case "fund":
+            let rawId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !rawId.isEmpty else { return nil }
+            self = .fund(id: rawId)
+        default:
+            return nil
+        }
+    }
 }
 
 // MARK: - Widget Currency Formatter

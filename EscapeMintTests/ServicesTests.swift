@@ -1074,7 +1074,130 @@ final class ServicesTests: XCTestCase {
         let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertEqual(snapshot.totalGainPct, 15, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).gainPct, 15, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).fundId, "broker-vti")
         XCTAssertTrue(PortfolioVoiceSummary.topPerformer(snapshot).contains("+15.0%"))
+    }
+
+    @MainActor
+    func testSnapshotSortsDueFundsFirstBeforeSlicingTopSeven() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-due-first-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        // 8 non-due funds (last entry on asOfDate, 30-day interval) + 2 due funds (old entry, 7-day interval).
+        var funds: [FundData] = (1...8).map { i in
+            FundData(
+                platform: "broker", ticker: "ND\(i)",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 30, accumulate: true),
+                entries: [FundEntry(date: "2026-02-01", value: 1000, action: .BUY, amount: 1000)]
+            )
+        }
+        funds.append(FundData(
+            platform: "coinbase", ticker: "DUE1",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 500, action: .BUY, amount: 500)]
+        ))
+        funds.append(FundData(
+            platform: "coinbase", ticker: "DUE2",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 600, action: .BUY, amount: 600)]
+        ))
+
+        store.seedForPreview(funds, asOfDate: "2026-02-01")
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snapshot.actionableCount, 2)
+        XCTAssertEqual(snapshot.topFunds.count, 7)
+        XCTAssertTrue(snapshot.topFunds[0].isDueForAction, "First widget row must be a due fund")
+        XCTAssertTrue(snapshot.topFunds[1].isDueForAction, "Second widget row must be a due fund")
+        XCTAssertEqual(Set(snapshot.topFunds.prefix(2).compactMap(\.fundId)), ["coinbase-DUE1", "coinbase-DUE2"])
+        XCTAssertFalse(snapshot.topFunds[2].isDueForAction)
+    }
+
+    func testWidgetFundSnapshotBackwardCompatibleFundIdDecoding() throws {
+        // Legacy JSON without `fundId` must still decode cleanly.
+        let legacyJSON = """
+        {
+          "ticker": "BTC",
+          "platform": "Coinbase",
+          "value": 5000,
+          "gainPct": 12.5,
+          "isDueForAction": true,
+          "recommendedAction": "BUY",
+          "recommendedAmount": 100
+        }
+        """
+        let legacy = try JSONDecoder().decode(WidgetFundSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.fundId)
+        XCTAssertEqual(legacy.ticker, "BTC")
+
+        // New payload with `fundId` round-trips cleanly.
+        let modern = WidgetFundSnapshot(
+            fundId: "coinbase-btc",
+            ticker: "BTC",
+            platform: "Coinbase",
+            value: 5000,
+            gainPct: 12.5,
+            isDueForAction: true,
+            recommendedAction: "BUY",
+            recommendedAmount: 100
+        )
+        let data = try JSONEncoder().encode(modern)
+        let decoded = try JSONDecoder().decode(WidgetFundSnapshot.self, from: data)
+        XCTAssertEqual(decoded.fundId, "coinbase-btc")
+    }
+
+    func testEscapeMintDeepLinkRoundTripAndValidation() throws {
+        XCTAssertEqual(EscapeMintDeepLink(url: EscapeMintDeepLink.dashboardURL), .dashboard)
+        XCTAssertEqual(
+            EscapeMintDeepLink(url: EscapeMintDeepLink.fundURL(id: "coinbase-btc")),
+            .fund(id: "coinbase-btc")
+        )
+        XCTAssertEqual(
+            EscapeMintDeepLink(url: EscapeMintDeepLink.fundURL(id: "my broker-vti")),
+            .fund(id: "my broker-vti")
+        )
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "https://example.com/fund/btc"))))
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "escapemint://fund/"))))
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "escapemint://unknown/path"))))
+    }
+
+    func testSettingsFileImporterCancellationDetection() {
+        XCTAssertTrue(SettingsView.isUserCancellation(CancellationError()))
+        XCTAssertTrue(SettingsView.isUserCancellation(
+            NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+        ))
+        XCTAssertFalse(SettingsView.isUserCancellation(
+            NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
+        ))
+    }
+
+    func testAtomicBackupWritePreservesExistingFileOnFailure() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("atomic-backup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("backup.json")
+        let original = Data("{\"version\":1,\"funds\":[\"original\"]}".utf8)
+        try original.write(to: dest)
+
+        // Missing source must fail without destroying the existing destination file.
+        let missingSource = dir.appendingPathComponent("does-not-exist.json")
+        XCTAssertThrowsError(try SettingsView.writeBackupAtomically(from: missingSource, to: dest))
+        XCTAssertEqual(try Data(contentsOf: dest), original, "Original backup must stay intact on failure")
+
+        // Valid source atomically replaces the destination contents.
+        let validSource = dir.appendingPathComponent("new-backup.json")
+        let updated = Data("{\"version\":1,\"funds\":[\"updated\"]}".utf8)
+        try updated.write(to: validSource)
+        try SettingsView.writeBackupAtomically(from: validSource, to: dest)
+        XCTAssertEqual(try Data(contentsOf: dest), updated)
     }
 
     @MainActor

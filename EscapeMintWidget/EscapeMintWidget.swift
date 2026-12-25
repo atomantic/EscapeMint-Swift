@@ -156,6 +156,24 @@ private extension View {
     }
 }
 
+@ViewBuilder
+private func widgetFundRowLink<Content: View>(
+    for fund: WidgetFundSnapshot,
+    isPlaceholder: Bool,
+    @ViewBuilder content: () -> Content
+) -> some View {
+    if !isPlaceholder, let fundId = fund.fundId, !fundId.isEmpty {
+        Link(destination: EscapeMintDeepLink.fundURL(id: fundId)) {
+            content()
+                .foregroundColor(.primary)
+        }
+        .widgetFundAccessibility(fund: fund, isPlaceholder: false)
+    } else {
+        content()
+            .widgetFundAccessibility(fund: fund, isPlaceholder: isPlaceholder)
+    }
+}
+
 // MARK: - Empty State View
 
 private struct WidgetEmptyState: View {
@@ -226,6 +244,8 @@ struct SmallWidgetView: View {
         Group {
             if entry.state.isEmpty {
                 WidgetEmptyState(message: entry.emptyMessage)
+            } else if entry.state == .loaded && entry.activeFunds == 0 {
+                WidgetEmptyState(message: "Open the app to\nadd funds")
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -295,17 +315,18 @@ struct MediumWidgetView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.topFunds.prefix(3).enumerated()), id: \.offset) { _, fund in
-                            HStack {
-                                Text(fund.ticker)
-                                    .font(.subheadline).fontWeight(.semibold)
-                                Spacer()
-                                Text(formatWidgetCurrency(fund.value))
-                                    .font(.caption)
-                                Text(formatWidgetGainPct(fund.gainPct))
-                                    .font(.caption)
-                                    .foregroundColor(WidgetPalette.gain(fund.gainPct))
+                            widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
+                                HStack {
+                                    Text(fund.ticker)
+                                        .font(.subheadline).fontWeight(.semibold)
+                                    Spacer()
+                                    Text(formatWidgetCurrency(fund.value))
+                                        .font(.caption)
+                                    Text(formatWidgetGainPct(fund.gainPct))
+                                        .font(.caption)
+                                        .foregroundColor(WidgetPalette.gain(fund.gainPct))
+                                }
                             }
-                            .widgetFundAccessibility(fund: fund, isPlaceholder: entry.state == .placeholder)
                         }
                         if entry.topFunds.isEmpty {
                             Text("No funds yet")
@@ -363,31 +384,32 @@ struct LargeWidgetView: View {
                     Divider()
 
                     ForEach(Array(entry.topFunds.prefix(7).enumerated()), id: \.offset) { _, fund in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(fund.ticker)
-                                    .font(.body).fontWeight(.semibold)
-                                Text(fund.platform)
-                                    .font(.caption).foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text(formatWidgetCurrency(fund.value))
-                                    .font(.body)
-                                Text(formatWidgetGainPct(fund.gainPct))
-                                    .font(.caption)
-                                    .foregroundColor(WidgetPalette.gain(fund.gainPct))
-                            }
-                            if fund.isDueForAction, let action = fund.recommendedAction {
-                                Text(action)
-                                    .font(.caption).fontWeight(.bold)
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 6).padding(.vertical, 3)
-                                    .background(WidgetPalette.actionBadge(for: action))
-                                    .cornerRadius(4)
+                        widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(fund.ticker)
+                                        .font(.body).fontWeight(.semibold)
+                                    Text(fund.platform)
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 1) {
+                                    Text(formatWidgetCurrency(fund.value))
+                                        .font(.body)
+                                    Text(formatWidgetGainPct(fund.gainPct))
+                                        .font(.caption)
+                                        .foregroundColor(WidgetPalette.gain(fund.gainPct))
+                                }
+                                if fund.isDueForAction, let action = fund.recommendedAction {
+                                    Text(action)
+                                        .font(.caption).fontWeight(.bold)
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6).padding(.vertical, 3)
+                                        .background(WidgetPalette.actionBadge(for: action))
+                                        .cornerRadius(4)
+                                }
                             }
                         }
-                        .widgetFundAccessibility(fund: fund, isPlaceholder: entry.state == .placeholder)
                     }
 
                     if entry.topFunds.isEmpty {
@@ -434,12 +456,15 @@ struct WidgetContentView: View {
     @Environment(\.widgetFamily) var family
 
     var body: some View {
-        switch family {
-        case .systemSmall: SmallWidgetView(entry: entry)
-        case .systemMedium: MediumWidgetView(entry: entry)
-        case .systemLarge: LargeWidgetView(entry: entry)
-        default: SmallWidgetView(entry: entry)
+        Group {
+            switch family {
+            case .systemSmall: SmallWidgetView(entry: entry)
+            case .systemMedium: MediumWidgetView(entry: entry)
+            case .systemLarge: LargeWidgetView(entry: entry)
+            default: SmallWidgetView(entry: entry)
+            }
         }
+        .widgetURL(EscapeMintDeepLink.dashboardURL)
     }
 }
 

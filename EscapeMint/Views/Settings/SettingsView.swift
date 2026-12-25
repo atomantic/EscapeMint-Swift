@@ -20,6 +20,7 @@ private enum BackupImportMode {
 }
 
 struct SettingsView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appearance = AppearanceManager.shared
     private var store: FundDataStore { .shared }
     @State private var fundCount = 0
@@ -50,8 +51,14 @@ struct SettingsView: View {
 
     var body: some View {
         tabContainer
+            .task { await notifications.checkAuthorization() }
             .task(id: store.revision) { await refreshStats() }
             .onChange(of: store.isICloud) { Task { await refreshStats() } }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task { await notifications.checkAuthorization() }
+                }
+            }
             .onChange(of: auth.settingError) { _, newError in
                 if let newError, !newError.isEmpty {
                     postAccessibilityAnnouncement(newError, priority: .error)
@@ -117,8 +124,14 @@ struct SettingsView: View {
                 Text(restoreBackupMessage)
             }
             .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json]) { result in
-                if case .success(let url) = result {
+                switch result {
+                case .success(let url):
                     prepareBackupImport(from: url)
+                case .failure(let error):
+                    if !Self.isUserCancellation(error) {
+                        let message = "Couldn’t open backup file: \(error.localizedDescription)"
+                        presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
+                    }
                 }
             }
     }
@@ -242,6 +255,22 @@ struct SettingsView: View {
                 get: { notifications.isEnabled },
                 set: { enabled in Task { await notifications.setEnabled(enabled) } }
             ))
+            if notifications.isEnabled && notifications.isAuthorized {
+                LabeledContent("Scheduled Reminders", value: "\(notifications.scheduledReminderCount)")
+            }
+            if notifications.isPermissionDenied {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Notifications are turned off in System Settings. Enable them to receive DCA reminders.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        Self.openNotificationSettings()
+                    } label: {
+                        Label("Open System Settings", systemImage: "gear")
+                    }
+                    .font(.footnote)
+                }
+            }
         } header: {
             Text("Notifications")
         } footer: {
@@ -282,6 +311,17 @@ struct SettingsView: View {
                 }
             }
             if store.isICloud {
+                if let monitoringError = ICloudSyncMonitor.shared.monitoringError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(monitoringError, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                        Button("Retry Live Sync") {
+                            ICloudSyncMonitor.shared.retryMonitoring()
+                        }
+                        .font(.footnote)
+                    }
+                }
                 Button {
                     syncWithICloud()
                 } label: {
@@ -332,6 +372,15 @@ struct SettingsView: View {
             } label: {
                 Label("Clear All Data", systemImage: "xmark.bin.fill")
             }
+            .disabled(fundCount == 0)
+        }
+
+        Section {
+            Toggle("Enable Advanced/Beta Tools", isOn: $advancedToolsEnabled)
+        } header: {
+            Text("Advanced / Beta")
+        } footer: {
+            Text("Shows recalculate and interpolate tools in fund detail views. Data is automatically backed up before each operation.")
         }
     }
 
@@ -356,14 +405,6 @@ struct SettingsView: View {
             .padding(.vertical, 4)
         }
 
-        Section {
-            Toggle("Enable Advanced/Beta Tools", isOn: $advancedToolsEnabled)
-        } header: {
-            Text("Advanced / Beta")
-        } footer: {
-            Text("Shows recalculate and interpolate tools in fund detail views. Data is automatically backed up before each operation.")
-        }
-
         #if DEBUG
         Section("Developer") {
             Button {
@@ -384,6 +425,32 @@ struct SettingsView: View {
     }
 
     // MARK: - Actions
+
+    /// Returns `true` when an error represents explicit user cancellation of a file picker.
+    nonisolated static func isUserCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
+    }
+
+    /// Replaces `destinationURL` atomically with the contents of `sourceURL` so an existing
+    /// backup file remains intact if reading or writing fails.
+    nonisolated static func writeBackupAtomically(from sourceURL: URL, to destinationURL: URL) throws {
+        let data = try Data(contentsOf: sourceURL)
+        try data.write(to: destinationURL, options: .atomic)
+    }
+
+    private static func openNotificationSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+        #else
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+        #endif
+    }
 
     private func presentBanner(
         _ message: String,
@@ -414,33 +481,31 @@ struct SettingsView: View {
         Task {
             await ICloudSyncMonitor.shared.syncNow()
             await refreshStats()
-            if let error = store.readError {
+            let message = ICloudSyncMonitor.manualSyncStatusMessage(
+                readError: store.readError,
+                unreadableFundCount: store.unreadableFundIds.count,
+                pendingFundCount: store.pendingFundCount,
+                isICloud: store.isICloud
+            )
+            if store.readError != nil {
                 presentBanner(
-                    error,
+                    message,
                     severity: .error,
-                    copyText: error,
+                    copyText: message,
                     copyLabel: "Copy Error",
                     retryLabel: "Retry",
                     onRetry: { syncWithICloud() }
                 )
-            } else if !store.unreadableFundIds.isEmpty {
-                let message = "Some fund files are damaged and couldn’t be read. See the dashboard for their names."
+            } else if !store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 {
                 presentBanner(
                     message,
                     severity: .warning,
-                    copyText: message,
-                    retryLabel: "Retry",
-                    onRetry: { syncWithICloud() }
-                )
-            } else if store.pendingFundCount > 0 {
-                presentBanner(
-                    "Some files are still unavailable. Sync again after they download.",
-                    severity: .warning,
+                    copyText: store.unreadableFundIds.isEmpty ? nil : message,
                     retryLabel: "Retry",
                     onRetry: { syncWithICloud() }
                 )
             } else {
-                presentBanner("Portfolio refreshed from iCloud Drive", severity: .success)
+                presentBanner(message, severity: .success)
             }
         }
     }
@@ -543,8 +608,7 @@ struct SettingsView: View {
                     response = panel.runModal()
                 }
                 if response == .OK, let dest = panel.url {
-                    try? FileManager.default.removeItem(at: dest)
-                    try FileManager.default.copyItem(at: url, to: dest)
+                    try Self.writeBackupAtomically(from: url, to: dest)
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else

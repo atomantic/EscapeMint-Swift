@@ -23,9 +23,9 @@ final class ICloudSyncMonitor {
     /// Serializes reloads. A request that arrives mid-reload merges into one follow-up
     /// instead of being dropped, so changes that landed after the running reload read
     /// its files are still picked up.
-    private let reloads = ReloadCoalescer { scope in
-        await FundDataStore.shared.reload(fundIds: scope.fundIds)
-    }
+    private let reloads: ReloadCoalescer
+    private let isICloudEnabled: () -> Bool
+    private let startQuery: (NSMetadataQuery) -> Bool
     private var lastWriteDate = Date.distantPast
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "ICloudSync")
 
@@ -36,17 +36,41 @@ final class ICloudSyncMonitor {
     private let writeSuppressionWindow: TimeInterval = 5.0
 
     private(set) var isSyncing = false
+    /// Non-nil when live iCloud metadata monitoring failed to start.
+    private(set) var monitoringError: String?
+    /// Completion or error message from the most recent manual sync triggered via `syncNowWithStatus()`.
+    var lastManualSyncMessage: String?
 
-    private init() {}
+    private init() {
+        self.isICloudEnabled = { FundStore.shared.isICloud }
+        self.startQuery = { $0.start() }
+        self.reloads = ReloadCoalescer { scope in
+            await FundDataStore.shared.reload(fundIds: scope.fundIds)
+        }
+    }
+
+    /// Test-only initializer: injects seams so monitoring failures and retries can be
+    /// verified without touching live iCloud or the production store.
+    init(
+        isICloudEnabled: @escaping () -> Bool,
+        startQuery: @escaping (NSMetadataQuery) -> Bool,
+        reload: @escaping @MainActor (ReloadScope) async -> Void = { _ in }
+    ) {
+        self.isICloudEnabled = isICloudEnabled
+        self.startQuery = startQuery
+        self.reloads = ReloadCoalescer(reload: reload)
+    }
 
     /// Start monitoring iCloud container for changes. Call once after initial load.
     func startMonitoring() {
-        guard FundStore.shared.isICloud else {
+        guard isICloudEnabled() else {
+            monitoringError = nil
             Self.logger.info("☁️ not using iCloud, skipping sync monitor")
             return
         }
         guard !isMonitoring, query == nil else { return }
         isMonitoring = true
+        monitoringError = nil
 
         let metadataQuery = NSMetadataQuery()
         metadataQuery.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
@@ -71,13 +95,20 @@ final class ICloudSyncMonitor {
         )
         #endif
 
-        guard metadataQuery.start() else {
+        guard startQuery(metadataQuery) else {
             stopMonitoring()
+            monitoringError = "iCloud automatic sync couldn’t start. Retry or sync manually."
             Self.logger.error("Could not start iCloud monitoring")
             return
         }
         query = metadataQuery
+        monitoringError = nil
         Self.logger.info("☁️ iCloud sync monitor started")
+    }
+
+    /// Retry starting live iCloud monitoring after a previous startup failure.
+    func retryMonitoring() {
+        startMonitoring()
     }
 
     func stopMonitoring() {
@@ -100,6 +131,40 @@ final class ICloudSyncMonitor {
         await reloads.request(.full)
         // Another reload may have started while we waited; it owns the flag then.
         isSyncing = reloads.isBusy
+    }
+
+    /// Computes user-facing status feedback for a manual sync run.
+    /// Shared across Settings, the macOS sidebar button, and the Refresh menu command.
+    nonisolated static func manualSyncStatusMessage(
+        readError: String?,
+        unreadableFundCount: Int,
+        pendingFundCount: Int,
+        isICloud: Bool = true
+    ) -> String {
+        if let error = readError {
+            return error
+        } else if unreadableFundCount > 0 {
+            return "Some fund files are damaged and couldn’t be read. See the dashboard for their names."
+        } else if pendingFundCount > 0 {
+            return "Some files are still unavailable. Sync again after they download."
+        } else {
+            return isICloud ? "Portfolio refreshed from iCloud Drive" : "Portfolio refreshed"
+        }
+    }
+
+    /// Runs a manual sync and records the completion or error message for UI toast feedback.
+    @discardableResult
+    func syncNowWithStatus(store: FundDataStore = .shared) async -> String {
+        lastManualSyncMessage = nil
+        await syncNow()
+        let message = Self.manualSyncStatusMessage(
+            readError: store.readError,
+            unreadableFundCount: store.unreadableFundIds.count,
+            pendingFundCount: store.pendingFundCount,
+            isICloud: store.isICloud
+        )
+        lastManualSyncMessage = message
+        return message
     }
 
     @objc private func queryDidFinishGathering(_ notification: Notification) {

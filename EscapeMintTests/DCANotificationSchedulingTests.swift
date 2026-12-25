@@ -33,6 +33,10 @@ final class FakeNotificationCenter: NotificationScheduling {
         authorizationStatusValue
     }
 
+    func pendingNotificationRequestIdentifiers() async -> [String] {
+        addedRequests.map(\.identifier)
+    }
+
     func add(_ request: UNNotificationRequest) async throws {
         addCallCount += 1
         if let addError { throw addError }
@@ -146,6 +150,63 @@ final class DCANotificationSchedulingTests: XCTestCase {
         center.authorizationStatusValue = .authorized
         await manager.checkAuthorization()
         XCTAssertTrue(manager.isAuthorized, ".authorized status → authorized")
+    }
+
+    /// Revoking OS notification permission reconciles `isEnabled` and persisted UserDefaults
+    /// to `false`, exposes `.denied` authorizationStatus, and zeroes `scheduledReminderCount`.
+    func testCheckAuthorizationReconcilesEnabledStateWhenPermissionRevoked() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
+        let manager = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc] }, defaults: defaults
+        )
+
+        await manager.rescheduleAll()
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+
+        // Simulate user revoking notification permission in System Settings.
+        center.authorizationStatusValue = .denied
+        await manager.checkAuthorization()
+
+        XCTAssertFalse(manager.isAuthorized)
+        XCTAssertEqual(manager.authorizationStatus, .denied)
+        XCTAssertFalse(manager.isEnabled, "Revoked OS permission must turn isEnabled off")
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.dcaNotifications),
+                       "Revoked OS permission must persist false in UserDefaults")
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+    }
+
+    /// `checkAuthorization` queries pending DCA notification requests when enabled and authorized
+    /// so `scheduledReminderCount` stays accurate even across launches.
+    func testScheduledReminderCountReflectsPendingDCARequests() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let eth = fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14,
+                       lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc, eth] }, defaults: defaults
+        )
+
+        await manager.rescheduleAll()
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+
+        // A fresh manager instance using the same notification center picks up the 2 pending reminders.
+        let relaunched = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc, eth] }, defaults: defaults
+        )
+        await relaunched.checkAuthorization()
+        XCTAssertEqual(relaunched.scheduledReminderCount, 2)
+
+        await relaunched.setEnabled(false)
+        XCTAssertEqual(relaunched.scheduledReminderCount, 0)
     }
 
     // MARK: - Scheduling correctness (identifiers, content, fire dates)

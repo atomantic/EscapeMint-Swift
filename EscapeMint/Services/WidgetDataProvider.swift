@@ -263,9 +263,11 @@ final class WidgetDataProvider {
 
         let topFunds: [WidgetFundSnapshot] = store.summaries
             .filter { $0.fund.config.status != .closed }
+            .sorted { $0.isDueForAction && !$1.isDueForAction }
             .prefix(7)
             .map { summary in
                 WidgetFundSnapshot(
+                    fundId: summary.fund.id,
                     ticker: summary.fund.ticker.uppercased(),
                     platform: summary.fund.platform.capitalized,
                     value: summary.currentValue,

@@ -211,7 +211,7 @@ struct EscapeMintApp: App {
             CommandGroup(after: .toolbar) {
                 Button("Refresh") {
                     AppDelegate.showOrCreateMainWindow()
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
+                    Task { _ = await ICloudSyncMonitor.shared.syncNowWithStatus() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(RuntimeEnvironment.isRunningUnitTests || !AuthManager.shared.isUnlocked
@@ -227,7 +227,10 @@ struct EscapeMintApp: App {
             if newPhase == .background { AuthManager.shared.lock() }
             if newPhase == .active {
                 AuthManager.shared.reconcileDeferredLockState()
-                Task { await FundDataStore.shared.refreshForNewDay() }
+                Task {
+                    await FundDataStore.shared.refreshForNewDay()
+                    await DCANotificationManager.shared.checkAuthorization()
+                }
             }
         }
         #if os(macOS)
@@ -313,6 +316,13 @@ struct ContentView: View {
             copyText: store.lastDiskWriteError,
             copyLabel: "Copy Details"
         )
+        .toast(
+            isPresented: Binding(
+                get: { ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
+                set: { if !$0 { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
+            ),
+            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? ""
+        )
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
@@ -331,6 +341,9 @@ struct ContentView: View {
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let fundId = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
             PendingFundLink.open(id: fundId)
+        }
+        .onOpenURL { url in
+            handleDeepLink(url)
         }
         .sheet(isPresented: $showIntroGuide) {
             IntroGuideView(isPresented: $showIntroGuide)
@@ -386,6 +399,24 @@ struct ContentView: View {
             recoveryAction: store.isStartupTakingLonger && store.startupUsesICloud
                 ? { store.retryStartupDownloads() } : nil
         )
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard let deepLink = EscapeMintDeepLink(url: url) else { return }
+        switch deepLink {
+        case .dashboard:
+            _ = PendingFundLink.take()
+            #if os(iOS)
+            selectedTab = 0
+            dashboardPath = NavigationPath()
+            #else
+            NotificationCenter.default.postSelectDashboard()
+            #endif
+        case .fund(let fundId):
+            // Queues through PendingFundLink so biometric lock stays enforced
+            // and navigation runs only after the user unlocks.
+            PendingFundLink.open(id: fundId)
+        }
     }
 
     /// Resolves a launch argument (`flag value`) falling back to an environment variable.
@@ -662,11 +693,15 @@ struct MacContentView: View {
                 Spacer()
                 if store.isICloud {
                     Button {
-                        Task { await ICloudSyncMonitor.shared.syncNow() }
+                        Task { _ = await ICloudSyncMonitor.shared.syncNowWithStatus() }
                     } label: {
                         Group {
                             if ICloudSyncMonitor.shared.isSyncing {
                                 ProgressView().controlSize(.small)
+                            } else if ICloudSyncMonitor.shared.monitoringError != nil {
+                                Image(systemName: "exclamationmark.icloud")
+                                    .foregroundColor(.orange)
+                                    .font(.callout)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                                     .foregroundColor(.textMuted)
@@ -678,12 +713,29 @@ struct MacContentView: View {
                     .buttonStyle(.plain)
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
                     .accessibilityLabel("Sync with iCloud")
-                    .help("Sync with iCloud")
+                    .help(ICloudSyncMonitor.shared.monitoringError ?? "Sync with iCloud")
                 }
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .padding(.vertical, 4)
+
+            if store.isICloud, let monitoringError = ICloudSyncMonitor.shared.monitoringError {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(monitoringError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry Live Sync") {
+                        ICloudSyncMonitor.shared.retryMonitoring()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption2)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
 
             // Navigation
             Section("Navigation") {

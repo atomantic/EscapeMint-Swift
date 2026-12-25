@@ -41,6 +41,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
 protocol NotificationScheduling {
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
     func currentAuthorizationStatus() async -> UNAuthorizationStatus
+    func pendingNotificationRequestIdentifiers() async -> [String]
     func add(_ request: UNNotificationRequest) async throws
     func removeAllPendingNotificationRequests()
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
@@ -55,6 +56,9 @@ struct SystemNotificationCenter: NotificationScheduling {
     }
     func currentAuthorizationStatus() async -> UNAuthorizationStatus {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+    func pendingNotificationRequestIdentifiers() async -> [String] {
+        await UNUserNotificationCenter.current().pendingNotificationRequests().map(\.identifier)
     }
     func add(_ request: UNNotificationRequest) async throws {
         try await UNUserNotificationCenter.current().add(request)
@@ -75,7 +79,10 @@ final class DCANotificationManager {
     static let shared = DCANotificationManager()
 
     private(set) var isAuthorized = false
+    private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    var isPermissionDenied: Bool { authorizationStatus == .denied }
     private(set) var isEnabled: Bool
+    private(set) var scheduledReminderCount = 0
     /// Set when a permission request was denied. SettingsView shows a toast
     /// and clears this to dismiss. Without it, a permission denial would
     /// leave the Toggle visually-on (optimistic binding flip) with no
@@ -126,11 +133,16 @@ final class DCANotificationManager {
             let granted = await requestPermission()
             if !granted {
                 Self.logger.info("Notification permission denied")
+                let status = await center.currentAuthorizationStatus()
+                authorizationStatus = status == .authorized ? .denied : status
+                isAuthorized = false
                 isEnabled = false
+                scheduledReminderCount = 0
                 defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
                 permissionDeniedMessage = "Enable notifications in System Settings to use DCA reminders."
                 return
             }
+            authorizationStatus = .authorized
             isAuthorized = true
             isEnabled = true
             defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
@@ -146,6 +158,9 @@ final class DCANotificationManager {
         do {
             let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
             isAuthorized = granted
+            if granted {
+                authorizationStatus = .authorized
+            }
             return granted
         } catch {
             Self.logger.error("Notification auth error: \(error.localizedDescription)")
@@ -155,7 +170,25 @@ final class DCANotificationManager {
 
     func checkAuthorization() async {
         let status = await center.currentAuthorizationStatus()
+        authorizationStatus = status
         isAuthorized = status == .authorized
+        if !isAuthorized {
+            if isEnabled {
+                isEnabled = false
+                defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
+            }
+            pendingIdentifiers = []
+            appliedSchedule = nil
+            appliedScheduleDay = nil
+            scheduledReminderCount = 0
+            return
+        }
+        if isEnabled {
+            let ids = await center.pendingNotificationRequestIdentifiers()
+            scheduledReminderCount = ids.filter { $0.hasPrefix("dca-") }.count
+        } else {
+            scheduledReminderCount = 0
+        }
     }
 
     func cancelAll() {
@@ -166,6 +199,7 @@ final class DCANotificationManager {
         // stale reminders after the user toggles reminders off).
         center.removeAllPendingNotificationRequests()
         pendingIdentifiers = []
+        scheduledReminderCount = 0
         appliedSchedule = nil
         appliedScheduleDay = nil
     }
@@ -236,6 +270,7 @@ final class DCANotificationManager {
 
         guard generation == rescheduleGeneration else { return }
         pendingIdentifiers = identifiers
+        scheduledReminderCount = identifiers.count
         appliedSchedule = applied
         appliedScheduleDay = isoDateFormatter.string(from: now)
     }
@@ -307,6 +342,7 @@ final class DCANotificationManager {
         appliedSchedule = nextApplied
         appliedScheduleDay = today
         pendingIdentifiers = desired.compactMap { nextApplied[$0.identifier] != nil ? $0.identifier : nil }
+        scheduledReminderCount = pendingIdentifiers.count
     }
 
     private func buildDesiredSchedule(now: Date, isLocked: Bool) -> [ScheduledReminder] {
