@@ -32,11 +32,12 @@ private let columns: [Col] = [
 ]
 
 struct BacktestTransactions: View {
-    let result: BacktestResult
+    let entries: [BacktestResult.BacktestEntry]
+    let reversedEntries: [BacktestResult.BacktestEntry]
     @Binding var sortOrder: BacktestView.SortOrder
 
     var body: some View {
-        let sorted = sortOrder == .asc ? result.entries : result.entries.reversed()
+        let sorted = sortOrder == .asc ? entries : reversedEntries
 
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: true) {
@@ -97,7 +98,7 @@ struct BacktestTransactions: View {
 
             // Footer
             HStack {
-                Text("\(result.entries.count) entries")
+                Text("\(entries.count) entries")
                     .font(.caption2).foregroundColor(.textMuted)
                 Spacer()
             }

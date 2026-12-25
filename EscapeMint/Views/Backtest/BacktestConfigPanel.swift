@@ -4,7 +4,24 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @Binding var config: BacktestConfig
     @Binding var selectedPreset: BacktestPreset
     let onConfigChanged: () -> Void
+    @State private var draftConfig: BacktestConfig
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+
+    init(
+        config: Binding<BacktestConfig>,
+        selectedPreset: Binding<BacktestPreset>,
+        onConfigChanged: @escaping () -> Void
+    ) {
+        self._config = config
+        self._selectedPreset = selectedPreset
+        self.onConfigChanged = onConfigChanged
+        self._draftConfig = State(initialValue: config.wrappedValue)
+    }
+
+    private func commitDraft() {
+        config = draftConfig
+        onConfigChanged()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,6 +69,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
             #endif
         }
         .cardStyle(cornerRadius: 12, borderColor: .textMuted.opacity(0.2))
+        .onChange(of: config) { _, newConfig in
+            if draftConfig != newConfig {
+                draftConfig = newConfig
+            }
+        }
     }
 
     // MARK: - Allocation Column
@@ -67,18 +89,18 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .accessibilityLabel("Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int($0.pct * 100))%" }.joined(separator: ", "))")
 
             // Sliders
-            allocationSlider("SPXL", value: $config.spxlPct, color: .assetSPXL)
-            allocationSlider("VTI", value: $config.vtiPct, color: .assetVTI)
-            allocationSlider("BRGNX", value: $config.brgnxPct, color: .assetBRGNX)
-            allocationSlider("TQQQ", value: $config.tqqqPct, color: .assetTQQQ)
-            allocationSlider("QQQ", value: $config.qqqPct, color: .assetQQQ)
-            allocationSlider("SOXL", value: $config.soxlPct, color: .assetSOXL)
-            allocationSlider("SOXX", value: $config.soxxPct, color: .assetSOXX)
-            allocationSlider("BTC", value: $config.btcPct, color: .assetBTC)
-            allocationSlider("GLD", value: $config.gldPct, color: .assetGLD)
-            allocationSlider("SLV", value: $config.slvPct, color: .assetSLV)
+            allocationSlider("SPXL", value: $draftConfig.spxlPct, color: .assetSPXL)
+            allocationSlider("VTI", value: $draftConfig.vtiPct, color: .assetVTI)
+            allocationSlider("BRGNX", value: $draftConfig.brgnxPct, color: .assetBRGNX)
+            allocationSlider("TQQQ", value: $draftConfig.tqqqPct, color: .assetTQQQ)
+            allocationSlider("QQQ", value: $draftConfig.qqqPct, color: .assetQQQ)
+            allocationSlider("SOXL", value: $draftConfig.soxlPct, color: .assetSOXL)
+            allocationSlider("SOXX", value: $draftConfig.soxxPct, color: .assetSOXX)
+            allocationSlider("BTC", value: $draftConfig.btcPct, color: .assetBTC)
+            allocationSlider("GLD", value: $draftConfig.gldPct, color: .assetGLD)
+            allocationSlider("SLV", value: $draftConfig.slvPct, color: .assetSLV)
 
-            if config.tqqqPct > 0 || config.soxlPct > 0 || config.spxlPct > 0 {
+            if draftConfig.tqqqPct > 0 || draftConfig.soxlPct > 0 || draftConfig.spxlPct > 0 {
                 Text("In a multi-year bear, a daily-reset 3x fund can fall more than 99% and then be closed or reverse-split. On the fund, you can turn on a 1x fallback (TQQQ to QQQ, SOXL to SOXX, SPXL to SPY). It stays off until you enable it. A one-day 33% wipeout is a stress test: these indexes have not had a day that large. Do not use margin.")
                     .font(.caption2)
                     .foregroundColor(.textMuted)
@@ -129,16 +151,16 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     private var allocationBarSegments: [(label: String, pct: Double, color: Color)] {
         [
-            ("SPXL", config.spxlPct, .assetSPXL),
-            ("VTI", config.vtiPct, .assetVTI),
-            ("BRGNX", config.brgnxPct, .assetBRGNX),
-            ("TQQQ", config.tqqqPct, .assetTQQQ),
-            ("QQQ", config.qqqPct, .assetQQQ),
-            ("SOXL", config.soxlPct, .assetSOXL),
-            ("SOXX", config.soxxPct, .assetSOXX),
-            ("BTC", config.btcPct, .assetBTC),
-            ("GLD", config.gldPct, .assetGLD),
-            ("SLV", config.slvPct, .assetSLV),
+            ("SPXL", draftConfig.spxlPct, .assetSPXL),
+            ("VTI", draftConfig.vtiPct, .assetVTI),
+            ("BRGNX", draftConfig.brgnxPct, .assetBRGNX),
+            ("TQQQ", draftConfig.tqqqPct, .assetTQQQ),
+            ("QQQ", draftConfig.qqqPct, .assetQQQ),
+            ("SOXL", draftConfig.soxlPct, .assetSOXL),
+            ("SOXX", draftConfig.soxxPct, .assetSOXX),
+            ("BTC", draftConfig.btcPct, .assetBTC),
+            ("GLD", draftConfig.gldPct, .assetGLD),
+            ("SLV", draftConfig.slvPct, .assetSLV),
         ].filter { $0.pct > 0 }
     }
 
@@ -150,7 +172,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .font(.caption).foregroundColor(.textSecondary)
                 .frame(width: 42, alignment: .leading)
             CompactSlider(value: value, range: 0...1, step: 0.05, tint: color) {
-                onConfigChanged()
+                commitDraft()
             }
             .accessibilityLabel("\(label) allocation")
             .accessibilityValue("\(Int(value.wrappedValue * 100)) percent")
@@ -169,16 +191,16 @@ struct BacktestConfigPanel: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 6) {
             Text("Strategy").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
 
-            styledSlider("Initial Cash", value: $config.initialCash,
+            styledSlider("Initial Cash", value: $draftConfig.initialCash,
                          range: 1000...100000, step: 1000,
                          format: { formatCurrency($0) })
-            styledSlider("Target APY", value: $config.targetAPY,
+            styledSlider("Target APY", value: $draftConfig.targetAPY,
                          range: 0...1, step: 0.01,
                          format: { "\(Int($0 * 100))%" })
-            styledSlider("Min Profit", value: $config.minProfitUSD,
+            styledSlider("Min Profit", value: $draftConfig.minProfitUSD,
                          range: 0...5000, step: 50,
                          format: { formatCurrency($0) })
-            styledSlider("Cash APY", value: $config.cashAPY,
+            styledSlider("Cash APY", value: $draftConfig.cashAPY,
                          range: 0...0.10, step: 0.005,
                          format: { String(format: "%.1f%%", $0 * 100) })
         }
@@ -192,19 +214,19 @@ struct BacktestConfigPanel: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 6) {
             Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
 
-            styledSlider("Min (\u{2265} target)", value: $config.inputMin,
+            styledSlider("Min (\u{2265} target)", value: $draftConfig.inputMin,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
-            styledSlider("Mid (< target)", value: $config.inputMid,
+            styledSlider("Mid (< target)", value: $draftConfig.inputMid,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
-            styledSlider("Max (\u{2264} \(Int(config.maxAtPct * 100))%)", value: $config.inputMax,
+            styledSlider("Max (\u{2264} \(Int(draftConfig.maxAtPct * 100))%)", value: $draftConfig.inputMax,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
 
             let thresholdBinding = Binding<Double>(
-                get: { abs(config.maxAtPct) * 100 },
-                set: { config.maxAtPct = -($0 / 100) }
+                get: { abs(draftConfig.maxAtPct) * 100 },
+                set: { draftConfig.maxAtPct = -($0 / 100) }
             )
             styledSlider("Threshold", value: thresholdBinding,
                          range: 10...50, step: 5,
@@ -223,41 +245,41 @@ struct BacktestConfigPanel: View, SizeClassAware {
             // Accumulate / Harvest toggle
             HStack(spacing: 2) {
                 Button {
-                    config.accumulate = true
-                    onConfigChanged()
+                    draftConfig.accumulate = true
+                    commitDraft()
                 } label: {
                     Text("Accumulate")
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(config.accumulate ? Color.blue : Color.bgInput)
-                        .foregroundColor(config.accumulate ? .white : .textMuted)
+                        .background(draftConfig.accumulate ? Color.blue : Color.bgInput)
+                        .foregroundColor(draftConfig.accumulate ? .white : .textMuted)
                         .cornerRadius(4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Accumulate mode")
-                .accessibilityAddTraits(config.accumulate ? .isSelected : [])
+                .accessibilityAddTraits(draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-accumulate")
 
                 Button {
-                    config.accumulate = false
-                    onConfigChanged()
+                    draftConfig.accumulate = false
+                    commitDraft()
                 } label: {
                     Text("Harvest")
                         .font(.caption.weight(.medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(!config.accumulate ? Color.orange : Color.bgInput)
-                        .foregroundColor(!config.accumulate ? .white : .textMuted)
+                        .background(!draftConfig.accumulate ? Color.orange : Color.bgInput)
+                        .foregroundColor(!draftConfig.accumulate ? .white : .textMuted)
                         .cornerRadius(4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Harvest mode")
-                .accessibilityAddTraits(!config.accumulate ? .isSelected : [])
+                .accessibilityAddTraits(!draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-harvest")
             }
 
-            Text(config.accumulate
+            Text(draftConfig.accumulate
                  ? "Sell min DCA amount when over target + min profit."
                  : "Close entire position to cash when over target + min profit.")
                 .font(.caption2)
@@ -267,13 +289,13 @@ struct BacktestConfigPanel: View, SizeClassAware {
             // Re-invest toggle
             HStack(spacing: 4) {
                 Button {
-                    config.reinvest.toggle()
-                    onConfigChanged()
+                    draftConfig.reinvest.toggle()
+                    commitDraft()
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: config.reinvest ? "checkmark.square.fill" : "square")
+                        Image(systemName: draftConfig.reinvest ? "checkmark.square.fill" : "square")
                             .font(.caption)
-                            .foregroundColor(config.reinvest ? .blue : .textMuted)
+                            .foregroundColor(draftConfig.reinvest ? .blue : .textMuted)
                             .accessibilityHidden(true)
                         Text("Re-invest proceeds")
                             .font(.caption2)
@@ -283,8 +305,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Re-invest proceeds")
-                .accessibilityValue(config.reinvest ? "On" : "Off")
-                .accessibilityAddTraits(config.reinvest ? [.isSelected] : [])
+                .accessibilityValue(draftConfig.reinvest ? "On" : "Off")
+                .accessibilityAddTraits(draftConfig.reinvest ? [.isSelected] : [])
                 .accessibilityIdentifier("btn-reinvest")
             }
 
@@ -296,17 +318,17 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 ForEach(BacktestPreset.allCases) { preset in
                     Button {
                         selectedPreset = preset
-                        var presetConfig = preset.config(accumulate: config.accumulate)
-                        presetConfig.reinvest = config.reinvest
-                        config = presetConfig
-                        onConfigChanged()
+                        var presetConfig = preset.config(accumulate: draftConfig.accumulate)
+                        presetConfig.reinvest = draftConfig.reinvest
+                        draftConfig = presetConfig
+                        commitDraft()
                     } label: {
                         Text(preset.rawValue)
                             .font(.caption2.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                             .background(selectedPreset == preset
-                                        ? (config.accumulate ? Color.blue : Color.orange)
+                                        ? (draftConfig.accumulate ? Color.blue : Color.orange)
                                         : Color.bgInput)
                             .foregroundColor(selectedPreset == preset ? .white : .textSecondary)
                             .cornerRadius(4)
@@ -339,7 +361,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 #endif
                 .lineLimit(1)
             CompactSlider(value: value, range: range, step: step, tint: .blue) {
-                onConfigChanged()
+                commitDraft()
             }
             .accessibilityLabel(label)
             .accessibilityValue(format(value.wrappedValue))
@@ -407,7 +429,10 @@ private struct CompactSlider: View {
                         let pct = max(0, min(1, drag.location.x / geo.size.width))
                         let raw = range.lowerBound + pct * span
                         let stepped = step > 0 ? (raw / step).rounded() * step : raw
-                        value = max(range.lowerBound, min(range.upperBound, stepped))
+                        let clamped = max(range.lowerBound, min(range.upperBound, stepped))
+                        if value != clamped {
+                            value = clamped
+                        }
                     }
                     .onEnded { _ in onDragEnd() }
             )

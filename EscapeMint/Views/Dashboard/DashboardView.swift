@@ -199,7 +199,8 @@ struct DashboardView: View, SizeClassAware {
                 }
                 if let chartScope {
                     if let points = cache.dashboardTimeSeries[chartScope] {
-                        dashboardCharts(points: points)
+                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                        dashboardCharts(points: points, marginPoints: marginPoints)
                     } else {
                         chartLoadingIndicator
                     }
@@ -234,7 +235,8 @@ struct DashboardView: View, SizeClassAware {
                 }
                 if let chartScope {
                     if let points = cache.dashboardTimeSeries[chartScope] {
-                        iosDashboardCharts(points: points)
+                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                        iosDashboardCharts(points: points, marginPoints: marginPoints)
                     } else {
                         chartLoadingIndicator
                     }
@@ -326,20 +328,20 @@ struct DashboardView: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         DashboardAPYChart(points: points)
         DashboardGainChart(points: points)
         DashboardFundSizeChart(points: points)
         DashboardLiquidValueChart(points: points)
         DashboardValueChart(points: points)
-        DashboardMarginChart(points: points)
+        DashboardMarginChart(marginData: marginPoints)
         DashboardCashVsAssetChart(points: points)
     }
 
     // MARK: - iOS Dashboard Charts
 
     @ViewBuilder
-    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
             if isWide {
@@ -353,7 +355,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 // iPad: time series in 2-column grid
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                    timeSeriesCharts(points: points)
+                    timeSeriesCharts(points: points, marginPoints: marginPoints)
                 }
             } else {
                 // iPhone: single column
@@ -362,7 +364,7 @@ struct DashboardView: View, SizeClassAware {
                     PortfolioAllocationChart(summaries: activeSummaries)
                     PlatformAllocationChart(summaries: activeSummaries)
                 }
-                timeSeriesCharts(points: points)
+                timeSeriesCharts(points: points, marginPoints: marginPoints)
             }
         }
         .padding(.horizontal)
@@ -486,7 +488,7 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Dashboard Charts
 
     @ViewBuilder
-    private func dashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         // Allocation pie charts row (only when there are active funds)
         if !activeSummaries.isEmpty {
             HStack(alignment: .top, spacing: 8) {
@@ -498,7 +500,7 @@ struct DashboardView: View, SizeClassAware {
 
         // Time series charts — adaptive grid so columns reflow on narrow detail panes
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
-            timeSeriesCharts(points: points)
+            timeSeriesCharts(points: points, marginPoints: marginPoints)
         }
     }
 

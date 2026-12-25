@@ -159,56 +159,87 @@ struct ChartHoverLine: Shape {
     }
 }
 
-func chartHoverOverlay<T: DateIdentifiable>(
-    proxy: ChartProxy,
-    entries: [T],
-    hoverIndex: Binding<Int?>,
-    tooltipLines: @escaping (T) -> [(label: String, value: String, color: Color)]
-) -> some View {
-    GeometryReader { geo in
-        if let plotFrame = proxy.plotFrame {
-            let frame = geo[plotFrame]
+func chartHoverIndex(
+    locationX: CGFloat,
+    frameOriginX: CGFloat,
+    frameWidth: CGFloat,
+    count: Int
+) -> Int? {
+    guard count > 0, frameWidth > 0 else { return nil }
+    let x = locationX - frameOriginX
+    let frac = max(0, min(1, x / frameWidth))
+    return Int(round(frac * Double(count - 1)))
+}
 
-            Rectangle().fill(.clear).contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let loc):
-                        let x = loc.x - frame.origin.x
-                        let frac = max(0, min(1, x / frame.width))
-                        hoverIndex.wrappedValue = Int(round(frac * Double(entries.count - 1)))
-                    case .ended:
-                        hoverIndex.wrappedValue = nil
-                    @unknown default:
-                        hoverIndex.wrappedValue = nil
+struct ChartHoverOverlayView<T: DateIdentifiable>: View {
+    let proxy: ChartProxy
+    let entries: [T]
+    let tooltipLines: (T) -> [(label: String, value: String, color: Color)]
+    @State private var hoverIndex: Int?
+
+    init(
+        proxy: ChartProxy,
+        entries: [T],
+        tooltipLines: @escaping (T) -> [(label: String, value: String, color: Color)]
+    ) {
+        self.proxy = proxy
+        self.entries = entries
+        self.tooltipLines = tooltipLines
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            if let plotFrame = proxy.plotFrame {
+                let frame = geo[plotFrame]
+
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        let newIndex: Int?
+                        switch phase {
+                        case .active(let loc):
+                            newIndex = chartHoverIndex(
+                                locationX: loc.x,
+                                frameOriginX: frame.origin.x,
+                                frameWidth: frame.width,
+                                count: entries.count
+                            )
+                        case .ended:
+                            newIndex = nil
+                        @unknown default:
+                            newIndex = nil
+                        }
+                        if hoverIndex != newIndex {
+                            hoverIndex = newIndex
+                        }
                     }
-                }
-                .overlay {
-                    if let idx = hoverIndex.wrappedValue,
-                       idx >= 0, idx < entries.count {
-                        let entry = entries[idx]
-                        let xFrac = Double(idx) / Double(max(1, entries.count - 1))
-                        let xPos = frame.origin.x + xFrac * frame.width
+                    .overlay {
+                        if let idx = hoverIndex,
+                           idx >= 0, idx < entries.count {
+                            let entry = entries[idx]
+                            let xFrac = Double(idx) / Double(max(1, entries.count - 1))
+                            let xPos = frame.origin.x + xFrac * frame.width
 
-                        ChartHoverLine(xPos: xPos, yStart: frame.origin.y, yEnd: frame.origin.y + frame.height)
-                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            ChartHoverLine(xPos: xPos, yStart: frame.origin.y, yEnd: frame.origin.y + frame.height)
+                                .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-                        ClampedChartTooltip(
-                            date: entry.date,
-                            lines: tooltipLines(entry),
-                            xPos: xPos,
-                            plotFrame: frame
-                        )
+                            ClampedChartTooltip(
+                                date: entry.date,
+                                lines: tooltipLines(entry),
+                                xPos: xPos,
+                                plotFrame: frame
+                            )
+                        }
                     }
-                }
+            }
         }
     }
 }
 
-// MARK: - APY Auto-Range
+// MARK: - APY Auto-Range & Chart Metadata
 
 /// Auto-clamp APY charts when outliers would make the chart unreadable.
 /// If most values fit within -100%...+100% but outliers push beyond, clamp to that range.
-private func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
+func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
     guard !values.isEmpty else { return nil }
     let sorted = values.sorted()
     // Use 5th/95th percentile to detect outliers
@@ -224,6 +255,31 @@ private func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
     return ChartBounds(yMin: min(clampMin, -0.1), yMax: max(clampMax, 0.1))
 }
 
+struct PLChartMetadata: Equatable {
+    let hasNegative: Bool
+    let domain: ClosedRange<Double>
+
+    init(points: [PLPoint], bounds: ChartBounds?) {
+        self.hasNegative = points.contains { $0.realized < 0 || $0.liquid < 0 }
+        let allValues = points.flatMap { [$0.realized, $0.liquid] }
+        self.domain = chartYDomain(bounds, points: allValues)
+    }
+}
+
+struct APYChartMetadata: Equatable {
+    let hasNegative: Bool
+    let effectiveBounds: ChartBounds?
+    let domain: ClosedRange<Double>
+
+    init(points: [APYPoint], bounds: ChartBounds?) {
+        self.hasNegative = points.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
+        let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
+        let effective = bounds ?? apyAutoBounds(allValues)
+        self.effectiveBounds = effective
+        self.domain = chartYDomain(effective, points: allValues)
+    }
+}
+
 // MARK: - Chart Views
 
 struct ValueChartView: View {
@@ -232,7 +288,6 @@ struct ValueChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [ValuePoint]?
-    @State private var hoverIndex: Int?
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
@@ -277,7 +332,7 @@ struct ValueChartView: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let d = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
                             (label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
@@ -302,9 +357,19 @@ struct PLChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [PLPoint]?
-    @State private var hoverIndex: Int?
+    @State private var metadata: PLChartMetadata?
 
     private var bounds: ChartBounds? { config.chart_bounds?["pnl"] }
+
+    private var pointsBinding: Binding<[PLPoint]?> {
+        Binding(
+            get: { points },
+            set: { newPoints in
+                points = newPoints
+                metadata = newPoints.map { PLChartMetadata(points: $0, bounds: bounds) }
+            }
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "P&L Over Time") {
@@ -315,10 +380,8 @@ struct PLChartView: View {
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds)
         } chart: {
-            if let points {
-                let hasNegative = points.contains { $0.realized < 0 || $0.liquid < 0 }
-                let allValues = points.flatMap { [$0.realized, $0.liquid] }
-                let domain = chartYDomain(bounds, points: allValues)
+            if let points, let metadata {
+                let domain = metadata.domain
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
@@ -336,7 +399,7 @@ struct PLChartView: View {
                             .foregroundStyle(by: .value("Type", "Liquid"))
                             .interpolationMethod(.monotone)
                     }
-                    if hasNegative { emZeroLine() }
+                    if metadata.hasNegative { emZeroLine() }
                 }
                 .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
@@ -346,7 +409,7 @@ struct PLChartView: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let d = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
                             (label: "Liquid", value: formatCurrency(pt.liquid, decimals: d), color: .blue),
@@ -358,8 +421,11 @@ struct PLChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, version: version, points: $points, priority: .userInitiated) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: pointsBinding, priority: .userInitiated) { [entries, config] in
             computePLPoints(entries: entries, config: config)
+        }
+        .onChange(of: bounds) { _, newBounds in
+            metadata = points.map { PLChartMetadata(points: $0, bounds: newBounds) }
         }
     }
 }
@@ -370,9 +436,19 @@ struct APYChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [APYPoint]?
-    @State private var hoverIndex: Int?
+    @State private var metadata: APYChartMetadata?
 
     private var bounds: ChartBounds? { config.chart_bounds?["apy"] }
+
+    private var pointsBinding: Binding<[APYPoint]?> {
+        Binding(
+            get: { points },
+            set: { newPoints in
+                points = newPoints
+                metadata = newPoints.map { APYChartMetadata(points: $0, bounds: bounds) }
+            }
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "APY Over Time") {
@@ -382,11 +458,8 @@ struct APYChartView: View {
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds)
         } chart: {
-            if let points {
-                let hasNegative = points.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
-                let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
-                let effectiveBounds = bounds ?? apyAutoBounds(allValues)
-                let domain = chartYDomain(effectiveBounds, points: allValues)
+            if let points, let metadata {
+                let domain = metadata.domain
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
@@ -404,7 +477,7 @@ struct APYChartView: View {
                             .foregroundStyle(by: .value("Type", "Liquid"))
                             .interpolationMethod(.monotone)
                     }
-                    if hasNegative { emZeroLine() }
+                    if metadata.hasNegative { emZeroLine() }
                 }
                 .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
@@ -413,7 +486,7 @@ struct APYChartView: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
                             (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
@@ -425,8 +498,11 @@ struct APYChartView: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
+        .chartDataTask(fundId: fundId, version: version, points: pointsBinding) { [entries, config] in
             computeAPYPoints(entries: entries, config: config)
+        }
+        .onChange(of: bounds) { _, newBounds in
+            metadata = points.map { APYChartMetadata(points: $0, bounds: newBounds) }
         }
     }
 }
@@ -437,7 +513,6 @@ struct CapturedProfitChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [ProfitPoint]?
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let pts = points ?? []
@@ -488,7 +563,7 @@ struct CapturedProfitChartView: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let dd = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         var lines: [(label: String, value: String, color: Color)] = []
                         if hasExtracted { lines.append((label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
                         if hasDividends { lines.append((label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }

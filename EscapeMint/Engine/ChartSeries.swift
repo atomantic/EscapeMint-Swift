@@ -50,7 +50,7 @@ private func latestPointPerDate<T: DateIdentifiable>(_ points: [T]) -> [T] {
 
 // MARK: - Chart Data Point Structs
 
-struct PLPoint: DateIdentifiable {
+struct PLPoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date
@@ -67,7 +67,7 @@ struct PLPoint: DateIdentifiable {
     }
 }
 
-struct APYPoint: DateIdentifiable {
+struct APYPoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date
@@ -137,7 +137,7 @@ struct ValuePoint: DateIdentifiable {
     }
 }
 
-struct DerivativesChartPoint: DateIdentifiable {
+struct DerivativesChartPoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date

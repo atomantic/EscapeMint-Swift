@@ -254,7 +254,6 @@ private struct AllocationPieChart: View {
 
 struct DashboardAPYChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let data = points
@@ -287,7 +286,7 @@ struct DashboardAPYChart: View {
                 .chartYAxis { emPercentAxis() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         [
                             (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
                             (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
@@ -304,7 +303,6 @@ struct DashboardAPYChart: View {
 
 struct DashboardGainChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let data = points
@@ -341,7 +339,7 @@ struct DashboardGainChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         [
                             (label: "Realized", value: formatCurrency(pt.realized), color: .mint),
                             (label: "Unrealized", value: formatCurrency(pt.unrealized), color: .orange),
@@ -359,7 +357,6 @@ struct DashboardGainChart: View {
 
 struct DashboardValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let data = points
@@ -389,7 +386,7 @@ struct DashboardValueChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         [
                             (label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
                             (label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
@@ -406,7 +403,6 @@ struct DashboardValueChart: View {
 
 struct DashboardFundSizeChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     private let fundColors = Color.fundPalette
 
@@ -443,7 +439,7 @@ struct DashboardFundSizeChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         tickers.prefix(5).enumerated().map { i, ticker in
                             (label: ticker, value: formatCurrency(pt.perFundValues[ticker] ?? 0), color: fundColors[i % fundColors.count])
                         }
@@ -459,7 +455,6 @@ struct DashboardFundSizeChart: View {
 
 struct DashboardLiquidValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let data = points
@@ -491,7 +486,7 @@ struct DashboardLiquidValueChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         [
                             (label: "Cash", value: formatCurrency(pt.cashBalance), color: .mint),
                             (label: "Assets", value: formatCurrency(pt.assetValue), color: .purple),
@@ -507,26 +502,27 @@ struct DashboardLiquidValueChart: View {
 }
 
 struct DashboardMarginChart: View {
-    let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+    let marginData: [PortfolioTimeSeriesPoint]
 
-    private var hasMarginData: Bool {
-        points.contains { $0.marginAccess > 0 || $0.marginBorrowed > 0 }
+    init(points: [PortfolioTimeSeriesPoint]) {
+        self.marginData = dashboardMarginSlice(points)
+    }
+
+    init(marginData: [PortfolioTimeSeriesPoint]) {
+        self.marginData = marginData
     }
 
     @ViewBuilder
     var body: some View {
-        if hasMarginData {
-            let firstMarginIdx = points.firstIndex { $0.marginAccess > 0 || $0.marginBorrowed > 0 } ?? 0
-            let data = Array(points[firstMarginIdx...])
+        if !marginData.isEmpty {
             EMChartCard(title: "Margin") {
-                if let last = data.last {
+                if let last = marginData.last {
                     LegendDot(color: .green, label: "Avail: \(formatCurrency(last.marginAccess))")
                     LegendDot(color: .red, label: "Borrow: \(formatCurrency(last.marginBorrowed))")
                 }
             } chart: {
-                if data.count >= 2 {
-                    Chart(data) { pt in
+                if marginData.count >= 2 {
+                    Chart(marginData) { pt in
                         let d = pt.parsedDate
                         AreaMark(x: .value("Date", d), y: .value("Amount", pt.marginAccess), stacking: .unstacked)
                             .foregroundStyle(by: .value("Series", "Avail"))
@@ -548,7 +544,7 @@ struct DashboardMarginChart: View {
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
                     .chartOverlay { proxy in
-                        chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                        ChartHoverOverlayView(proxy: proxy, entries: marginData) { pt in
                             [
                                 (label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
                                 (label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
@@ -566,7 +562,6 @@ struct DashboardMarginChart: View {
 
 struct DashboardCashVsAssetChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
         let data = points
@@ -607,7 +602,7 @@ struct DashboardCashVsAssetChart: View {
                 .chartYScale(domain: 0.0...1.0)
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
                         let total = pt.cashBalance + pt.assetValue
                         let cashPct = total > 0 ? pt.cashBalance / total : 0
                         let assetPct = total > 0 ? pt.assetValue / total : 0

@@ -190,7 +190,6 @@ struct DerivativesPLChart: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
 
     var body: some View {
         EMChartCard(title: "P&L") {
@@ -220,7 +219,7 @@ struct DerivativesPLChart: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
                             (label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
@@ -241,7 +240,6 @@ struct DerivativesAPYChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
-    @State private var hoverIndex: Int?
 
     var body: some View {
         EMChartCard(title: "APY") {
@@ -270,7 +268,7 @@ struct DerivativesAPYChart: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
                             (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
@@ -290,7 +288,6 @@ struct DerivativesAPYChart: View {
 struct DerivativesValueChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
@@ -323,7 +320,7 @@ struct DerivativesValueChart: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
                             (label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
@@ -341,71 +338,168 @@ struct DerivativesValueChart: View {
 
 // MARK: - Price & Liquidation Chart
 
+struct DerivativesClampedPricePoint: Identifiable, Equatable {
+    let id: String
+    let date: String
+    let dateValue: Date
+    let avgEntry: Double
+    let liqPrice: Double
+}
+
+struct DerivativesPriceChartData: Equatable {
+    let withPosition: [DerivativesChartPoint]
+    let clampedPoints: [DerivativesClampedPricePoint]
+    let spanDays: Int?
+    let domain: ClosedRange<Double>
+
+    init(points: [DerivativesChartPoint], bounds: ChartBounds?) {
+        let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
+        self.withPosition = withPosition
+        // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
+        let maxReasonableLiq = (withPosition.map(\.avgEntry).max() ?? 1) * 3
+        let clampedPoints = withPosition.map { pt in
+            let clamped = pt.liqPrice < 0 ? 0 : min(pt.liqPrice, maxReasonableLiq)
+            return DerivativesClampedPricePoint(
+                id: pt.id,
+                date: pt.date,
+                dateValue: parseISODate(pt.date),
+                avgEntry: pt.avgEntry,
+                liqPrice: clamped
+            )
+        }
+        self.clampedPoints = clampedPoints
+        self.spanDays = chartSpanDays(withPosition)
+        self.domain = chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] })
+    }
+}
+
 struct DerivativesPriceChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
+    @State private var prepared: DerivativesPriceChartData?
 
     var body: some View {
-        let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
-        // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
-        let maxReasonableLiq = (withPosition.map(\.avgEntry).max() ?? 1) * 3
-        let clampedPoints = withPosition.map { pt -> (id: String, dateValue: Date, avgEntry: Double, liqPrice: Double) in
-            let clamped = pt.liqPrice < 0 ? 0 : min(pt.liqPrice, maxReasonableLiq)
-            return (id: pt.id, dateValue: pt.dateValue, avgEntry: pt.avgEntry, liqPrice: clamped)
-        }
         EMChartCard(title: "Price & Liquidation") {
             LegendDot(color: .orange, label: "Avg Entry")
             LegendDot(color: .mint, label: "Liq Price")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "derivativesPrice", isPercent: false, bounds: bounds) }
         } chart: {
-            if clampedPoints.count >= 2 {
-                Chart {
-                    ForEach(clampedPoints, id: \.id) { pt in
-                        LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
-                            .foregroundStyle(by: .value("Series", "Avg Entry"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
-                            .foregroundStyle(by: .value("Series", "Liq Price"))
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
+            if let prepared {
+                if prepared.clampedPoints.count >= 2 {
+                    Chart {
+                        ForEach(prepared.clampedPoints) { pt in
+                            LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
+                                .foregroundStyle(by: .value("Series", "Avg Entry"))
+                                .interpolationMethod(.monotone)
+                            LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
+                                .foregroundStyle(by: .value("Series", "Liq Price"))
+                                .interpolationMethod(.monotone)
+                                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
+                        }
                     }
-                }
-                .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(withPosition)) }
-                .chartYAxis { emCurrencyAxis() }
-                .chartYScale(domain: chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] }))
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: withPosition, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
-                            (label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
-                        ]
+                    .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
+                    .chartXAxis { emDateAxisTemporal(spanDays: prepared.spanDays) }
+                    .chartYAxis { emCurrencyAxis() }
+                    .chartYScale(domain: prepared.domain)
+                    .chartPlotStyle { $0.clipped() }
+                    .chartLegend(.hidden)
+                    .chartOverlay { proxy in
+                        let dd = dollarDecimals
+                        ChartHoverOverlayView(proxy: proxy, entries: prepared.withPosition) { pt in
+                            [
+                                (label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
+                                (label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
+                            ]
+                        }
                     }
-                }
-                .frame(height: Layout.chartFrameHeight)
-            } else {
-                Text("Not enough position data")
-                    .font(.caption).foregroundColor(.textMuted)
                     .frame(height: Layout.chartFrameHeight)
+                } else {
+                    Text("Not enough position data")
+                        .font(.caption).foregroundColor(.textMuted)
+                        .frame(height: Layout.chartFrameHeight)
+                }
+            } else {
+                EMChartLoadingPlaceholder()
             }
+        }
+        .onChange(of: points, initial: true) { _, newPoints in
+            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds)
+        }
+        .onChange(of: bounds) { _, newBounds in
+            prepared = DerivativesPriceChartData(points: points, bounds: newBounds)
         }
     }
 }
 
 // MARK: - Capital & Leverage Chart
 
+func derivativesMaxLeverage(_ points: [DerivativesChartPoint]) -> Double {
+    max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2)
+}
+
+struct DerivativesMarginHoverOverlay: View {
+    let points: [DerivativesChartPoint]
+    let dollarDecimals: Int
+    @State private var hoverIndex: Int?
+
+    init(points: [DerivativesChartPoint], dollarDecimals: Int) {
+        self.points = points
+        self.dollarDecimals = dollarDecimals
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            Rectangle().fill(.clear).contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    let newIndex: Int?
+                    switch phase {
+                    case .active(let loc):
+                        newIndex = chartHoverIndex(
+                            locationX: loc.x,
+                            frameOriginX: 0,
+                            frameWidth: geo.size.width,
+                            count: points.count
+                        )
+                    case .ended:
+                        newIndex = nil
+                    @unknown default:
+                        newIndex = nil
+                    }
+                    if hoverIndex != newIndex {
+                        hoverIndex = newIndex
+                    }
+                }
+                .overlay {
+                    if let idx = hoverIndex, idx >= 0, idx < points.count {
+                        let pt = points[idx]
+                        let xFrac = Double(idx) / Double(max(1, points.count - 1))
+                        let xPos = xFrac * geo.size.width
+
+                        ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
+                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                        ClampedChartTooltip(
+                            date: pt.date,
+                            lines: [
+                                (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
+                                (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
+                                (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                            ],
+                            xPos: xPos,
+                            plotFrame: CGRect(origin: .zero, size: geo.size)
+                        )
+                    }
+                }
+        }
+    }
+}
+
 struct DerivativesMarginChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
-
-    private var maxLev: Double { max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2) }
+    @State private var maxLev: Double = 5.0
 
     private var primaryChart: some View {
         Chart {
@@ -445,44 +539,6 @@ struct DerivativesMarginChart: View {
         .allowsHitTesting(false)
     }
 
-    private func hoverOverlay() -> some View {
-        GeometryReader { geo in
-            Rectangle().fill(.clear).contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let loc):
-                        let frac = max(0, min(1, loc.x / geo.size.width))
-                        hoverIndex = Int(round(frac * Double(points.count - 1)))
-                    case .ended:
-                        hoverIndex = nil
-                    @unknown default:
-                        hoverIndex = nil
-                    }
-                }
-                .overlay {
-                    if let idx = hoverIndex, idx >= 0, idx < points.count {
-                        let pt = points[idx]
-                        let xFrac = Double(idx) / Double(max(1, points.count - 1))
-                        let xPos = xFrac * geo.size.width
-
-                        ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
-                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        ClampedChartTooltip(
-                            date: pt.date,
-                            lines: [
-                                (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
-                                (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
-                                (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
-                            ],
-                            xPos: xPos,
-                            plotFrame: CGRect(origin: .zero, size: geo.size)
-                        )
-                    }
-                }
-        }
-    }
-
     var body: some View {
         EMChartCard(title: "Capital & Leverage") {
             LegendDot(color: .blue, label: "Cash")
@@ -492,10 +548,13 @@ struct DerivativesMarginChart: View {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
                     .frame(height: Layout.chartFrameHeight)
-                    .overlay { hoverOverlay() }
+                    .overlay { DerivativesMarginHoverOverlay(points: points, dollarDecimals: dollarDecimals) }
             } else {
                 EMChartLoadingPlaceholder()
             }
+        }
+        .onChange(of: points, initial: true) { _, newPoints in
+            maxLev = derivativesMaxLeverage(newPoints)
         }
     }
 }
@@ -505,7 +564,6 @@ struct DerivativesMarginChart: View {
 struct DerivativesCapturedProfitChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
 
     var body: some View {
         EMChartCard(title: "Captured Profit") {
@@ -547,7 +605,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartLegend(.hidden)
                 .chartOverlay { proxy in
                     let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
+                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
                         [
                             (label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),
                             (label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue),

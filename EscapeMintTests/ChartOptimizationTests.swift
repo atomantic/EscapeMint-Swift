@@ -1,0 +1,336 @@
+import XCTest
+import SwiftUI
+@testable import EscapeMint
+
+/// Unit and regression tests for chart hover isolation, local BacktestConfigPanel drafts,
+/// and precomputed chart series/metadata.
+final class ChartOptimizationTests: XCTestCase {
+
+    // MARK: - BacktestPreparedData Parity
+
+    func testBacktestPreparedDataMatchesInlineComputations() throws {
+        let initialCash: Double = 10_000
+        let entries: [BacktestResult.BacktestEntry] = (0..<250).map { i in
+            let month = (i / 28) % 12 + 1
+            let day = (i % 28) + 1
+            let year = 2022 + (i / 336)
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            let invested = Double(i) * 50
+            let equity = invested + (i % 10 == 0 ? -200 : Double(i) * 15)
+            let cash = max(0, initialCash - invested * 0.5)
+            let totalExtracted = i > 100 ? Double(i - 100) * 10 : 0
+            let sumInterest = Double(i) * 1.5
+            let sumDiv = Double(i) * 0.75
+            return BacktestResult.BacktestEntry(
+                date: date,
+                equity: equity,
+                cash: cash,
+                fundSize: equity + cash,
+                invested: invested,
+                totalInvested: invested + totalExtracted * 0.5,
+                totalExtracted: totalExtracted,
+                expectedTarget: initialCash + Double(i) * 20,
+                action: i % 5 == 0 ? .BUY : nil,
+                amount: i % 5 == 0 ? 100 : 0,
+                cashInterest: 1.5,
+                sumCashInterest: sumInterest,
+                dividend: 0.75,
+                sumDividends: sumDiv
+            )
+        }
+
+        let prepared = BacktestPreparedData(entries: entries, initialCash: initialCash)
+
+        // 1. sampledEntries matches sampleArray(entries, maxPoints: 120)
+        let expectedSampled = sampleArray(entries, maxPoints: 120)
+        XCTAssertEqual(prepared.sampledEntries.map(\.id), expectedSampled.map(\.id))
+        XCTAssertEqual(prepared.sampledEntries.map(\.date), expectedSampled.map(\.date))
+
+        // 2. reversedEntries matches Array(entries.reversed())
+        let expectedReversed = Array(entries.reversed())
+        XCTAssertEqual(prepared.reversedEntries.map(\.id), expectedReversed.map(\.id))
+        XCTAssertEqual(prepared.reversedEntries.first?.id, entries.last?.id)
+        XCTAssertEqual(prepared.reversedEntries.last?.id, entries.first?.id)
+
+        // 3. apyEntries matches inline daysBetween computation
+        let firstDate = expectedSampled.first?.date ?? ""
+        XCTAssertEqual(prepared.apyEntries.count, expectedSampled.count)
+        for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
+            let daysElapsed = daysBetween(firstDate, e.date)
+            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
+            let unrealized = e.equity - max(0, e.invested)
+            let soldCostBasis = e.totalInvested - e.invested
+            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
+            let liquid = e.fundSize - initialCash
+
+            let expectedLiquidAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
+            let expectedRealizedAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
+            let expectedUnrealizedAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
+
+            XCTAssertEqual(actual.date, e.date)
+            XCTAssertEqual(actual.liquidAPY, expectedLiquidAPY, accuracy: 1e-12)
+            XCTAssertEqual(actual.realizedAPY, expectedRealizedAPY, accuracy: 1e-12)
+            XCTAssertEqual(actual.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-12)
+        }
+
+        // 4. Negative flags match inline scans
+        let expectedHasNegativeGain = expectedSampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
+        let expectedHasNegativeAPY = prepared.apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
+        XCTAssertEqual(prepared.hasNegativeGain, expectedHasNegativeGain)
+        XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
+    }
+
+    // MARK: - APY Auto Bounds & Fund Chart Metadata
+
+    func testApyAutoBoundsBehavior() throws {
+        // Empty returns nil
+        XCTAssertNil(apyAutoBounds([]))
+
+        // Within -100%...+100% returns nil
+        XCTAssertNil(apyAutoBounds([-0.5, 0.0, 0.25, 0.95]))
+
+        // Outliers beyond +/-100% trigger clamping
+        let values = [-0.2, 0.05, 0.1, 0.12, 0.15, 0.18, 0.2, 0.22, 0.25, 5.5]
+        let autoBounds = try XCTUnwrap(apyAutoBounds(values))
+        XCTAssertEqual(autoBounds.yMin ?? 0, -0.22, accuracy: 1e-9)
+        XCTAssertEqual(autoBounds.yMax ?? 0, 1.0, accuracy: 1e-9)
+    }
+
+    func testAPYChartMetadataMatchesInlineLogic() {
+        let points = [
+            APYPoint(id: "2024-01-01", date: "2024-01-01", realizedAPY: 0.0, liquidAPY: 0.10),
+            APYPoint(id: "2024-02-01", date: "2024-02-01", realizedAPY: -0.05, liquidAPY: 0.20),
+            APYPoint(id: "2024-03-01", date: "2024-03-01", realizedAPY: 0.15, liquidAPY: 3.50),
+        ]
+
+        // Auto bounds when user bounds are nil
+        let autoMeta = APYChartMetadata(points: points, bounds: nil)
+        let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
+        let expectedAuto = apyAutoBounds(allValues)
+        XCTAssertTrue(autoMeta.hasNegative)
+        XCTAssertEqual(autoMeta.effectiveBounds, expectedAuto)
+        XCTAssertEqual(autoMeta.domain, chartYDomain(expectedAuto, points: allValues))
+
+        // Explicit user bounds override auto bounds
+        let customBounds = ChartBounds(yMin: -0.5, yMax: 0.8)
+        let customMeta = APYChartMetadata(points: points, bounds: customBounds)
+        XCTAssertEqual(customMeta.effectiveBounds, customBounds)
+        XCTAssertEqual(customMeta.domain, -0.5...0.8)
+    }
+
+    func testPLChartMetadataMatchesInlineLogic() {
+        let points = [
+            PLPoint(id: "2024-01-01", date: "2024-01-01", realized: 100, liquid: -50),
+            PLPoint(id: "2024-02-01", date: "2024-02-01", realized: 200, liquid: 400),
+        ]
+
+        let meta = PLChartMetadata(points: points, bounds: nil)
+        XCTAssertTrue(meta.hasNegative)
+        XCTAssertEqual(meta.domain, -50.0...400.0)
+
+        let customMeta = PLChartMetadata(points: points, bounds: ChartBounds(yMin: -100, yMax: 500))
+        XCTAssertEqual(customMeta.domain, -100.0...500.0)
+    }
+
+    // MARK: - Derivatives Chart Metadata
+
+    func testDerivativesPriceChartDataFilteringAndClamping() {
+        let points = [
+            makeDerivativesPoint(date: "2025-01-01", avgEntry: 0, liqPrice: 0, position: 0, leverage: 0),
+            makeDerivativesPoint(date: "2025-01-02", avgEntry: 100, liqPrice: -50, position: 2, leverage: 2.0),
+            makeDerivativesPoint(date: "2025-01-03", avgEntry: 200, liqPrice: 120, position: 3, leverage: 3.5),
+            makeDerivativesPoint(date: "2025-01-04", avgEntry: 150, liqPrice: 9999, position: 1, leverage: 1.5),
+        ]
+
+        let prepared = DerivativesPriceChartData(points: points, bounds: nil)
+
+        // Filters out zero-position point
+        XCTAssertEqual(prepared.withPosition.map(\.date), ["2025-01-02", "2025-01-03", "2025-01-04"])
+        XCTAssertEqual(prepared.clampedPoints.count, 3)
+
+        // maxReasonableLiq = max(100, 200, 150) * 3 = 600
+        XCTAssertEqual(prepared.clampedPoints[0].liqPrice, 0, accuracy: 1e-9, "Negative liq price clamps to 0")
+        XCTAssertEqual(prepared.clampedPoints[1].liqPrice, 120, accuracy: 1e-9)
+        XCTAssertEqual(prepared.clampedPoints[2].liqPrice, 600, accuracy: 1e-9, "Extreme liq price clamps to 3x max avgEntry")
+
+        // Domain matches clamped points
+        XCTAssertEqual(prepared.domain, 0.0...600.0)
+    }
+
+    func testDerivativesMaxLeverageMatchesInlineLogic() {
+        XCTAssertEqual(derivativesMaxLeverage([]), 6.0, accuracy: 1e-9)
+
+        let lowLev = [makeDerivativesPoint(date: "2025-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2.0)]
+        XCTAssertEqual(derivativesMaxLeverage(lowLev), 5.0, accuracy: 1e-9)
+
+        let highLev = [makeDerivativesPoint(date: "2025-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 8.0)]
+        XCTAssertEqual(derivativesMaxLeverage(highLev), 9.6, accuracy: 1e-9)
+    }
+
+    // MARK: - Dashboard Margin Slice
+
+    func testDashboardMarginSliceMatchesInlineLogic() {
+        let noMargin = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 0, marginBorrowed: 0),
+            makePortfolioPoint(date: "2025-01-02", marginAccess: 0, marginBorrowed: 0),
+        ]
+        XCTAssertTrue(dashboardMarginSlice(noMargin).isEmpty)
+
+        let mixed = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 0, marginBorrowed: 0),
+            makePortfolioPoint(date: "2025-01-02", marginAccess: 5000, marginBorrowed: 0),
+            makePortfolioPoint(date: "2025-01-03", marginAccess: 4000, marginBorrowed: 1000),
+            makePortfolioPoint(date: "2025-01-04", marginAccess: 0, marginBorrowed: 0),
+        ]
+        let sliced = dashboardMarginSlice(mixed)
+        XCTAssertEqual(sliced.map(\.date), ["2025-01-02", "2025-01-03", "2025-01-04"])
+    }
+
+    // MARK: - Hover Index Calculation
+
+    func testChartHoverIndexGuardsAndClamps() {
+        XCTAssertNil(chartHoverIndex(locationX: 50, frameOriginX: 0, frameWidth: 100, count: 0))
+        XCTAssertNil(chartHoverIndex(locationX: 50, frameOriginX: 0, frameWidth: 0, count: 10))
+        XCTAssertEqual(chartHoverIndex(locationX: -20, frameOriginX: 10, frameWidth: 100, count: 11), 0)
+        XCTAssertEqual(chartHoverIndex(locationX: 10, frameOriginX: 10, frameWidth: 100, count: 11), 0)
+        XCTAssertEqual(chartHoverIndex(locationX: 60, frameOriginX: 10, frameWidth: 100, count: 11), 5)
+        XCTAssertEqual(chartHoverIndex(locationX: 150, frameOriginX: 10, frameWidth: 100, count: 11), 10)
+    }
+
+    // MARK: - Regression Tests: No Hoisted Hover State or Eager Config Writes
+
+    @MainActor
+    func testParentChartViewsDoNotHoistHoverState() {
+        let emptyPrepared = BacktestPreparedData(entries: [], initialCash: 10_000)
+
+        assertNoHoverState(in: BacktestView(), viewName: "BacktestView")
+        assertNoHoverState(in: BacktestChartsGrid(prepared: emptyPrepared), viewName: "BacktestChartsGrid")
+
+        assertNoHoverState(in: ValueChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "ValueChartView")
+        assertNoHoverState(in: PLChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "PLChartView")
+        assertNoHoverState(in: APYChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "APYChartView")
+        assertNoHoverState(in: CapturedProfitChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "CapturedProfitChartView")
+
+        assertNoHoverState(in: DerivativesPLChart(points: []), viewName: "DerivativesPLChart")
+        assertNoHoverState(in: DerivativesAPYChart(points: []), viewName: "DerivativesAPYChart")
+        assertNoHoverState(in: DerivativesValueChart(points: []), viewName: "DerivativesValueChart")
+        assertNoHoverState(in: DerivativesPriceChart(points: []), viewName: "DerivativesPriceChart")
+        assertNoHoverState(in: DerivativesMarginChart(points: []), viewName: "DerivativesMarginChart")
+        assertNoHoverState(in: DerivativesCapturedProfitChart(points: []), viewName: "DerivativesCapturedProfitChart")
+
+        assertNoHoverState(in: DashboardAPYChart(points: []), viewName: "DashboardAPYChart")
+        assertNoHoverState(in: DashboardGainChart(points: []), viewName: "DashboardGainChart")
+        assertNoHoverState(in: DashboardValueChart(points: []), viewName: "DashboardValueChart")
+        assertNoHoverState(in: DashboardFundSizeChart(points: []), viewName: "DashboardFundSizeChart")
+        assertNoHoverState(in: DashboardLiquidValueChart(points: []), viewName: "DashboardLiquidValueChart")
+        assertNoHoverState(in: DashboardMarginChart(marginData: []), viewName: "DashboardMarginChart")
+        assertNoHoverState(in: DashboardCashVsAssetChart(points: []), viewName: "DashboardCashVsAssetChart")
+
+        // Verify the dedicated leaf overlay owns hover state instead
+        let marginOverlay = DerivativesMarginHoverOverlay(points: [], dollarDecimals: 2)
+        let overlayLabels = Mirror(reflecting: marginOverlay).children.compactMap(\.label)
+        XCTAssertTrue(overlayLabels.contains("_hoverIndex"),
+                      "DerivativesMarginHoverOverlay must own @State hoverIndex")
+    }
+
+    @MainActor
+    func testBacktestConfigPanelOwnsLocalDraftConfigWithoutWritingParentOnInit() {
+        final class Tracker: @unchecked Sendable {
+            var config = BacktestConfig()
+            var writeCount = 0
+            var onConfigChangedCount = 0
+        }
+        let tracker = Tracker()
+
+        let configBinding = Binding<BacktestConfig>(
+            get: { tracker.config },
+            set: { newValue in
+                tracker.config = newValue
+                tracker.writeCount += 1
+            }
+        )
+
+        let panel = BacktestConfigPanel(
+            config: configBinding,
+            selectedPreset: .constant(.blend),
+            onConfigChanged: { tracker.onConfigChangedCount += 1 }
+        )
+
+        XCTAssertEqual(tracker.writeCount, 0, "Initializing BacktestConfigPanel must not write to parent config")
+        XCTAssertEqual(tracker.onConfigChangedCount, 0, "Initializing BacktestConfigPanel must not trigger onConfigChanged")
+
+        let childLabels = Mirror(reflecting: panel).children.compactMap(\.label)
+        XCTAssertTrue(childLabels.contains("_draftConfig"),
+                      "BacktestConfigPanel must store local @State draftConfig to isolate slider drags")
+    }
+
+    // MARK: - Helpers
+
+    private func assertNoHoverState(in view: Any, viewName: String, file: StaticString = #filePath, line: UInt = #line) {
+        let hoverChildren = Mirror(reflecting: view).children
+            .compactMap(\.label)
+            .filter { $0.localizedCaseInsensitiveContains("hover") }
+        XCTAssertTrue(
+            hoverChildren.isEmpty,
+            "\(viewName) must not hoist hover state; found: \(hoverChildren)",
+            file: file,
+            line: line
+        )
+    }
+
+    private func makeDerivativesPoint(
+        date: String,
+        avgEntry: Double,
+        liqPrice: Double,
+        position: Double,
+        leverage: Double
+    ) -> DerivativesChartPoint {
+        DerivativesChartPoint(
+            id: date,
+            date: date,
+            costBasis: 1000,
+            positionValue: 1100,
+            avgEntry: avgEntry,
+            liqPrice: liqPrice,
+            position: position,
+            marginBalance: 2000,
+            marginLocked: 500,
+            leverage: leverage,
+            capturedProfit: 50,
+            liquidPL: 150,
+            realizedAPY: 0.1,
+            liquidAPY: 0.2,
+            sumRealized: 50,
+            sumFunding: 0,
+            sumInterest: 0,
+            sumRebates: 0,
+            sumFees: 0
+        )
+    }
+
+    private func makePortfolioPoint(
+        date: String,
+        marginAccess: Double,
+        marginBorrowed: Double
+    ) -> PortfolioTimeSeriesPoint {
+        PortfolioTimeSeriesPoint(
+            id: date,
+            date: date,
+            parsedDate: parseISODate(date),
+            realizedAPY: 0.05,
+            liquidAPY: 0.10,
+            realized: 100,
+            unrealized: 200,
+            liquid: 300,
+            totalValue: 10_000,
+            totalInvested: 9_000,
+            totalFundSize: 10_500,
+            cashBalance: 500,
+            assetValue: 10_000,
+            marginAccess: marginAccess,
+            marginBorrowed: marginBorrowed,
+            perFundValues: [:],
+            sortedTickers: []
+        )
+    }
+}

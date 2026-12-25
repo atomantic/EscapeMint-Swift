@@ -3,9 +3,9 @@ import Charts
 
 extension BacktestResult.BacktestEntry: DateIdentifiable {}
 
-// MARK: - BacktestAPYEntry
+// MARK: - BacktestAPYEntry & Precomputed Data
 
-private struct BacktestAPYEntry: DateIdentifiable {
+struct BacktestAPYEntry: DateIdentifiable, Equatable, Sendable {
     var id: String { date }
     let date: String
     let parsedDate: Date
@@ -29,15 +29,44 @@ private struct BacktestAPYEntry: DateIdentifiable {
     }
 }
 
+struct BacktestPreparedData: Sendable {
+    let sampledEntries: [BacktestResult.BacktestEntry]
+    let apyEntries: [BacktestAPYEntry]
+    let hasNegativeGain: Bool
+    let hasNegativeAPY: Bool
+    let reversedEntries: [BacktestResult.BacktestEntry]
+
+    init(entries: [BacktestResult.BacktestEntry], initialCash: Double) {
+        let sampled = sampleArray(entries, maxPoints: 120)
+        self.sampledEntries = sampled
+        self.hasNegativeGain = sampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
+
+        let firstDate = sampled.first?.date ?? ""
+        let apy: [BacktestAPYEntry] = sampled.map { e in
+            let daysElapsed = daysBetween(firstDate, e.date)
+            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
+
+            let unrealized = e.equity - max(0, e.invested)
+            let soldCostBasis = e.totalInvested - e.invested
+            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
+            let liquid = e.fundSize - initialCash
+
+            let lAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
+            let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
+            let uAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
+
+            return BacktestAPYEntry(date: e.date, liquidAPY: lAPY, unrealizedAPY: uAPY, realizedAPY: rAPY)
+        }
+        self.apyEntries = apy
+        self.hasNegativeAPY = apy.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
+        self.reversedEntries = Array(entries.reversed())
+    }
+}
+
 // MARK: - Charts Grid
 
 struct BacktestChartsGrid: View, SizeClassAware {
-    let result: BacktestResult
-    let initialCash: Double
-    @Binding var hoverVA: Int?
-    @Binding var hoverCP: Int?
-    @Binding var hoverGB: Int?
-    @Binding var hoverAPY: Int?
+    let prepared: BacktestPreparedData
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -59,7 +88,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
     }
 
     var body: some View {
-        let sampled = sampleArray(result.entries, maxPoints: 120)
+        let sampled = prepared.sampledEntries
 
         if useTwoColumns {
             HStack(alignment: .top, spacing: 8) {
@@ -72,7 +101,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             HStack(alignment: .top, spacing: 8) {
                 gainBreakdownChart(sampled)
                     .accessibilityIdentifier("chart-gain-breakdown")
-                apyBreakdownChart(sampled)
+                apyBreakdownChart(prepared.apyEntries)
                     .accessibilityIdentifier("chart-apy-breakdown")
             }
         } else {
@@ -82,7 +111,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 .accessibilityIdentifier("chart-captured-profit")
             gainBreakdownChart(sampled)
                 .accessibilityIdentifier("chart-gain-breakdown")
-            apyBreakdownChart(sampled)
+            apyBreakdownChart(prepared.apyEntries)
                 .accessibilityIdentifier("chart-apy-breakdown")
         }
     }
@@ -144,7 +173,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
             .chartOverlay { proxy in
-                chartHoverOverlay(proxy: proxy, entries: entries, hoverIndex: $hoverVA) { entry in
+                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
                     [
                         (label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
                         (label: "Invested", value: formatCurrency(entry.invested), color: Color.purple),
@@ -187,7 +216,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
             .chartOverlay { proxy in
-                chartHoverOverlay(proxy: proxy, entries: entries, hoverIndex: $hoverCP) { entry in
+                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
                     [
                         (label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
                         (label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan),
@@ -204,8 +233,6 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
-        let hasNegative = entries.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
-
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Gain Breakdown") {
                 LegendDot(color: .purple, label: "Liquid")
@@ -225,14 +252,14 @@ struct BacktestChartsGrid: View, SizeClassAware {
                         .foregroundStyle(by: .value("Series", "Realized"))
                         .interpolationMethod(.monotone)
                 }
-                if hasNegative { emZeroLine() }
+                if prepared.hasNegativeGain { emZeroLine() }
             }
             .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
             .chartOverlay { proxy in
-                chartHoverOverlay(proxy: proxy, entries: entries, hoverIndex: $hoverGB) { entry in
+                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
                     [
                         (label: "Liquid", value: formatCurrency(entry.liquidPnL), color: Color.purple),
                         (label: "Unrealized", value: formatCurrency(entry.unrealized), color: Color.orange),
@@ -248,33 +275,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
     // MARK: - APY Breakdown Chart
 
     @ViewBuilder
-    private func apyBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
-        let firstDate = entries.first?.date ?? ""
-
-        let apyEntries: [BacktestAPYEntry] = entries.map { e in
-            let daysElapsed = daysBetween(firstDate, e.date)
-            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
-
-            let unrealized = e.equity - max(0, e.invested)
-            let soldCostBasis = e.totalInvested - e.invested
-            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
-            let liquid = e.fundSize - initialCash
-
-            let lAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
-            let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
-            let uAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
-
-            return BacktestAPYEntry(
-                date: e.date,
-                parsedDate: e.parsedDate,
-                liquidAPY: lAPY,
-                unrealizedAPY: uAPY,
-                realizedAPY: rAPY
-            )
-        }
-
-        let hasNegative = apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
-
+    private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "APY Breakdown") {
                 LegendDot(color: .purple, label: "Liquid")
@@ -294,14 +295,14 @@ struct BacktestChartsGrid: View, SizeClassAware {
                         .foregroundStyle(by: .value("Series", "Realized"))
                         .interpolationMethod(.monotone)
                 }
-                if hasNegative { emZeroLine() }
+                if prepared.hasNegativeAPY { emZeroLine() }
             }
             .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emPercentAxis() }
             .chartLegend(.hidden)
             .chartOverlay { proxy in
-                chartHoverOverlay(proxy: proxy, entries: apyEntries, hoverIndex: $hoverAPY) { entry in
+                ChartHoverOverlayView(proxy: proxy, entries: apyEntries) { entry in
                     [
                         (label: "Liquid", value: formatPercent(entry.liquidAPY), color: Color.purple),
                         (label: "Unrealized", value: formatPercent(entry.unrealizedAPY), color: Color.orange),

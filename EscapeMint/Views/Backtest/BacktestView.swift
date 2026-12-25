@@ -15,10 +15,6 @@ struct BacktestView: View, SizeClassAware {
     @State private var showIntroGuide = false
     @State private var dateRange: BacktestDateRange?
     @State private var sortOrder: SortOrder
-    @State private var hoverVA: Int?
-    @State private var hoverCP: Int?
-    @State private var hoverGB: Int?
-    @State private var hoverAPY: Int?
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -28,6 +24,7 @@ struct BacktestView: View, SizeClassAware {
 
     // Read expensive results from persistent cache
     private var result: BacktestResult? { cache.backtestResult }
+    private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
     private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
@@ -378,15 +375,8 @@ struct BacktestView: View, SizeClassAware {
 
     @ViewBuilder
     private var chartsGrid: some View {
-        if let result, result.entries.count > 1 {
-            BacktestChartsGrid(
-                result: result,
-                initialCash: config.initialCash,
-                hoverVA: $hoverVA,
-                hoverCP: $hoverCP,
-                hoverGB: $hoverGB,
-                hoverAPY: $hoverAPY
-            )
+        if let result, let prepared = preparedData, result.entries.count > 1 {
+            BacktestChartsGrid(prepared: prepared)
         } else if isRunning {
             BacktestChartsPlaceholder()
         }
@@ -398,8 +388,12 @@ struct BacktestView: View, SizeClassAware {
     private var entriesTable: some View {
         if result == nil, isRunning {
             BacktestTablePlaceholder()
-        } else if let result, !result.entries.isEmpty {
-            BacktestTransactions(result: result, sortOrder: $sortOrder)
+        } else if let result, let prepared = preparedData, !result.entries.isEmpty {
+            BacktestTransactions(
+                entries: result.entries,
+                reversedEntries: prepared.reversedEntries,
+                sortOrder: $sortOrder
+            )
         }
     }
 
