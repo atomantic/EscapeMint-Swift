@@ -112,7 +112,6 @@ private struct ChartTooltipSizeKey: PreferenceKey {
             value = next
         }
     }
-    .accessibilityHidden(true)
 }
 
 struct ClampedChartTooltip: View {
