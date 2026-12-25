@@ -1839,7 +1839,6 @@ final class EngineTests: XCTestCase {
             ("", "2025-01-01"),
             ("2025-01-01", ""),
             ("not-a-date", "2025-01-01"),
-            ("2025/01/01", "2025/01/02"),
         ]
 
         for (start, end) in pairs {
@@ -1850,7 +1849,8 @@ final class EngineTests: XCTestCase {
             )
         }
 
-        // Strict yyyy-MM-dd format validation
+        // Strict yyyy-MM-dd format validation (ICU DateFormatter can accept `/` separators)
+        XCTAssertEqual(daysBetween("2025/01/01", "2025/01/02"), 0)
         XCTAssertEqual(daysBetween("0000-01-01", "0001-01-01"), 0)
         XCTAssertEqual(daysBetween("2025-2-9", "2025-02-10"), 0)
         XCTAssertEqual(daysBetween("25-01-01", "2025-01-02"), 0)
