@@ -15,9 +15,67 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  changes:
+    runs-on: ubuntu-latest
+    name: Detect changes
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "Non-pull_request event (${EVENT_NAME}); running full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          tmp_list="$(mktemp)"
+          trap 'rm -f "$tmp_list"' EXIT
+
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1 && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            git diff --name-only -z HEAD^1 HEAD > "$tmp_list"
+          else
+            git diff --name-only -z "${BASE_SHA}...HEAD" > "$tmp_list"
+          fi
+
+          code_changed=false
+          while IFS= read -r -d '' file; do
+            echo "Changed: ${file}"
+            lower_file="${file,,}"
+            case "$lower_file" in
+              .github/*)
+                code_changed=true
+                ;;
+              *.md|license|docs/*)
+                ;;
+              *)
+                code_changed=true
+                ;;
+            esac
+          done < "$tmp_list"
+
+          echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
-    name: Build & Test
+    name: iOS Build & Test
     timeout-minutes: 30
 
     steps:
@@ -32,6 +90,15 @@ jobs:
 
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
+
+      - name: Cache iOS DerivedData
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build
+          key: ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'EscapeMintUITests/**/*.swift', 'EscapeMintWidget/**/*.swift', 'Shared/**/*.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-
+            ${{ runner.os }}-ios-xcode-26.3-
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -76,23 +143,6 @@ jobs:
             -skipPackagePluginValidation \
             -skipMacroValidation
 
-      - name: Build macOS tests
-        run: |
-          # macOS is a shipping platform; build + test it so macOS-only
-          # regressions are caught in CI rather than at deploy time.
-          xcodebuild build-for-testing \
-            -project EscapeMint.xcodeproj \
-            -scheme EscapeMint_macOS \
-            -only-testing:EscapeMintTests_macOS \
-            -destination 'platform=macOS' \
-            -configuration Debug \
-            -derivedDataPath build-macos \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation
-
       - name: Wait for iOS simulator
         run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
 
@@ -105,6 +155,55 @@ jobs:
             -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
             -configuration Debug \
             -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
+  macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-26
+    name: macOS Build & Test
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '26.3'
+
+      - name: Install pinned XcodeGen
+        uses: ./.github/actions/setup-xcodegen
+
+      - name: Cache macOS DerivedData
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build-macos
+          key: ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'Shared/**/*.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-
+            ${{ runner.os }}-macos-xcode-26.3-
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build macOS tests
+        run: |
+          # macOS is a shipping platform; build + test it so macOS-only
+          # regressions are caught in CI rather than at deploy time.
+          xcodebuild build-for-testing \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_macOS \
+            -only-testing:EscapeMintTests_macOS \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            -derivedDataPath build-macos \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             -skipPackagePluginValidation \
@@ -131,5 +230,43 @@ jobs:
           if [ -e "$HOME/Documents/funds" ]; then
             echo "::error::~/Documents/funds exists; a test used the production FundStore" >&2
             ls -la "$HOME/Documents/funds" >&2
+            exit 1
+          fi
+
+  build:
+    name: Build & Test
+    needs: [changes, ios, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          IOS_RESULT: ${{ needs.ios.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+
+          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
+
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Change detection job did not succeed (result: ${CHANGES_RESULT})"
+            exit 1
+          fi
+
+          if [[ "$CODE_CHANGED" != "true" ]]; then
+            if [[ "$IOS_RESULT" == "skipped" && "$MACOS_RESULT" == "skipped" ]]; then
+              echo "Documentation-only change detected; iOS and macOS jobs skipped."
+              exit 0
+            fi
+            echo "::error::Unexpected job states for docs-only change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
+            exit 1
+          fi
+
+          if [[ "$IOS_RESULT" != "success" || "$MACOS_RESULT" != "success" ]]; then
+            echo "::error::Platform verification failed (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
             exit 1
           fi
