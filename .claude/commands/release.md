@@ -5,14 +5,14 @@ Build, archive, and upload to TestFlight locally.
 ## Instructions
 
 1. **Pre-flight checks**:
-   - Run `xcodebuild test` to ensure all tests pass
-   - Run `git status` to ensure working tree is clean (no uncommitted changes)
-   - If there are uncommitted changes, ask the user to commit first
+   - `deploy.sh` enforces a clean git working tree (pass `--allow-dirty` to override), validates required `.env` credentials (non-empty and non-placeholder), and verifies `xcodegen`, `xcodebuild`, `xcrun`, and `shasum` are on `PATH` before bumping `CURRENT_PROJECT_VERSION`
+   - If there are uncommitted changes, ask the user to commit first (or explicitly confirm using `--allow-dirty`)
 
 2. **Run the deploy script**:
-   - Execute `./deploy.sh` from the project root
-   - By default this builds BOTH iOS and macOS so their build numbers stay in sync. Pass `--ios` or `--macos` to restrict to one platform.
-   - This will: increment build number, run tests, archive, export IPA/pkg, and upload to TestFlight
+   - Execute `./deploy.sh` from the project root (run `./deploy.sh --help` for all supported flags)
+   - By default this builds BOTH iOS and macOS so their build numbers stay in sync. Pass `--ios`, `--macos`, or `--all` to control target platforms
+   - Supported flags: `--ios`, `--macos`, `--all`, `--skip-tests`, `--no-bump`, `--allow-dirty`, `-h`/`--help` (unknown flags fail immediately)
+   - Per-platform tests run automatically before archiving: `EscapeMint_iOS` on an iPhone simulator when deploying iOS, and `EscapeMintTests_macOS` (with a `~/Documents/funds` isolation check) when deploying macOS
    - If tests already passed in this session, the user may want `./deploy.sh --skip-tests`
 
 3. **Monitor the upload**:
@@ -21,8 +21,8 @@ Build, archive, and upload to TestFlight locally.
    - If you see "UPLOAD FAILED", check the error message for validation issues (missing Info.plist keys, etc.)
 
 4. **Post-upload**:
-   - The deploy script auto-commits the build number bump
-   - Push the build number bump: `git push`
+   - The deploy script records SHA-256 checksums for uploaded `.ipa`/`.pkg` binaries in `.release-checksums.log` (gitignored), auto-commits the build number bump, and creates an annotated git tag `v<MARKETING_VERSION>-b<NEW_BUILD>`
+   - Push the build number bump and release tag: `git push --follow-tags`
    - Inform the user the build should appear in TestFlight within 5-10 minutes
 
 5. **If deploy.sh doesn't exist or .env is missing**:
