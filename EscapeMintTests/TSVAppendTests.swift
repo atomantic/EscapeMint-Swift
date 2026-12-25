@@ -11,7 +11,7 @@ final class TSVAppendTests: XCTestCase {
     override func setUp() {
         super.setUp()
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EscapeMintTSVAppendTests-\(UUID().uuidString)")
+            .appending(path: "EscapeMintTSVAppendTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         store = FundStore(fundsDirectory: dir)
     }
@@ -21,7 +21,7 @@ final class TSVAppendTests: XCTestCase {
         super.tearDown()
     }
 
-    private func tsvURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).tsv") }
+    private func tsvURL(_ id: String) -> URL { dir.appending(path: "\(id).tsv", directoryHint: .notDirectory) }
 
     private func write(_ id: String, _ text: String) throws {
         try text.write(to: tsvURL(id), atomically: true, encoding: .utf8)
@@ -119,7 +119,7 @@ final class TSVAppendTests: XCTestCase {
             try await store.replaceEntries(fundId: "ghost", entries: [FundEntry(date: "2025-01-01", value: 1)])
             XCTFail("replaceEntries should throw for a missing TSV")
         } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tsvURL("ghost").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tsvURL("ghost").path(percentEncoded: false)))
     }
 
     func testAppendEntriesValidatesAllDestinationsBeforeWriting() async throws {

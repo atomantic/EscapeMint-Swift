@@ -36,7 +36,7 @@ final class UnreadableFundTests: XCTestCase {
     }
 
     private func url(_ id: String, _ ext: String) -> URL {
-        dir.appendingPathComponent("\(id).\(ext)")
+        dir.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
     }
 
     /// Write a complete pair, then stash the TSV bytes and remove the TSV.
@@ -105,7 +105,7 @@ final class UnreadableFundTests: XCTestCase {
 
         XCTAssertEqual(try Data(contentsOf: url(fund.id, "tsv")), undecodableTSV, "TSV must be untouched")
         XCTAssertEqual(try Data(contentsOf: url(fund.id, "json")), jsonBefore, "config must be untouched")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url("renamed-sol", "json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url("renamed-sol", "json").path(percentEncoded: false)))
         XCTAssertNil(store.lastDiskWriteError, "a pending fund is skipped, not attempted")
     }
 
@@ -249,12 +249,12 @@ final class UnreadableFundTests: XCTestCase {
 
         // Legacy iCloud stub: the TSV exists in the cloud but hasn't downloaded.
         let evicted = makeFund("guard", "evicted", entries: [])
-        try Data().write(to: dir.appendingPathComponent(".\(evicted.id).tsv.icloud"))
+        try Data().write(to: dir.appending(path: ".\(evicted.id).tsv.icloud", directoryHint: .notDirectory))
         do {
             try await disk.writeFund(evicted)
             XCTFail("an empty write must not race a not-yet-downloaded TSV")
         } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url(evicted.id, "tsv").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url(evicted.id, "tsv").path(percentEncoded: false)))
     }
 
     func testUpdateConfigWithMissingJSONDoesNotRecreateOverAnExistingTSV() async throws {
@@ -273,7 +273,7 @@ final class UnreadableFundTests: XCTestCase {
         config.target_apy = 0.3
         await store.updateConfig(fundId: fund.id, config: config)
         XCTAssertNotNil(store.lastDiskWriteError)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url(fund.id, "json").path),
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url(fund.id, "json").path(percentEncoded: false)),
                        "the fallback must not recreate the pair from memory")
         XCTAssertEqual(try Data(contentsOf: url(fund.id, "tsv")), tsv)
 
@@ -363,7 +363,7 @@ final class UnreadableFundTests: XCTestCase {
 
         await store.deletePlatform(named: "doomed")
         XCTAssertTrue(store.pendingFundIds.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url(fund.id, "json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url(fund.id, "json").path(percentEncoded: false)))
     }
 
     // MARK: - Targeted reload pending TSV transitions

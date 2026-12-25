@@ -10,7 +10,7 @@ final class StorageTests: XCTestCase {
     override func setUp() {
         super.setUp()
         tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EscapeMintTests-\(UUID().uuidString)")
+            .appending(path: "EscapeMintTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     }
 
@@ -380,17 +380,17 @@ final class StorageTests: XCTestCase {
         try await store.writeFund(original)
 
         // Copy the pair persisted by writeFund to build a one-fund import fixture.
-        let sourceDir = tempDir.appendingPathComponent("exported")
+        let sourceDir = tempDir.appending(path: "exported", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
         for ext in ["json", "tsv"] {
             let name = "\(fundId).\(ext)"
             try FileManager.default.copyItem(
-                at: store.fundsDirectory.appendingPathComponent(name),
-                to: sourceDir.appendingPathComponent(name)
+                at: store.fundsDirectory.appending(path: name, directoryHint: .notDirectory),
+                to: sourceDir.appending(path: name, directoryHint: .notDirectory)
             )
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceDir.appendingPathComponent("\(fundId).json").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceDir.appendingPathComponent("\(fundId).tsv").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceDir.appending(path: "\(fundId).json", directoryHint: .notDirectory).path(percentEncoded: false)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: sourceDir.appending(path: "\(fundId).tsv", directoryHint: .notDirectory).path(percentEncoded: false)))
 
         // Make both destination halves observably stale. Import must replace both,
         // rather than merely copying a TSV or leaving an existing JSON config behind.
@@ -428,16 +428,16 @@ final class StorageTests: XCTestCase {
         }
         try await store.writeFund(original)
 
-        let sourceDir = tempDir.appendingPathComponent("mismatched-export")
+        let sourceDir = tempDir.appending(path: "mismatched-export", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
         for ext in ["json", "tsv"] {
             let name = "\(original.id).\(ext)"
             try FileManager.default.copyItem(
-                at: store.fundsDirectory.appendingPathComponent(name),
-                to: sourceDir.appendingPathComponent(name)
+                at: store.fundsDirectory.appending(path: name, directoryHint: .notDirectory),
+                to: sourceDir.appending(path: name, directoryHint: .notDirectory)
             )
         }
-        let configURL = sourceDir.appendingPathComponent("\(original.id).json")
+        let configURL = sourceDir.appending(path: "\(original.id).json", directoryHint: .notDirectory)
         var mismatchedConfig = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: configURL))
         mismatchedConfig.fund_id = "\(original.id)-other"
         try JSONEncoder.pretty.encode(mismatchedConfig).write(to: configURL, options: .atomic)
@@ -471,7 +471,7 @@ final class StorageTests: XCTestCase {
                 FundEntry(date: "2025-01-15", value: 1200, action: .SELL, amount: 200, shares: 4),
             ]
         )
-        let backupURL = tempDir.appendingPathComponent("backup.json")
+        let backupURL = tempDir.appending(path: "backup.json", directoryHint: .notDirectory)
         let document = BackupDocument(funds: [fund], backupDate: "2025-01-15T00:00:00Z")
         try JSONEncoder.pretty.encode(document).write(to: backupURL)
         addTeardownBlock { [store, id = fund.id] in
@@ -511,12 +511,12 @@ final class StorageTests: XCTestCase {
         // throws or returns 0-imported.
         let store = makeIsolatedFundStore()
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-test-\(UUID().uuidString)")
+            .appending(path: "escapemint-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         // Empty JSON — no "funds" key → should throw (invalid backup format)
-        let emptyURL = tempDir.appendingPathComponent("empty.json")
+        let emptyURL = tempDir.appending(path: "empty.json", directoryHint: .notDirectory)
         try "{}".data(using: .utf8)!.write(to: emptyURL)
         do {
             _ = try await store.importFromBackupJSON(emptyURL)
@@ -528,7 +528,7 @@ final class StorageTests: XCTestCase {
         // Present but empty funds array is syntactically valid but has no usable
         // restore set. It must throw so a Replace All caller cannot erase existing
         // data and then report a successful zero-fund import.
-        let zeroFundsURL = tempDir.appendingPathComponent("zero.json")
+        let zeroFundsURL = tempDir.appending(path: "zero.json", directoryHint: .notDirectory)
         try #"{"version":"1.0.0","funds":[]}"#.data(using: .utf8)!.write(to: zeroFundsURL)
         let zeroPreflightCount = try await store.backupJSONFundCount(zeroFundsURL)
         XCTAssertEqual(zeroPreflightCount, 0)
@@ -677,7 +677,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(live.entries.first?.date, replacement[0].date)
         XCTAssertEqual(live.entries.first?.value, replacement[0].value)
         let backedUpEntries = try String(
-            contentsOf: backupDir.appendingPathComponent("\(original.id).tsv"), encoding: .utf8
+            contentsOf: backupDir.appending(path: "\(original.id).tsv", directoryHint: .notDirectory), encoding: .utf8
         )
         let parsedBackup = parseTSV(backedUpEntries)
         XCTAssertEqual(parsedBackup.count, 1)
@@ -686,7 +686,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(parsedBackup.first?.action, original.entries[0].action)
         let backedUpConfig = try JSONDecoder().decode(
             FundConfig.self,
-            from: Data(contentsOf: backupDir.appendingPathComponent("\(original.id).json"))
+            from: Data(contentsOf: backupDir.appending(path: "\(original.id).json", directoryHint: .notDirectory))
         )
         XCTAssertEqual(backedUpConfig.target_apy, original.config.target_apy)
     }
@@ -698,9 +698,9 @@ final class StorageTests: XCTestCase {
         let safeId = "\(platform)-btc"
         let unsafeId = "../escaped-backup-\(suffix)"
         let escapedJSON = store.fundsDirectory
-            .appendingPathComponent("\(unsafeId).json").standardizedFileURL
+            .appending(path: "\(unsafeId).json", directoryHint: .notDirectory).standardizedFileURL
         let escapedTSV = store.fundsDirectory
-            .appendingPathComponent("\(unsafeId).tsv").standardizedFileURL
+            .appending(path: "\(unsafeId).tsv", directoryHint: .notDirectory).standardizedFileURL
         // If a future regression writes through `..`, remove only this uniquely-named
         // sentinel after asserting the failure so the test never leaves Documents dirty.
         defer {
@@ -721,15 +721,15 @@ final class StorageTests: XCTestCase {
             ],
             backupDate: "2025-01-15T00:00:00Z"
         )
-        let backupURL = tempDir.appendingPathComponent("unsafe-id.json")
+        let backupURL = tempDir.appending(path: "unsafe-id.json", directoryHint: .notDirectory)
         try JSONEncoder.pretty.encode(backup).write(to: backupURL)
 
         let imported = try await store.importFromBackupJSON(backupURL)
         XCTAssertEqual(imported, 1)
         let safeFund = await store.readFundById(safeId)
         XCTAssertNotNil(safeFund)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: escapedJSON.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: escapedTSV.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: escapedJSON.path(percentEncoded: false)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: escapedTSV.path(percentEncoded: false)))
     }
 
     // MARK: - FundDataStore.applyRenames

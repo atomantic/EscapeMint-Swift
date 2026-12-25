@@ -152,15 +152,20 @@ final class ICloudSyncMonitor {
         scheduleReload(scope)
     }
 
+    private nonisolated static func normalizedDirectoryPath(_ url: URL) -> String {
+        let path = url.standardizedFileURL.path(percentEncoded: false)
+        return path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    }
+
     @discardableResult
     private func requestDownloads(_ results: [Any]?) -> Int {
         guard let items = results as? [NSMetadataItem] else { return 0 }
-        let directory = FundStore.shared.fundsDirectory.standardizedFileURL
+        let directoryPath = Self.normalizedDirectoryPath(FundStore.shared.fundsDirectory)
         let urls = items.compactMap { item -> URL? in
             guard let status = item.value(forAttribute: NSMetadataUbiquitousItemDownloadingStatusKey) as? String,
                   status == NSMetadataUbiquitousItemDownloadingStatusNotDownloaded,
                   let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                  url.deletingLastPathComponent().standardizedFileURL.path == directory.path,
+                  Self.normalizedDirectoryPath(url.deletingLastPathComponent()) == directoryPath,
                   let logicalURL = FundStore.fundFileURL(for: url) else { return nil }
             return logicalURL
         }
@@ -180,8 +185,8 @@ final class ICloudSyncMonitor {
     /// legacy `.name.tsv.icloud` / `.name.json.icloud` placeholder names via
     /// `FundStore.fundFileURL(for:)`.
     nonisolated static func fundID(from url: URL, in fundsDirectory: URL) -> String? {
-        let directoryPath = fundsDirectory.standardizedFileURL.path
-        guard url.deletingLastPathComponent().standardizedFileURL.path == directoryPath else {
+        let directoryPath = normalizedDirectoryPath(fundsDirectory)
+        guard normalizedDirectoryPath(url.deletingLastPathComponent()) == directoryPath else {
             return nil
         }
         guard let logicalURL = FundStore.fundFileURL(for: url) else {
@@ -195,11 +200,11 @@ final class ICloudSyncMonitor {
     /// Escalates to `.full` when the update is unattributed, contains an unmappable
     /// file inside `fundsDirectory`, or yields no mappable fund IDs.
     nonisolated static func reloadScope(for urls: [URL?], in fundsDirectory: URL) -> ReloadScope {
-        let directoryPath = fundsDirectory.standardizedFileURL.path
+        let directoryPath = normalizedDirectoryPath(fundsDirectory)
         var ids: Set<String> = []
         for maybeURL in urls {
             guard let url = maybeURL else { return .full }
-            guard url.deletingLastPathComponent().standardizedFileURL.path == directoryPath else {
+            guard normalizedDirectoryPath(url.deletingLastPathComponent()) == directoryPath else {
                 continue
             }
             guard let id = fundID(from: url, in: fundsDirectory) else { return .full }
@@ -223,11 +228,11 @@ final class ICloudSyncMonitor {
         guard isStoreLoaded, !hasReadError, pendingFundIds.isEmpty, requestedDownloadCount == 0 else {
             return true
         }
-        let directoryPath = fundsDirectory.standardizedFileURL.path
+        let directoryPath = normalizedDirectoryPath(fundsDirectory)
         var gatheredIds: Set<String> = []
         for maybeURL in gatheredURLs {
             guard let url = maybeURL else { return true }
-            guard url.deletingLastPathComponent().standardizedFileURL.path == directoryPath else {
+            guard normalizedDirectoryPath(url.deletingLastPathComponent()) == directoryPath else {
                 continue
             }
             guard let id = fundID(from: url, in: fundsDirectory) else { return true }

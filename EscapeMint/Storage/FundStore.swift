@@ -363,7 +363,7 @@ actor FundStore {
         do {
             try fm.createDirectory(at: url, withIntermediateDirectories: true)
         } catch {
-            logger.warning("⚠️ failed to create directory \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            logger.warning("⚠️ failed to create directory \(url.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -408,7 +408,7 @@ actor FundStore {
         }
 
         if let funds = verifiedICloudFundsDirectory(fm, containerURL: iCloudURL) {
-            logger.info("☁️ using iCloud: \(funds.path, privacy: .public)")
+            logger.info("☁️ using iCloud: \(funds.path(percentEncoded: false), privacy: .public)")
             return DirectoryState(fundsDirectory: funds, isICloud: true)
         }
         logger.warning("⚠️ iCloud container exists but inaccessible, using local")
@@ -419,12 +419,12 @@ actor FundStore {
     /// computation — creates nothing — so the cheap initializer can use it.
     private static func localBackupsDirectory(_ fm: FileManager) -> URL {
         let root = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-        return root.appendingPathComponent("Backups")
+        return root.appending(path: "Backups", directoryHint: .isDirectory)
     }
 
     private static func localFallbackDirectory(_ fm: FileManager) -> URL {
         let root = fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-        return root.appendingPathComponent("funds")
+        return root.appending(path: "funds", directoryHint: .isDirectory)
     }
 
     /// Return the container's `Documents/funds` directory if it can actually be used.
@@ -432,7 +432,7 @@ actor FundStore {
     /// Critical (gotcha #4): a non-nil ubiquity URL only means the entitlement is
     /// configured, not that the directory is usable. Verify by creating it AND listing it.
     private static func verifiedICloudFundsDirectory(_ fm: FileManager, containerURL: URL) -> URL? {
-        let funds = containerURL.appendingPathComponent("Documents/funds")
+        let funds = containerURL.appending(path: "Documents/funds", directoryHint: .isDirectory)
         do {
             try fm.createDirectory(at: funds, withIntermediateDirectories: true)
             _ = try fm.contentsOfDirectory(at: funds, includingPropertiesForKeys: nil)
@@ -488,7 +488,7 @@ actor FundStore {
          backupsDirectory: URL? = nil) {
         self.fileManager = fileManager
         self.backupsDirectory = backupsDirectory
-            ?? fundsDirectory.deletingLastPathComponent().appendingPathComponent("Backups")
+            ?? fundsDirectory.deletingLastPathComponent().appending(path: "Backups", directoryHint: .isDirectory)
         skipICloud = true
         ubiquityURLProvider = { nil }
         hasResolvedStorage = true
@@ -567,7 +567,7 @@ actor FundStore {
     /// iCloud. Comparing the two tells an offline edit from an old leftover copy, and a fund
     /// deleted on another device from one that never reached iCloud.
     private func syncedCopyDirectory() -> URL? {
-        localFundsDirectory()?.deletingLastPathComponent().appendingPathComponent(".synced-funds")
+        localFundsDirectory()?.deletingLastPathComponent().appending(path: ".synced-funds", directoryHint: .isDirectory)
     }
 
     /// Identifies the iCloud account the synced copies belong to. Stored as `account`.
@@ -596,16 +596,16 @@ actor FundStore {
         resolveStorageLocation()
         guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory(),
               localFunds.standardizedFileURL != fundsDirectory.standardizedFileURL else { return }
-        let markerURL = synced.appendingPathComponent("account")
+        let markerURL = synced.appending(path: "account", directoryHint: .notDirectory)
         let marker = accountMarker
         let hasSyncedCopies = (try? Data(contentsOf: markerURL)) == marker
-        if !hasSyncedCopies, fileManager.fileExists(atPath: synced.path) {
+        if !hasSyncedCopies, fileManager.fileExists(atPath: synced.path(percentEncoded: false)) {
             try fileManager.removeItem(at: synced)
         }
         try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
 
         var firstError: (any Error)?
-        let files = fileManager.fileExists(atPath: localFunds.path)
+        let files = fileManager.fileExists(atPath: localFunds.path(percentEncoded: false))
             ? try fileManager.contentsOfDirectory(at: localFunds, includingPropertiesForKeys: nil) : []
         for tsvFile in files where tsvFile.pathExtension == "tsv" {
             let id = tsvFile.deletingPathExtension().lastPathComponent
@@ -613,7 +613,7 @@ actor FundStore {
                 Self.logger.warning("skipping unsafe local migration id: \(id, privacy: .private)")
                 continue
             }
-            guard fileManager.fileExists(atPath: localFunds.appendingPathComponent("\(id).json").path) else { continue }
+            guard fileManager.fileExists(atPath: localFunds.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)) else { continue }
             do {
                 try syncLocalFund(id: id, localFunds: localFunds, synced: synced, hasSyncedCopies: hasSyncedCopies)
             } catch {
@@ -630,8 +630,8 @@ actor FundStore {
         let tsv: URL
 
         init(id: String, in directory: URL) {
-            config = directory.appendingPathComponent("\(id).json")
-            tsv = directory.appendingPathComponent("\(id).tsv")
+            config = directory.appending(path: "\(id).json", directoryHint: .notDirectory)
+            tsv = directory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         }
     }
 
@@ -641,8 +641,8 @@ actor FundStore {
         // An evicted cloud file is not a missing member. Never repair it
         // with an older local copy while it is still downloading.
         let isEvicted = hasICloudPlaceholder(for: cloud.tsv) || hasICloudPlaceholder(for: cloud.config)
-        let hasTSV = fileManager.fileExists(atPath: cloud.tsv.path)
-        let hasConfig = fileManager.fileExists(atPath: cloud.config.path)
+        let hasTSV = fileManager.fileExists(atPath: cloud.tsv.path(percentEncoded: false))
+        let hasConfig = fileManager.fileExists(atPath: cloud.config.path(percentEncoded: false))
 
         if !hasSyncedCopies, isEvicted || hasTSV || hasConfig {
             // Age unknown: keep iCloud's version, and compare later edits with this copy.
@@ -688,7 +688,7 @@ actor FundStore {
     private func hasOfflineChanges(id: String, local: FundFiles, synced: URL) throws -> Bool {
         let base = FundFiles(id: id, in: synced)
         // No synced copy: the fund was created while iCloud was unavailable.
-        guard fileManager.fileExists(atPath: base.tsv.path), fileManager.fileExists(atPath: base.config.path) else { return true }
+        guard fileManager.fileExists(atPath: base.tsv.path(percentEncoded: false)), fileManager.fileExists(atPath: base.config.path(percentEncoded: false)) else { return true }
         return try Data(contentsOf: local.tsv) != Data(contentsOf: base.tsv)
             || settings(at: local.config) != settings(at: base.config)
     }
@@ -708,7 +708,7 @@ actor FundStore {
         }
 
         let base = FundFiles(id: id, in: synced)
-        let hasBase = fileManager.fileExists(atPath: base.tsv.path) && fileManager.fileExists(atPath: base.config.path)
+        let hasBase = fileManager.fileExists(atPath: base.tsv.path(percentEncoded: false)) && fileManager.fileExists(atPath: base.config.path(percentEncoded: false))
         let localEntries = try readableEntries(at: local.tsv)
         let cloudEntries = try readableEntries(at: cloud.tsv)
         let localSettings = try settings(at: local.config)
@@ -758,9 +758,9 @@ actor FundStore {
 
     private func saveConflict(id: String, local: FundFiles, cloud: FundFiles) throws {
         let stamp = Self.backupDateFormatter.string(from: Date())
-        let folder = backupsDirectory.appendingPathComponent("conflict-\(stamp)-\(UUID().uuidString.prefix(8))")
+        let folder = backupsDirectory.appending(path: "conflict-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         for (name, files) in [("this-device", local), ("icloud", cloud)] {
-            let directory = folder.appendingPathComponent(name)
+            let directory = folder.appending(path: name, directoryHint: .isDirectory)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             let saved = FundFiles(id: id, in: directory)
             for (source, copy) in [(files.config, saved.config), (files.tsv, saved.tsv)] {
@@ -794,7 +794,7 @@ actor FundStore {
 
     private func archiveDeletedFund(id: String, local: FundFiles, synced: URL) throws {
         let stamp = Self.backupDateFormatter.string(from: Date())
-        let archive = backupsDirectory.appendingPathComponent("deleted-elsewhere-\(stamp)")
+        let archive = backupsDirectory.appending(path: "deleted-elsewhere-\(stamp)", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: archive, withIntermediateDirectories: true)
         let archived = FundFiles(id: id, in: archive)
         try fileManager.moveItem(at: local.config, to: archived.config)
@@ -806,12 +806,12 @@ actor FundStore {
     private func recordAllFundsSynced(ids: [String]) {
         guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory() else { return }
         do {
-            if fileManager.fileExists(atPath: synced.path) { try fileManager.removeItem(at: synced) }
+            if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) { try fileManager.removeItem(at: synced) }
             try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
             for id in ids {
                 try recordSyncedCopy(id: id, from: FundFiles(id: id, in: localFunds), in: synced)
             }
-            try accountMarker.write(to: synced.appendingPathComponent("account"), options: .atomic)
+            try accountMarker.write(to: synced.appending(path: "account", directoryHint: .notDirectory), options: .atomic)
         } catch {
             // Without copies the next launch keeps iCloud's version, as on a first run.
             try? fileManager.removeItem(at: synced)
@@ -829,7 +829,7 @@ actor FundStore {
         if name.hasPrefix("."), name.hasSuffix(".icloud") {
             let original = String(name.dropFirst().dropLast(".icloud".count))
             guard isSafeFundID(original) else { return nil }
-            logical = file.deletingLastPathComponent().appendingPathComponent(original)
+            logical = file.deletingLastPathComponent().appending(path: original, directoryHint: .notDirectory)
         } else {
             logical = file
         }
@@ -866,8 +866,8 @@ actor FundStore {
         guard Self.isSafeFundID(id) else { return false }
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
         return ["json", "tsv"].allSatisfy { ext in
-            let url = fundsDirectory.appendingPathComponent("\(id).\(ext)")
-            guard FileManager.default.fileExists(atPath: url.path),
+            let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+            guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
                   let values = try? url.resourceValues(forKeys: keys) else { return false }
             return values.isUbiquitousItem != true || values.ubiquitousItemDownloadingStatus == .current
         }
@@ -960,10 +960,10 @@ actor FundStore {
         guard Self.isSafeFundID(id) else { return .missing }
         let fm = FileManager.default
         let dir = fundsDirectory
-        let configURL = dir.appendingPathComponent("\(id).json")
-        let tsvURL = dir.appendingPathComponent("\(id).tsv")
+        let configURL = dir.appending(path: "\(id).json", directoryHint: .notDirectory)
+        let tsvURL = dir.appending(path: "\(id).tsv", directoryHint: .notDirectory)
 
-        if fm.fileExists(atPath: configURL.path), var fund = readFundConfig(jsonURL: configURL) {
+        if fm.fileExists(atPath: configURL.path(percentEncoded: false)), var fund = readFundConfig(jsonURL: configURL) {
             if let entries = readFundEntries(id: id) {
                 fund.entries = entries
                 return .loaded(fund)
@@ -971,8 +971,8 @@ actor FundStore {
             return .pendingTSV(fund)
         }
 
-        let hasAnyFile = fm.fileExists(atPath: configURL.path)
-            || fm.fileExists(atPath: tsvURL.path)
+        let hasAnyFile = fm.fileExists(atPath: configURL.path(percentEncoded: false))
+            || fm.fileExists(atPath: tsvURL.path(percentEncoded: false))
             || Self.hasICloudPlaceholder(for: configURL, fileManager: fm)
             || Self.hasICloudPlaceholder(for: tsvURL, fileManager: fm)
         return hasAnyFile ? .unavailableConfig : .missing
@@ -984,7 +984,7 @@ actor FundStore {
         guard !ids.isEmpty else { return [:] }
         let dir = fundsDirectory
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDirectory),
+        guard FileManager.default.fileExists(atPath: dir.path(percentEncoded: false), isDirectory: &isDirectory),
               isDirectory.boolValue else {
             throw CocoaError(.fileReadNoSuchFile)
         }
@@ -1069,7 +1069,7 @@ actor FundStore {
             return (jsonURL, tsvURL)
         }
         // Delete all existing funds.
-        if fm.fileExists(atPath: dir.path) {
+        if fm.fileExists(atPath: dir.path(percentEncoded: false)) {
             for file in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 try fm.removeItem(at: file)
             }
@@ -1077,8 +1077,8 @@ actor FundStore {
         // Copy test data from the bundle.
         for (index, fixture) in fixtures.enumerated() {
             let fundId = testFundIds[index]
-            try fm.copyItem(at: fixture.0, to: dir.appendingPathComponent("\(fundId).json"))
-            try fm.copyItem(at: fixture.1, to: dir.appendingPathComponent("\(fundId).tsv"))
+            try fm.copyItem(at: fixture.0, to: dir.appending(path: "\(fundId).json", directoryHint: .notDirectory))
+            try fm.copyItem(at: fixture.1, to: dir.appending(path: "\(fundId).tsv", directoryHint: .notDirectory))
         }
     }
     #endif
@@ -1089,7 +1089,7 @@ actor FundStore {
     /// history for an empty one (#157). `[]` means a readable header-only file.
     nonisolated func readFundEntries(id: String) -> [FundEntry]? {
         guard Self.isSafeFundID(id) else { return nil }
-        let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
+        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         guard let content = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
         return readableTSV(content)
     }
@@ -1116,7 +1116,7 @@ actor FundStore {
 
     func readFund(tsvURL: URL) -> FundData? {
         let configURL = tsvURL.deletingPathExtension().appendingPathExtension("json")
-        guard fileManager.fileExists(atPath: tsvURL.path),
+        guard fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)),
               var fund = readFundConfig(jsonURL: configURL) else { return nil }
 
         guard let tsvContent = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
@@ -1128,7 +1128,7 @@ actor FundStore {
     func readFundById(_ id: String) -> FundData? {
         resolveStorageLocation()
         guard Self.isSafeFundID(id) else { return nil }
-        let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
+        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         return readFund(tsvURL: tsvURL)
     }
 
@@ -1140,7 +1140,7 @@ actor FundStore {
     /// ignored — protection is best-effort hardening, not a correctness requirement.
     private func applyCompleteProtection(to url: URL) {
         #if os(iOS)
-        try? fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        try? fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path(percentEncoded: false))
         #endif
     }
 
@@ -1166,22 +1166,22 @@ actor FundStore {
     /// orphan config/TSV.
     private func replaceFundPair(id: String, configData: Data, tsvData: Data) throws {
         try requireSafeFundID(id)
-        let configURL = fundsDirectory.appendingPathComponent("\(id).json")
-        let tsvURL = fundsDirectory.appendingPathComponent("\(id).tsv")
+        let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
+        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
             throw Self.incompletePortfolio
         }
         let transactionID = UUID().uuidString
-        let stagedConfig = fundsDirectory.appendingPathComponent(".\(id).\(transactionID).json.stage")
-        let stagedTSV = fundsDirectory.appendingPathComponent(".\(id).\(transactionID).tsv.stage")
+        let stagedConfig = fundsDirectory.appending(path: ".\(id).\(transactionID).json.stage", directoryHint: .notDirectory)
+        let stagedTSV = fundsDirectory.appending(path: ".\(id).\(transactionID).tsv.stage", directoryHint: .notDirectory)
         // Absence is a valid "new pair" state; unreadable existing data is not.
         // Capture both prior files before staging or touching either live member.
-        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path) {
+        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
             try Data(contentsOf: configURL)
         } else {
             nil
         }
-        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path) {
+        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
             try Data(contentsOf: tsvURL)
         } else {
             nil
@@ -1212,9 +1212,9 @@ actor FundStore {
             // pretending the prior pair survived.
             do {
                 if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: configURL.path) { try fileManager.removeItem(at: configURL) }
+                else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
                 if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: tsvURL.path) { try fileManager.removeItem(at: tsvURL) }
+                else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
             } catch {
                 throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
             }
@@ -1250,8 +1250,8 @@ actor FundStore {
         for fund in funds {
             try requireSafeFundID(fund.id)
             for ext in ["json", "tsv"] {
-                let url = fundsDirectory.appendingPathComponent("\(fund.id).\(ext)")
-                if fileManager.fileExists(atPath: url.path) || hasICloudPlaceholder(for: url) {
+                let url = fundsDirectory.appending(path: "\(fund.id).\(ext)", directoryHint: .notDirectory)
+                if fileManager.fileExists(atPath: url.path(percentEncoded: false)) || hasICloudPlaceholder(for: url) {
                     throw CocoaError(.fileWriteFileExists)
                 }
             }
@@ -1287,8 +1287,8 @@ actor FundStore {
     /// True when iCloud holds a legacy `.name.icloud` stub for `url` — the file exists
     /// in the cloud but hasn't downloaded, so writing `url` would race the real copy.
     private nonisolated static func hasICloudPlaceholder(for url: URL, fileManager: FileManager) -> Bool {
-        let stub = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
-        return fileManager.fileExists(atPath: stub.path)
+        let stub = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).icloud", directoryHint: .notDirectory)
+        return fileManager.fileExists(atPath: stub.path(percentEncoded: false))
     }
 
     private func hasICloudPlaceholder(for url: URL) -> Bool {
@@ -1299,8 +1299,8 @@ actor FundStore {
     /// not replace a TSV that still holds entries, can't be read, or hasn't downloaded
     /// yet. Only an explicit clear (`allowClearingEntries`) may do that.
     private func requireNoEntriesToClear(fundId: String) throws {
-        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
-        let hasFile = fileManager.fileExists(atPath: tsvURL.path)
+        let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+        let hasFile = fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
         guard hasFile || hasICloudPlaceholder(for: tsvURL) else { return }
         if hasFile, readFundEntries(id: fundId)?.isEmpty == true { return }
         throw NSError(domain: "FundStore", code: 6, userInfo: [
@@ -1313,8 +1313,8 @@ actor FundStore {
     /// instead of reporting a write that never reached disk.
     private func existingTSVURL(fundId: String) throws -> URL {
         try requireSafeFundID(fundId)
-        let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
-        guard fileManager.fileExists(atPath: tsvURL.path) else {
+        let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+        guard fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) else {
             throw NSError(domain: "FundStore", code: 5, userInfo: [NSLocalizedDescriptionKey: "Fund file not found: \(fundId)"])
         }
         return tsvURL
@@ -1434,14 +1434,14 @@ actor FundStore {
     func updateConfig(fundId: String, config: FundConfig) throws -> Bool {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
-        let configURL = fundsDirectory.appendingPathComponent("\(fundId).json")
-        guard fileManager.fileExists(atPath: configURL.path) else {
+        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else {
             // `false` tells the caller the pair doesn't exist yet and may be written whole.
             // A TSV (or an iCloud stub for either file) means the pair exists but the config
             // isn't available here; recreating it from memory could clobber the real
             // history, so report a failure instead (#157).
-            let tsvURL = fundsDirectory.appendingPathComponent("\(fundId).tsv")
-            if fileManager.fileExists(atPath: tsvURL.path)
+            let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+            if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
                 || hasICloudPlaceholder(for: tsvURL)
                 || hasICloudPlaceholder(for: configURL) {
                 throw NSError(domain: "FundStore", code: 7, userInfo: [
@@ -1479,8 +1479,8 @@ actor FundStore {
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) throws -> Bool {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
-        let configURL = fundsDirectory.appendingPathComponent("\(fundId).json")
-        guard fileManager.fileExists(atPath: configURL.path) else { return false }
+        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else { return false }
 
         let existing = try Data(contentsOf: configURL)
         var existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
@@ -1525,8 +1525,8 @@ actor FundStore {
         let funds = try fundsForBackup()
         guard !funds.isEmpty else {
             // An empty cloud listing cannot authorize deleting local-only data.
-            if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path),
-               try !fileManager.contentsOfDirectory(atPath: local.path).isEmpty {
+            if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path(percentEncoded: false)),
+               try !fileManager.contentsOfDirectory(atPath: local.path(percentEncoded: false)).isEmpty {
                 throw Self.incompletePortfolio
             }
             return (0, nil)
@@ -1536,7 +1536,7 @@ actor FundStore {
         // The local fallback may contain changes made while offline. Preserve
         // its exact bytes outside the migration path instead of erasing them.
         if isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
-           fileManager.fileExists(atPath: local.path) {
+           fileManager.fileExists(atPath: local.path(percentEncoded: false)) {
             let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
             try fileManager.moveItem(at: local, to: archive)
         }
@@ -1549,12 +1549,12 @@ actor FundStore {
 
     private func deleteFundFiles(id: String, in directory: URL) throws {
         try requireSafeFundID(id)
-        let tsvURL = directory.appendingPathComponent("\(id).tsv")
-        let configURL = directory.appendingPathComponent("\(id).json")
-        if fileManager.fileExists(atPath: tsvURL.path) {
+        let tsvURL = directory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+        let configURL = directory.appending(path: "\(id).json", directoryHint: .notDirectory)
+        if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
             try fileManager.removeItem(at: tsvURL)
         }
-        if fileManager.fileExists(atPath: configURL.path) {
+        if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
             try fileManager.removeItem(at: configURL)
         }
     }
@@ -1569,7 +1569,7 @@ actor FundStore {
 
     private func localFundsDirectory() -> URL? {
         fileManager.urls(for: .documentDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("funds")
+            .appending(path: "funds", directoryHint: .isDirectory)
     }
 
     private func fundIds(onPlatform platform: String, in directory: URL) -> Set<String> {
@@ -1627,8 +1627,8 @@ actor FundStore {
                 continue
             }
 
-            let destJSON = fundsDirectory.appendingPathComponent("\(fundId).json")
-            let destTSV = fundsDirectory.appendingPathComponent("\(fundId).tsv")
+            let destJSON = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+            let destTSV = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
 
             try? fileManager.removeItem(at: destJSON)
             try? fileManager.removeItem(at: destTSV)
@@ -1658,8 +1658,8 @@ actor FundStore {
                 Self.logger.warning("skipping directory import with unsafe id: \(baseName, privacy: .private)")
                 continue
             }
-            let jsonFile = sourceDir.appendingPathComponent("\(baseName).json")
-            guard fm.fileExists(atPath: jsonFile.path) else { continue }
+            let jsonFile = sourceDir.appending(path: "\(baseName).json", directoryHint: .notDirectory)
+            guard fm.fileExists(atPath: jsonFile.path(percentEncoded: false)) else { continue }
             do {
                 let configData = try Data(contentsOf: jsonFile)
                 let tsvData = try Data(contentsOf: tsvFile)
@@ -1769,8 +1769,8 @@ actor FundStore {
             let parent = live.deletingLastPathComponent()
             return (
                 live: live,
-                staging: parent.appendingPathComponent(".fund-import-\(transactionID)"),
-                rollback: parent.appendingPathComponent(".fund-rollback-\(transactionID)")
+                staging: parent.appending(path: ".fund-import-\(transactionID)", directoryHint: .isDirectory),
+                rollback: parent.appending(path: ".fund-rollback-\(transactionID)", directoryHint: .isDirectory)
             )
         }
         defer {
@@ -1782,8 +1782,8 @@ actor FundStore {
         for replacement in replacements {
             try fileManager.createDirectory(at: replacement.staging, withIntermediateDirectories: true)
             for fund in staged {
-                let configURL = replacement.staging.appendingPathComponent("\(fund.id).json")
-                let tsvURL = replacement.staging.appendingPathComponent("\(fund.id).tsv")
+                let configURL = replacement.staging.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+                let tsvURL = replacement.staging.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
                 try fund.configData.write(to: configURL, options: .atomic)
                 try fund.tsvData.write(to: tsvURL, options: .atomic)
                 applyCompleteProtection(to: configURL)
@@ -1797,7 +1797,7 @@ actor FundStore {
         var installed = Set<URL>()
         do {
             for replacement in replacements {
-                if fileManager.fileExists(atPath: replacement.live.path) {
+                if fileManager.fileExists(atPath: replacement.live.path(percentEncoded: false)) {
                     try fileManager.moveItem(at: replacement.live, to: replacement.rollback)
                     movedOriginals.insert(replacement.live)
                 }
@@ -1817,7 +1817,7 @@ actor FundStore {
                         try fileManager.moveItem(at: replacement.rollback, to: replacement.live)
                     }
                 } catch {
-                    restorationErrors.append("\(replacement.rollback.path): \(error.localizedDescription)")
+                    restorationErrors.append("\(replacement.rollback.path(percentEncoded: false)): \(error.localizedDescription)")
                 }
             }
             if !restorationErrors.isEmpty {
@@ -1832,7 +1832,7 @@ actor FundStore {
             do {
                 try fileManager.removeItem(at: replacement.rollback)
             } catch {
-                Self.logger.warning("committed fund rollback cleanup failed at \(replacement.rollback.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                Self.logger.warning("committed fund rollback cleanup failed at \(replacement.rollback.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
         recordAllFundsSynced(ids: staged.map(\.id))
@@ -1854,7 +1854,7 @@ actor FundStore {
     }
 
     func exportToBackupJSON() throws -> URL {
-        let exportDir = fileManager.temporaryDirectory.appendingPathComponent("escapemint-export")
+        let exportDir = fileManager.temporaryDirectory.appending(path: "escapemint-export", directoryHint: .isDirectory)
         // Avoid deleting the file an active share sheet is still using.
         let cutoff = Date().addingTimeInterval(-86400)
         if let files = try? fileManager.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
@@ -1900,7 +1900,7 @@ actor FundStore {
         let stamp = Self.backupDateFormatter.string(from: Date())
         let filename = "escapemint-backup-\(stamp)-\(UUID().uuidString.prefix(8)).json"
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent(filename)
+        let url = directory.appending(path: filename, directoryHint: .notDirectory)
         try data.write(to: url, options: .atomic)
         applyCompleteProtection(to: url)
         return url
@@ -1916,14 +1916,14 @@ actor FundStore {
         try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
 
         let timestamp = Self.backupDateFormatter.string(from: Date())
-        let fundBackupDir = backupDir.appendingPathComponent("\(id)_\(timestamp)_\(UUID().uuidString.prefix(8))")
-        let tsvSrc = fundsDirectory.appendingPathComponent("\(id).tsv")
-        let jsonSrc = fundsDirectory.appendingPathComponent("\(id).json")
+        let fundBackupDir = backupDir.appending(path: "\(id)_\(timestamp)_\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        let tsvSrc = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+        let jsonSrc = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
 
         try fm.createDirectory(at: fundBackupDir, withIntermediateDirectories: false)
         do {
-            try fm.copyItem(at: tsvSrc, to: fundBackupDir.appendingPathComponent("\(id).tsv"))
-            try fm.copyItem(at: jsonSrc, to: fundBackupDir.appendingPathComponent("\(id).json"))
+            try fm.copyItem(at: tsvSrc, to: fundBackupDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+            try fm.copyItem(at: jsonSrc, to: fundBackupDir.appending(path: "\(id).json", directoryHint: .notDirectory))
         } catch {
             try? fm.removeItem(at: fundBackupDir)
             throw error
