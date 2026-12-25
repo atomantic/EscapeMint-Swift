@@ -143,6 +143,28 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+        let descriptor: AccessibleChartDescriptor? = {
+            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
+            let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
+            return AccessibleChartDescriptor.timeSeries(
+                title: "Value & Allocation",
+                summary: summary,
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                yDomain: sanitizedChartRange(0, maxY),
+                series: [
+                    AccessibleSeriesSpec(name: "Value", value: \.equity),
+                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                ]
+            )
+        }()
+
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Value & Allocation") {
                 LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
@@ -184,7 +206,8 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .frame(minHeight: plotMinHeight)
             .accessibleChartInspection(
                 title: "Value & Allocation",
-                entries: entries
+                entries: entries,
+                descriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
@@ -201,6 +224,25 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+        let descriptor: AccessibleChartDescriptor? = {
+            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
+            return AccessibleChartDescriptor.timeSeries(
+                title: "Captured Profit",
+                summary: summary,
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Captured Profit",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
+                    AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
+                    AccessibleSeriesSpec(name: "Dividends", value: \.sumDividends),
+                ]
+            )
+        }()
+
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Captured Profit") {
                 LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
@@ -231,7 +273,8 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .frame(minHeight: plotMinHeight)
             .accessibleChartInspection(
                 title: "Captured Profit",
-                entries: entries
+                entries: entries,
+                descriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
@@ -247,6 +290,25 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+        let descriptor: AccessibleChartDescriptor? = {
+            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid \(formatCurrency(last.liquidPnL)), Unrealized \(formatCurrency(last.unrealized)), Realized \(formatCurrency(last.realized))."
+            return AccessibleChartDescriptor.timeSeries(
+                title: "Gain Breakdown",
+                summary: summary,
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Gain",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid", value: \.liquidPnL),
+                    AccessibleSeriesSpec(name: "Unrealized", value: \.unrealized),
+                    AccessibleSeriesSpec(name: "Realized", value: \.realized),
+                ]
+            )
+        }()
+
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Gain Breakdown") {
                 LegendLine(color: .purple, style: .solid, label: "Liquid")
@@ -278,7 +340,8 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .frame(minHeight: plotMinHeight)
             .accessibleChartInspection(
                 title: "Gain Breakdown",
-                entries: entries
+                entries: entries,
+                descriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Liquid", value: formatCurrency(entry.liquidPnL), color: Color.purple),
@@ -294,6 +357,25 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
+        let descriptor: AccessibleChartDescriptor? = {
+            guard !apyEntries.isEmpty, let first = apyEntries.first, let last = apyEntries.last else { return nil }
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid APY \(formatPercent(last.liquidAPY)), Unrealized APY \(formatPercent(last.unrealizedAPY)), Realized APY \(formatPercent(last.realizedAPY))."
+            return AccessibleChartDescriptor.timeSeries(
+                title: "APY Breakdown",
+                summary: summary,
+                points: apyEntries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
+                    AccessibleSeriesSpec(name: "Unrealized APY", value: \.unrealizedAPY),
+                    AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
+                ]
+            )
+        }()
+
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "APY Breakdown") {
                 LegendLine(color: .purple, style: .solid, label: "Liquid")
@@ -325,7 +407,8 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .frame(minHeight: plotMinHeight)
             .accessibleChartInspection(
                 title: "APY Breakdown",
-                entries: apyEntries
+                entries: apyEntries,
+                descriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Liquid", value: formatPercent(entry.liquidAPY), color: Color.purple),

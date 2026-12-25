@@ -96,6 +96,20 @@ struct ChartBoundsButton: View {
 
     private var hasCustomBounds: Bool { bounds?.yMin != nil || bounds?.yMax != nil }
 
+    nonisolated static func boundsAccessibilityValue(bounds: ChartBounds?, isPercent: Bool) -> String {
+        guard let bounds, bounds.yMin != nil || bounds.yMax != nil else {
+            return "Automatic"
+        }
+        var parts: [String] = []
+        if let yMin = bounds.yMin {
+            parts.append("min \(isPercent ? formatPercent(yMin) : formatCurrency(yMin, decimals: 0))")
+        }
+        if let yMax = bounds.yMax {
+            parts.append("max \(isPercent ? formatPercent(yMax) : formatCurrency(yMax, decimals: 0))")
+        }
+        return "Custom: \(parts.joined(separator: ", "))"
+    }
+
     var body: some View {
         Button { showPopover.toggle() } label: {
             Image(systemName: "slider.horizontal.3")
@@ -103,6 +117,8 @@ struct ChartBoundsButton: View {
                 .foregroundColor(hasCustomBounds ? .mint : .textMuted)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Adjust Y-axis bounds")
+        .accessibilityValue(Self.boundsAccessibilityValue(bounds: bounds, isPercent: isPercent))
         .popover(isPresented: $showPopover) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
@@ -191,6 +207,27 @@ struct DerivativesPLChart: View {
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
 
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] })
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid \(formatCurrency(last.liquidPL, decimals: dd)), Realized \(formatCurrency(last.capturedProfit, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "P&L",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "P&L",
+            yFormat: .currency(decimals: dd),
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Liquid", value: \.liquidPL),
+                AccessibleSeriesSpec(name: "Realized", value: \.capturedProfit),
+            ]
+        )
+    }
+
     var body: some View {
         EMChartCard(title: "P&L") {
             LegendLine(color: .orange, style: .solid, label: "Liquid")
@@ -220,7 +257,7 @@ struct DerivativesPLChart: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "P&L", entries: points) { pt in
+                .accessibleChartInspection(title: "P&L", entries: points, descriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
@@ -240,6 +277,26 @@ struct DerivativesAPYChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] })
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid APY \(formatPercent(last.liquidAPY)), Realized APY \(formatPercent(last.realizedAPY))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "APY",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "APY",
+            yFormat: .percent,
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
+                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "APY") {
@@ -270,7 +327,7 @@ struct DerivativesAPYChart: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "APY", entries: points) { pt in
+                .accessibleChartInspection(title: "APY", entries: points, descriptor: chartDescriptor) { pt in
                     [
                         ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
                         ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
@@ -288,6 +345,26 @@ struct DerivativesAPYChart: View {
 struct DerivativesValueChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.costBasis, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Value & Allocation",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: dd),
+            series: [
+                AccessibleSeriesSpec(name: "Notional", value: \.costBasis),
+                AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
+                AccessibleSeriesSpec(name: "Position Value", value: \.positionValue),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
@@ -321,7 +398,7 @@ struct DerivativesValueChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: points) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
@@ -380,6 +457,27 @@ struct DerivativesPriceChart: View {
     var dollarDecimals: Int = 2
     @State private var prepared: DerivativesPriceChartData?
 
+    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> AccessibleChartDescriptor? {
+        let clampedPoints = prepared.clampedPoints
+        guard clampedPoints.count >= 2, let first = clampedPoints.first, let last = clampedPoints.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Average Entry \(formatCurrency(last.avgEntry, decimals: dd)), Liquidation Price \(formatCurrency(last.liqPrice, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Price & Liquidation",
+            summary: summary,
+            points: clampedPoints,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Price",
+            yFormat: .currency(decimals: dd),
+            yDomain: prepared.domain,
+            series: [
+                AccessibleSeriesSpec(name: "Avg Entry") { $0.avgEntry },
+                AccessibleSeriesSpec(name: "Liq Price") { $0.liqPrice },
+            ]
+        )
+    }
+
     var body: some View {
         EMChartCard(title: "Price & Liquidation") {
             LegendLine(color: .orange, style: .solid, label: "Avg Entry")
@@ -407,7 +505,11 @@ struct DerivativesPriceChart: View {
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
                     .frame(height: Layout.chartFrameHeight)
-                    .accessibleChartInspection(title: "Price & Liquidation", entries: prepared.withPosition) { pt in
+                    .accessibleChartInspection(
+                        title: "Price & Liquidation",
+                        entries: prepared.withPosition,
+                        descriptor: makeChartDescriptor(prepared: prepared)
+                    ) { pt in
                         let dd = dollarDecimals
                         return [
                             ChartReadoutLine(label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
@@ -481,6 +583,39 @@ struct DerivativesMarginChart: View {
         .chartYScale(domain: 0...maxLev)
         .chartLegend(.hidden)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.marginBalance, decimals: dd)), Margin Locked \(formatCurrency(last.marginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", last.leverage))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Capital & Leverage",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Capital",
+            yFormat: .currency(decimals: dd),
+            additionalAxes: [
+                AccessibleChartNumericAxis(
+                    title: "Leverage",
+                    range: sanitizedChartRange(0, maxLev),
+                    format: .leverage
+                )
+            ],
+            series: [
+                AccessibleSeriesSpec(name: "Cash", value: \.marginBalance),
+                AccessibleSeriesSpec(name: "Margin Locked", value: \.marginLocked),
+                AccessibleSeriesSpec(
+                    name: "Leverage",
+                    format: .leverage,
+                    usesPrimaryYAxis: false,
+                    value: \.leverage
+                ),
+            ]
+        )
     }
 
     var body: some View {
@@ -495,6 +630,7 @@ struct DerivativesMarginChart: View {
                     .accessibleChartInspection(
                         title: "Capital & Leverage",
                         entries: points,
+                        descriptor: chartDescriptor,
                         usesChartXSelection: false
                     ) { pt in
                         let dd = dollarDecimals
@@ -519,6 +655,28 @@ struct DerivativesMarginChart: View {
 struct DerivativesCapturedProfitChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.sumRealized, decimals: dd)), Funding \(formatCurrency(last.sumFunding, decimals: dd)), Interest \(formatCurrency(last.sumInterest, decimals: dd)), Rebates \(formatCurrency(last.sumRebates, decimals: dd)), Fees \(formatCurrency(-last.sumFees, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Captured Profit",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Captured Profit",
+            yFormat: .currency(decimals: dd),
+            series: [
+                AccessibleSeriesSpec(name: "Realized", value: \.sumRealized),
+                AccessibleSeriesSpec(name: "Funding", value: \.sumFunding),
+                AccessibleSeriesSpec(name: "Interest", value: \.sumInterest),
+                AccessibleSeriesSpec(name: "Rebates", value: \.sumRebates),
+                AccessibleSeriesSpec(name: "Fees") { -$0.sumFees },
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "Captured Profit") {
@@ -564,7 +722,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Captured Profit", entries: points) { pt in
+                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),

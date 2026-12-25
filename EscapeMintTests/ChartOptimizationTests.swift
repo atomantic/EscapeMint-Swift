@@ -230,6 +230,7 @@ final class ChartOptimizationTests: XCTestCase {
         let inspectionModifier = AccessibleChartInspectionModifier<APYPoint>(
             title: "APY",
             entries: [],
+            descriptor: nil,
             usesChartXSelection: true,
             readoutLines: { _ in [] }
         )

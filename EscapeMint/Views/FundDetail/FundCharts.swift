@@ -112,6 +112,7 @@ private struct ChartTooltipSizeKey: PreferenceKey {
             value = next
         }
     }
+    .accessibilityHidden(true)
 }
 
 struct ClampedChartTooltip: View {
@@ -212,6 +213,26 @@ struct ValueChartView: View {
     let version: Int
     @State private var points: [ValuePoint]?
 
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard let points, !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let d = config.dollarDec
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Value & Allocation",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: d),
+            series: [
+                AccessibleSeriesSpec(name: "Value", value: \.value),
+                AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                AccessibleSeriesSpec(name: "Target", value: \.target),
+            ]
+        )
+    }
+
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
             if let last = points?.last {
@@ -252,7 +273,7 @@ struct ValueChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: points) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
                     let d = config.dollarDec
                     return [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
@@ -290,6 +311,26 @@ struct PLChartView: View {
         )
     }
 
+    private func makeChartDescriptor(points: [PLPoint], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let d = config.dollarDec
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.realized, decimals: d)), Liquid \(formatCurrency(last.liquid, decimals: d))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "P&L Over Time",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "P&L",
+            yFormat: .currency(decimals: d),
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Realized", value: \.realized),
+                AccessibleSeriesSpec(name: "Liquid", value: \.liquid),
+            ]
+        )
+    }
+
     var body: some View {
         EMChartCard(title: "P&L Over Time") {
             if let last = points?.last {
@@ -301,6 +342,7 @@ struct PLChartView: View {
         } chart: {
             if let points, let metadata {
                 let domain = metadata.domain
+                let descriptor = makeChartDescriptor(points: points, domain: domain)
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
@@ -329,7 +371,7 @@ struct PLChartView: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "P&L Over Time", entries: points) { pt in
+                .accessibleChartInspection(title: "P&L Over Time", entries: points, descriptor: descriptor) { pt in
                     let d = config.dollarDec
                     return [
                         ChartReadoutLine(label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
@@ -369,6 +411,25 @@ struct APYChartView: View {
         )
     }
 
+    private func makeChartDescriptor(points: [APYPoint], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized APY \(formatPercent(last.realizedAPY)), Liquid APY \(formatPercent(last.liquidAPY))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "APY Over Time",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "APY",
+            yFormat: .percent,
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
+                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
+            ]
+        )
+    }
+
     var body: some View {
         EMChartCard(title: "APY Over Time") {
             if let last = points?.last {
@@ -379,6 +440,7 @@ struct APYChartView: View {
         } chart: {
             if let points, let metadata {
                 let domain = metadata.domain
+                let descriptor = makeChartDescriptor(points: points, domain: domain)
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
@@ -407,7 +469,7 @@ struct APYChartView: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "APY Over Time", entries: points) { pt in
+                .accessibleChartInspection(title: "APY Over Time", entries: points, descriptor: descriptor) { pt in
                     [
                         ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
                         ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
@@ -433,12 +495,52 @@ struct CapturedProfitChartView: View {
     let version: Int
     @State private var points: [ProfitPoint]?
 
+    private func makeChartDescriptor(
+        points: [ProfitPoint],
+        hasExtracted: Bool,
+        hasDividends: Bool,
+        hasInterest: Bool
+    ) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = config.dollarDec
+        var parts = ["Total \(formatCurrency(last.total, decimals: dd))"]
+        var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
+            AccessibleSeriesSpec(name: "Total", value: \.total)
+        ]
+        if hasExtracted {
+            parts.append("Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
+        }
+        if hasDividends {
+            parts.append("Dividends \(formatCurrency(last.cumDividend, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
+        }
+        if hasInterest {
+            parts.append("Interest \(formatCurrency(last.cumInterest, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
+        }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Captured Profit",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Captured Profit",
+            yFormat: .currency(decimals: dd),
+            series: specs
+        )
+    }
+
     var body: some View {
         let pts = points ?? []
         let last = pts.last
         let hasExtracted = (last?.cumExtracted ?? 0) > 0
         let hasDividends = (last?.cumDividend ?? 0) > 0
         let hasInterest = (last?.cumInterest ?? 0) > 0
+        let descriptor = points.flatMap {
+            makeChartDescriptor(points: $0, hasExtracted: hasExtracted, hasDividends: hasDividends, hasInterest: hasInterest)
+        }
 
         EMChartCard(title: "Captured Profit") {
             if let last {
@@ -484,7 +586,7 @@ struct CapturedProfitChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Captured Profit", entries: points) { pt in
+                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: descriptor) { pt in
                     let dd = config.dollarDec
                     var lines: [ChartReadoutLine] = []
                     if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }

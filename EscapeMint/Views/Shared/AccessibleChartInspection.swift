@@ -213,6 +213,7 @@ struct ChartReadoutBanner: View {
 struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     let title: String
     let entries: [T]
+    let descriptor: AccessibleChartDescriptor?
     let usesChartXSelection: Bool
     let readoutLines: (T) -> [ChartReadoutLine]
 
@@ -243,7 +244,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                     handleKeyPress(press)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(title)
+                .accessibilityLabel(descriptor?.accessibilityLabel ?? title)
                 .accessibilityValue(
                     ChartScrubbing.accessibilityValue(
                         entries: entries,
@@ -262,6 +263,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                 .accessibilityAction(named: "Clear selection") {
                     clearSelection()
                 }
+                .optionalChartDescriptor(descriptor)
 
             if let idx = activeIndex {
                 let entry = entries[idx]
@@ -453,12 +455,24 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func optionalChartDescriptor(_ descriptor: AccessibleChartDescriptor?) -> some View {
+        if let descriptor {
+            self.accessibilityChartDescriptor(descriptor)
+        } else {
+            self
+        }
+    }
+}
+
 extension View {
     /// Attaches unified keyboard, VoiceOver, touch, and hover-safe pointer inspection
-    /// to an interactive chart plot.
+    /// (plus optional Audio Graphs `AXChartDescriptor`) to an interactive chart plot.
     func accessibleChartInspection<T: DateIdentifiable>(
         title: String,
         entries: [T],
+        descriptor: AccessibleChartDescriptor? = nil,
         usesChartXSelection: Bool = true,
         readoutLines: @escaping (T) -> [ChartReadoutLine]
     ) -> some View {
@@ -466,6 +480,7 @@ extension View {
             AccessibleChartInspectionModifier(
                 title: title,
                 entries: entries,
+                descriptor: descriptor,
                 usesChartXSelection: usesChartXSelection,
                 readoutLines: readoutLines
             )
