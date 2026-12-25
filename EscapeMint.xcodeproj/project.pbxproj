@@ -49,6 +49,7 @@
 		237C11327A55B367CD5EC233 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0536F00CCC4E2347521E1B56 /* Theme.swift */; };
 		264B08D4BF510C5ECFCB7EED /* coinbasetest-btc.json in Resources */ = {isa = PBXBuildFile; fileRef = 73E706FC8B143B51FB8C2E3C /* coinbasetest-btc.json */; };
 		26FC0CD3D4E75BA85FBDD8D4 /* StoreSideEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35E92242D8AFD2A3779102DE /* StoreSideEffects.swift */; };
+		26FD36E262523F5E3C816620 /* WidgetAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20BD5EDCD566A6938173DF7C /* WidgetAccessibilityTests.swift */; };
 		273582A9EC254FCE026E78AB /* StoreDockBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18B568AF3D3DF9595431CEBE /* StoreDockBadge.swift */; };
 		28D2CA85A2C3C35EAF9B6A12 /* ScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7D721D20792FDF4CA9560B7 /* ScreenshotTests.swift */; };
 		2B676A43D4F8628DEA0F5879 /* DCANotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEEDEDE31CF3AEE44DEDE3EE /* DCANotificationManager.swift */; };
@@ -79,6 +80,7 @@
 		4410F30862490B374CCE6632 /* EditFundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5178FBFF2608094D106457C0 /* EditFundView.swift */; };
 		4728DC6C08A385211230D45E /* SpotlightIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4BBCB99D2DC606FB7140405 /* SpotlightIndexer.swift */; };
 		47A476C6FA1E0448497B30B6 /* IsolatedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60701529C87BD5979DB64216 /* IsolatedStore.swift */; };
+		4895B4E5FEE0373B01D8874F /* WidgetAccessibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20BD5EDCD566A6938173DF7C /* WidgetAccessibilityTests.swift */; };
 		48A30A0CFA66F30838CB6EF0 /* soxl-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 084093149C739681B44B6CC8 /* soxl-weekly.json */; };
 		48B9FEC85A997B31A366F9E4 /* coinbasetest-btc.tsv in Resources */ = {isa = PBXBuildFile; fileRef = EE13E05BF89434FDA4849CA4 /* coinbasetest-btc.tsv */; };
 		4908790C3389FC2842ED00B0 /* StorageFallbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3E7DE8D9489AE0B0E85A6B5 /* StorageFallbackTests.swift */; };
@@ -323,6 +325,7 @@
 		1EBD2F44F071A77BF92A788B /* WidgetSnapshotTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotTransport.swift; sourceTree = "<group>"; };
 		2057B87E511BC30733DF4121 /* EscapeMintTests_macOS.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = EscapeMintTests_macOS.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		206783117061273B786BA40A /* DerivativesCharts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DerivativesCharts.swift; sourceTree = "<group>"; };
+		20BD5EDCD566A6938173DF7C /* WidgetAccessibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetAccessibilityTests.swift; sourceTree = "<group>"; };
 		21D4714188FFBF94FFC7D146 /* robinhoodtest-spxl.tsv */ = {isa = PBXFileReference; path = "robinhoodtest-spxl.tsv"; sourceTree = "<group>"; };
 		2259AF8CF6454043EE230821 /* robinhoodtest-tqqq.tsv */ = {isa = PBXFileReference; path = "robinhoodtest-tqqq.tsv"; sourceTree = "<group>"; };
 		2324DA91E49C3F0CD95CE1DE /* robinhoodtest-spxl.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "robinhoodtest-spxl.json"; sourceTree = "<group>"; };
@@ -685,6 +688,7 @@
 				9463BF27DD8F902F60445782 /* StorageTests.swift */,
 				9F7B7E3C8F5061D41B0F2C02 /* TSVAppendTests.swift */,
 				D7A438C6496C954A5D23A2B8 /* UnreadableFundTests.swift */,
+				20BD5EDCD566A6938173DF7C /* WidgetAccessibilityTests.swift */,
 			);
 			path = EscapeMintTests;
 			sourceTree = "<group>";
@@ -1216,6 +1220,7 @@
 				7E832BFA791B32229E68C2AC /* StorageTests.swift in Sources */,
 				9545152C5E380692610CA0D1 /* TSVAppendTests.swift in Sources */,
 				9CD25880C66BE1210B83855E /* UnreadableFundTests.swift in Sources */,
+				26FD36E262523F5E3C816620 /* WidgetAccessibilityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1251,6 +1256,7 @@
 				32C56FBC2CDBC51A4D6E4378 /* StorageTests.swift in Sources */,
 				8B8C05F591A04B5925577AF0 /* TSVAppendTests.swift in Sources */,
 				764532FBA02DC6EC502C42DE /* UnreadableFundTests.swift in Sources */,
+				4895B4E5FEE0373B01D8874F /* WidgetAccessibilityTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
