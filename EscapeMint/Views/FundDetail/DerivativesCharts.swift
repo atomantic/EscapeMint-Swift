@@ -352,9 +352,9 @@ struct DerivativesPriceChart: View {
         let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
         // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
         let maxReasonableLiq = (withPosition.map(\.avgEntry).max() ?? 1) * 3
-        let clampedPoints = withPosition.map { pt -> (id: String, date: String, avgEntry: Double, liqPrice: Double) in
+        let clampedPoints = withPosition.map { pt -> (id: String, dateValue: Date, avgEntry: Double, liqPrice: Double) in
             let clamped = pt.liqPrice < 0 ? 0 : min(pt.liqPrice, maxReasonableLiq)
-            return (id: pt.id, date: pt.date, avgEntry: pt.avgEntry, liqPrice: clamped)
+            return (id: pt.id, dateValue: pt.dateValue, avgEntry: pt.avgEntry, liqPrice: clamped)
         }
         EMChartCard(title: "Price & Liquidation") {
             LegendDot(color: .orange, label: "Avg Entry")
@@ -364,11 +364,10 @@ struct DerivativesPriceChart: View {
             if clampedPoints.count >= 2 {
                 Chart {
                     ForEach(clampedPoints, id: \.id) { pt in
-                        let d = parseISODate(pt.date)
-                        LineMark(x: .value("Date", d), y: .value("Avg Entry", pt.avgEntry))
+                        LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
                             .foregroundStyle(by: .value("Series", "Avg Entry"))
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Liq Price", pt.liqPrice))
+                        LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
                             .foregroundStyle(by: .value("Series", "Liq Price"))
                             .interpolationMethod(.monotone)
                             .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))

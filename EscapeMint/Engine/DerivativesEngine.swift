@@ -18,8 +18,14 @@ struct DerivativesAccumulator {
     var totalBuyCost = 0.0
     var totalBuyContracts = 0.0
 
+    private(set) var firstDate: String?
+    private(set) var latestEntry: FundEntry?
+    // Cycle-based daysActive (derivatives: a BUY opens a cycle, every SELL closes it)
+    private var cycleStartDate: String?
+    private var cumulativeActiveDays = 0.0
+
     /// Advance the accumulator over one entry. Pure with respect to external state —
-    /// it only mutates `self`.
+    /// it only mutates `self`. Entries must be applied in chronological order.
     mutating func apply(_ entry: FundEntry) {
         let contracts = entry.contracts ?? 0
         let amount = entry.amount ?? 0
@@ -39,6 +45,7 @@ struct DerivativesAccumulator {
             cumFees += absFee
             marginBalance -= absFee
             if tradePrice > 0 { lastTradePrice = tradePrice }
+            if cycleStartDate == nil { cycleStartDate = entry.date }
         case .SELL:
             let sellContracts = min(contracts, totalBuyContracts)
             if sellContracts > 0 {
@@ -55,6 +62,10 @@ struct DerivativesAccumulator {
             cumFees += absFee
             marginBalance -= absFee
             if tradePrice > 0 { lastTradePrice = tradePrice }
+            if let csd = cycleStartDate {
+                cumulativeActiveDays += max(0, Double(daysBetween(csd, entry.date)))
+                cycleStartDate = nil
+            }
         case .FUNDING:
             cumFunding += amount
             marginBalance += amount
@@ -71,11 +82,54 @@ struct DerivativesAccumulator {
         default:
             break
         }
+
+        firstDate = firstDate ?? entry.date
+        latestEntry = entry
     }
 
     /// Volume-weighted average cost per contract of the currently open position.
     var avgCostPerContract: Double {
         totalBuyContracts > 0 ? totalBuyCost / totalBuyContracts : 0
+    }
+
+    /// Margin balance using the latest recorded cash override when present.
+    var effectiveMarginBalance: Double {
+        latestEntry?.cash ?? marginBalance
+    }
+
+    /// Unrealized P&L using the latest recorded override when present, else estimated from `lastTradePrice`.
+    var unrealized: Double {
+        latestEntry?.unrealized_pnl ?? ((lastTradePrice - avgCostPerContract) * position)
+    }
+
+    /// Days active across closed and currently open trade cycles, or calendar span before the first buy.
+    func daysActive(asOf asOfDate: String) -> Int {
+        let endDate = latestEntry?.date ?? asOfDate
+        let currentCycleDays = cycleStartDate.map { max(0, Double(daysBetween($0, endDate))) } ?? 0
+        let hasActiveHistory = cycleStartDate != nil || cumulativeActiveDays > 0
+        return hasActiveHistory
+            ? max(1, Int(cumulativeActiveDays + currentCycleDays))
+            : max(1, daysBetween(firstDate ?? asOfDate, endDate))
+    }
+
+    /// Fund totals as of `asOfDate`, after every applied entry.
+    func position(config: FundConfig, asOfDate: String) -> FundPosition {
+        let days = daysActive(asOf: asOfDate)
+        let effectiveMB = effectiveMarginBalance
+        let unrealizedPnl = unrealized
+        let isClosed = config.status == .closed
+        let freeCollateral = effectiveMB - totalBuyCost
+        let equity = effectiveMB + unrealizedPnl
+        return FundPosition(
+            fundSize: isClosed ? 0 : effectiveMB,
+            currentValue: isClosed ? 0 : equity,
+            cash: isClosed ? 0 : freeCollateral,
+            startInput: totalBuyCost,
+            realized: cumRealized,
+            unrealized: isClosed ? 0 : unrealizedPnl,
+            weightedCapital: effectiveMB * Double(days),
+            daysActive: days
+        )
     }
 }
 
@@ -83,45 +137,21 @@ struct DerivativesAccumulator {
 
 func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metrics: FundMetrics, state: FundState) {
     let config = fund.config
-    let entries = fund.entries.sorted { $0.date < $1.date }
     var acc = DerivativesAccumulator()
-
-    // Cycle-based daysActive (derivatives: every SELL ends cycle)
-    var cycleStartDate: String?
-    var cumulativeActiveDays = 0.0
-
-    for entry in entries {
+    for entry in sortedChronologically(fund.entries) {
         acc.apply(entry)
-
-        // Cycle bookkeeping: a BUY opens a cycle, every SELL closes it.
-        switch entry.action {
-        case .BUY:
-            if cycleStartDate == nil { cycleStartDate = entry.date }
-        case .SELL:
-            if let csd = cycleStartDate {
-                cumulativeActiveDays += max(0, Double(daysBetween(csd, entry.date)))
-                cycleStartDate = nil
-            }
-        default: break
-        }
     }
 
-    // Add current open cycle
-    let endDate = entries.last?.date ?? asOfDate
-    let currentCycleDays = cycleStartDate.map { max(0, Double(daysBetween($0, endDate))) } ?? 0
-    let hasActiveHistory = cycleStartDate != nil || cumulativeActiveDays > 0
-    let daysActive = hasActiveHistory
-        ? max(1, Int(cumulativeActiveDays + currentCycleDays))
-        : max(1, daysBetween(entries.first?.date ?? asOfDate, endDate))
-
-    let effectiveMarginBalance = entries.last?.cash ?? acc.marginBalance
-    let unrealized = entries.last?.unrealized_pnl ?? ((acc.lastTradePrice - acc.avgCostPerContract) * acc.position)
+    let pos = acc.position(config: config, asOfDate: asOfDate)
+    let daysActive = pos.daysActive
+    let effectiveMarginBalance = acc.effectiveMarginBalance
+    let unrealized = acc.unrealized
     // Web app: realized = trade P&L only; funding/interest/rebates are separate
-    let realized = acc.cumRealized
+    let realized = pos.realized
     // Web app: liquidPnl includes funding/interest/rebates but NOT fees
     let liquidPL = realized + unrealized + acc.cumFunding + acc.cumInterest + acc.cumRebates
     let equity = effectiveMarginBalance + unrealized
-    let costBasis = acc.totalBuyCost
+    let costBasis = pos.startInput
 
     // APY from capital base — matches web app fund-metrics.ts derivatives branch
     let capitalBase = effectiveMarginBalance - liquidPL
@@ -134,11 +164,8 @@ func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metri
         liquidAPY = computeCompoundAPY(liquidPL / denominator, daysActive)
     }
 
-    let isClosed = config.status == .closed
     let freeCollateral = effectiveMarginBalance - costBasis
-    let fundSize = isClosed ? 0 : effectiveMarginBalance
-    let currentValue = isClosed ? 0 : equity
-    let projAnnual = computeProjectedAnnualReturn(currentValue, realizedAPY)
+    let projAnnual = computeProjectedAnnualReturn(pos.currentValue, realizedAPY)
 
     // TWFS: use marginBalance as the "deployed capital" basis
     let twfs = effectiveMarginBalance
@@ -147,15 +174,15 @@ func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metri
         id: fund.id, platform: fund.platform, ticker: fund.ticker,
         status: config.status ?? .active, fundType: config.fund_type ?? .stock,
         category: config.category,
-        fundSize: fundSize, currentValue: currentValue,
-        startInput: costBasis, daysActive: daysActive,
+        fundSize: pos.fundSize, currentValue: pos.currentValue,
+        startInput: pos.startInput, daysActive: daysActive,
         timeWeightedFundSize: twfs,
-        realizedGains: realized, unrealizedGains: isClosed ? 0 : unrealized,
+        realizedGains: realized, unrealizedGains: pos.unrealized,
         realizedAPY: realizedAPY, liquidAPY: liquidAPY,
         projectedAnnualReturn: projAnnual,
         gainUsd: unrealized, gainPct: costBasis > 0 ? unrealized / costBasis : 0,
         totalDividends: 0, totalExpenses: acc.cumFees, totalCashInterest: acc.cumInterest,
-        cash: isClosed ? 0 : freeCollateral
+        cash: pos.cash
     )
 
     let state = FundState(

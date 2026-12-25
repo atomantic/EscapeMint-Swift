@@ -53,37 +53,95 @@ private func latestPointPerDate<T: DateIdentifiable>(_ points: [T]) -> [T] {
 struct PLPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let realized: Double
     let liquid: Double
+
+    init(id: String, date: String, parsedDate: Date? = nil, realized: Double, liquid: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.realized = realized
+        self.liquid = liquid
+    }
 }
 
 struct APYPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let realizedAPY: Double
     let liquidAPY: Double
+
+    init(id: String, date: String, parsedDate: Date? = nil, realizedAPY: Double, liquidAPY: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.realizedAPY = realizedAPY
+        self.liquidAPY = liquidAPY
+    }
 }
 
 struct ProfitPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let cumDividend: Double
     let cumInterest: Double
     let cumExtracted: Double
     var total: Double { cumDividend + cumInterest + cumExtracted }
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        cumDividend: Double,
+        cumInterest: Double,
+        cumExtracted: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.cumDividend = cumDividend
+        self.cumInterest = cumInterest
+        self.cumExtracted = cumExtracted
+    }
 }
 
 struct ValuePoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let value: Double
     let invested: Double
     let target: Double
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        value: Double,
+        invested: Double,
+        target: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.value = value
+        self.invested = invested
+        self.target = target
+    }
 }
 
 struct DerivativesChartPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     // Value & Allocation
     let costBasis: Double
     let positionValue: Double
@@ -107,6 +165,50 @@ struct DerivativesChartPoint: DateIdentifiable {
     let sumInterest: Double
     let sumRebates: Double
     let sumFees: Double
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        costBasis: Double,
+        positionValue: Double,
+        avgEntry: Double,
+        liqPrice: Double,
+        position: Double,
+        marginBalance: Double,
+        marginLocked: Double,
+        leverage: Double,
+        capturedProfit: Double,
+        liquidPL: Double,
+        realizedAPY: Double,
+        liquidAPY: Double,
+        sumRealized: Double,
+        sumFunding: Double,
+        sumInterest: Double,
+        sumRebates: Double,
+        sumFees: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.costBasis = costBasis
+        self.positionValue = positionValue
+        self.avgEntry = avgEntry
+        self.liqPrice = liqPrice
+        self.position = position
+        self.marginBalance = marginBalance
+        self.marginLocked = marginLocked
+        self.leverage = leverage
+        self.capturedProfit = capturedProfit
+        self.liquidPL = liquidPL
+        self.realizedAPY = realizedAPY
+        self.liquidAPY = liquidAPY
+        self.sumRealized = sumRealized
+        self.sumFunding = sumFunding
+        self.sumInterest = sumInterest
+        self.sumRebates = sumRebates
+        self.sumFees = sumFees
+    }
 }
 
 // MARK: - Chart Computation Helpers
@@ -154,17 +256,17 @@ func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint
     // Collapse to end-of-day, sample, then compute target per sampled point
     let sampled = sampleArray(latestPerDate(allWithInvested) { $0.entry.date })
 
-    // Binary-search each sampled date's upper bound in the ordered entries rather than
-    // filtering the whole history per point.
+    // Walk ordered entries once alongside the sampled dates, updating expected target incrementally.
+    var targetAcc = ExpectedTargetAccumulator(config: config)
+    var cursor = 0
     return sampled.map { item in
-        var lo = 0
-        var hi = ordered.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if ordered[mid].date <= item.entry.date { lo = mid + 1 } else { hi = mid }
+        while cursor < ordered.count && ordered[cursor].date <= item.entry.date {
+            if let trade = entryToTrade(ordered[cursor]) {
+                targetAcc.apply(trade)
+            }
+            cursor += 1
         }
-        let trades = entriesToTrades(Array(ordered[0..<lo]))
-        let target = computeExpectedTarget(config: config, trades: trades, asOfDate: item.entry.date)
+        let target = targetAcc.target(asOf: item.entry.date)
         return ValuePoint(id: item.entry.date, date: item.entry.date, value: item.entry.value, invested: item.invested, target: target)
     }
 }
