@@ -345,7 +345,7 @@ func buildCashSyncEntry(
 ) -> Result<(fundId: String, entry: FundEntry), CashSyncSkip> {
     let manageCash = source.config.manage_cash != false
     guard !manageCash, let amt = entry.amount, amt > 0,
-          (entry.action == .BUY || entry.action == .SELL) else {
+          entry.action == .BUY || entry.action == .SELL else {
         return .failure(manageCash ? .managesOwnCash : .notATrade)
     }
 

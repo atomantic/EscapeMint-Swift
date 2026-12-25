@@ -54,8 +54,8 @@ final class SpotlightIndexer: Sendable {
     )
     /// Protects `defaults`, `revision`, and `indexedFingerprints`. Always released before
     /// constructing `CSSearchableItem` objects or invoking CoreSpotlight APIs.
-    // The index may complete synchronously. A late completion must never
-    // forget an identifier that a more recent reconciliation indexed again.
+    /// The index may complete synchronously. A late completion must never
+    /// forget an identifier that a more recent reconciliation indexed again.
     private let lock = NSRecursiveLock()
     nonisolated(unsafe) private var revision: UInt = 0  // only touched under lock
     nonisolated(unsafe) private var indexedFingerprints: [String: MetadataFingerprint] = [:]  // only touched under lock

@@ -1,0 +1,8 @@
+# Test-only SwiftLint overrides. Production targets (EscapeMint, EscapeMintWidget, Shared)
+# keep these rules strictly enforced.
+disabled_rules:
+  - force_try
+  - force_cast
+  - nesting
+  - comma
+  - non_optional_string_data_conversion

@@ -33,7 +33,30 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-CI runs both the iOS and macOS test suites on every PR.
+CI runs both the iOS and macOS test suites on every PR, with `SWIFT_TREAT_WARNINGS_AS_ERRORS: YES` enabled in `project.yml`.
+
+## Linting & Pre-commit
+
+Install the local lint tools and git hooks (matches the CI `lint` job):
+
+```bash
+brew install pre-commit swiftlint shellcheck actionlint
+pre-commit install
+```
+
+Run all checks via `pre-commit`:
+
+```bash
+pre-commit run --all-files
+```
+
+Or run the exact CI `lint` commands individually:
+
+```bash
+shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
+actionlint -shellcheck="$(command -v shellcheck)"
+swiftlint lint --strict
+```
 
 ## Releases
 

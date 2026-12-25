@@ -220,7 +220,7 @@ capture_locale() {
     sleep 1
 
     local count
-    count=$(ls "$out_dir"/*.png 2>/dev/null | wc -l | tr -d ' ')
+    count=$(find "$out_dir" -maxdepth 1 -name '*.png' | wc -l | tr -d ' ')
     echo "   ✅ $lang/macos: $count screenshots"
 }
 
@@ -239,7 +239,7 @@ echo "=========================================="
 for lang in "${LANGUAGES[@]}"; do
     dir="$SCREENSHOTS_DIR/$lang/macos"
     if [[ -d "$dir" ]]; then
-        count=$(ls "$dir"/*.png 2>/dev/null | wc -l | tr -d ' ')
+        count=$(find "$dir" -maxdepth 1 -name '*.png' | wc -l | tr -d ' ')
         echo "  $lang/macos: $count screenshots"
     fi
 done

@@ -15,7 +15,7 @@ enum AppearanceMode: String, CaseIterable, Sendable {
 }
 
 @MainActor @Observable
-final class AppearanceManager: Sendable {
+final class AppearanceManager {
     static let shared = AppearanceManager()
 
     var mode: AppearanceMode {

@@ -1,0 +1,60 @@
+# SwiftLint configuration for EscapeMint (Swift 6.0)
+# Run locally with: swiftlint lint --strict
+
+included:
+  - EscapeMint
+  - EscapeMintWidget
+  - Shared
+  - EscapeMintTests
+  - EscapeMintUITests
+
+excluded:
+  - build
+  - build-macos
+  - .build
+  - EscapeMint.xcodeproj
+
+# Swift 6.0 concurrency opt-in rules (`redundant_sendable` is enabled by default)
+opt_in_rules:
+  - incompatible_concurrency_annotation
+
+disabled_rules:
+  # Requires SourceKit, which is unavailable in the static Linux SwiftLint binary used in CI.
+  - statement_position
+  # Financial math and chart code legitimately uses short identifiers (x, y, r, n, t, id, fv, pv).
+  - identifier_name
+  # Codebase intentionally uses trailing commas in multiline collection literals.
+  - trailing_comma
+  # Explicit `= nil` on SwiftUI struct properties is required for synthesized memberwise initializers.
+  - implicit_optional_initialization
+  # `String(decoding:as: UTF8.self)` is intentionally non-failable for tolerant UTF-8 decoding.
+  - optional_data_string_conversion
+  # Existing SwiftUI views and engine functions exceed default size/complexity thresholds;
+  # avoid invasive refactors in the initial linter rollout.
+  - file_length
+  - function_body_length
+  - type_body_length
+  - cyclomatic_complexity
+  - large_tuple
+  - function_parameter_count
+
+# Existing codebase has prose string literals (e.g. IntroContent.swift) up to 881 chars and
+# lines over 120 chars across 64 files. Setting an explicit threshold keeps CI green in
+# `--strict` mode without `continue-on-error` while bounding new lines.
+line_length:
+  warning: 900
+  error: 1000
+  ignores_comments: true
+  ignores_urls: true
+  ignores_interpolated_strings: true
+
+custom_rules:
+  nonisolated_unsafe_justification:
+    name: "nonisolated(unsafe) Justification"
+    regex: 'nonisolated\(unsafe\)(?![^\n]*//)'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - string
+    message: "nonisolated(unsafe) must include a trailing // justification comment (see CONTRIBUTING.md)."
+    severity: error

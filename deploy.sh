@@ -156,7 +156,7 @@ fi
 #   - hard-error when an explicit per-platform flag (--ios/--macos)
 #     requests a scheme that doesn't exist
 AVAILABLE_SCHEMES=$(xcodebuild -project "$PROJECT" -list 2>/dev/null || true)
-has_scheme() { echo "$AVAILABLE_SCHEMES" | grep -qxE "[[:space:]]*$1"; }
+has_scheme() { grep -qxE "[[:space:]]*$1" <<< "$AVAILABLE_SCHEMES"; }
 
 HAS_IOS=false;   has_scheme "$SCHEME_IOS"   && HAS_IOS=true
 HAS_MACOS=false; has_scheme "$SCHEME_MACOS" && HAS_MACOS=true

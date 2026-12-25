@@ -346,7 +346,7 @@ for LANG in "${LANGUAGES[@]}"; do
         IFS='|' read -r _ _ DEVICE_FOLDER _ _ <<< "$device_spec"
         DIR="$SCREENSHOTS_DIR/$LANG/$DEVICE_FOLDER"
         if [[ -d "$DIR" ]]; then
-            COUNT=$(ls "$DIR"/*.png 2>/dev/null | wc -l | tr -d ' ')
+            COUNT=$(find "$DIR" -maxdepth 1 -name '*.png' | wc -l | tr -d ' ')
             echo "  $LANG/$DEVICE_FOLDER: $COUNT screenshots"
         fi
     done

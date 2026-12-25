@@ -302,7 +302,6 @@ struct PlatformsView: View {
         }
     }
 
-
     private func attemptDelete(_ info: PlatformInfo) {
         platformToDelete = info
     }

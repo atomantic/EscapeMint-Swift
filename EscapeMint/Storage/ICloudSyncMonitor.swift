@@ -115,6 +115,7 @@ final class ICloudSyncMonitor {
         debounceTask?.cancel()
         debounceTask = nil
         pendingDebouncedScope = nil
+        // swiftlint:disable:next notification_center_detachment
         NotificationCenter.default.removeObserver(self)
         isMonitoring = false
     }

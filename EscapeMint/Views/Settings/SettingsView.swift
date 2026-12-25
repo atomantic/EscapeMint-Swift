@@ -675,7 +675,7 @@ private struct SettingsAppIcon: View {
     var body: some View {
         platformImage
             .resizable()
-            .aspectRatio(contentMode: .fit)
+            .scaledToFit()
             .frame(width: 60, height: 60)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityHidden(true)

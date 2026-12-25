@@ -97,7 +97,6 @@ private let yearFormatter: DateFormatter = {
 
 /// Cached historical data — loaded once from disk, shared across all intro charts
 
-
 /// Shared price/target sample data used by TraditionalDCAChart and BuySellZonesChart
 /// Uses 200 points for smooth step-based area fills
 private let sharedPriceTargetData: (data: [PriceTargetPoint], yMin: Double, yMax: Double) = {
@@ -136,7 +135,7 @@ private func zoneBackground(proxy: ChartProxy, data: [PriceTargetPoint], visible
     GeometryReader { geo in
         if let plotFrame = proxy.plotFrame {
             let plotArea = geo[plotFrame]
-            Canvas { context, size in
+            Canvas { context, _ in
                 let visible = Array(data.prefix(visibleCount))
                 guard visible.count >= 2 else { return }
 

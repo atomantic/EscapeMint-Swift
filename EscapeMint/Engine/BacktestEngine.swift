@@ -599,7 +599,7 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
                     }
                 } else if !config.accumulate {
                     let sf = sellProportion
-                    costBasis = costBasis * (1 - sf)
+                    costBasis *= (1 - sf)
                     discountedSum *= (1 - sf)
                 }
 

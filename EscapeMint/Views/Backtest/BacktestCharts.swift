@@ -466,4 +466,3 @@ fileprivate extension View {
         modifier(ChartCardModifier())
     }
 }
-

@@ -67,6 +67,18 @@ xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
 git push --follow-tags    # Push build-bump commit and annotated release tag
 ```
 
+## Lint & Pre-commit Commands
+
+Install once: `brew install pre-commit swiftlint shellcheck actionlint && pre-commit install`
+
+```bash
+pre-commit run --all-files
+# Or run the exact CI lint commands individually:
+shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
+actionlint -shellcheck="$(command -v shellcheck)"
+swiftlint lint --strict
+```
+
 ## Architecture
 
 - **Engine** (`EscapeMint/Engine/`): Pure functions, no side effects. Ported from TypeScript.
