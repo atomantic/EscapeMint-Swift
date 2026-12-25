@@ -1,6 +1,7 @@
 import XCTest
 import CoreSpotlight
 import LocalAuthentication
+import Security
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -223,6 +224,124 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(auth.isEnabled)
         XCTAssertFalse(auth.isUnlocked)
         XCTAssertNil(auth.settingError)
+    }
+
+    @MainActor
+    func testAuthManagerCachesIsEnabledAcrossRepeatedReads() {
+        var readCount = 0
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return true
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertEqual(readCount, 1, "Initial load should read the Keychain backing store once")
+        for _ in 0..<1_000 {
+            XCTAssertTrue(auth.isEnabled)
+        }
+        XCTAssertEqual(readCount, 1, "Repeated isEnabled reads must stay in memory without re-reading Keychain")
+    }
+
+    @MainActor
+    func testAuthManagerSetEnabledUpdatesCacheWithoutRereadingKeychain() {
+        var readCount = 0
+        var shouldFailWrite = true
+        var persistedValues: [Bool] = []
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return true
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            persistEnabled: { value in
+                if shouldFailWrite {
+                    throw NSError(domain: "AuthPersistenceTests", code: 2)
+                }
+                persistedValues.append(value)
+            },
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertFalse(auth.setEnabled(false))
+        XCTAssertTrue(auth.isEnabled, "Failed write must leave cached isEnabled unchanged")
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(readCount, 1)
+
+        shouldFailWrite = false
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.isEnabled, "Successful write must update cached isEnabled")
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertEqual(persistedValues, [false])
+        XCTAssertEqual(readCount, 1, "Updating isEnabled must not re-read Keychain")
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(persistedValues, [false, true])
+        XCTAssertEqual(readCount, 1)
+    }
+
+    @MainActor
+    func testAuthManagerMigratesLegacyUserDefaultsOnceOnInit() {
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: AppStorageKeys.biometricAuth)
+        var readCount = 0
+        var migratedValues: [Bool] = []
+
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return nil
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            persistEnabled: { migratedValues.append($0) },
+            defaults: defaults
+        )
+
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(migratedValues, [true], "Legacy UserDefaults value must migrate to Keychain once on init")
+        XCTAssertNil(defaults.object(forKey: AppStorageKeys.biometricAuth), "Legacy key must be removed after migration")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertEqual(readCount, 1)
+    }
+
+    @MainActor
+    func testAuthManagerFallsBackToUserDefaultsOnInitialReadError() {
+        let defaultsWithLegacy = makeScratchDefaults()
+        defaultsWithLegacy.set(true, forKey: AppStorageKeys.biometricAuth)
+        var readCount = 0
+
+        let authWithLegacy = AuthManager(
+            readEnabled: {
+                readCount += 1
+                throw KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            defaults: defaultsWithLegacy
+        )
+
+        XCTAssertTrue(authWithLegacy.isEnabled, "Keychain read error should fall back to legacy UserDefaults value")
+        XCTAssertFalse(authWithLegacy.isUnlocked)
+        XCTAssertTrue(authWithLegacy.isEnabled)
+        XCTAssertEqual(readCount, 1)
+
+        let emptyDefaults = makeScratchDefaults()
+        let authWithoutLegacy = AuthManager(
+            readEnabled: {
+                readCount += 1
+                throw KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            defaults: emptyDefaults
+        )
+
+        XCTAssertFalse(authWithoutLegacy.isEnabled, "Keychain read error without legacy key should default to disabled")
+        XCTAssertTrue(authWithoutLegacy.isUnlocked)
+        XCTAssertEqual(readCount, 2)
     }
 
     // MARK: - DCANotificationManager
