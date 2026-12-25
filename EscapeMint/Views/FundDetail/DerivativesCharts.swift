@@ -217,16 +217,14 @@ struct DerivativesPLChart: View {
                 .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] }))
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
-                            (label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "P&L", entries: points) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -267,15 +265,13 @@ struct DerivativesAPYChart: View {
                 .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] }))
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "APY", entries: points) { pt in
+                    [
+                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
+                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -318,17 +314,15 @@ struct DerivativesValueChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
-                            (label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
-                            (label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: points) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
+                        ChartReadoutLine(label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
+                        ChartReadoutLine(label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -405,16 +399,14 @@ struct DerivativesPriceChart: View {
                     .chartYScale(domain: prepared.domain)
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
-                    .chartOverlay { proxy in
-                        let dd = dollarDecimals
-                        ChartHoverOverlayView(proxy: proxy, entries: prepared.withPosition) { pt in
-                            [
-                                (label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
-                                (label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
-                            ]
-                        }
-                    }
                     .frame(height: Layout.chartFrameHeight)
+                    .accessibleChartInspection(title: "Price & Liquidation", entries: prepared.withPosition) { pt in
+                        let dd = dollarDecimals
+                        return [
+                            ChartReadoutLine(label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
+                            ChartReadoutLine(label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
+                        ]
+                    }
                 } else {
                     Text("Not enough position data")
                         .font(.caption).foregroundColor(.textMuted)
@@ -437,63 +429,6 @@ struct DerivativesPriceChart: View {
 
 func derivativesMaxLeverage(_ points: [DerivativesChartPoint]) -> Double {
     max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2)
-}
-
-struct DerivativesMarginHoverOverlay: View {
-    let points: [DerivativesChartPoint]
-    let dollarDecimals: Int
-    @State private var hoverIndex: Int?
-
-    init(points: [DerivativesChartPoint], dollarDecimals: Int) {
-        self.points = points
-        self.dollarDecimals = dollarDecimals
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            Rectangle().fill(.clear).contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    let newIndex: Int?
-                    switch phase {
-                    case .active(let loc):
-                        newIndex = chartHoverIndex(
-                            locationX: loc.x,
-                            frameOriginX: 0,
-                            frameWidth: geo.size.width,
-                            count: points.count
-                        )
-                    case .ended:
-                        newIndex = nil
-                    @unknown default:
-                        newIndex = nil
-                    }
-                    if hoverIndex != newIndex {
-                        hoverIndex = newIndex
-                    }
-                }
-                .overlay {
-                    if let idx = hoverIndex, idx >= 0, idx < points.count {
-                        let pt = points[idx]
-                        let xFrac = Double(idx) / Double(max(1, points.count - 1))
-                        let xPos = xFrac * geo.size.width
-
-                        ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
-                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        ClampedChartTooltip(
-                            date: pt.date,
-                            lines: [
-                                (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
-                                (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
-                                (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
-                            ],
-                            xPos: xPos,
-                            plotFrame: CGRect(origin: .zero, size: geo.size)
-                        )
-                    }
-                }
-        }
-    }
 }
 
 struct DerivativesMarginChart: View {
@@ -548,7 +483,18 @@ struct DerivativesMarginChart: View {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
                     .frame(height: Layout.chartFrameHeight)
-                    .overlay { DerivativesMarginHoverOverlay(points: points, dollarDecimals: dollarDecimals) }
+                    .accessibleChartInspection(
+                        title: "Capital & Leverage",
+                        entries: points,
+                        usesChartXSelection: false
+                    ) { pt in
+                        let dd = dollarDecimals
+                        return [
+                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .blue),
+                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .orange),
+                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                        ]
+                    }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -603,19 +549,17 @@ struct DerivativesCapturedProfitChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),
-                            (label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue),
-                            (label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple),
-                            (label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .cyan),
-                            (label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Captured Profit", entries: points) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),
+                        ChartReadoutLine(label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue),
+                        ChartReadoutLine(label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple),
+                        ChartReadoutLine(label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .cyan),
+                        ChartReadoutLine(label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }

@@ -172,17 +172,18 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
-            .chartOverlay { proxy in
-                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
-                    [
-                        (label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
-                        (label: "Invested", value: formatCurrency(entry.invested), color: Color.purple),
-                        (label: "Cash", value: formatCurrency(entry.cash), color: Color.green),
-                        (label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.cyan),
-                    ]
-                }
-            }
             .frame(minHeight: plotMinHeight)
+            .accessibleChartInspection(
+                title: "Value & Allocation",
+                entries: entries
+            ) { entry in
+                [
+                    ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
+                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple),
+                    ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.green),
+                    ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.cyan),
+                ]
+            }
         }
         .chartCard()
     }
@@ -215,16 +216,17 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
-            .chartOverlay { proxy in
-                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
-                    [
-                        (label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
-                        (label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan),
-                        (label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint),
-                    ]
-                }
-            }
             .frame(minHeight: plotMinHeight)
+            .accessibleChartInspection(
+                title: "Captured Profit",
+                entries: entries
+            ) { entry in
+                [
+                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
+                    ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan),
+                    ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint),
+                ]
+            }
         }
         .chartCard()
     }
@@ -258,16 +260,17 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
-            .chartOverlay { proxy in
-                ChartHoverOverlayView(proxy: proxy, entries: entries) { entry in
-                    [
-                        (label: "Liquid", value: formatCurrency(entry.liquidPnL), color: Color.purple),
-                        (label: "Unrealized", value: formatCurrency(entry.unrealized), color: Color.orange),
-                        (label: "Realized", value: formatCurrency(entry.realized), color: Color.mint),
-                    ]
-                }
-            }
             .frame(minHeight: plotMinHeight)
+            .accessibleChartInspection(
+                title: "Gain Breakdown",
+                entries: entries
+            ) { entry in
+                [
+                    ChartReadoutLine(label: "Liquid", value: formatCurrency(entry.liquidPnL), color: Color.purple),
+                    ChartReadoutLine(label: "Unrealized", value: formatCurrency(entry.unrealized), color: Color.orange),
+                    ChartReadoutLine(label: "Realized", value: formatCurrency(entry.realized), color: Color.mint),
+                ]
+            }
         }
         .chartCard()
     }
@@ -301,16 +304,17 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal() }
             .chartYAxis { emPercentAxis() }
             .chartLegend(.hidden)
-            .chartOverlay { proxy in
-                ChartHoverOverlayView(proxy: proxy, entries: apyEntries) { entry in
-                    [
-                        (label: "Liquid", value: formatPercent(entry.liquidAPY), color: Color.purple),
-                        (label: "Unrealized", value: formatPercent(entry.unrealizedAPY), color: Color.orange),
-                        (label: "Realized", value: formatPercent(entry.realizedAPY), color: Color.mint),
-                    ]
-                }
-            }
             .frame(minHeight: plotMinHeight)
+            .accessibleChartInspection(
+                title: "APY Breakdown",
+                entries: apyEntries
+            ) { entry in
+                [
+                    ChartReadoutLine(label: "Liquid", value: formatPercent(entry.liquidAPY), color: Color.purple),
+                    ChartReadoutLine(label: "Unrealized", value: formatPercent(entry.unrealizedAPY), color: Color.orange),
+                    ChartReadoutLine(label: "Realized", value: formatPercent(entry.realizedAPY), color: Color.mint),
+                ]
+            }
         }
         .chartCard()
     }

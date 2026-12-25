@@ -1,0 +1,474 @@
+import SwiftUI
+import Charts
+
+// MARK: - Chart Readout Line
+
+/// A single labeled series value displayed in the pinned chart readout banner
+/// and spoken by VoiceOver.
+struct ChartReadoutLine: Sendable {
+    let label: String
+    let value: String
+    let color: Color
+}
+
+// MARK: - Chart Hover Rule Line
+
+struct ChartHoverLine: Shape {
+    let xPos: CGFloat
+    let yStart: CGFloat
+    let yEnd: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: xPos, y: yStart))
+        path.addLine(to: CGPoint(x: xPos, y: yEnd))
+        return path
+    }
+}
+
+// MARK: - Pure Scrubbing & Accessibility Helpers
+
+/// Pure index navigation, date snapping, and VoiceOver formatting logic shared
+/// across all interactive charts and covered by unit tests.
+enum ChartScrubbing {
+    /// Steps `current` by `delta` clamped to `0..<(count)`.
+    /// When `current` is `nil`, stepping forward selects `0` and stepping backward selects `count - 1`.
+    static func stepIndex(current: Int?, delta: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        if let current {
+            return min(count - 1, max(0, current + delta))
+        }
+        return delta >= 0 ? 0 : count - 1
+    }
+
+    /// Jumps to the first (`0`) or last (`count - 1`) entry.
+    static func boundaryIndex(isEnd: Bool, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        return isEnd ? count - 1 : 0
+    }
+
+    /// Returns the index of the entry whose `dateValue` is closest to `targetDate`.
+    static func nearestIndex<T: DateIdentifiable>(for targetDate: Date, in entries: [T]) -> Int? {
+        guard !entries.isEmpty else { return nil }
+        var bestIndex = 0
+        var bestDistance = abs(entries[0].dateValue.timeIntervalSince(targetDate))
+        for idx in 1..<entries.count {
+            let distance = abs(entries[idx].dateValue.timeIntervalSince(targetDate))
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = idx
+            }
+        }
+        return bestIndex
+    }
+
+    /// Maps a normalized horizontal position `fraction` in `[0, 1]` onto the nearest
+    /// entry along the temporal X-axis (falling back to index interpolation if dates match).
+    static func nearestIndex<T: DateIdentifiable>(forFraction fraction: Double, in entries: [T]) -> Int? {
+        guard !entries.isEmpty else { return nil }
+        guard entries.count > 1 else { return 0 }
+        let clamped = min(max(fraction, 0), 1)
+        let minTime = entries[0].dateValue.timeIntervalSinceReferenceDate
+        let maxTime = entries[entries.count - 1].dateValue.timeIntervalSinceReferenceDate
+        let span = maxTime - minTime
+        if span > 0 {
+            let targetDate = Date(timeIntervalSinceReferenceDate: minTime + clamped * span)
+            return nearestIndex(for: targetDate, in: entries)
+        }
+        return min(entries.count - 1, max(0, Int((clamped * Double(entries.count - 1)).rounded())))
+    }
+
+    /// Normalized `[0, 1]` X position for `index` along the temporal X-axis.
+    static func xFraction<T: DateIdentifiable>(for index: Int, in entries: [T]) -> Double {
+        guard entries.count > 1, index >= 0, index < entries.count else { return 0 }
+        let minTime = entries[0].dateValue.timeIntervalSinceReferenceDate
+        let maxTime = entries[entries.count - 1].dateValue.timeIntervalSinceReferenceDate
+        let span = maxTime - minTime
+        if span > 0 {
+            let t = entries[index].dateValue.timeIntervalSinceReferenceDate
+            return min(max((t - minTime) / span, 0), 1)
+        }
+        return Double(index) / Double(entries.count - 1)
+    }
+
+    /// Formats the VoiceOver `.accessibilityValue` for the selected point (or latest point
+    /// when no point is actively selected), preserving true unclamped values.
+    static func accessibilityValue<T: DateIdentifiable>(
+        entries: [T],
+        selectedIndex: Int?,
+        linesForEntry: (T) -> [ChartReadoutLine]
+    ) -> String {
+        guard !entries.isEmpty else { return "No data" }
+        if let idx = selectedIndex, idx >= 0, idx < entries.count {
+            let entry = entries[idx]
+            let dateText = formatTooltipDate(entry.date)
+            let seriesText = linesForEntry(entry)
+                .map { "\($0.label) \($0.value)" }
+                .joined(separator: ", ")
+            return seriesText.isEmpty ? dateText : "\(dateText), \(seriesText)"
+        }
+        if let last = entries.last {
+            let dateText = formatTooltipDate(last.date)
+            let seriesText = linesForEntry(last)
+                .map { "\($0.label) \($0.value)" }
+                .joined(separator: ", ")
+            return seriesText.isEmpty ? "Latest \(dateText)" : "Latest \(dateText), \(seriesText)"
+        }
+        return "No data"
+    }
+}
+
+// MARK: - Plot Frame Preference Key
+
+private struct ChartPlotFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero {
+            value = next
+        }
+    }
+}
+
+// MARK: - Pinned Chart Readout Banner
+
+/// Hover-safe inline readout bar rendered outside the chart plot's hover hit-test region.
+/// Moving the pointer onto this banner never alters `hoverIndex` or obscures chart marks
+/// (WCAG 2.2 SC 1.4.13). The Clear button is excluded from keyboard Tab order so users
+/// tab cleanly between charts and dismiss via Escape.
+struct ChartReadoutBanner: View {
+    let date: String
+    let lines: [ChartReadoutLine]
+    let onClear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(formatTooltipDate(date))
+                .font(.caption2)
+                .fontWeight(.semibold)
+                .foregroundColor(.textPrimary)
+                .fixedSize()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(line.color)
+                                .frame(width: 5, height: 5)
+                            Text("\(line.label):")
+                                .font(.caption2)
+                                .foregroundColor(.textMuted)
+                            Text(line.value)
+                                .font(.caption2.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundColor(line.color)
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+
+            Button(action: onClear) {
+                HStack(spacing: 2) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption2)
+                    Text("Clear")
+                        .font(.caption2.weight(.medium))
+                }
+                .foregroundColor(.textSecondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Color.bgCard.opacity(0.8))
+                .cornerRadius(4)
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .keyboardShortcut(.escape, modifiers: [])
+            .fixedSize()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.bgInput)
+        .cornerRadius(6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.cardBorder, lineWidth: 1)
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Accessible Chart Inspection Modifier
+
+/// Unified interactive inspection modifier for both single `Chart` views and composite
+/// dual-axis charts (such as `DerivativesMarginChart`).
+///
+/// Provides:
+/// - Keyboard focus + focus ring, Left/Right Arrow (±1), Shift+Arrow (±10), Home/End, Escape (SC 2.1.1)
+/// - VoiceOver single adjustable element with full date + unclamped series announcement
+/// - Scroll-safe touch scrubbing on iOS/iPadOS via `.chartXSelection(value:)` (or horizontal-only drag on composite charts)
+/// - Pointer hover via `.onContinuousHover` with a hover-safe pinned readout banner (SC 1.4.13)
+struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
+    let title: String
+    let entries: [T]
+    let usesChartXSelection: Bool
+    let readoutLines: (T) -> [ChartReadoutLine]
+
+    @State private var hoverIndex: Int?
+    @State private var selectedDate: Date?
+    @State private var plotFrame: CGRect = .zero
+    @State private var isHoveringContainer = false
+    @State private var isSelectionPinned = false
+    @FocusState private var isFocused: Bool
+
+    private var activeIndex: Int? {
+        guard let idx = hoverIndex, idx >= 0, idx < entries.count else { return nil }
+        return idx
+    }
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            interactivePlot(content)
+                .focusable()
+                .focused($isFocused)
+                .focusEffectDisabled()
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isFocused ? Color.mint : Color.clear, lineWidth: 2)
+                        .allowsHitTesting(false)
+                )
+                .onKeyPress(phases: [.down, .repeat]) { press in
+                    handleKeyPress(press)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityValue(
+                    ChartScrubbing.accessibilityValue(
+                        entries: entries,
+                        selectedIndex: activeIndex,
+                        linesForEntry: readoutLines
+                    )
+                )
+                .accessibilityHint(
+                    entries.isEmpty
+                        ? ""
+                        : "Swipe up or down to inspect values across \(entries.count) dates."
+                )
+                .accessibilityAdjustableAction { direction in
+                    handleAdjustableAction(direction)
+                }
+                .accessibilityAction(named: "Clear selection") {
+                    clearSelection()
+                }
+
+            if let idx = activeIndex {
+                let entry = entries[idx]
+                ChartReadoutBanner(
+                    date: entry.date,
+                    lines: readoutLines(entry),
+                    onClear: clearSelection
+                )
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringContainer = hovering
+            if !hovering && !isSelectionPinned && !isFocused {
+                hoverIndex = nil
+            }
+        }
+        .onChange(of: isFocused) { _, focused in
+            if !focused && !isHoveringContainer {
+                clearSelection()
+            }
+        }
+        .onChange(of: entries.count) { _, newCount in
+            if let idx = hoverIndex, idx >= newCount {
+                hoverIndex = newCount > 0 ? newCount - 1 : nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func interactivePlot(_ content: Content) -> some View {
+        if usesChartXSelection {
+            content
+                .chartXSelection(value: $selectedDate)
+                .chartOverlay { proxy in
+                    GeometryReader { geo in
+                        if let anchor = proxy.plotFrame {
+                            let frame = geo[anchor]
+                            Color.clear
+                                .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
+                                .overlay {
+                                    if let idx = activeIndex {
+                                        let entry = entries[idx]
+                                        let rawX: CGFloat = {
+                                            if let pos = proxy.position(forX: entry.dateValue) {
+                                                return frame.origin.x + pos
+                                            }
+                                            let frac = ChartScrubbing.xFraction(for: idx, in: entries)
+                                            return frame.origin.x + CGFloat(frac) * frame.width
+                                        }()
+                                        let xPos = min(max(rawX, frame.minX), frame.maxX)
+                                        ChartHoverLine(xPos: xPos, yStart: frame.minY, yEnd: frame.maxY)
+                                            .stroke(
+                                                Color.textMuted.opacity(0.6),
+                                                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                                            )
+                                    }
+                                }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onPreferenceChange(ChartPlotFramePreferenceKey.self) { frame in
+                    plotFrame = frame
+                }
+                .onContinuousHover { phase in
+                    handleContinuousHover(phase)
+                }
+                .onChange(of: selectedDate) { _, newDate in
+                    guard let newDate else { return }
+                    if let idx = ChartScrubbing.nearestIndex(for: newDate, in: entries) {
+                        if hoverIndex != idx {
+                            hoverIndex = idx
+                        }
+                        isSelectionPinned = true
+                    }
+                }
+        } else {
+            content
+                .overlay {
+                    GeometryReader { geo in
+                        let frame = CGRect(origin: .zero, size: geo.size)
+                        Color.clear
+                            .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
+                            .overlay {
+                                if let idx = activeIndex {
+                                    let frac = ChartScrubbing.xFraction(for: idx, in: entries)
+                                    let xPos = CGFloat(frac) * geo.size.width
+                                    ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
+                                        .stroke(
+                                            Color.textMuted.opacity(0.6),
+                                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                                        )
+                                }
+                            }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onPreferenceChange(ChartPlotFramePreferenceKey.self) { frame in
+                    plotFrame = frame
+                }
+                .onContinuousHover { phase in
+                    handleContinuousHover(phase)
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                            updateSelection(forX: value.location.x, pin: true)
+                        }
+                )
+        }
+    }
+
+    private func handleContinuousHover(_ phase: HoverPhase) {
+        switch phase {
+        case .active(let loc):
+            updateSelection(forX: loc.x, pin: false)
+        case .ended:
+            // Preserve selection while pointer transitions from plot onto the pinned readout banner.
+            // Outer container `.onHover` clears selection once the pointer leaves both regions.
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func updateSelection(forX x: CGFloat, pin: Bool) {
+        guard !entries.isEmpty, plotFrame.width > 0 else { return }
+        let frac = Double((x - plotFrame.minX) / plotFrame.width)
+        if let idx = ChartScrubbing.nearestIndex(forFraction: frac, in: entries) {
+            if hoverIndex != idx {
+                hoverIndex = idx
+            }
+            if pin {
+                isSelectionPinned = true
+            } else if !isFocused {
+                isSelectionPinned = false
+            }
+        }
+    }
+
+    private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard !entries.isEmpty else { return .ignored }
+        let step = press.modifiers.contains(.shift) ? 10 : 1
+        switch press.key {
+        case .leftArrow:
+            hoverIndex = ChartScrubbing.stepIndex(current: hoverIndex, delta: -step, count: entries.count)
+            isSelectionPinned = true
+            return .handled
+        case .rightArrow:
+            hoverIndex = ChartScrubbing.stepIndex(current: hoverIndex, delta: step, count: entries.count)
+            isSelectionPinned = true
+            return .handled
+        case .home:
+            hoverIndex = ChartScrubbing.boundaryIndex(isEnd: false, count: entries.count)
+            isSelectionPinned = true
+            return .handled
+        case .end:
+            hoverIndex = ChartScrubbing.boundaryIndex(isEnd: true, count: entries.count)
+            isSelectionPinned = true
+            return .handled
+        case .escape:
+            guard hoverIndex != nil else { return .ignored }
+            clearSelection()
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func handleAdjustableAction(_ direction: AccessibilityAdjustmentDirection) {
+        switch direction {
+        case .increment:
+            hoverIndex = ChartScrubbing.stepIndex(current: hoverIndex, delta: 1, count: entries.count)
+            isSelectionPinned = true
+        case .decrement:
+            hoverIndex = ChartScrubbing.stepIndex(current: hoverIndex, delta: -1, count: entries.count)
+            isSelectionPinned = true
+        @unknown default:
+            break
+        }
+    }
+
+    private func clearSelection() {
+        hoverIndex = nil
+        selectedDate = nil
+        isSelectionPinned = false
+    }
+}
+
+extension View {
+    /// Attaches unified keyboard, VoiceOver, touch, and hover-safe pointer inspection
+    /// to an interactive chart plot.
+    func accessibleChartInspection<T: DateIdentifiable>(
+        title: String,
+        entries: [T],
+        usesChartXSelection: Bool = true,
+        readoutLines: @escaping (T) -> [ChartReadoutLine]
+    ) -> some View {
+        modifier(
+            AccessibleChartInspectionModifier(
+                title: title,
+                entries: entries,
+                usesChartXSelection: usesChartXSelection,
+                readoutLines: readoutLines
+            )
+        )
+    }
+}

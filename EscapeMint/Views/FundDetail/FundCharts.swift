@@ -146,19 +146,6 @@ struct ClampedChartTooltip: View {
     }
 }
 
-struct ChartHoverLine: Shape {
-    let xPos: CGFloat
-    let yStart: CGFloat
-    let yEnd: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: xPos, y: yStart))
-        path.addLine(to: CGPoint(x: xPos, y: yEnd))
-        return path
-    }
-}
-
 func chartHoverIndex(
     locationX: CGFloat,
     frameOriginX: CGFloat,
@@ -169,70 +156,6 @@ func chartHoverIndex(
     let x = locationX - frameOriginX
     let frac = max(0, min(1, x / frameWidth))
     return Int(round(frac * Double(count - 1)))
-}
-
-struct ChartHoverOverlayView<T: DateIdentifiable>: View {
-    let proxy: ChartProxy
-    let entries: [T]
-    let tooltipLines: (T) -> [(label: String, value: String, color: Color)]
-    @State private var hoverIndex: Int?
-
-    init(
-        proxy: ChartProxy,
-        entries: [T],
-        tooltipLines: @escaping (T) -> [(label: String, value: String, color: Color)]
-    ) {
-        self.proxy = proxy
-        self.entries = entries
-        self.tooltipLines = tooltipLines
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            if let plotFrame = proxy.plotFrame {
-                let frame = geo[plotFrame]
-
-                Rectangle().fill(.clear).contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        let newIndex: Int?
-                        switch phase {
-                        case .active(let loc):
-                            newIndex = chartHoverIndex(
-                                locationX: loc.x,
-                                frameOriginX: frame.origin.x,
-                                frameWidth: frame.width,
-                                count: entries.count
-                            )
-                        case .ended:
-                            newIndex = nil
-                        @unknown default:
-                            newIndex = nil
-                        }
-                        if hoverIndex != newIndex {
-                            hoverIndex = newIndex
-                        }
-                    }
-                    .overlay {
-                        if let idx = hoverIndex,
-                           idx >= 0, idx < entries.count {
-                            let entry = entries[idx]
-                            let xFrac = Double(idx) / Double(max(1, entries.count - 1))
-                            let xPos = frame.origin.x + xFrac * frame.width
-
-                            ChartHoverLine(xPos: xPos, yStart: frame.origin.y, yEnd: frame.origin.y + frame.height)
-                                .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                            ClampedChartTooltip(
-                                date: entry.date,
-                                lines: tooltipLines(entry),
-                                xPos: xPos,
-                                plotFrame: frame
-                            )
-                        }
-                    }
-            }
-        }
-    }
 }
 
 // MARK: - APY Auto-Range & Chart Metadata
@@ -330,17 +253,15 @@ struct ValueChartView: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let d = config.dollarDec
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
-                            (label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
-                            (label: "Target", value: formatCurrency(pt.target, decimals: d), color: .green),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: points) { pt in
+                    let d = config.dollarDec
+                    return [
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
+                        ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .green),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -407,16 +328,14 @@ struct PLChartView: View {
                 .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let d = config.dollarDec
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
-                            (label: "Liquid", value: formatCurrency(pt.liquid, decimals: d), color: .blue),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "P&L Over Time", entries: points) { pt in
+                    let d = config.dollarDec
+                    return [
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
+                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquid, decimals: d), color: .blue),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -485,15 +404,13 @@ struct APYChartView: View {
                 .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        [
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "APY Over Time", entries: points) { pt in
+                    [
+                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -561,17 +478,15 @@ struct CapturedProfitChartView: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = config.dollarDec
-                    ChartHoverOverlayView(proxy: proxy, entries: points) { pt in
-                        var lines: [(label: String, value: String, color: Color)] = []
-                        if hasExtracted { lines.append((label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
-                        if hasDividends { lines.append((label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }
-                        if hasInterest { lines.append((label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .yellow)) }
-                        return lines
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Captured Profit", entries: points) { pt in
+                    let dd = config.dollarDec
+                    var lines: [ChartReadoutLine] = []
+                    if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
+                    if hasDividends { lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }
+                    if hasInterest { lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .yellow)) }
+                    return lines
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }

@@ -226,11 +226,16 @@ final class ChartOptimizationTests: XCTestCase {
         assertNoHoverState(in: DashboardMarginChart(marginData: []), viewName: "DashboardMarginChart")
         assertNoHoverState(in: DashboardCashVsAssetChart(points: []), viewName: "DashboardCashVsAssetChart")
 
-        // Verify the dedicated leaf overlay owns hover state instead
-        let marginOverlay = DerivativesMarginHoverOverlay(points: [], dollarDecimals: 2)
-        let overlayLabels = Mirror(reflecting: marginOverlay).children.compactMap(\.label)
+        // Verify the dedicated inspection modifier owns hover state instead
+        let inspectionModifier = AccessibleChartInspectionModifier<APYPoint>(
+            title: "APY",
+            entries: [],
+            usesChartXSelection: true,
+            readoutLines: { _ in [] }
+        )
+        let overlayLabels = Mirror(reflecting: inspectionModifier).children.compactMap(\.label)
         XCTAssertTrue(overlayLabels.contains { $0.hasSuffix("hoverIndex") },
-                      "DerivativesMarginHoverOverlay must own @State hoverIndex, got: \(overlayLabels)")
+                      "AccessibleChartInspectionModifier must own @State hoverIndex, got: \(overlayLabels)")
     }
 
     @MainActor

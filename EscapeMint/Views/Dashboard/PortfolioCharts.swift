@@ -285,15 +285,13 @@ struct DashboardAPYChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emPercentAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        [
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "APY (%)", entries: data) { pt in
+                    [
+                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -338,16 +336,14 @@ struct DashboardGainChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.realized), color: .mint),
-                            (label: "Unrealized", value: formatCurrency(pt.unrealized), color: .orange),
-                            (label: "Liquid", value: formatCurrency(pt.liquid), color: .blue),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Gain ($)", entries: data) { pt in
+                    [
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.realized), color: .mint),
+                        ChartReadoutLine(label: "Unrealized", value: formatCurrency(pt.unrealized), color: .orange),
+                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquid), color: .blue),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -385,15 +381,13 @@ struct DashboardValueChart: View {
                 }
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        [
-                            (label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
-                            (label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: data) { pt in
+                    [
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -438,14 +432,16 @@ struct DashboardFundSizeChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        tickers.prefix(5).enumerated().map { i, ticker in
-                            (label: ticker, value: formatCurrency(pt.perFundValues[ticker] ?? 0), color: fundColors[i % fundColors.count])
-                        }
+                .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Total Fund Size", entries: data) { pt in
+                    tickers.prefix(5).enumerated().map { i, ticker in
+                        ChartReadoutLine(
+                            label: ticker,
+                            value: formatCurrency(pt.perFundValues[ticker] ?? 0),
+                            color: fundColors[i % fundColors.count]
+                        )
                     }
                 }
-                .frame(height: Layout.dashboardChartHeight)
             } else {
                 emChartPlaceholder
             }
@@ -485,15 +481,13 @@ struct DashboardLiquidValueChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        [
-                            (label: "Cash", value: formatCurrency(pt.cashBalance), color: .mint),
-                            (label: "Assets", value: formatCurrency(pt.assetValue), color: .purple),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Liquid Value", entries: data) { pt in
+                    [
+                        ChartReadoutLine(label: "Cash", value: formatCurrency(pt.cashBalance), color: .mint),
+                        ChartReadoutLine(label: "Assets", value: formatCurrency(pt.assetValue), color: .purple),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -543,15 +537,13 @@ struct DashboardMarginChart: View {
                     .chartXAxis { emDateAxisTemporal() }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
-                    .chartOverlay { proxy in
-                        ChartHoverOverlayView(proxy: proxy, entries: marginData) { pt in
-                            [
-                                (label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
-                                (label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
-                            ]
-                        }
-                    }
                     .frame(height: Layout.dashboardChartHeight)
+                    .accessibleChartInspection(title: "Margin", entries: marginData) { pt in
+                        [
+                            ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
+                            ChartReadoutLine(label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
+                        ]
+                    }
                 } else {
                     emChartPlaceholder
                 }
@@ -601,18 +593,16 @@ struct DashboardCashVsAssetChart: View {
                 .chartYAxis { emPercentAxis() }
                 .chartYScale(domain: 0.0...1.0)
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    ChartHoverOverlayView(proxy: proxy, entries: data) { pt in
-                        let total = pt.cashBalance + pt.assetValue
-                        let cashPct = total > 0 ? pt.cashBalance / total : 0
-                        let assetPct = total > 0 ? pt.assetValue / total : 0
-                        return [
-                            (label: "Cash", value: formatPercent(cashPct), color: .mint),
-                            (label: "Asset", value: formatPercent(assetPct), color: .purple),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Cash vs Asset", entries: data) { pt in
+                    let total = pt.cashBalance + pt.assetValue
+                    let cashPct = total > 0 ? pt.cashBalance / total : 0
+                    let assetPct = total > 0 ? pt.assetValue / total : 0
+                    return [
+                        ChartReadoutLine(label: "Cash", value: formatPercent(cashPct), color: .mint),
+                        ChartReadoutLine(label: "Asset", value: formatPercent(assetPct), color: .purple),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
