@@ -53,37 +53,95 @@ private func latestPointPerDate<T: DateIdentifiable>(_ points: [T]) -> [T] {
 struct PLPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let realized: Double
     let liquid: Double
+
+    init(id: String, date: String, parsedDate: Date? = nil, realized: Double, liquid: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.realized = realized
+        self.liquid = liquid
+    }
 }
 
 struct APYPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let realizedAPY: Double
     let liquidAPY: Double
+
+    init(id: String, date: String, parsedDate: Date? = nil, realizedAPY: Double, liquidAPY: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.realizedAPY = realizedAPY
+        self.liquidAPY = liquidAPY
+    }
 }
 
 struct ProfitPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let cumDividend: Double
     let cumInterest: Double
     let cumExtracted: Double
     var total: Double { cumDividend + cumInterest + cumExtracted }
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        cumDividend: Double,
+        cumInterest: Double,
+        cumExtracted: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.cumDividend = cumDividend
+        self.cumInterest = cumInterest
+        self.cumExtracted = cumExtracted
+    }
 }
 
 struct ValuePoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let value: Double
     let invested: Double
     let target: Double
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        value: Double,
+        invested: Double,
+        target: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.value = value
+        self.invested = invested
+        self.target = target
+    }
 }
 
 struct DerivativesChartPoint: DateIdentifiable {
     let id: String
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     // Value & Allocation
     let costBasis: Double
     let positionValue: Double
@@ -107,6 +165,50 @@ struct DerivativesChartPoint: DateIdentifiable {
     let sumInterest: Double
     let sumRebates: Double
     let sumFees: Double
+
+    init(
+        id: String,
+        date: String,
+        parsedDate: Date? = nil,
+        costBasis: Double,
+        positionValue: Double,
+        avgEntry: Double,
+        liqPrice: Double,
+        position: Double,
+        marginBalance: Double,
+        marginLocked: Double,
+        leverage: Double,
+        capturedProfit: Double,
+        liquidPL: Double,
+        realizedAPY: Double,
+        liquidAPY: Double,
+        sumRealized: Double,
+        sumFunding: Double,
+        sumInterest: Double,
+        sumRebates: Double,
+        sumFees: Double
+    ) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.costBasis = costBasis
+        self.positionValue = positionValue
+        self.avgEntry = avgEntry
+        self.liqPrice = liqPrice
+        self.position = position
+        self.marginBalance = marginBalance
+        self.marginLocked = marginLocked
+        self.leverage = leverage
+        self.capturedProfit = capturedProfit
+        self.liquidPL = liquidPL
+        self.realizedAPY = realizedAPY
+        self.liquidAPY = liquidAPY
+        self.sumRealized = sumRealized
+        self.sumFunding = sumFunding
+        self.sumInterest = sumInterest
+        self.sumRebates = sumRebates
+        self.sumFees = sumFees
+    }
 }
 
 // MARK: - Chart Computation Helpers

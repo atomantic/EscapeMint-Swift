@@ -1784,6 +1784,262 @@ final class EngineTests: XCTestCase {
         // Not a closing entry (shares remain)
         XCTAssertFalse(sellRow.isClosingEntry)
     }
+
+    // MARK: - ISO Date Arithmetic & Cached Chart Dates
+
+    func testDaysBetweenParityWithICU() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar.current
+
+        func icuDaysBetween(_ start: String, _ end: String) -> Int {
+            guard let s = formatter.date(from: start), let e = formatter.date(from: end) else {
+                return 0
+            }
+            return calendar.dateComponents([.day], from: s, to: e).day ?? 0
+        }
+
+        let pairs: [(String, String)] = [
+            // Normal spans
+            ("2025-01-01", "2025-01-31"),
+            ("2025-01-01", "2025-01-01"),
+            ("2024-01-01", "2025-01-01"),
+            ("1999-12-31", "2000-01-01"),
+            ("2000-01-01", "2026-12-25"),
+            // Leap years (including 400-year and 100-year rules)
+            ("2024-02-28", "2024-02-29"),
+            ("2024-02-29", "2024-03-01"),
+            ("2024-02-28", "2024-03-01"),
+            ("2024-01-01", "2024-12-31"),
+            ("2000-02-28", "2000-03-01"),
+            ("1900-02-28", "1900-03-01"),
+            // DST spring-forward and fall-back transitions (US & EU)
+            ("2024-03-09", "2024-03-11"),
+            ("2025-03-08", "2025-03-10"),
+            ("2025-03-09", "2025-03-10"),
+            ("2024-11-02", "2024-11-04"),
+            ("2025-11-01", "2025-11-03"),
+            ("2025-11-02", "2025-11-03"),
+            ("2025-03-29", "2025-03-31"),
+            ("2025-10-25", "2025-10-27"),
+            // Negative spans
+            ("2025-01-31", "2025-01-01"),
+            ("2025-03-10", "2025-03-08"),
+            ("2025-11-03", "2025-11-01"),
+            ("2025-01-01", "2024-02-29"),
+            // Non-leap Feb 29 and out-of-range / malformed strings
+            ("2025-02-29", "2025-03-01"),
+            ("2025-02-28", "2025-02-29"),
+            ("1900-02-29", "1900-03-01"),
+            ("2025-13-01", "2025-12-31"),
+            ("2025-00-10", "2025-01-10"),
+            ("2025-01-00", "2025-01-10"),
+            ("2025-04-31", "2025-05-01"),
+            ("", "2025-01-01"),
+            ("2025-01-01", ""),
+            ("not-a-date", "2025-01-01"),
+            ("2025/01/01", "2025/01/02"),
+        ]
+
+        for (start, end) in pairs {
+            XCTAssertEqual(
+                daysBetween(start, end),
+                icuDaysBetween(start, end),
+                "daysBetween(\(start), \(end)) diverged from DateFormatter + Calendar.current"
+            )
+        }
+
+        // Strict yyyy-MM-dd format validation
+        XCTAssertEqual(daysBetween("0000-01-01", "0001-01-01"), 0)
+        XCTAssertEqual(daysBetween("2025-2-9", "2025-02-10"), 0)
+        XCTAssertEqual(daysBetween("25-01-01", "2025-01-02"), 0)
+        XCTAssertEqual(daysBetween("2025-01-01T00:00:00Z", "2025-01-02"), 0)
+
+        // Shared Gregorian ordinal helper used by pythonDateOrdinal
+        XCTAssertEqual(gregorianDayOrdinal("1999-03-10"), 729823)
+        XCTAssertEqual(gregorianDayOrdinal("2000-02-29"), 730179)
+        XCTAssertNil(gregorianDayOrdinal("2025-02-29"))
+        XCTAssertEqual(pythonDateOrdinal("2025-02-29"), 0)
+    }
+
+    func testISODateUtilitiesConcurrentAccess() async {
+        let dates = [
+            "2024-01-01", "2024-02-29", "2024-03-10",
+            "2024-11-03", "2025-01-15", "2025-06-30", "2025-12-31"
+        ]
+        let expectedDates = dates.map { parseISODate($0, fallback: .distantPast) }
+
+        await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    await Task.detached(priority: .userInitiated) {
+                        var ok = true
+                        for i in 0..<400 {
+                            let idx = (worker + i) % dates.count
+                            let nextIdx = (idx + 1) % dates.count
+                            let dateStr = dates[idx]
+                            if parseISODate(dateStr, fallback: .distantPast) != expectedDates[idx] {
+                                ok = false
+                            }
+                            if todayString().count != 10 {
+                                ok = false
+                            }
+                            _ = daysBetween(dateStr, dates[nextIdx])
+                            if formatDateLabel(dateStr).isEmpty || formatTooltipDate(dateStr).isEmpty {
+                                ok = false
+                            }
+                            _ = isStockTradingDay(dateStr)
+                        }
+                        return ok
+                    }.value
+                }
+            }
+
+            let mainActorOk = await MainActor.run {
+                let points = dates.map { PLPoint(id: $0, date: $0, realized: 10, liquid: 20) }
+                var ok = true
+                for _ in 0..<400 {
+                    for (idx, point) in points.enumerated() {
+                        if point.dateValue != expectedDates[idx] {
+                            ok = false
+                        }
+                    }
+                }
+                return ok
+            }
+            XCTAssertTrue(mainActorOk, "MainActor dateValue reads returned unexpected dates")
+
+            for await workerOk in group {
+                XCTAssertTrue(workerOk, "Detached ISO date utility worker returned an unexpected result")
+            }
+        }
+    }
+
+    func testChartPointsCacheParsedDate() {
+        func readViaProtocol<T: DateIdentifiable>(_ point: T) -> Date {
+            point.dateValue
+        }
+
+        let sentinel = Date(timeIntervalSince1970: 1_700_000_000)
+        let validDateStr = "2025-03-15"
+        let expectedValidDate = parseISODate(validDateStr, fallback: .distantPast)
+
+        // Default initialization parses once and caches; malformed dates fall back to .distantPast
+        let defaultPL = PLPoint(id: validDateStr, date: validDateStr, realized: 1, liquid: 2)
+        XCTAssertEqual(defaultPL.parsedDate, expectedValidDate)
+        XCTAssertEqual(defaultPL.dateValue, expectedValidDate)
+        XCTAssertEqual(readViaProtocol(defaultPL), expectedValidDate)
+        let malformedPL = PLPoint(id: "bad", date: "2025-02-29", realized: 0, liquid: 0)
+        XCTAssertEqual(malformedPL.parsedDate, .distantPast)
+        XCTAssertEqual(malformedPL.dateValue, .distantPast)
+
+        // Injecting a distinct sentinel parsedDate with an unparseable date string proves
+        // repeated dateValue reads return the stored parsedDate rather than re-parsing `date`.
+        let pl = PLPoint(id: "pl", date: "not-a-date", parsedDate: sentinel, realized: 10, liquid: 20)
+        let apy = APYPoint(id: "apy", date: "not-a-date", parsedDate: sentinel, realizedAPY: 0.1, liquidAPY: 0.2)
+        let profit = ProfitPoint(
+            id: "profit", date: "not-a-date", parsedDate: sentinel,
+            cumDividend: 1, cumInterest: 2, cumExtracted: 3
+        )
+        let value = ValuePoint(
+            id: "value", date: "not-a-date", parsedDate: sentinel,
+            value: 1000, invested: 800, target: 900
+        )
+        let deriv = DerivativesChartPoint(
+            id: "deriv", date: "not-a-date", parsedDate: sentinel,
+            costBasis: 100, positionValue: 110,
+            avgEntry: 50, liqPrice: 20, position: 2,
+            marginBalance: 200, marginLocked: 50, leverage: 2,
+            capturedProfit: 10, liquidPL: 20,
+            realizedAPY: 0.1, liquidAPY: 0.2,
+            sumRealized: 5, sumFunding: 2, sumInterest: 1, sumRebates: 3, sumFees: 1
+        )
+        let backtestEntry = BacktestResult.BacktestEntry(
+            date: "not-a-date", parsedDate: sentinel,
+            equity: 1000, cash: 500, fundSize: 1500,
+            invested: 900, totalInvested: 900, totalExtracted: 0,
+            expectedTarget: 950, action: .BUY, amount: 100,
+            cashInterest: 1, sumCashInterest: 10, dividend: 0, sumDividends: 0
+        )
+        let pathRisk = PathRiskPoint(id: 0, date: "not-a-date", parsedDate: sentinel, value: 1200)
+
+        for _ in 0..<5 {
+            XCTAssertEqual(pl.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(pl), sentinel)
+            XCTAssertEqual(apy.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(apy), sentinel)
+            XCTAssertEqual(profit.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(profit), sentinel)
+            XCTAssertEqual(value.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(value), sentinel)
+            XCTAssertEqual(deriv.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(deriv), sentinel)
+            XCTAssertEqual(backtestEntry.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(backtestEntry), sentinel)
+            XCTAssertEqual(pathRisk.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(pathRisk), sentinel)
+        }
+    }
+
+    // MARK: - Performance Benchmarks
+
+    func testBenchmarkDaysBetween10k() {
+        let dates = (0..<100).map { dateByAddingWeeks($0, from: "2020-01-01") }
+        measure(metrics: [XCTClockMetric()]) {
+            var total = 0
+            for i in 0..<10_000 {
+                let idx = i % 80
+                total += daysBetween(dates[idx], dates[idx + 17])
+            }
+            XCTAssertEqual(total, 1_190_000)
+        }
+    }
+
+    func testBenchmarkComputeEntryRows500Entries() {
+        let config = makeStockConfig(accumulate: true)
+        let entries = (0..<500).map { i in
+            FundEntry(
+                date: dateByAddingWeeks(i, from: "2016-01-01"),
+                value: 1000 + Double(i) * 125.0,
+                action: i % 10 == 9 ? .SELL : .BUY,
+                amount: i % 10 == 9 ? 200 : 100,
+                shares: i % 10 == 9 ? 2 : 1
+            )
+        }
+
+        measure(metrics: [XCTClockMetric()]) {
+            let rows = computeEntryRows(entries: entries, config: config)
+            XCTAssertEqual(rows.count, 500)
+        }
+    }
+
+    func testBenchmarkRunBacktestFiveYearSeries() {
+        let prices = (0..<260).map { i in
+            let wave = sin(Double(i) / 12.0) * 15.0
+            return HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2020-01-01"),
+                value: max(20.0, 100.0 + Double(i) * 0.6 + wave)
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "BENCH", name: "Benchmark Asset", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: []
+        )
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10000
+        config.weeklyDCA = 100
+        config.targetAPY = 0.25
+        config.accumulate = true
+
+        measure(metrics: [XCTClockMetric()]) {
+            let result = runBacktest(config: config, historicalData: ["BTC": hist])
+            XCTAssertEqual(result?.entries.count, 260)
+        }
+    }
 }
 
 // MARK: - Test Utilities

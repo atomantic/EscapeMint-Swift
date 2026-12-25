@@ -117,6 +117,8 @@ struct BacktestResult {
     struct BacktestEntry: Identifiable {
         let id = UUID()
         let date: String
+        let parsedDate: Date
+        var dateValue: Date { parsedDate }
         let equity: Double
         let cash: Double
         let fundSize: Double
@@ -131,11 +133,44 @@ struct BacktestResult {
         let dividend: Double
         let sumDividends: Double
 
+        init(
+            date: String,
+            parsedDate: Date? = nil,
+            equity: Double,
+            cash: Double,
+            fundSize: Double,
+            invested: Double,
+            totalInvested: Double,
+            totalExtracted: Double,
+            expectedTarget: Double,
+            action: FundAction?,
+            amount: Double,
+            cashInterest: Double,
+            sumCashInterest: Double,
+            dividend: Double,
+            sumDividends: Double
+        ) {
+            self.date = date
+            self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+            self.equity = equity
+            self.cash = cash
+            self.fundSize = fundSize
+            self.invested = invested
+            self.totalInvested = totalInvested
+            self.totalExtracted = totalExtracted
+            self.expectedTarget = expectedTarget
+            self.action = action
+            self.amount = amount
+            self.cashInterest = cashInterest
+            self.sumCashInterest = sumCashInterest
+            self.dividend = dividend
+            self.sumDividends = sumDividends
+        }
+
         // Convenience - matches web app's computed fields
         var unrealized: Double { equity - max(0, invested) }
         var realized: Double { sumCashInterest + sumDividends + totalExtracted }
         var liquidPnL: Double { realized + unrealized }
-        // dateValue provided by DateIdentifiable protocol extension
     }
 
     struct TradeRecord {
@@ -449,8 +484,7 @@ func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData
                 }
 
                 // Add this buy to the discount-factor accumulator
-                let buyDaysFromEpoch = Double(daysBetween(epochDate, pp.date))
-                discountedSum += buyAmount * pow(1.0 + targetAPY, -buyDaysFromEpoch / 365.0)
+                discountedSum += buyAmount * pow(1.0 + targetAPY, -daysFromEpoch / 365.0)
 
                 action = .BUY
                 amount = buyAmount

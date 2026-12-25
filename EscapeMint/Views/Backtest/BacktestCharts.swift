@@ -8,9 +8,25 @@ extension BacktestResult.BacktestEntry: DateIdentifiable {}
 private struct BacktestAPYEntry: DateIdentifiable {
     var id: String { date }
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let liquidAPY: Double
     let unrealizedAPY: Double
     let realizedAPY: Double
+
+    init(
+        date: String,
+        parsedDate: Date? = nil,
+        liquidAPY: Double,
+        unrealizedAPY: Double,
+        realizedAPY: Double
+    ) {
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.liquidAPY = liquidAPY
+        self.unrealizedAPY = unrealizedAPY
+        self.realizedAPY = realizedAPY
+    }
 }
 
 // MARK: - Charts Grid
@@ -243,7 +259,13 @@ struct BacktestChartsGrid: View, SizeClassAware {
             let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
             let uAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
 
-            return BacktestAPYEntry(date: e.date, liquidAPY: lAPY, unrealizedAPY: uAPY, realizedAPY: rAPY)
+            return BacktestAPYEntry(
+                date: e.date,
+                parsedDate: e.parsedDate,
+                liquidAPY: lAPY,
+                unrealizedAPY: uAPY,
+                realizedAPY: rAPY
+            )
         }
 
         let hasNegative = apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }

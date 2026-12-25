@@ -163,9 +163,9 @@ func computeCashInterest(config: FundConfig, trades: [Trade], cashflows: [CashFl
 
     for event in events {
         if daysBetween(event.date, asOfDate) < 0 { continue }
-        if daysBetween(lastDate, event.date) < 0 { continue }
-
         let periodDays = daysBetween(lastDate, event.date)
+        if periodDays < 0 { continue }
+
         if periodDays > 0 && currentCash > 0 {
             totalInterest += currentCash * (pow(1.0 + cashApy, Double(periodDays) / FundMath.daysPerYear) - 1.0)
         }
