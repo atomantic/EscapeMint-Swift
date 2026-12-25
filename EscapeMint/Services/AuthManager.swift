@@ -238,7 +238,10 @@ final class AuthManager {
             syncExternalPortfolioAccess(locked: false)
             if externalAccessChangedOverride == nil {
                 if FundDataStore.shared.isLoaded {
-                    SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: false)
+                    let funds = FundDataStore.shared.funds
+                    Task {
+                        await SpotlightIndexer.shared.reconcileAsync(funds: funds, locked: false)
+                    }
                 }
                 notificationRescheduleTask?.cancel()
                 notificationRescheduleTask = Task {
@@ -287,11 +290,16 @@ final class AuthManager {
         isUnlocked = !enabled
         syncExternalPortfolioAccess(locked: enabled)
         if externalAccessChangedOverride == nil {
-            // Spotlight is system-wide on both platforms: wipe it as soon as the lock
-            // turns on, and restore it when the lock turns off.
-            SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: enabled)
+            // Spotlight is system-wide on both platforms: wipe it immediately as soon
+            // as the lock turns on, and restore it off MainActor when the lock turns off.
             if enabled {
+                SpotlightIndexer.shared.deindexAll()
                 DCANotificationManager.shared.clearDeliveredNotifications()
+            } else {
+                let funds = FundDataStore.shared.funds
+                Task {
+                    await SpotlightIndexer.shared.reconcileAsync(funds: funds, locked: false)
+                }
             }
             notificationRescheduleTask?.cancel()
             notificationRescheduleTask = Task {

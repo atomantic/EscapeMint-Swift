@@ -29,11 +29,14 @@ final class StoreSideEffects {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             // Read the lock from the in-process AuthManager (not the App Group flag) to
-            // avoid the macOS App Group TCC prompt. Called inline (not detached) so
-            // reconciliations apply in order.
+            // avoid the macOS App Group TCC prompt. Run Spotlight item construction off
+            // MainActor on a serial worker so reconciliations apply in order without
+            // stalling UI interactions.
             let isLocked = AuthManager.shared.isEnabled
-            await DCANotificationManager.shared.rescheduleAll(locked: isLocked)
-            SpotlightIndexer.shared.reconcile(funds: funds, locked: isLocked)
+            await DCANotificationManager.shared.reconcile(locked: isLocked)
+            guard !Task.isCancelled else { return }
+            await SpotlightIndexer.shared.reconcileAsync(funds: funds, locked: isLocked)
+            guard !Task.isCancelled else { return }
             // Widget extension is iOS-only. On macOS, touching the iOS-style
             // (`group.*`) App Group container triggers the macOS 15 Sequoia
             // "would like to access data from other apps" TCC prompt for no

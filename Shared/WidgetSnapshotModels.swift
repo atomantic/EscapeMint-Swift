@@ -8,7 +8,7 @@ import Foundation
 // JSON wire format: default synthesized CodingKeys (camelCase field names).
 // Do NOT rename fields without migrating stored snapshots in the App Group container.
 
-struct WidgetSnapshot: Codable {
+struct WidgetSnapshot: Codable, Sendable {
     let totalValue: Double
     let totalGainUsd: Double
     /// Whole percent: 15 means 15%.
@@ -17,9 +17,19 @@ struct WidgetSnapshot: Codable {
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
     let updatedAt: Date
+
+    /// Compares all payload fields except `updatedAt` so unchanged snapshots skip disk I/O.
+    func hasSameContent(as other: WidgetSnapshot) -> Bool {
+        totalValue == other.totalValue
+            && totalGainUsd == other.totalGainUsd
+            && totalGainPct == other.totalGainPct
+            && activeFunds == other.activeFunds
+            && actionableCount == other.actionableCount
+            && topFunds == other.topFunds
+    }
 }
 
-struct WidgetFundSnapshot: Codable {
+struct WidgetFundSnapshot: Codable, Equatable, Sendable {
     let ticker: String
     let platform: String
     let value: Double

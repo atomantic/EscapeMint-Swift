@@ -2,6 +2,7 @@ import XCTest
 import CoreSpotlight
 import LocalAuthentication
 import Security
+import os
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -9,18 +10,27 @@ import Security
 final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
     private let lock = NSLock()
     private var _indexedItems: [CSSearchableItem] = []
+    private var _indexCallCount = 0
     private var _deletedDomains: [String] = []
     private var _deletedIdentifiers: [String] = []
     private var failNextDelete = false
+    private var onIndexCall: (@Sendable ([CSSearchableItem]) -> Void)?
 
     func failNextIdentifierDeletion() { lock.withLock { failNextDelete = true } }
+    func setOnIndexCall(_ hook: (@Sendable ([CSSearchableItem]) -> Void)?) { lock.withLock { onIndexCall = hook } }
 
     var indexedItems: [CSSearchableItem] { lock.withLock { _indexedItems } }
+    var indexCallCount: Int { lock.withLock { _indexCallCount } }
     var deletedDomains: [String] { lock.withLock { _deletedDomains } }
     var deletedIdentifiers: [String] { lock.withLock { _deletedIdentifiers } }
 
     func indexSearchableItems(_ items: [CSSearchableItem], completionHandler: (@Sendable (Error?) -> Void)?) {
-        lock.withLock { _indexedItems.append(contentsOf: items) }
+        let hook = lock.withLock {
+            _indexCallCount += 1
+            _indexedItems.append(contentsOf: items)
+            return onIndexCall
+        }
+        hook?(items)
         completionHandler?(nil)
     }
 
@@ -752,9 +762,81 @@ final class ServicesTests: XCTestCase {
     func testSpotlightIndexerEmptyFundsIndexesNothing() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
-        // Empty array is a valid no-op — it still calls the index with zero items.
+        // Empty array is a valid no-op — nothing is submitted to Spotlight.
         indexer.indexFunds([])
         XCTAssertTrue(spy.indexedItems.isEmpty)
+        XCTAssertEqual(spy.indexCallCount, 0)
+    }
+
+    func testSpotlightIndexerSkipsUnchangedMetadataOnEntryOnlyEdit() {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let btc = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, category: .sov),
+            entries: [FundEntry(date: "2026-01-01", value: 50000)]
+        )
+        let tqqq = FundData(
+            platform: "robinhood", ticker: "TQQQ",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility),
+            entries: [FundEntry(date: "2026-01-01", value: 10000)]
+        )
+
+        indexer.indexFunds([btc, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 1)
+        XCTAssertEqual(spy.indexedItems.count, 2)
+
+        // Adding new transaction entries does not change Spotlight metadata.
+        var btcEdited = btc
+        btcEdited.entries.append(FundEntry(date: "2026-02-01", value: 55000, action: .BUY, amount: 500))
+        indexer.indexFunds([btcEdited, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 1, "Entry-only edits must trigger zero second indexSearchableItems calls")
+        XCTAssertEqual(spy.indexedItems.count, 2)
+
+        // Changing a single fund's status re-indexes only that modified fund.
+        var btcClosed = btcEdited
+        btcClosed.config.status = .closed
+        indexer.indexFunds([btcClosed, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 2)
+        XCTAssertEqual(spy.indexedItems.count, 3)
+        XCTAssertEqual(spy.indexedItems.last?.uniqueIdentifier, btcClosed.id)
+        XCTAssertEqual(spy.indexedItems.last?.attributeSet.contentDescription, "Closed Crypto on Coinbase")
+    }
+
+    func testSpotlightIndexerReleasesLockBeforeIndexingDispatch() {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let lockWasAvailableFromOtherThread = OSAllocatedUnfairLock(initialState: false)
+
+        spy.setOnIndexCall { _ in
+            let available = DispatchQueue.global().sync {
+                indexer.tryAcquireLock()
+            }
+            lockWasAvailableFromOtherThread.withLock { $0 = available }
+        }
+
+        indexer.indexFunds([spotlightFund("coinbase", "BTC")])
+
+        let result = lockWasAvailableFromOtherThread.withLock { $0 }
+        XCTAssertTrue(result, "SpotlightIndexer must release NSRecursiveLock before invoking indexSearchableItems")
+    }
+
+    @MainActor
+    func testSpotlightIndexerReconcileAsyncRunsOffMainActor() async {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let calledOnMainThread = OSAllocatedUnfairLock(initialState: true)
+
+        spy.setOnIndexCall { _ in
+            let isMain = Thread.isMainThread
+            calledOnMainThread.withLock { $0 = isMain }
+        }
+
+        await indexer.reconcileAsync(funds: [spotlightFund("coinbase", "BTC")], locked: false)
+
+        let isMain = calledOnMainThread.withLock { $0 }
+        XCTAssertFalse(isMain, "Spotlight item construction and indexing dispatch must run off MainActor")
+        XCTAssertEqual(spy.indexedItems.count, 1)
     }
 
     // MARK: - WidgetSnapshot
@@ -946,7 +1028,7 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
-    func testSnapshotPublicationPreservesExistingFileUntilPortfolioIsReady() throws {
+    func testSnapshotPublicationPreservesExistingFileUntilPortfolioIsReady() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("widget-startup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -961,17 +1043,19 @@ final class ServicesTests: XCTestCase {
         let store = FundDataStore(store: makeIsolatedFundStore())
 
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
         XCTAssertEqual(try Data(contentsOf: fileURL), originalData, "Startup must preserve the complete saved snapshot")
 
         store.seedForPreview([], asOfDate: "2026-10-24")
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
         let current = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertEqual(current.activeFunds, 0, "A fully loaded empty portfolio must replace stale saved values")
         XCTAssertEqual(current.totalValue, 0)
     }
 
     @MainActor
-    func testSnapshotGainsAreWholePercents() throws {
+    func testSnapshotGainsAreWholePercents() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("widget-percent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -988,11 +1072,196 @@ final class ServicesTests: XCTestCase {
         store.seedForPreview([fund], asOfDate: "2026-02-01")
 
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
 
         let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertEqual(snapshot.totalGainPct, 15, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).gainPct, 15, accuracy: 0.001)
         XCTAssertTrue(PortfolioVoiceSummary.topPerformer(snapshot).contains("+15.0%"))
+    }
+
+    @MainActor
+    func testWidgetDataProviderWritesOffMainActorAndSkipsUnchangedSnapshot() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-off-main-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workerRanOnMainThread = OSAllocatedUnfairLock(initialState: true)
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let provider = WidgetDataProvider(
+            onWorkerStart: {
+                let isMain = Thread.isMainThread
+                workerRanOnMainThread.withLock { $0 = isMain }
+            },
+            onDiskWrite: {
+                diskWriteCount.withLock { $0 += 1 }
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        XCTAssertFalse(workerRanOnMainThread.withLock { $0 },
+                       "Widget JSON encoding and disk write must run off MainActor")
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        XCTAssertNotNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+
+        // Second call with identical values (different updatedAt) must skip disk I/O.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "Unchanged widget snapshot content must skip disk I/O")
+    }
+
+    @MainActor
+    func testWidgetDataProviderLockRedactionCannotBeOverwrittenByPendingWrite() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-lock-race-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        try Data("stale sensitive snapshot".utf8).write(to: fileURL)
+
+        let workerEntered = DispatchSemaphore(value: 0)
+        let allowWorkerToFinish = DispatchSemaphore(value: 0)
+
+        let provider = WidgetDataProvider(onWorkerStart: {
+            workerEntered.signal()
+            allowWorkerToFinish.wait()
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 50000, action: .BUY, amount: 50000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Queue a snapshot write and wait until the background worker has started it.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let waitResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: workerEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(waitResult, .success)
+
+        // Lock while the earlier write is still in flight.
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: makeScratchDefaults())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path),
+                       "Locking must immediately redact the saved widget snapshot")
+
+        // Release the older background write and verify it cannot restore the file.
+        allowWorkerToFinish.signal()
+        await provider.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path),
+                       "An earlier pending write must never overwrite a lock redaction")
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
+    func testPostRecomputeEntryOnlyEditBenchmark50Funds() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-bench-50-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cal = Calendar.current
+        let futureDate = cal.date(byAdding: .day, value: 30, to: Date())!
+        let futureDateStr = isoDateFormatter.string(from: futureDate)
+
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let box = FundsBox((0..<50).map { i in
+            FundData(
+                platform: "coinbase",
+                ticker: "FUND\(i)",
+                config: FundConfig(
+                    fund_type: .crypto,
+                    status: .active,
+                    category: .sov,
+                    interval_days: 7,
+                    accumulate: true
+                ),
+                entries: [
+                    FundEntry(date: futureDateStr, value: Double(1000 + i * 100), action: .BUY, amount: 500)
+                ]
+            )
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        store.seedForPreview(box.funds, asOfDate: futureDateStr)
+
+        let notificationCenter = FakeNotificationCenter()
+        notificationCenter.authorizationStatusValue = .authorized
+        let dcaManager = DCANotificationManager(
+            center: notificationCenter,
+            isEnabled: true,
+            fundsProvider: { box.funds },
+            defaults: makeScratchDefaults()
+        )
+        let spotlightSpy = SpySearchableIndex()
+        let spotlightIndexer = SpotlightIndexer(index: spotlightSpy, defaults: makeIsolatedDefaults())
+
+        let widgetDiskWrites = OSAllocatedUnfairLock(initialState: 0)
+        let widgetRanOnMain = OSAllocatedUnfairLock(initialState: true)
+        let widgetProvider = WidgetDataProvider(
+            onWorkerStart: {
+                let isMain = Thread.isMainThread
+                widgetRanOnMain.withLock { $0 = isMain }
+            },
+            onDiskWrite: {
+                widgetDiskWrites.withLock { $0 += 1 }
+            }
+        )
+
+        // Initial baseline reconciliation across all 50 funds.
+        await dcaManager.reconcile()
+        await spotlightIndexer.reconcileAsync(funds: box.funds, locked: false)
+        widgetProvider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await widgetProvider.flush()
+
+        XCTAssertEqual(notificationCenter.removeAllCallCount, 1)
+        XCTAssertEqual(notificationCenter.addCallCount, 50)
+        XCTAssertEqual(spotlightSpy.indexCallCount, 1)
+        XCTAssertEqual(spotlightSpy.indexedItems.count, 50)
+        XCTAssertEqual(widgetDiskWrites.withLock { $0 }, 1)
+        XCTAssertFalse(widgetRanOnMain.withLock { $0 })
+
+        // Routine entry-only edit on a single fund (value changes, date & metadata unchanged).
+        box.funds[0].entries[0].value = 1234.56
+        store.seedForPreview(box.funds, asOfDate: futureDateStr)
+
+        let start = ContinuousClock.now
+        await dcaManager.reconcile()
+        await spotlightIndexer.reconcileAsync(funds: box.funds, locked: false)
+        widgetProvider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let elapsed = ContinuousClock.now - start
+        await widgetProvider.flush()
+
+        // Entry-only edit must trigger zero Spotlight and zero notification IPC calls.
+        XCTAssertEqual(notificationCenter.removeAllCallCount, 1, "Zero removeAll IPC on entry-only edit")
+        XCTAssertEqual(notificationCenter.addCallCount, 50, "Zero notification add IPC on entry-only edit")
+        XCTAssertTrue(notificationCenter.removedIdentifiers.isEmpty, "Zero targeted notification removals")
+        XCTAssertEqual(spotlightSpy.indexCallCount, 1, "Zero Spotlight indexSearchableItems IPC on entry-only edit")
+        XCTAssertEqual(widgetDiskWrites.withLock { $0 }, 2, "Updated portfolio value writes new widget snapshot off MainActor")
+        XCTAssertFalse(widgetRanOnMain.withLock { $0 })
+        // Sanity check that the 50-fund diff + handoff stays fast (well under 100ms even on loaded CI).
+        XCTAssertLessThan(elapsed, .milliseconds(100))
     }
 
     /// `readSnapshot()` must NEVER crash — the widget extension calls this on every

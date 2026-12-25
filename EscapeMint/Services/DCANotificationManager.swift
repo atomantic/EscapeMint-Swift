@@ -43,6 +43,7 @@ protocol NotificationScheduling {
     func currentAuthorizationStatus() async -> UNAuthorizationStatus
     func add(_ request: UNNotificationRequest) async throws
     func removeAllPendingNotificationRequests()
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String])
     func removeAllDeliveredNotifications()
 }
 
@@ -60,6 +61,9 @@ struct SystemNotificationCenter: NotificationScheduling {
     }
     func removeAllPendingNotificationRequests() {
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
     }
     func removeAllDeliveredNotifications() {
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
@@ -162,6 +166,16 @@ final class DCANotificationManager {
         // stale reminders after the user toggles reminders off).
         center.removeAllPendingNotificationRequests()
         pendingIdentifiers = []
+        appliedSchedule = nil
+        appliedScheduleDay = nil
+    }
+
+    private struct ScheduledReminder: Equatable {
+        let identifier: String
+        let title: String
+        let body: String
+        let fundId: String
+        let fireDateComponents: DateComponents
     }
 
     func clearDeliveredNotifications() {
@@ -170,12 +184,19 @@ final class DCANotificationManager {
 
     private var pendingIdentifiers: [String] = []
     private var rescheduleGeneration = 0
+    /// Last schedule successfully applied to `center` during this session. `nil` before
+    /// the first full sync, after `cancelAll()`, or after a day rollover.
+    private var appliedSchedule: [String: ScheduledReminder]?
+    private var appliedScheduleDay: String?
 
     /// Identifiers of notifications scheduled in the current session. Exposed for tests
     /// to assert scheduling correctness; production code only mutates it internally.
     var scheduledIdentifiers: [String] { pendingIdentifiers }
 
-    func rescheduleAll(locked: Bool? = nil) async {
+    /// Clears and rebuilds all pending reminders from scratch. Used when enabling
+    /// reminders, after a day rollover, on biometric lock transitions, or when callers
+    /// explicitly request a full reset.
+    func rescheduleAll(now: Date = Date(), locked: Bool? = nil) async {
         rescheduleGeneration &+= 1
         let generation = rescheduleGeneration
 
@@ -186,57 +207,151 @@ final class DCANotificationManager {
 
         guard isEnabled else { return }
         await checkAuthorization()
-        guard generation == rescheduleGeneration, isAuthorized else { return }
+        guard generation == rescheduleGeneration else { return }
+        guard isAuthorized else {
+            appliedSchedule = nil
+            appliedScheduleDay = nil
+            return
+        }
 
         cancelAll()
 
-        let funds = fundsProvider().filter { $0.config.status != .closed }
+        let desired = buildDesiredSchedule(now: now, isLocked: isLocked)
         var identifiers: [String] = []
+        var applied: [String: ScheduledReminder] = [:]
 
-        for fund in funds {
+        for entry in desired {
             guard generation == rescheduleGeneration else { return }
-            guard let intervalDays = fund.config.interval_days, intervalDays > 0 else { continue }
-            guard let fundType = fund.config.fund_type, !isCashFund(fundType) else { continue }
-            if fundType == .derivatives { continue }
-
-            let nextDate = computeNextDCADate(fund: fund, intervalDays: intervalDays)
-            guard let fireDate = nextDate else { continue }
-
-            // Intentionally omit the recommended dollar amount — notification bodies render
-            // on the lock screen and Notification Center without biometric auth, so leaking
-            // a user's DCA size would expose PII. When biometric lock is enabled, also redact
-            // ticker and brokerage platform names so system surfaces never expose holdings.
-            let content = UNMutableNotificationContent()
-            if isLocked {
-                content.title = "DCA Reminder"
-                content.body = "You have a fund due for review"
-            } else {
-                content.title = "DCA Reminder: \(fund.ticker.uppercased())"
-                content.body = "Time to review your \(fund.ticker.uppercased()) position on \(fund.platform.capitalized)"
-            }
-            content.sound = .default
-            content.categoryIdentifier = Self.categoryId
-            content.userInfo = [NotificationUserInfoKey.fundId: fund.id]
-
-            let calendar = Calendar.current
-            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-
-            let identifier = "dca-\(fund.id)"
-            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
-
+            let request = makeRequest(for: entry)
             do {
                 try await center.add(request)
                 guard generation == rescheduleGeneration else { return }
-                identifiers.append(identifier)
-                Self.logger.info("Scheduled DCA notification for \(fund.ticker, privacy: .private) on \(fireDate, privacy: .private)")
+                identifiers.append(entry.identifier)
+                applied[entry.identifier] = entry
+                Self.logger.info("Scheduled DCA notification for \(entry.fundId, privacy: .private)")
             } catch {
-                Self.logger.error("Failed to schedule notification for \(fund.ticker, privacy: .private): \(error.localizedDescription)")
+                Self.logger.error("Failed to schedule notification for \(entry.fundId, privacy: .private): \(error.localizedDescription)")
             }
         }
 
         guard generation == rescheduleGeneration else { return }
         pendingIdentifiers = identifiers
+        appliedSchedule = applied
+        appliedScheduleDay = isoDateFormatter.string(from: now)
+    }
+
+    /// Post-recompute incremental reconciliation: skips notification IPC completely
+    /// when the desired schedule matches the last applied schedule on the same day,
+    /// and updates only added, modified, or removed identifiers when a subset changes.
+    func reconcile(now: Date = Date(), locked: Bool? = nil) async {
+        let isLocked = locked ?? isBiometricLockEnabled()
+        if isLocked {
+            clearDeliveredNotifications()
+        }
+        guard isEnabled else { return }
+
+        let today = isoDateFormatter.string(from: now)
+        guard appliedScheduleDay == today, let previous = appliedSchedule else {
+            await rescheduleAll(now: now, locked: isLocked)
+            return
+        }
+
+        let desired = buildDesiredSchedule(now: now, isLocked: isLocked)
+        let desiredMap = Dictionary(
+            desired.map { ($0.identifier, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
+        if isAuthorized && desiredMap == previous {
+            return
+        }
+
+        rescheduleGeneration &+= 1
+        let generation = rescheduleGeneration
+
+        await checkAuthorization()
+        guard generation == rescheduleGeneration else { return }
+        guard isAuthorized else {
+            appliedSchedule = nil
+            appliedScheduleDay = nil
+            return
+        }
+
+        guard desiredMap != previous else { return }
+
+        let removedIds = previous.keys.filter { desiredMap[$0] == nil }.sorted()
+        var nextApplied = previous
+
+        if !removedIds.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: removedIds)
+            for id in removedIds {
+                nextApplied.removeValue(forKey: id)
+            }
+        }
+
+        for entry in desired where previous[entry.identifier] != entry {
+            guard generation == rescheduleGeneration else { return }
+            let request = makeRequest(for: entry)
+            do {
+                try await center.add(request)
+                guard generation == rescheduleGeneration else { return }
+                nextApplied[entry.identifier] = entry
+                Self.logger.info("Updated DCA notification for \(entry.fundId, privacy: .private)")
+            } catch {
+                nextApplied.removeValue(forKey: entry.identifier)
+                Self.logger.error("Failed to schedule notification for \(entry.fundId, privacy: .private): \(error.localizedDescription)")
+            }
+        }
+
+        guard generation == rescheduleGeneration else { return }
+        appliedSchedule = nextApplied
+        appliedScheduleDay = today
+        pendingIdentifiers = desired.compactMap { nextApplied[$0.identifier] != nil ? $0.identifier : nil }
+    }
+
+    private func buildDesiredSchedule(now: Date, isLocked: Bool) -> [ScheduledReminder] {
+        let funds = fundsProvider().filter { $0.config.status != .closed }
+        let calendar = Calendar.current
+        var entries: [ScheduledReminder] = []
+
+        for fund in funds {
+            guard let intervalDays = fund.config.interval_days, intervalDays > 0 else { continue }
+            guard let fundType = fund.config.fund_type, !isCashFund(fundType) else { continue }
+            if fundType == .derivatives { continue }
+
+            guard let fireDate = computeNextDCADate(fund: fund, intervalDays: intervalDays, now: now) else { continue }
+
+            // Intentionally omit the recommended dollar amount — notification bodies render
+            // on the lock screen and Notification Center without biometric auth, so leaking
+            // a user's DCA size would expose PII. When biometric lock is enabled, also redact
+            // ticker and brokerage platform names so system surfaces never expose holdings.
+            let title = isLocked ? "DCA Reminder" : "DCA Reminder: \(fund.ticker.uppercased())"
+            let body = isLocked
+                ? "You have a fund due for review"
+                : "Time to review your \(fund.ticker.uppercased()) position on \(fund.platform.capitalized)"
+            let components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
+            entries.append(ScheduledReminder(
+                identifier: "dca-\(fund.id)",
+                title: title,
+                body: body,
+                fundId: fund.id,
+                fireDateComponents: components
+            ))
+        }
+
+        return entries
+    }
+
+    private func makeRequest(for entry: ScheduledReminder) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = entry.title
+        content.body = entry.body
+        content.sound = .default
+        content.categoryIdentifier = Self.categoryId
+        content.userInfo = [NotificationUserInfoKey.fundId: entry.fundId]
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: entry.fireDateComponents, repeats: false)
+        return UNNotificationRequest(identifier: entry.identifier, content: content, trigger: trigger)
     }
 
     func computeNextDCADate(fund: FundData, intervalDays: Int, now: Date = Date()) -> Date? {

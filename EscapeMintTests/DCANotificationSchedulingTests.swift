@@ -16,8 +16,10 @@ final class FakeNotificationCenter: NotificationScheduling {
     var addError: Error?
 
     private(set) var addedRequests: [UNNotificationRequest] = []
+    private(set) var addCallCount = 0
     private(set) var removeAllCallCount = 0
     private(set) var removeAllDeliveredCallCount = 0
+    private(set) var removedIdentifiers: [[String]] = []
 
     struct AuthError: Error {}
 
@@ -32,7 +34,9 @@ final class FakeNotificationCenter: NotificationScheduling {
     }
 
     func add(_ request: UNNotificationRequest) async throws {
+        addCallCount += 1
         if let addError { throw addError }
+        addedRequests.removeAll { $0.identifier == request.identifier }
         addedRequests.append(request)
     }
 
@@ -43,6 +47,12 @@ final class FakeNotificationCenter: NotificationScheduling {
 
     func removeAllDeliveredNotifications() {
         removeAllDeliveredCallCount += 1
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        removedIdentifiers.append(identifiers)
+        let toRemove = Set(identifiers)
+        addedRequests.removeAll { toRemove.contains($0.identifier) }
     }
 }
 
@@ -423,5 +433,123 @@ final class DCANotificationSchedulingTests: XCTestCase {
         )
         await disabledManager.rescheduleAll()
         XCTAssertEqual(center.removeAllDeliveredCallCount, 2)
+    }
+
+    // MARK: - Incremental reconciliation
+
+    /// Reconciling an unchanged portfolio issues zero `removeAllPendingNotificationRequests`,
+    /// zero targeted removals, and zero `add` calls.
+    func testReconcileUnchangedPortfolioIssuesZeroIPC() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: futureStr),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // Entry value edit that does not alter fire date or metadata.
+        box.funds[0].entries[0].value = 9999
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Unchanged schedule must issue zero removeAll calls")
+        XCTAssertEqual(center.addCallCount, 2, "Unchanged schedule must issue zero add calls")
+        XCTAssertTrue(center.removedIdentifiers.isEmpty, "Unchanged schedule must issue zero targeted removals")
+    }
+
+    /// Editing one fund's last entry date updates only that fund's notification without
+    /// clearing or re-adding untouched funds.
+    func testReconcileSingleFundEntryDateChangeUpdatesOnlyThatFund() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // Advance only BTC's last entry date.
+        box.funds[0].entries[0].date = date2
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Single-fund update must not call removeAll")
+        XCTAssertEqual(center.addCallCount, 3, "Only the modified fund should be re-added")
+        XCTAssertTrue(center.removedIdentifiers.isEmpty)
+        XCTAssertEqual(center.addedRequests.count, 2)
+        XCTAssertEqual(center.addedRequests.last?.identifier, "dca-coinbase-BTC")
+    }
+
+    /// Closing or removing a fund removes only its identifier without calling `removeAll`.
+    func testReconcileClosedFundRemovesOnlyThatIdentifier() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: futureStr),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        box.funds[1].config.status = .closed
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Targeted removal must not call removeAll")
+        XCTAssertEqual(center.addCallCount, 2, "Closing a fund must not re-add untouched funds")
+        XCTAssertEqual(center.removedIdentifiers, [["dca-coinbase-ETH"]])
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC"])
+    }
+
+    /// Day rollovers and `cancelAll()` invalidate the cached schedule so the next
+    /// reconciliation performs a full rebuild.
+    func testReconcileDayRolloverAndCancelAllInvalidateCache() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let day1 = Date()
+        let day2 = cal.date(byAdding: .day, value: 1, to: day1)!
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: day1)!)
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr)
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        await manager.reconcile(now: day1)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 1)
+
+        // Day rollover invalidates cached schedule and triggers a full rebuild.
+        await manager.reconcile(now: day2)
+        XCTAssertEqual(center.removeAllCallCount, 2, "Day rollover must invalidate cache and rebuild")
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // cancelAll() also invalidates cached schedule.
+        manager.cancelAll()
+        XCTAssertEqual(center.removeAllCallCount, 3)
+
+        await manager.reconcile(now: day2)
+        XCTAssertEqual(center.removeAllCallCount, 4, "Post-cancelAll reconcile must rebuild")
+        XCTAssertEqual(center.addCallCount, 3)
     }
 }
