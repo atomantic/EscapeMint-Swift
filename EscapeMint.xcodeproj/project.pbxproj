@@ -221,11 +221,13 @@
 		C4620EF21E3AA1DD2B12A22C /* path-risk-daily.json in Resources */ = {isa = PBXBuildFile; fileRef = FFD6EE4D6701D55ECFD79113 /* path-risk-daily.json */; };
 		C4AA05448FD4159C2D5F38AB /* IsolatedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60701529C87BD5979DB64216 /* IsolatedStore.swift */; };
 		C5EA5640DF0B733C575E0FE0 /* AdvancedTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE306CC057A54F1DBFC1B1CA /* AdvancedTools.swift */; };
+		C9C84F57193027283721DF2F /* ChartOptimizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFED4EBF9DC450E043FAC51 /* ChartOptimizationTests.swift */; };
 		CA98A96E8BFCB626EEBBB6F4 /* qqq-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 38EC723CE2654042453FF94C /* qqq-weekly.json */; };
 		CAB653772F235CDAA552A708 /* EscapeMintWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23E3D71E800AE946CD1BCB3C /* EscapeMintWidget.swift */; };
 		CBF230C3FE1A6EB5F2D9E4CF /* FundTypeConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E4D35AF8187D701960FA42 /* FundTypeConfig.swift */; };
 		CC01A0E06B50D0B8B2FD6A86 /* AddEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFF252A47ECBD98740348309 /* AddEntryView.swift */; };
 		CC31BD57B8B4EC7862535B39 /* btc-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 62673091D474C5E9C408B22C /* btc-weekly.json */; };
+		CC46FFDD7198735155DC5CEF /* ChartOptimizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECFED4EBF9DC450E043FAC51 /* ChartOptimizationTests.swift */; };
 		CDBED69DCFAFCF4B3A2D830B /* BacktestTransactions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42D65DB13952E5D475D4A596 /* BacktestTransactions.swift */; };
 		CDD968D5B4196DF0CEB2D798 /* spxl-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = A1CDA29D3BC058B300AC82EA /* spxl-weekly.json */; };
 		CE6E624BE9136E786FFF12F2 /* BacktestTransactions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42D65DB13952E5D475D4A596 /* BacktestTransactions.swift */; };
@@ -457,6 +459,7 @@
 		E53C89115C135EEDC05D6679 /* PortfolioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioEngine.swift; sourceTree = "<group>"; };
 		E725D16A17E4F0835D06D981 /* BacktestEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BacktestEngine.swift; sourceTree = "<group>"; };
 		EAC61456E1A7E3DE73BBF177 /* LeveragedFallback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeveragedFallback.swift; sourceTree = "<group>"; };
+		ECFED4EBF9DC450E043FAC51 /* ChartOptimizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartOptimizationTests.swift; sourceTree = "<group>"; };
 		EE13E05BF89434FDA4849CA4 /* coinbasetest-btc.tsv */ = {isa = PBXFileReference; path = "coinbasetest-btc.tsv"; sourceTree = "<group>"; };
 		EE306CC057A54F1DBFC1B1CA /* AdvancedTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdvancedTools.swift; sourceTree = "<group>"; };
 		EE9374075B111F89DB1F5E02 /* ReversedFundEntriesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReversedFundEntriesTests.swift; sourceTree = "<group>"; };
@@ -689,6 +692,7 @@
 				6F36012CC7764D32C01C4EED /* BackupRoundTripTests.swift */,
 				9B549A3BFFCFE267E268C335 /* CashSyncTests.swift */,
 				3B465A0C3D87BC1C47AAEB94 /* ChartCacheTests.swift */,
+				ECFED4EBF9DC450E043FAC51 /* ChartOptimizationTests.swift */,
 				CA5A9F7DA84AF88E840673BB /* ChartSeriesTests.swift */,
 				512E729430E78D66D249F28D /* ChartTooltipClampingTests.swift */,
 				3EDB80A7FE63C588D7533369 /* DCANotificationSchedulingTests.swift */,
@@ -1232,6 +1236,7 @@
 				0CD09438433B0FD28F816B44 /* BackupRoundTripTests.swift in Sources */,
 				08E38C053E193DFFF664ACF6 /* CashSyncTests.swift in Sources */,
 				F485ADB41AC2CC18A3E8FEFE /* ChartCacheTests.swift in Sources */,
+				CC46FFDD7198735155DC5CEF /* ChartOptimizationTests.swift in Sources */,
 				19B87610332E0908F3CBAE98 /* ChartSeriesTests.swift in Sources */,
 				0655C7165E010CF4E3697FA5 /* ChartTooltipClampingTests.swift in Sources */,
 				16F162FD47C34C07818C9CD2 /* DCANotificationSchedulingTests.swift in Sources */,
@@ -1273,6 +1278,7 @@
 				4F86121FBE2542FC06D0803C /* BackupRoundTripTests.swift in Sources */,
 				52CA480B96FC346E915EC772 /* CashSyncTests.swift in Sources */,
 				5A00E211898605D451E2BFF7 /* ChartCacheTests.swift in Sources */,
+				C9C84F57193027283721DF2F /* ChartOptimizationTests.swift in Sources */,
 				8B40FDD389FEFF903DBECC5A /* ChartSeriesTests.swift in Sources */,
 				423CE1D57081B91738D82358 /* ChartTooltipClampingTests.swift in Sources */,
 				844A58ADA82FB04C008CED53 /* DCANotificationSchedulingTests.swift in Sources */,
