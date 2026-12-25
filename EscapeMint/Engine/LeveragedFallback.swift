@@ -241,7 +241,16 @@ func scaledBuyLimit(
 struct PathRiskPoint: Identifiable, DateIdentifiable {
     let id: Int
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let value: Double
+
+    init(id: Int, date: String, parsedDate: Date? = nil, value: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.value = value
+    }
 }
 
 struct PathRiskAssumptions: Codable, Equatable {
@@ -331,29 +340,11 @@ func loadBundledPathRiskLibrary() -> PathRiskLibrary? {
 
 /// Proleptic Gregorian ordinal equal to Python's `datetime.date.toordinal()`.
 func pythonDateOrdinal(year: Int, month: Int, day: Int) -> Int {
-    let priorYear = year - 1
-    let daysBeforeYear = priorYear * 365 + priorYear / 4 - priorYear / 100 + priorYear / 400
-    let monthLengths = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    var daysBeforeMonth = 0
-    if month > 1 {
-        for length in monthLengths[1..<month] {
-            daysBeforeMonth += length
-        }
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-    if month > 2 && leap {
-        daysBeforeMonth += 1
-    }
-    return daysBeforeYear + daysBeforeMonth + day
+    gregorianDayOrdinal(year: year, month: month, day: day) ?? 0
 }
 
 func pythonDateOrdinal(_ isoDate: String) -> Int {
-    let parts = isoDate.split(separator: "-")
-    guard parts.count == 3,
-          let year = Int(parts[0]),
-          let month = Int(parts[1]),
-          let day = Int(parts[2]) else { return 0 }
-    return pythonDateOrdinal(year: year, month: month, day: day)
+    gregorianDayOrdinal(isoDate) ?? 0
 }
 
 /// Money-weighted annual return. Contributions are positive amounts the investor paid in.
