@@ -127,6 +127,8 @@ protocol FundStoreProtocol: Sendable {
     nonisolated func hasDownloadedFundFiles(id: String) -> Bool
     /// JSON-driven discovery used by `FundDataStore.reload()`; see `FundDirectorySnapshot`.
     func readFundDirectory() async throws -> FundDirectorySnapshot
+    /// Targeted off-actor read of only the specified fund IDs.
+    func readFunds(ids: Set<String>) async throws -> [String: FundReadResult]
 
     /// Persist a complete fund pair. Refuses to replace a TSV that still holds entries
     /// (or can't be read) with an empty entry list unless `allowClearingEntries` is set.
@@ -215,9 +217,45 @@ extension FundStoreProtocol {
             )
         }
     }
+
+    /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
+    /// `FundStore` overrides this to read only the requested files off-actor.
+    func readFunds(ids: Set<String>) async throws -> [String: FundReadResult] {
+        guard !ids.isEmpty else { return [:] }
+        let directory = try await readFundDirectory()
+        let loadedById = Dictionary(directory.funds.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let pendingById = Dictionary(directory.pending.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var results: [String: FundReadResult] = [:]
+        results.reserveCapacity(ids.count)
+        for id in ids {
+            if let fund = loadedById[id] {
+                results[id] = .loaded(fund)
+            } else if let pending = pendingById[id] {
+                results[id] = .pendingTSV(pending)
+            } else if directory.unavailableIDs.contains(id) {
+                results[id] = .unavailableConfig
+            } else {
+                results[id] = .missing
+            }
+        }
+        return results
+    }
 }
 
 extension FundStore: FundStoreProtocol {}
+
+/// Result of reading a single fund pair (`{id}.json` + `{id}.tsv`) from storage.
+/// Mirrors the four states `FundDirectorySnapshot` distinguishes on a full scan.
+enum FundReadResult: Sendable {
+    /// Both config and TSV were read cleanly.
+    case loaded(FundData)
+    /// Config was read cleanly, but TSV is missing, evicted, or unreadable.
+    case pendingTSV(FundData)
+    /// At least one file or iCloud placeholder exists for this ID, but config is unreadable/missing.
+    case unavailableConfig
+    /// Neither file nor iCloud placeholder exists for this ID (deleted on disk).
+    case missing
+}
 
 /// A missing or unreadable config cannot supply a platform or ticker, but its
 /// filename still reserves the ID and prevents an incomplete backup.
@@ -835,17 +873,149 @@ actor FundStore {
         }
     }
 
+    /// Upper bound on concurrent file-reading tasks during directory scans and
+    /// targeted multi-fund reloads.
+    nonisolated static let maxConcurrentDirectoryReads = 8
+
+    /// Synchronous actor-isolated scan used by backup/export and `readAllFunds()`
+    /// so backups observe a consistent actor-serialized view of disk.
+    private func readFundDirectorySynchronously() throws -> FundDirectorySnapshot {
+        resolveStorageLocation()
+        return try .scan(readAllFundConfigs(), readEntries: readFundEntries(id:))
+    }
+
+    /// Scan a config listing concurrently with bounded parallelism off the actor
+    /// executor, preserving `listing.configs` order for deterministic snapshots.
+    nonisolated static func scanDirectory(
+        _ listing: FundConfigListing,
+        maxConcurrency: Int = maxConcurrentDirectoryReads,
+        readEntries: @escaping @Sendable (String) -> [FundEntry]?
+    ) async -> FundDirectorySnapshot {
+        guard !listing.configs.isEmpty else {
+            return FundDirectorySnapshot(unavailableIDs: listing.unavailableIDs)
+        }
+        let limit = max(1, min(maxConcurrency, listing.configs.count))
+        var results = Array<[FundEntry]?>(repeating: nil, count: listing.configs.count)
+
+        await withTaskGroup(of: (Int, [FundEntry]?).self) { group in
+            var nextIndex = 0
+            for _ in 0..<limit {
+                let index = nextIndex
+                let id = listing.configs[index].id
+                nextIndex += 1
+                group.addTask(priority: .userInitiated) {
+                    (index, readEntries(id))
+                }
+            }
+
+            while let (index, entries) = await group.next() {
+                results[index] = entries
+                if nextIndex < listing.configs.count {
+                    let indexToLoad = nextIndex
+                    let id = listing.configs[indexToLoad].id
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        (indexToLoad, readEntries(id))
+                    }
+                }
+            }
+        }
+
+        var snapshot = FundDirectorySnapshot(unavailableIDs: listing.unavailableIDs)
+        for (index, var fund) in listing.configs.enumerated() {
+            if let entries = results[index] {
+                fund.entries = entries
+                snapshot.funds.append(fund)
+            } else {
+                snapshot.pending.append(fund)
+            }
+        }
+        return snapshot
+    }
+
     /// Every fund whose config and entries are both readable. Funds still waiting for
     /// their TSV are excluded; use `readFundDirectory()` to see them too.
     func readAllFunds() throws -> [FundData] {
-        try readFundDirectory().funds
+        try readFundDirectorySynchronously().funds
     }
 
     /// JSON-driven discovery with the nil-aware entry read — the same rules startup
     /// streams with, so startup and reload agree (see `FundDirectorySnapshot`).
-    func readFundDirectory() throws -> FundDirectorySnapshot {
-        resolveStorageLocation()
-        return try .scan(readAllFundConfigs(), readEntries: readFundEntries(id:))
+    /// Runs off the actor executor after storage resolution with bounded parallelism
+    /// so concurrent actor writes do not block behind a full directory scan.
+    nonisolated func readFundDirectory() async throws -> FundDirectorySnapshot {
+        await resolveStorageLocation()
+        let listing = try await Task.detached(priority: .userInitiated) {
+            try self.readAllFundConfigs()
+        }.value
+        return await Self.scanDirectory(
+            listing,
+            maxConcurrency: Self.maxConcurrentDirectoryReads,
+            readEntries: { self.readFundEntries(id: $0) }
+        )
+    }
+
+    /// Read a single fund pair off-actor without listing the entire directory.
+    nonisolated func readFundSnapshot(id: String) -> FundReadResult {
+        guard Self.isSafeFundID(id) else { return .missing }
+        let fm = FileManager.default
+        let dir = fundsDirectory
+        let configURL = dir.appendingPathComponent("\(id).json")
+        let tsvURL = dir.appendingPathComponent("\(id).tsv")
+
+        if fm.fileExists(atPath: configURL.path), var fund = readFundConfig(jsonURL: configURL) {
+            if let entries = readFundEntries(id: id) {
+                fund.entries = entries
+                return .loaded(fund)
+            }
+            return .pendingTSV(fund)
+        }
+
+        let hasAnyFile = fm.fileExists(atPath: configURL.path)
+            || fm.fileExists(atPath: tsvURL.path)
+            || Self.hasICloudPlaceholder(for: configURL, fileManager: fm)
+            || Self.hasICloudPlaceholder(for: tsvURL, fileManager: fm)
+        return hasAnyFile ? .unavailableConfig : .missing
+    }
+
+    /// Read only the requested fund IDs off the actor executor with bounded parallelism.
+    nonisolated func readFunds(ids: Set<String>) async throws -> [String: FundReadResult] {
+        await resolveStorageLocation()
+        guard !ids.isEmpty else { return [:] }
+        let dir = fundsDirectory
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+
+        let requestedIds = Array(ids)
+        let limit = max(1, min(Self.maxConcurrentDirectoryReads, requestedIds.count))
+        var results: [String: FundReadResult] = [:]
+        results.reserveCapacity(requestedIds.count)
+
+        await withTaskGroup(of: (String, FundReadResult).self) { group in
+            var nextIndex = 0
+            for _ in 0..<limit {
+                let id = requestedIds[nextIndex]
+                nextIndex += 1
+                group.addTask(priority: .userInitiated) {
+                    (id, self.readFundSnapshot(id: id))
+                }
+            }
+
+            while let (id, result) = await group.next() {
+                results[id] = result
+                if nextIndex < requestedIds.count {
+                    let nextId = requestedIds[nextIndex]
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        (nextId, self.readFundSnapshot(id: nextId))
+                    }
+                }
+            }
+        }
+        return results
     }
 
     /// Read only JSON configs (no TSV entries) — returns FundData with empty entries for instant sidebar/nav.
@@ -1116,9 +1286,13 @@ actor FundStore {
 
     /// True when iCloud holds a legacy `.name.icloud` stub for `url` — the file exists
     /// in the cloud but hasn't downloaded, so writing `url` would race the real copy.
-    private func hasICloudPlaceholder(for url: URL) -> Bool {
+    private nonisolated static func hasICloudPlaceholder(for url: URL, fileManager: FileManager) -> Bool {
         let stub = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
         return fileManager.fileExists(atPath: stub.path)
+    }
+
+    private func hasICloudPlaceholder(for url: URL) -> Bool {
+        Self.hasICloudPlaceholder(for: url, fileManager: fileManager)
     }
 
     /// Storage-level guard against the #157 data loss: writing an empty entry list must
@@ -1672,7 +1846,7 @@ actor FundStore {
     }
 
     private func fundsForBackup() throws -> [FundData] {
-        let directory = try readFundDirectory()
+        let directory = try readFundDirectorySynchronously()
         guard directory.pending.isEmpty, directory.unavailableIDs.isEmpty else {
             throw Self.incompletePortfolio
         }

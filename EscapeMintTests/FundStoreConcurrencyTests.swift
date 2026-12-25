@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 /// Concurrency stress tests for the actor-based `FundStore` (#65).
@@ -276,6 +277,169 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertEqual(reloaded.id, fundId)
         for e in reloaded.entries {
             XCTAssertFalse(e.date.isEmpty)
+        }
+    }
+
+    // MARK: - Off-actor bounded parallel directory scans & 50-fund benchmark
+
+    /// Verifies `FundStore.scanDirectory` runs with bounded parallelism (never exceeding
+    /// `maxConcurrency`) and does not hold the `FundStore` actor executor, so concurrent
+    /// `appendEntry` and `updateConfig` calls complete while a scan is in flight.
+    func testDirectoryScanRunsBoundedParallelOffActorWithoutBlockingWrites() async throws {
+        let fundCount = 24
+        var fundIds: [String] = []
+        for i in 0..<fundCount {
+            let id = try await makeFund(tag: "par\(i)")
+            try await store.appendEntry(fundId: id, entry: Self.makeEntry(i))
+            fundIds.append(id)
+        }
+
+        let listing = try store.readAllFundConfigs()
+        XCTAssertEqual(listing.configs.count, fundCount)
+
+        struct ConcurrencyState: Sendable {
+            var active = 0
+            var peak = 0
+            var readCount = 0
+        }
+        let metrics = OSAllocatedUnfairLock(initialState: ConcurrencyState())
+        let firstReadEntered = DispatchSemaphore(value: 0)
+        let releaseFirstRead = DispatchSemaphore(value: 0)
+        let pausedOnce = OSAllocatedUnfairLock(initialState: false)
+        let storeRef = store
+
+        let scanTask = Task {
+            await FundStore.scanDirectory(
+                listing,
+                maxConcurrency: FundStore.maxConcurrentDirectoryReads,
+                readEntries: { id in
+                    let shouldPause = pausedOnce.withLock { alreadyPaused -> Bool in
+                        if !alreadyPaused {
+                            alreadyPaused = true
+                            return true
+                        }
+                        return false
+                    }
+                    metrics.withLock { state in
+                        state.active += 1
+                        state.peak = max(state.peak, state.active)
+                        state.readCount += 1
+                    }
+                    if shouldPause {
+                        firstReadEntered.signal()
+                        releaseFirstRead.wait()
+                    } else {
+                        // Brief work so multiple tasks overlap and exercise bounded concurrency.
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    let entries = storeRef.readFundEntries(id: id)
+                    metrics.withLock { $0.active -= 1 }
+                    return entries
+                }
+            )
+        }
+        defer { releaseFirstRead.signal() }
+
+        // Wait until the scan is actively running inside `readEntries`.
+        let waitResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: firstReadEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(waitResult, .success, "directory scan should begin reading entries")
+
+        // While the scan is paused mid-flight, actor-isolated writes must complete immediately.
+        let targetId = fundIds[0]
+        try await store.appendEntry(fundId: targetId, entry: Self.makeEntry(999))
+        var updatedConfig = FundConfig(fund_type: .stock, status: .active)
+        updatedConfig.target_apy = 0.25
+        let wroteConfig = try await store.updateConfig(fundId: targetId, config: updatedConfig)
+        XCTAssertTrue(wroteConfig, "concurrent actor write must complete without waiting for directory scan")
+
+        releaseFirstRead.signal()
+        let snapshot = await scanTask.value
+
+        XCTAssertEqual(snapshot.funds.count, fundCount)
+        XCTAssertTrue(snapshot.pending.isEmpty)
+        let recorded = metrics.withLock { $0 }
+        XCTAssertEqual(recorded.readCount, fundCount)
+        XCTAssertGreaterThan(recorded.peak, 1, "directory scan should read multiple funds concurrently")
+        XCTAssertLessThanOrEqual(recorded.peak, FundStore.maxConcurrentDirectoryReads,
+                                 "directory scan must respect maxConcurrentDirectoryReads bound")
+    }
+
+    /// 50-fund benchmark comparing baseline sequential `FundDirectorySnapshot.scan` against
+    /// bounded parallel `FundStore.readFundDirectory()` and targeted `FundStore.readFunds(ids:)`,
+    /// verifying file-read counts and concurrent write completion.
+    func testFiftyFundParallelReloadAndTargetedReadBenchmark() async throws {
+        let store = self.store
+        let fundCount = 50
+        let entriesPerFund = 40
+        var fundIds: [String] = []
+        fundIds.reserveCapacity(fundCount)
+
+        for f in 0..<fundCount {
+            let platform = "bench\(f)-\(UUID().uuidString.prefix(6).lowercased())"
+            let entries = (0..<entriesPerFund).map { Self.makeEntry($0) }
+            let fund = FundData(
+                platform: platform,
+                ticker: "spy",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: entries
+            )
+            try await store.writeFund(fund)
+            let fundId = fund.id
+            addTeardownBlock { [store] in
+                try? await store.deleteFund(id: fundId)
+            }
+            fundIds.append(fundId)
+        }
+
+        let clock = ContinuousClock()
+
+        // 1. Baseline sequential scan (2N file reads on one thread).
+        let sequentialReadCount = OSAllocatedUnfairLock(initialState: 0)
+        var baselineSnapshot = FundDirectorySnapshot()
+        let sequentialDuration = try clock.measure {
+            let listing = try store.readAllFundConfigs()
+            baselineSnapshot = FundDirectorySnapshot.scan(listing) { id in
+                sequentialReadCount.withLock { $0 += 1 }
+                return store.readFundEntries(id: id)
+            }
+        }
+        XCTAssertEqual(baselineSnapshot.funds.count, fundCount)
+        XCTAssertEqual(sequentialReadCount.withLock { $0 }, fundCount)
+
+        // 2. Post-fix bounded parallel off-actor full reload (with concurrent writes).
+        var parallelSnapshot = FundDirectorySnapshot()
+        let targetWriteId = fundIds[0]
+        let parallelDuration = try await clock.measure {
+            async let scan = store.readFundDirectory()
+            async let write: Void = store.appendEntry(fundId: targetWriteId, entry: Self.makeEntry(500))
+            parallelSnapshot = try await scan
+            try await write
+        }
+        XCTAssertEqual(parallelSnapshot.funds.count, fundCount)
+        XCTAssertTrue(parallelSnapshot.pending.isEmpty)
+
+        // 3. Targeted single-fund reload reads only 1 fund instead of all 50.
+        var targetedResult: [String: FundReadResult] = [:]
+        let targetedDuration = try await clock.measure {
+            targetedResult = try await store.readFunds(ids: [targetWriteId])
+        }
+        XCTAssertEqual(targetedResult.count, 1)
+        if case .loaded(let reloaded) = targetedResult[targetWriteId] {
+            XCTAssertEqual(reloaded.entries.count, entriesPerFund + 1)
+        } else {
+            XCTFail("Expected targeted reload to return .loaded for \(targetWriteId)")
+        }
+
+        // Record benchmark metrics in test output for visibility.
+        let summary = "50-fund scan: sequential=\(sequentialDuration) (\(fundCount) TSV reads), "
+            + "parallel=\(parallelDuration) (<= \(FundStore.maxConcurrentDirectoryReads) concurrent), "
+            + "targeted=\(targetedDuration) (1 fund read)"
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
         }
     }
 }

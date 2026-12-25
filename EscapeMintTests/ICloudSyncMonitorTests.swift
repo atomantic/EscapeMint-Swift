@@ -44,6 +44,143 @@ final class ICloudSyncMonitorTests: XCTestCase {
 
         XCTAssertEqual(remaining, 4, accuracy: 0.001)
     }
+
+    // MARK: - URL-to-fund-ID extraction
+
+    func testFundIDExtractionNormalizesFundFilesAndICloudPlaceholders() {
+        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+
+        XCTAssertEqual(
+            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("coinbase-btc.tsv"), in: dir),
+            "coinbase-btc"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("coinbase-btc.json"), in: dir),
+            "coinbase-btc"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".coinbase-btc.tsv.icloud"), in: dir),
+            "coinbase-btc"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".robinhood-tqqq.json.icloud"), in: dir),
+            "robinhood-tqqq"
+        )
+    }
+
+    func testFundIDExtractionRejectsOutsideDirectoryNonFundAndUnsafeNames() {
+        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let otherDir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/Backups", isDirectory: true)
+
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: otherDir.appendingPathComponent("coinbase-btc.tsv"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("subdir/coinbase-btc.tsv"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("notes.txt"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".coinbase-btc.stage"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent("..icloud"), in: dir))
+        XCTAssertNil(ICloudSyncMonitor.fundID(from: dir.appendingPathComponent(".tsv"), in: dir))
+    }
+
+    func testReloadScopeMapsTargetedFundsAndEscalatesUnattributedUpdates() {
+        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let otherDir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/Backups", isDirectory: true)
+
+        XCTAssertEqual(
+            ICloudSyncMonitor.reloadScope(
+                for: [dir.appendingPathComponent("coinbase-btc.tsv")],
+                in: dir
+            ),
+            .targeted(["coinbase-btc"])
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.reloadScope(
+                for: [
+                    dir.appendingPathComponent(".coinbase-btc.tsv.icloud"),
+                    dir.appendingPathComponent("robinhood-tqqq.json"),
+                    otherDir.appendingPathComponent("backup.json"),
+                ],
+                in: dir
+            ),
+            .targeted(["coinbase-btc", "robinhood-tqqq"])
+        )
+        // Empty, nil URL, out-of-directory-only, or unmappable in-directory file escalates to full.
+        XCTAssertEqual(ICloudSyncMonitor.reloadScope(for: [], in: dir), .full)
+        XCTAssertEqual(ICloudSyncMonitor.reloadScope(for: [nil], in: dir), .full)
+        XCTAssertEqual(
+            ICloudSyncMonitor.reloadScope(
+                for: [otherDir.appendingPathComponent("backup.json")],
+                in: dir
+            ),
+            .full
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.reloadScope(
+                for: [
+                    dir.appendingPathComponent("coinbase-btc.tsv"),
+                    dir.appendingPathComponent("unexpected.txt"),
+                ],
+                in: dir
+            ),
+            .full
+        )
+    }
+
+    // MARK: - Startup gathering suppression
+
+    func testGatheringSkipsRedundantReloadWhenStartupAlreadyLoadedAllGatheredFunds() {
+        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let urls: [URL?] = [
+            dir.appendingPathComponent("coinbase-btc.json"),
+            dir.appendingPathComponent("coinbase-btc.tsv"),
+            dir.appendingPathComponent("robinhood-tqqq.json"),
+            dir.appendingPathComponent("robinhood-tqqq.tsv"),
+        ]
+
+        let shouldReload = ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls,
+            in: dir,
+            requestedDownloadCount: 0,
+            isStoreLoaded: true,
+            loadedFundIds: ["coinbase-btc", "robinhood-tqqq"],
+            pendingFundIds: [],
+            hasReadError: false
+        )
+
+        XCTAssertFalse(shouldReload)
+    }
+
+    func testGatheringSchedulesReloadWhenDownloadsRequestedOrFundsDifferOrPending() {
+        let dir = URL(fileURLWithPath: "/tmp/test-icloud/Documents/funds", isDirectory: true)
+        let urls: [URL?] = [
+            dir.appendingPathComponent("coinbase-btc.json"),
+            dir.appendingPathComponent("coinbase-btc.tsv"),
+        ]
+
+        // Not-downloaded file discovered during gathering.
+        XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls, in: dir, requestedDownloadCount: 1,
+            isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: []
+        ))
+        // Extra remote fund missing from memory.
+        XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls + [dir.appendingPathComponent("new-fund.json")],
+            in: dir, requestedDownloadCount: 0,
+            isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: []
+        ))
+        // Startup had pending/unavailable IDs.
+        XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls, in: dir, requestedDownloadCount: 0,
+            isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: ["pending-fund"]
+        ))
+        // Store not loaded yet or had a read error.
+        XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls, in: dir, requestedDownloadCount: 0,
+            isStoreLoaded: false, loadedFundIds: ["coinbase-btc"], pendingFundIds: []
+        ))
+        XCTAssertTrue(ICloudSyncMonitor.shouldScheduleReloadAfterGathering(
+            gatheredURLs: urls, in: dir, requestedDownloadCount: 0,
+            isStoreLoaded: true, loadedFundIds: ["coinbase-btc"], pendingFundIds: [], hasReadError: true
+        ))
+    }
 }
 
 @MainActor
@@ -128,5 +265,71 @@ final class ReloadCoalescerTests: XCTestCase {
         await first.value
         await queued.value
         XCTAssertFalse(coalescer.isBusy)
+    }
+
+    func testTargetedRequestsMergeIntoUnionFollowUp() async {
+        var observedScopes: [ReloadScope] = []
+        let gate = ReloadGate()
+        let coalescer = ReloadCoalescer { scope in
+            observedScopes.append(scope)
+            await gate.reload()
+        }
+
+        let first = Task { await coalescer.request(.targeted(["fund-a"])) }
+        await settle()
+        XCTAssertEqual(observedScopes, [.targeted(["fund-a"])])
+
+        let second = Task { await coalescer.request(.targeted(["fund-b"])) }
+        let third = Task { await coalescer.request(.targeted(["fund-c"])) }
+        await settle()
+        XCTAssertEqual(observedScopes.count, 1)
+
+        gate.releaseNext()
+        await settle()
+        XCTAssertEqual(observedScopes, [.targeted(["fund-a"]), .targeted(["fund-b", "fund-c"])])
+
+        gate.releaseNext()
+        await first.value
+        await second.value
+        await third.value
+        XCTAssertFalse(coalescer.isBusy)
+    }
+
+    func testTargetedAndFullRequestsEscalateToFullReload() async {
+        var observedScopes: [ReloadScope] = []
+        let gate = ReloadGate()
+        let coalescer = ReloadCoalescer { scope in
+            observedScopes.append(scope)
+            await gate.reload()
+        }
+
+        let first = Task { await coalescer.request(.targeted(["fund-a"])) }
+        await settle()
+
+        let targeted = Task { await coalescer.request(.targeted(["fund-b"])) }
+        let full = Task { await coalescer.request(.full) }
+        let anotherTargeted = Task { await coalescer.request(.targeted(["fund-c"])) }
+        await settle()
+
+        gate.releaseNext()
+        await settle()
+        XCTAssertEqual(observedScopes, [.targeted(["fund-a"]), .full])
+
+        gate.releaseNext()
+        await first.value
+        await targeted.value
+        await full.value
+        await anotherTargeted.value
+        XCTAssertFalse(coalescer.isBusy)
+    }
+
+    func testEmptyTargetedRequestEscalatesToFullReload() async {
+        var observedScopes: [ReloadScope] = []
+        let coalescer = ReloadCoalescer { scope in
+            observedScopes.append(scope)
+        }
+
+        await coalescer.request(.targeted([]))
+        XCTAssertEqual(observedScopes, [.full])
     }
 }
