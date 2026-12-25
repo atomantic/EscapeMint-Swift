@@ -75,7 +75,7 @@ struct IntroGuideView: View {
                     Image(systemName: "leaf.fill").foregroundColor(.mint)
                     Text("EscapeMint").font(.headline).fontWeight(.bold).foregroundColor(.textPrimary)
                 }
-                Text("Introduction Guide")
+                Text("Strategy Guide")
                     .font(.caption).foregroundColor(.textMuted)
             }
             Spacer()
@@ -349,7 +349,19 @@ struct IntroGuideView: View {
                         isPresented = false
                         NotificationCenter.default.postSelectBacktest()
                     } label: {
-                        Text("Launch Backtest \u{2192}")
+                        Text("Open Backtest")
+                            .font(.callout).fontWeight(.medium)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.mint)
+                    .padding(.trailing, 4)
+
+                    Button {
+                        introCompleted = true
+                        isPresented = false
+                        NotificationCenter.default.postSelectDashboard()
+                    } label: {
+                        Text("Go to Dashboard \u{2192}")
                             .font(.callout).fontWeight(.medium)
                     }
                     .buttonStyle(.borderedProminent).tint(.mint)

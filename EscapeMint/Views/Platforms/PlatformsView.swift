@@ -4,6 +4,11 @@ struct PlatformsView: View {
     private var store: FundDataStore { .shared }
     @State private var platformToDelete: PlatformInfo? = nil
     @State private var showCreateFund = false
+    @State private var showStrategyGuide = false
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var isLoadingSampleData = false
+    @State private var toastMessage: String?
+    @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @State private var editingPlatform: String? = nil
     @State private var editName: String = ""
     @State private var showRenameError = false
@@ -40,6 +45,10 @@ struct PlatformsView: View {
         }.sorted { $0.totalValue > $1.totalValue }
     }
 
+    private var sampleFundCount: Int {
+        store.funds.filter { isTestPlatform($0.platform) }.count
+    }
+
     var body: some View {
         let infos = platformInfos
         return ScrollView {
@@ -50,6 +59,14 @@ struct PlatformsView: View {
                 if infos.isEmpty {
                     emptyState
                 } else {
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                    }
                     platformList(infos)
                 }
             }
@@ -93,6 +110,18 @@ struct PlatformsView: View {
         .sheet(isPresented: $showCreateFund) {
             CreateFundView {}
         }
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
+        }
+        .portfolioImportPresenter(coordinator: importCoordinator)
+        .banner(
+            isPresented: Binding(
+                get: { toastMessage != nil },
+                set: { if !$0 { toastMessage = nil } }
+            ),
+            message: toastMessage ?? "",
+            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
     }
 
     // MARK: - Header (macOS only)
@@ -246,25 +275,32 @@ struct PlatformsView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "building.2")
-                .font(.largeTitle).foregroundColor(.mint)
-                .accessibilityHidden(true)
-            Text("No platforms yet")
-                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
-                .sectionHeading()
-            Text("Platforms are created automatically when you add a fund. Head to the Dashboard to get started.")
-                .font(.subheadline).foregroundColor(.textSecondary)
-                .multilineTextAlignment(.center)
-            Button { showCreateFund = true } label: {
-                Label("Add Fund", systemImage: "plus.circle.fill")
-            }
-            .buttonStyle(.borderedProminent).tint(.mint)
-        }
-        .padding(.top, 60)
+        PortfolioEmptyStateView(
+            isImporting: importCoordinator.isCheckingBackup,
+            isLoadingSampleData: isLoadingSampleData,
+            onCreateFund: { showCreateFund = true },
+            onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onExploreSampleData: { exploreSampleData() },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     // MARK: - Actions
+
+    private func exploreSampleData() {
+        guard !isLoadingSampleData else { return }
+        isLoadingSampleData = true
+        Task {
+            defer { isLoadingSampleData = false }
+            do {
+                let count = try await store.loadTestData()
+                sampleDataBannerDismissed = false
+                toastMessage = "Loaded \(count) sample funds"
+            } catch {
+                toastMessage = "Failed to load sample data"
+            }
+        }
+    }
 
 
     private func attemptDelete(_ info: PlatformInfo) {

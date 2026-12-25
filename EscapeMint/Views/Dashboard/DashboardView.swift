@@ -1,9 +1,5 @@
 import SwiftUI
 import Charts
-import UniformTypeIdentifiers
-import os
-
-private let dashboardLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "Dashboard")
 
 private struct MetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
@@ -16,13 +12,16 @@ struct DashboardView: View, SizeClassAware {
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
     @State private var showCreateFund = false
-    @State private var showImport = false
+    @State private var showStrategyGuide = false
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var isLoadingSampleData = false
+    @State private var toastMessage: String?
+    @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @State private var showCharts = true
     @State private var platformFilter: String? = nil
     @State private var viewMode: ViewMode = .grid
     @State private var dismissedAlertIds: Set<String> = []
     @State private var collapsedDashPlatforms: Set<String> = []
-    @State private var importErrorMessage: String?
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
     @State private var activeSummaries: [FundSummary] = []
@@ -71,6 +70,10 @@ struct DashboardView: View, SizeClassAware {
 
     var platforms: [String] { store.platforms }
 
+    private var sampleFundCount: Int {
+        store.funds.filter { isTestPlatform($0.platform) }.count
+    }
+
     /// True when at least one fund has entry data worth showing metrics for
     private var hasEntryData: Bool {
         chartDataAvailable || (store.isLoaded && closedSummaries.contains { !$0.fund.entries.isEmpty })
@@ -112,14 +115,18 @@ struct DashboardView: View, SizeClassAware {
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
         .onAppear { loadDashCollapsedState() }
-        .alert("Import failed", isPresented: Binding(
-            get: { importErrorMessage != nil },
-            set: { if !$0 { importErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { importErrorMessage = nil }
-        } message: {
-            Text("\(importErrorMessage ?? "")\n\nChoose the folder containing the EscapeMint .tsv and .json fund files, then try again.")
+        .portfolioImportPresenter(coordinator: importCoordinator)
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
         }
+        .banner(
+            isPresented: Binding(
+                get: { toastMessage != nil },
+                set: { if !$0 { toastMessage = nil } }
+            ),
+            message: toastMessage ?? "",
+            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
     }
 
     @ViewBuilder
@@ -190,6 +197,14 @@ struct DashboardView: View, SizeClassAware {
                 dashboardHeader
                 loadingBanner
                 if store.isLoaded && !store.funds.isEmpty {
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                    }
                     if !filteredAlerts.isEmpty {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                     }
@@ -225,6 +240,15 @@ struct DashboardView: View, SizeClassAware {
                 if store.isLoaded && !store.funds.isEmpty {
                     // iOS header controls
                     iosHeaderControls
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                        .padding(.horizontal)
+                    }
                     if !filteredAlerts.isEmpty {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                             .padding(.horizontal)
@@ -253,11 +277,6 @@ struct DashboardView: View, SizeClassAware {
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .refreshable { await ICloudSyncMonitor.shared.syncNow() }
-        .fileImporter(isPresented: $showImport, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                importFunds(from: url)
-            }
-        }
     }
 
     // MARK: - iOS Header Controls
@@ -762,34 +781,14 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "leaf.fill")
-                .font(.largeTitle).foregroundColor(.mint)
-                .accessibilityHidden(true)
-            Text("No funds yet")
-                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
-                .sectionHeading()
-            Text("Create a fund or import a folder of fund files. To restore a JSON backup, open Settings.")
-                .font(.subheadline).foregroundColor(.textSecondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                Button { showCreateFund = true } label: {
-                    Label("Add Fund", systemImage: "plus.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.mint)
-                Button { pickAndImport() } label: {
-                    Label("Import", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.bordered)
-                .tint(.textSecondary)
-            }
-            .padding(.top, 4)
-            Spacer()
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, minHeight: 400)
+        PortfolioEmptyStateView(
+            isImporting: importCoordinator.isCheckingBackup,
+            isLoadingSampleData: isLoadingSampleData,
+            onCreateFund: { showCreateFund = true },
+            onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onExploreSampleData: { exploreSampleData() },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     // MARK: - Platform Collapse
@@ -828,36 +827,17 @@ struct DashboardView: View, SizeClassAware {
 
     // MARK: - Actions
 
-    private func pickAndImport() {
-        #if os(macOS)
-        showOpenPanel(
-            title: "Select funds directory",
-            message: "Choose the folder containing your .tsv and .json fund files",
-            canChooseFiles: false,
-            canChooseDirectories: true,
-            allowedContentTypes: [],
-            canCreateDirectories: false,
-            treatsFilePackagesAsDirectories: true
-        ) { url in
-            self.importFunds(from: url)
-        }
-        #else
-        showImport = true
-        #endif
-    }
-
-    private func importFunds(from url: URL) {
+    private func exploreSampleData() {
+        guard !isLoadingSampleData else { return }
+        isLoadingSampleData = true
         Task {
-            let gotAccess = url.startAccessingSecurityScopedResource()
-            defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
+            defer { isLoadingSampleData = false }
             do {
-                _ = try await store.importFromDirectory(url)
+                let count = try await store.loadTestData()
+                sampleDataBannerDismissed = false
+                toastMessage = "Loaded \(count) sample funds"
             } catch {
-                dashboardLogger.error("Import failed: \(error.localizedDescription)")
-                let message = error.localizedDescription
-                await MainActor.run {
-                    importErrorMessage = message
-                }
+                toastMessage = "Failed to load sample data"
             }
         }
     }

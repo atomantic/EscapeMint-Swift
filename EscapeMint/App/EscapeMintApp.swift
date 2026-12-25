@@ -255,13 +255,17 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appearsActive) private var appearsActive
     @Binding var newFundRequested: Bool
-    @State private var showNewFund = false
     #endif
+    @State private var showNewFund = false
     @State private var appearance = AppearanceManager.shared
     @State private var auth = AuthManager.shared
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @AppStorage(AppStorageKeys.showIntroOnLaunch) private var showIntroOnLaunch = false
     @State private var showIntroGuide = false
+    @State private var showStrategyGuide = false
+    @State private var pendingWelcomeAction: WelcomeAction?
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var welcomeToastMessage: String?
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -289,10 +293,12 @@ struct ContentView: View {
                         newFundRequested = false
                         showNewFund = true
                     }
-                    .sheet(isPresented: $showNewFund) { CreateFundView {} }
                 #else
                 tabContent
                 .tint(.mint)
+                .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
+                    selectedTab = 0
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
                     selectedTab = 1
                 }
@@ -348,17 +354,29 @@ struct ContentView: View {
         .onOpenURL { url in
             handleDeepLink(url)
         }
-        .sheet(isPresented: $showIntroGuide) {
-            IntroGuideView(isPresented: $showIntroGuide)
+        .sheet(isPresented: $showIntroGuide, onDismiss: handleWelcomeDismiss) {
+            WelcomeFlowView(isPresented: $showIntroGuide) { action in
+                pendingWelcomeAction = action
+            }
         }
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
+        }
+        .sheet(isPresented: $showNewFund) {
+            CreateFundView {}
+        }
+        .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
+        .banner(
+            isPresented: Binding(
+                get: { welcomeToastMessage != nil || importCoordinator.statusMessage != nil },
+                set: { if !$0 { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
+            ),
+            message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
+            severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
         .task {
             // -loadTestData is handled in EscapeMintApp.init() before views load
-            let isFirstTime = !introCompleted || showIntroOnLaunch
-            // Start historical data loading immediately, boosted priority for first-time users
-            BacktestCache.shared.startLoading(prioritizeGuide: isFirstTime)
-            if isFirstTime {
-                ModeComparisonPreloader.shared.preload()
-            }
+            BacktestCache.shared.startLoading(prioritizeGuide: false)
             await store.loadIfNeeded()
             ICloudSyncMonitor.shared.startMonitoring()
             #if os(iOS)
@@ -383,6 +401,35 @@ struct ContentView: View {
             if CommandLine.arguments.contains("-loadTestData") { return }
             if !introCompleted || showIntroOnLaunch {
                 showIntroGuide = true
+            }
+        }
+    }
+
+    private func handleWelcomeDismiss() {
+        introCompleted = true
+        guard let action = pendingWelcomeAction else { return }
+        pendingWelcomeAction = nil
+        switch action {
+        case .createFund:
+            showNewFund = true
+        case .importBackup:
+            importCoordinator.pickImport(mode: .backupOrFolder)
+        case .exploreSampleData:
+            loadSampleDataFromWelcome()
+        case .openStrategyGuide:
+            showStrategyGuide = true
+        }
+    }
+
+    private func loadSampleDataFromWelcome() {
+        Task {
+            do {
+                let count = try await store.loadTestData()
+                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+                NotificationCenter.default.postSelectDashboard()
+                welcomeToastMessage = "Loaded \(count) sample funds"
+            } catch {
+                welcomeToastMessage = "Failed to load sample data"
             }
         }
     }

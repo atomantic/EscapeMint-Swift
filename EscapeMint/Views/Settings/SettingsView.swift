@@ -14,21 +14,13 @@ private enum SettingsTab: String, CaseIterable, Hashable {
 }
 #endif
 
-private enum BackupImportMode {
-    case merge
-    case replace
-}
-
 struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var appearance = AppearanceManager.shared
     private var store: FundDataStore { .shared }
     @State private var fundCount = 0
     @State private var dataSize = "..."
-    @State private var showImportJSON = false
-    @State private var pendingBackupImportURL: URL?
-    @State private var pendingBackupFundCount: Int?
-    @State private var pendingBackupCountFailed = false
+    @State private var importCoordinator = PortfolioImportCoordinator()
     @State private var activeBanner: BannerMessage?
     @State private var showClearConfirm = false
     @State private var showLoadTestConfirm = false
@@ -37,7 +29,10 @@ struct SettingsView: View {
     @AppStorage(AppStorageKeys.showIntroOnLaunch) var showIntroOnLaunch = false
     @AppStorage(AppStorageKeys.advancedTools) var advancedToolsEnabled = false
     @AppStorage(AppStorageKeys.advancedEntryMode) var advancedEntryMode = false
-    @State private var showIntroGuide = false
+    @State private var showWelcomeFlow = false
+    @State private var showStrategyGuide = false
+    @State private var showCreateFund = false
+    @State private var pendingWelcomeAction: WelcomeAction?
     @State private var backupShareItem: BackupShareItem?
     @State private var auth = AuthManager.shared
     @State private var notifications = DCANotificationManager.shared
@@ -53,6 +48,9 @@ struct SettingsView: View {
         tabContainer
             .task { await notifications.checkAuthorization() }
             .task(id: store.revision) { await refreshStats() }
+            .onAppear {
+                importCoordinator.onImportCompleted = { await refreshStats() }
+            }
             .onChange(of: store.isICloud) { Task { await refreshStats() } }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -72,9 +70,28 @@ struct SettingsView: View {
                     onDismiss: { notifications.permissionDeniedMessage = nil }
                 )
             }
+            .onChange(of: importCoordinator.statusMessage) { _, message in
+                guard let message else { return }
+                let isError = message.lowercased().contains("fail") || message.lowercased().contains("couldn")
+                presentBanner(
+                    message,
+                    severity: isError ? .error : .success,
+                    copyText: isError ? message : nil,
+                    copyLabel: "Copy Error"
+                )
+                importCoordinator.statusMessage = nil
+            }
             .banner($activeBanner)
-            .sheet(isPresented: $showIntroGuide) {
-                IntroGuideView(isPresented: $showIntroGuide)
+            .sheet(isPresented: $showWelcomeFlow, onDismiss: handleWelcomeDismiss) {
+                WelcomeFlowView(isPresented: $showWelcomeFlow) { action in
+                    pendingWelcomeAction = action
+                }
+            }
+            .sheet(isPresented: $showStrategyGuide) {
+                IntroGuideView(isPresented: $showStrategyGuide)
+            }
+            .sheet(isPresented: $showCreateFund) {
+                CreateFundView {}
             }
             #if DEBUG
             .sheet(isPresented: $showLoadingPreview) {
@@ -102,38 +119,7 @@ struct SettingsView: View {
             } message: {
                 Text("This will delete all \(testFundCount) test \(testFundCount == 1 ? "fund" : "funds") (coinbasetest, robinhoodtest platforms). Your real funds will not be affected.")
             }
-            .alert(
-                "Restore Backup",
-                isPresented: Binding(
-                    get: { pendingBackupImportURL != nil && (pendingBackupFundCount != nil || pendingBackupCountFailed) },
-                    set: { if !$0 { pendingBackupImportURL = nil } }
-                )
-            ) {
-                Button("Cancel", role: .cancel) {
-                    pendingBackupImportURL = nil
-                }
-                if (pendingBackupFundCount ?? 0) > 0 {
-                    Button("Merge") {
-                        confirmBackupImport(mode: .merge)
-                    }
-                    Button("Replace All", role: .destructive) {
-                        confirmBackupImport(mode: .replace)
-                    }
-                }
-            } message: {
-                Text(restoreBackupMessage)
-            }
-            .fileImporter(isPresented: $showImportJSON, allowedContentTypes: [.json]) { result in
-                switch result {
-                case .success(let url):
-                    prepareBackupImport(from: url)
-                case .failure(let error):
-                    if !Self.isUserCancellation(error) {
-                        let message = "Couldn’t open backup file: \(error.localizedDescription)"
-                        presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
-                    }
-                }
-            }
+            .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
     }
 
     // MARK: - Tab Container
@@ -277,9 +263,10 @@ struct SettingsView: View {
             Text("Get notified when a fund is due for its next DCA action based on its interval setting.")
         }
 
-        Section("Intro Guide") {
-            Toggle("Show intro on launch", isOn: $showIntroOnLaunch)
-            Button("Show Intro Guide") { showIntroGuide = true }
+        Section("Guides & Onboarding") {
+            Toggle("Show welcome on launch", isOn: $showIntroOnLaunch)
+            Button("Show Welcome Guide") { showWelcomeFlow = true }
+            Button("Read 14-Step Strategy Guide") { showStrategyGuide = true }
         }
 
         Section {
@@ -339,9 +326,9 @@ struct SettingsView: View {
 
         Section("Import / Export") {
             Button {
-                pickAndImportJSON()
+                importCoordinator.pickImport(mode: .backupJSONOnly)
             } label: {
-                if pendingBackupImportURL != nil && pendingBackupFundCount == nil && !pendingBackupCountFailed {
+                if importCoordinator.isCheckingBackup {
                     ProgressView("Checking backup…")
                 } else {
                     Label("Import from Backup (.json)", systemImage: "square.and.arrow.down")
@@ -517,78 +504,18 @@ struct SettingsView: View {
         testFundCount = await FundDataStore.shared.testFundCount()
     }
 
-    private func pickAndImportJSON() {
-        #if os(macOS)
-        showOpenPanel(
-            title: "Select backup JSON file",
-            message: "Choose an EscapeMint backup file (escapemint-backup-*.json)",
-            canChooseFiles: true,
-            canChooseDirectories: false,
-            allowedContentTypes: [.json]
-        ) { url in
-            self.prepareBackupImport(from: url)
-        }
-        #else
-        showImportJSON = true
-        #endif
-    }
-
-    private var restoreBackupMessage: String {
-        if pendingBackupCountFailed {
-            return "This file can't be read as an EscapeMint backup, so it can't be restored."
-        }
-        guard let backupCount = pendingBackupFundCount, backupCount > 0 else {
-            return "This backup has no funds that can be restored."
-        }
-        return "This backup has \(backupCount) \(backupCount == 1 ? "fund" : "funds"). You have \(fundCount) now.\n\nMerge adds the backup into your current funds and overwrites matching fund IDs. Replace All validates and stages the backup before replacing current data."
-    }
-
-    private func prepareBackupImport(from url: URL) {
-        pendingBackupFundCount = nil
-        pendingBackupCountFailed = false
-        pendingBackupImportURL = url
-        Task {
-            let gotAccess = url.startAccessingSecurityScopedResource()
-            defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
-            let result: Int?
-            do {
-                result = try await FundDataStore.shared.backupJSONFundCount(url)
-            } catch {
-                result = nil
-            }
-            // Ignore the result if the user already dismissed or picked another file.
-            guard pendingBackupImportURL == url else { return }
-            pendingBackupFundCount = result
-            pendingBackupCountFailed = result == nil
-        }
-    }
-
-    private func confirmBackupImport(mode: BackupImportMode) {
-        guard let url = pendingBackupImportURL, (pendingBackupFundCount ?? 0) > 0 else { return }
-        pendingBackupImportURL = nil
-        importBackupJSON(from: url, mode: mode)
-    }
-
-    private func importBackupJSON(from url: URL, mode: BackupImportMode) {
-        Task {
-            let gotAccess = url.startAccessingSecurityScopedResource()
-            defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let count = try await FundDataStore.shared.importFromBackupJSON(url, replacingExisting: mode == .replace)
-                let action = mode == .replace ? "Replaced data with" : "Merged"
-                presentBanner("\(action) \(count) fund(s) from backup", severity: .success)
-            } catch {
-                let message = "Import failed: \(error.localizedDescription)"
-                presentBanner(
-                    message,
-                    severity: .error,
-                    copyText: message,
-                    copyLabel: "Copy Error",
-                    retryLabel: "Retry",
-                    onRetry: { importBackupJSON(from: url, mode: mode) }
-                )
-            }
-            await refreshStats()
+    private func handleWelcomeDismiss() {
+        guard let action = pendingWelcomeAction else { return }
+        pendingWelcomeAction = nil
+        switch action {
+        case .createFund:
+            showCreateFund = true
+        case .importBackup:
+            importCoordinator.pickImport(mode: .backupOrFolder)
+        case .exploreSampleData:
+            loadTestData()
+        case .openStrategyGuide:
+            showStrategyGuide = true
         }
     }
 
@@ -632,6 +559,7 @@ struct SettingsView: View {
         Task {
             do {
                 let count = try await FundDataStore.shared.loadTestData()
+                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
                 await refreshStats()
                 presentBanner("Created \(count) test funds with simulated DCA history", severity: .success)
             } catch {
