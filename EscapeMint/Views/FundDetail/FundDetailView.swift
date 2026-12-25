@@ -35,10 +35,6 @@ struct FundDetailView: View {
         guard let fund else { return nil }
         return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
     }
-    private var computedRows: [ComputedEntryRow] {
-        guard let fund else { return [] }
-        return cache.cachedRows(fundId: fund.id, version: store.contentVersion(for: fund.id)) ?? []
-    }
 
     var body: some View {
         Group {
@@ -484,11 +480,11 @@ struct FundDetailView: View {
 
     // MARK: - Entries Table
 
-    private func availableColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+    private func availableColumns(for fundType: FundType?) -> [EntryTableColumn] {
         let ft = fundType ?? .stock
         return allEntryColumns
             .filter { !$0.excludeFrom.contains(ft) }
-            .map { (id: $0.id, label: $0.label) }
+            .map { EntryTableColumn(id: $0.id, label: $0.label) }
     }
 
     private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
@@ -534,13 +530,13 @@ struct FundDetailView: View {
     }
 
     /// Columns in user-defined order, filtered to visible + available
-    private func orderedVisibleColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+    private func orderedVisibleColumns(for fundType: FundType?) -> [EntryTableColumn] {
         let available = availableColumns(for: fundType)
         let availableMap = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.label) })
         // Start with ordered columns that are visible and available
-        var result: [(id: String, label: String)] = columnOrder.compactMap { id in
+        var result: [EntryTableColumn] = columnOrder.compactMap { id in
             guard visibleColumns.contains(id), let label = availableMap[id] else { return nil }
-            return (id: id, label: label)
+            return EntryTableColumn(id: id, label: label)
         }
         // Append any visible columns not yet in the order
         let orderedSet = Set(result.map(\.id))
@@ -589,7 +585,17 @@ struct FundDetailView: View {
                 #endif
             }
 
-            entriesScrollTable(fund)
+            FundEntriesTableView(
+                fundId: fund.id,
+                entries: fund.entries,
+                contentVersion: store.contentVersion(for: fund.id),
+                dollarDecimals: fund.config.dollarDec,
+                columns: orderedVisibleColumns(for: fund.config.fund_type),
+                onEdit: { entry, index in
+                    editTarget = EditTarget(entry: entry, index: index)
+                }
+            )
+            .equatable()
         }
         .padding(12)
         .background(Color.bgCard)
@@ -599,12 +605,12 @@ struct FundDetailView: View {
     }
 
     /// All available columns in user-defined order (for the config UI)
-    private func orderedAllColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+    private func orderedAllColumns(for fundType: FundType?) -> [EntryTableColumn] {
         let available = availableColumns(for: fundType)
         let availableMap = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.label) })
-        var result: [(id: String, label: String)] = columnOrder.compactMap { id in
+        var result: [EntryTableColumn] = columnOrder.compactMap { id in
             guard let label = availableMap[id] else { return nil }
-            return (id: id, label: label)
+            return EntryTableColumn(id: id, label: label)
         }
         let orderedSet = Set(result.map(\.id))
         for col in available where !orderedSet.contains(col.id) {
@@ -628,7 +634,7 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func columnRow(
-        _ col: (id: String, label: String),
+        _ col: EntryTableColumn,
         index: Int,
         totalCount: Int,
         fundType: FundType?
@@ -727,7 +733,22 @@ struct FundDetailView: View {
         }
     }
 
-    private func columnWidth(_ id: String) -> CGFloat {
+}
+
+// MARK: - Isolated Entries Table
+
+struct EntryTableColumn: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+}
+
+enum EntryTableLayout {
+    static let columnSpacing: CGFloat = 6
+    static var editColumnWidth: CGFloat {
+        max(30, Layout.minAccessibleTargetSize)
+    }
+
+    static func columnWidth(_ id: String) -> CGFloat {
         switch id {
         case "date": return 85
         case "action": return 60
@@ -742,31 +763,85 @@ struct FundDetailView: View {
         }
     }
 
-    private func columnAlignment(_ id: String) -> Alignment {
+    static func columnAlignment(_ id: String) -> Alignment {
         switch id {
         case "date", "action", "notes": return .leading
         default: return .trailing
         }
     }
 
-    private var editColumnWidth: CGFloat {
-        max(30, Layout.minAccessibleTargetSize)
+    static func contentWidth(for columns: [EntryTableColumn]) -> CGFloat {
+        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id) }
+            + CGFloat(max(columns.count - 1, 0)) * columnSpacing
+            + editColumnWidth
+    }
+}
+
+/// Lightweight `RandomAccessCollection` over reversed entry indices so `ForEach`
+/// can lazily visit entries in reverse chronological order without allocating a
+/// reversed/enumerated copy, while preserving `entry.id` as the row identity.
+struct ReversedFundEntries: RandomAccessCollection {
+    struct Element: Identifiable, Equatable {
+        let reverseIndex: Int
+        let actualIndex: Int
+        let entry: FundEntry
+
+        var id: String { entry.id }
+        var isEven: Bool { reverseIndex.isMultiple(of: 2) }
     }
 
-    @ViewBuilder
-    private func entriesScrollTable(_ fund: FundData) -> some View {
-        let cols = orderedVisibleColumns(for: fund.config.fund_type)
-        let contentWidth = cols.reduce(CGFloat(0)) { $0 + columnWidth($1.id) } + CGFloat(cols.count - 1) * 6 + editColumnWidth
+    private let entries: [FundEntry]
+
+    init(_ entries: [FundEntry]) {
+        self.entries = entries
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { entries.count }
+
+    subscript(position: Int) -> Element {
+        let actualIndex = entries.count - 1 - position
+        return Element(
+            reverseIndex: position,
+            actualIndex: actualIndex,
+            entry: entries[actualIndex]
+        )
+    }
+}
+
+private struct FundEntriesTableView: View, Equatable {
+    let fundId: String
+    let entries: [FundEntry]
+    let contentVersion: Int
+    let dollarDecimals: Int
+    let columns: [EntryTableColumn]
+    let onEdit: (FundEntry, Int) -> Void
+
+    nonisolated static func == (lhs: FundEntriesTableView, rhs: FundEntriesTableView) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.contentVersion == rhs.contentVersion
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.columns == rhs.columns
+            && lhs.entries == rhs.entries
+    }
+
+    private var computedRows: [ComputedEntryRow] {
+        ChartCache.shared.cachedRows(fundId: fundId, version: contentVersion) ?? []
+    }
+
+    var body: some View {
+        let contentWidth = EntryTableLayout.contentWidth(for: columns)
+        let rows = computedRows
 
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 // Header
-                HStack(spacing: 6) {
-                    ForEach(cols, id: \.id) { col in
+                HStack(spacing: EntryTableLayout.columnSpacing) {
+                    ForEach(columns) { col in
                         Text(col.label)
-                            .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
+                            .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
                     }
-                    Text("").frame(width: editColumnWidth) // Edit column
+                    Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
                 .font(.caption2).fontWeight(.semibold)
                 .foregroundColor(.textMuted)
@@ -774,29 +849,104 @@ struct FundDetailView: View {
 
                 Divider().background(Color.bgInput)
 
-                let count = fund.entries.count
-
                 // Use entry.id (computed composite of date + value + action + amount + shares +
                 // cash) for ForEach identity. Stable across reloads because it's derived from
                 // durable content fields. Offset would NOT be stable here: since the array is
                 // reversed, appending a new entry shifts every existing row's offset and causes
                 // SwiftUI to rebuild the entire visible list.
-                ForEach(Array(fund.entries.reversed().enumerated()), id: \.element.id) { reverseIdx, entry in
-                    let actualIndex = count - 1 - reverseIdx
-                    let computed = actualIndex < computedRows.count ? computedRows[actualIndex] : nil
-                    entryRow(entry, entryIndex: actualIndex, columns: cols, config: fund.config, isEven: reverseIdx.isMultiple(of: 2), computed: computed)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(ReversedFundEntries(entries)) { item in
+                        let computed = item.actualIndex < rows.count ? rows[item.actualIndex] : nil
+                        EntryRowView(
+                            entry: item.entry,
+                            entryIndex: item.actualIndex,
+                            columns: columns,
+                            dollarDecimals: dollarDecimals,
+                            isEven: item.isEven,
+                            computed: computed,
+                            onEdit: onEdit
+                        )
+                        .equatable()
+                    }
                 }
             }
             .frame(minWidth: contentWidth)
         }
         .scrollIndicators(.visible)
     }
+}
+
+private struct EntryRowView: View, Equatable {
+    let entry: FundEntry
+    let entryIndex: Int
+    let columns: [EntryTableColumn]
+    let dollarDecimals: Int
+    let isEven: Bool
+    let computed: ComputedEntryRow?
+    let onEdit: (FundEntry, Int) -> Void
+
+    nonisolated static func == (lhs: EntryRowView, rhs: EntryRowView) -> Bool {
+        lhs.entry == rhs.entry
+            && lhs.entryIndex == rhs.entryIndex
+            && lhs.columns == rhs.columns
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.isEven == rhs.isEven
+            && lhs.computed == rhs.computed
+    }
 
     private static let dash = Text("-").foregroundColor(.textMuted)
 
+    var body: some View {
+        #if os(iOS)
+        Button {
+            onEdit(entry, entryIndex)
+        } label: {
+            HStack(spacing: EntryTableLayout.columnSpacing) {
+                ForEach(columns) { col in
+                    entryCell(columnId: col.id)
+                        .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                }
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption).foregroundColor(.secondary)
+                    .frame(width: EntryTableLayout.editColumnWidth)
+                    .accessibilityHidden(true)
+            }
+            .font(.caption)
+            .foregroundColor(.textPrimary)
+            .padding(.vertical, 3).padding(.horizontal, 4)
+            .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
+            .cornerRadius(4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #else
+        HStack(spacing: EntryTableLayout.columnSpacing) {
+            ForEach(columns) { col in
+                entryCell(columnId: col.id)
+                    .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+            }
+            Button {
+                onEdit(entry, entryIndex)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption).foregroundColor(.secondary)
+                    .minAccessibleTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit Entry for \(entry.date)")
+            .frame(width: EntryTableLayout.editColumnWidth)
+        }
+        .font(.caption)
+        .foregroundColor(.textPrimary)
+        .padding(.vertical, 3).padding(.horizontal, 4)
+        .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
+        .cornerRadius(4)
+        #endif
+    }
+
     @ViewBuilder
-    private func entryCell(_ entry: FundEntry, columnId: String, computed: ComputedEntryRow?) -> some View {
-        let d = dd
+    private func entryCell(columnId: String) -> some View {
+        let d = dollarDecimals
         switch columnId {
         case "date":
             Text(entry.date)
@@ -926,56 +1076,6 @@ struct FundDetailView: View {
             Self.dash
         }
     }
-
-    @ViewBuilder
-    private func entryRow(_ entry: FundEntry, entryIndex: Int, columns: [(id: String, label: String)], config: FundConfig, isEven: Bool, computed: ComputedEntryRow?) -> some View {
-        #if os(iOS)
-        Button {
-            editTarget = EditTarget(entry: entry, index: entryIndex)
-        } label: {
-            HStack(spacing: 6) {
-                ForEach(columns, id: \.id) { col in
-                    entryCell(entry, columnId: col.id, computed: computed)
-                        .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
-                }
-                Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundColor(.secondary)
-                    .frame(width: editColumnWidth)
-                    .accessibilityHidden(true)
-            }
-            .font(.caption)
-            .foregroundColor(.textPrimary)
-            .padding(.vertical, 3).padding(.horizontal, 4)
-            .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-            .cornerRadius(4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        #else
-        HStack(spacing: 6) {
-            ForEach(columns, id: \.id) { col in
-                entryCell(entry, columnId: col.id, computed: computed)
-                    .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
-            }
-            Button {
-                editTarget = EditTarget(entry: entry, index: entryIndex)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundColor(.secondary)
-                    .minAccessibleTarget()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Edit Entry for \(entry.date)")
-            .frame(width: editColumnWidth)
-        }
-        .font(.caption)
-        .foregroundColor(.textPrimary)
-        .padding(.vertical, 3).padding(.horizontal, 4)
-        .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-        .cornerRadius(4)
-        #endif
-    }
-
 }
 
 #if DEBUG

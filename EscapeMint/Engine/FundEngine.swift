@@ -625,7 +625,7 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
 
 // MARK: - Per-Entry Computed Data (for entries table columns)
 
-struct ComputedEntryRow {
+struct ComputedEntryRow: Equatable {
     let extracted: Double
     let realized: Double
     let liquidPnl: Double
