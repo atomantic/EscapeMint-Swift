@@ -341,9 +341,11 @@ final class FundStoreConcurrencyTests: XCTestCase {
         defer { releaseFirstRead.signal() }
 
         // Wait until the scan is actively running inside `readEntries`.
-        let waitResult = await Task.detached {
-            firstReadEntered.wait(timeout: .now() + 5)
-        }.value
+        let waitResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: firstReadEntered.wait(timeout: .now() + 5))
+            }
+        }
         XCTAssertEqual(waitResult, .success, "directory scan should begin reading entries")
 
         // While the scan is paused mid-flight, actor-isolated writes must complete immediately.
@@ -436,6 +438,8 @@ final class FundStoreConcurrencyTests: XCTestCase {
         let summary = "50-fund scan: sequential=\(sequentialDuration) (\(fundCount) TSV reads), "
             + "parallel=\(parallelDuration) (<= \(FundStore.maxConcurrentDirectoryReads) concurrent), "
             + "targeted=\(targetedDuration) (1 fund read)"
-        XCTContext.runActivity(named: summary) { _ in }
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
+        }
     }
 }

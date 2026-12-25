@@ -1014,14 +1014,14 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(fake.targetedReadCalls, 0)
 
         // Interrupted reload -> falls back to full directory scan.
-        var shouldPause = false
+        let shouldPause = OSAllocatedUnfairLock(initialState: false)
         let pauseGate = RecomputeGate()
         let interruptedFake = FakeFundStore(seed: [a])
         let interruptedStore = FundDataStore(store: interruptedFake, beforeApplyingRecompute: {
-            if shouldPause { await pauseGate.pauseOnce() }
+            if shouldPause.withLock({ $0 }) { await pauseGate.pauseOnce() }
         })
         await interruptedStore.loadIfNeeded()
-        shouldPause = true
+        shouldPause.withLock { $0 = true }
         var edited = a
         edited.entries.append(FundEntry(date: "2025-04-01", value: 1600, action: .HOLD, shares: 10))
         interruptedFake.overwriteStoredFund(edited)
