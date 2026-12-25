@@ -181,18 +181,6 @@ final class SpotlightIndexer: Sendable {
         )
     }
 
-    func deindexFund(id: String) {
-        let requestedAt: UInt = lock.withLock {
-            revision &+= 1
-            indexedFingerprints.removeValue(forKey: id)
-            return revision
-        }
-        index.deleteSearchableItems(
-            withIdentifiers: [id],
-            completionHandler: deletionCompletion(removing: [id], requestedAt: requestedAt)
-        )
-    }
-
     private func buildItem(from fingerprint: MetadataFingerprint) -> CSSearchableItem {
         let attrs = CSSearchableItemAttributeSet(contentType: .content)
         attrs.title = "\(fingerprint.ticker.uppercased()) — \(fingerprint.platform.capitalized)"

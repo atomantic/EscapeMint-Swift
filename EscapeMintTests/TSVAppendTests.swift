@@ -37,7 +37,7 @@ final class TSVAppendTests: XCTestCase {
 
         let text = try String(contentsOf: tsvURL("legacy"), encoding: .utf8)
         XCTAssertEqual(text.split(separator: "\n").first.map(String.init), canonicalHeader)
-        let entries = parseTSV(text)
+        let entries = try XCTUnwrap(readableTSV(text))
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(entries[0].amount, 500)
         XCTAssertEqual(entries[0].notes, "old")
@@ -55,7 +55,7 @@ final class TSVAppendTests: XCTestCase {
 
         try await store.appendEntry(fundId: "oldweb", entry: FundEntry(date: "2025-01-08", value: 1100, cash: 10))
 
-        let entries = parseTSV(try String(contentsOf: tsvURL("oldweb"), encoding: .utf8))
+        let entries = try XCTUnwrap(readableTSV(try String(contentsOf: tsvURL("oldweb"), encoding: .utf8)))
         XCTAssertEqual(entries.count, 2)
         let first = entries[0]
         XCTAssertEqual(first.value, 1000)
@@ -106,7 +106,7 @@ final class TSVAppendTests: XCTestCase {
 
         try await store.appendEntry(fundId: "long", entry: earlier)
 
-        // Check disk bytes because parseTSV sorts out-of-order files on read.
+        // Check disk bytes because readableTSV sorts out-of-order files on read.
         XCTAssertEqual(try Data(contentsOf: tsvURL("long")), Data(buildTSV([earlier, latest]).utf8))
     }
 

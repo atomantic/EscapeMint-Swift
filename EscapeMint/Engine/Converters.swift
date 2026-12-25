@@ -59,11 +59,6 @@ func entriesToExpenses(_ entries: [FundEntry]) -> [Expense] {
     }
 }
 
-func getLatestValue(_ entries: [FundEntry]) -> Double {
-    entries.last?.value ?? 0
-}
-
-
 func getFundStartDate(_ entries: [FundEntry]) -> String {
     guard let first = entries.min(by: { $0.date < $1.date }) else {
         return todayString()
@@ -222,13 +217,6 @@ private let tooltipDateFormatter: DateFormatter = {
     f.locale = Locale(identifier: "en_US_POSIX")
     return f
 }()
-
-func formatDateLabel(_ dateStr: String) -> String {
-    isoDateFormatterLock.withLock {
-        guard let date = isoDateFormatter.date(from: dateStr) else { return dateStr }
-        return shortDateFormatter.string(from: date)
-    }
-}
 
 func formatTooltipDate(_ dateStr: String) -> String {
     isoDateFormatterLock.withLock {

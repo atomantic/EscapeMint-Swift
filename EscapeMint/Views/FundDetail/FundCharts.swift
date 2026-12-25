@@ -605,7 +605,7 @@ struct CapturedProfitChartView: View {
 
 // MARK: - Chart Axis Builders
 // Date formatters (isoDateFormatter, shortDateFormatter) and format helpers
-// (formatDateLabel, formatTooltipDate) are in Converters.swift
+// (formatTooltipDate) are in Converters.swift
 
 /// Date axis with span-aware labels: histories under ~6 months label ticks by day
 /// ("May 18") so short ranges don't repeat the same month label on every tick;

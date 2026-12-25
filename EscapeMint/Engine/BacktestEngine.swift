@@ -62,7 +62,6 @@ struct BacktestConfig: Equatable {
 
     // DCA Strategy
     var initialCash: Double = 10000
-    var weeklyDCA: Double = 100
     var targetAPY: Double = 0.25
     var minProfitUSD: Double = 1000
     var accumulate: Bool = true
@@ -76,10 +75,6 @@ struct BacktestConfig: Equatable {
 
     // Optional
     var cashAPY: Double = 0.04
-
-    var totalAllocation: Double {
-        spxlPct + vtiPct + brgnxPct + tqqqPct + btcPct + gldPct + slvPct + qqqPct + soxxPct + soxlPct
-    }
 
     var allocations: [(ticker: String, pct: Double)] {
         [
@@ -112,7 +107,6 @@ struct BacktestResult {
     var totalGain: Double { liquidGain }
     var gainPct: Double { totalInvested > 0 ? liquidGain / totalInvested : 0 }
     var apy: Double { liquidAPY }
-    var weeks: Int { entries.count }
 
     struct BacktestEntry: Identifiable {
         let id = UUID()

@@ -587,19 +587,6 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(expenses[1].amountUsd, 10)
     }
 
-    func testGetLatestValue() {
-        let entries = [
-            FundEntry(date: "2025-01-01", value: 100),
-            FundEntry(date: "2025-02-01", value: 200),
-            FundEntry(date: "2025-03-01", value: 300),
-        ]
-        XCTAssertEqual(getLatestValue(entries), 300)
-    }
-
-    func testGetLatestValueEmpty() {
-        XCTAssertEqual(getLatestValue([]), 0)
-    }
-
     // MARK: - New Entry Equity Prefill
 
     func testPrefilledEquityValueResetsAfterValueBasedExit() {
@@ -683,11 +670,6 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(daysBetween("2025-01-31", "2025-01-01"), -30)
     }
 
-    func testFormatDateLabel() {
-        let result = formatDateLabel("2025-03-15")
-        XCTAssertEqual(result, "Mar '25")
-    }
-
     func testFormatTooltipDate() {
         let result = formatTooltipDate("2025-03-15")
         XCTAssertEqual(result, "Mar 15, 2025")
@@ -695,7 +677,7 @@ final class EngineTests: XCTestCase {
 
     // MARK: - TSV Parsing & Serialization
 
-    func testParseTSVRoundTrip() {
+    func testParseTSVRoundTrip() throws {
         let entries = [
             FundEntry(date: "2025-01-01", value: 1000, cash: 4000, action: .BUY, amount: 500, shares: 10, price: 50),
             FundEntry(date: "2025-01-08", value: 1050, cash: 3950, action: .HOLD),
@@ -703,7 +685,7 @@ final class EngineTests: XCTestCase {
         ]
 
         let tsv = buildTSV(entries)
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 3)
         XCTAssertEqual(parsed[0].date, "2025-01-01")
@@ -798,12 +780,11 @@ final class EngineTests: XCTestCase {
     }
 
     func testParseTSVEmpty() {
-        let result = parseTSV("")
-        XCTAssertEqual(result.count, 0)
+        XCTAssertNil(readableTSV(""))
     }
 
-    func testParseTSVHeaderOnly() {
-        let result = parseTSV("date\tvalue\tcash\n")
+    func testParseTSVHeaderOnly() throws {
+        let result = try XCTUnwrap(readableTSV("date\tvalue\tcash\n"))
         XCTAssertEqual(result.count, 0)
     }
 
@@ -923,7 +904,7 @@ final class EngineTests: XCTestCase {
     func testBacktestPresetsAllocationsValid() {
         for preset in BacktestPreset.allCases {
             let config = preset.config(accumulate: true)
-            let total = config.totalAllocation
+            let total = config.allocations.reduce(0) { $0 + $1.pct }
             XCTAssertEqual(total, 1.0, accuracy: 0.001,
                            "Preset \(preset.rawValue) accumulate allocations should sum to 1.0, got \(total)")
         }
@@ -932,7 +913,7 @@ final class EngineTests: XCTestCase {
     func testBacktestPresetsHarvestAllocationsValid() {
         for preset in BacktestPreset.allCases {
             let config = preset.config(accumulate: false)
-            let total = config.totalAllocation
+            let total = config.allocations.reduce(0) { $0 + $1.pct }
             XCTAssertEqual(total, 1.0, accuracy: 0.001,
                            "Preset \(preset.rawValue) harvest allocations should sum to 1.0, got \(total)")
         }
@@ -1003,7 +984,6 @@ final class EngineTests: XCTestCase {
         let historicalData: [String: HistoricalData] = ["BTC": hist]
         config.btcPct = 1.0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1017,7 +997,6 @@ final class EngineTests: XCTestCase {
             XCTAssertGreaterThan(result.totalInvested, 0)
             XCTAssertLessThanOrEqual(result.totalInvested, 15200)
             XCTAssertGreaterThanOrEqual(result.finalValue, 0)
-            XCTAssertEqual(result.weeks, 52)
             XCTAssertGreaterThan(result.daysElapsed, 350)
             // Monotonically increasing prices → no sell signals should fire
             XCTAssertEqual(result.totalSells, 0)
@@ -1427,7 +1406,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.10
         config.accumulate = true
 
@@ -1467,7 +1445,6 @@ final class EngineTests: XCTestCase {
         configAccumulate.spxlPct = 0; configAccumulate.vtiPct = 0; configAccumulate.brgnxPct = 0
         configAccumulate.tqqqPct = 0; configAccumulate.btcPct = 1.0; configAccumulate.gldPct = 0; configAccumulate.slvPct = 0
         configAccumulate.initialCash = 10000
-        configAccumulate.weeklyDCA = 100
         configAccumulate.targetAPY = 0.25
         configAccumulate.accumulate = true
 
@@ -1567,7 +1544,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 5000
-        config.weeklyDCA = 100
         config.targetAPY = 0.05  // Low target — actual gains exceed it quickly
         config.accumulate = false
 
@@ -1612,7 +1588,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.10
         config.accumulate = true
 
@@ -1665,7 +1640,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1704,7 +1678,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1748,7 +1721,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1886,7 +1858,7 @@ final class EngineTests: XCTestCase {
                                 ok = false
                             }
                             _ = daysBetween(dateStr, dates[nextIdx])
-                            if formatDateLabel(dateStr).isEmpty || formatTooltipDate(dateStr).isEmpty {
+                            if formatTooltipDate(dateStr).isEmpty {
                                 ok = false
                             }
                             _ = isStockTradingDay(dateStr)
@@ -2031,7 +2003,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
