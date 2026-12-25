@@ -676,19 +676,21 @@ struct DashboardView: View, SizeClassAware {
             if viewMode == .table {
                 fundTable
             } else {
-                fundCards
+                fundCardSections(grouped: activeSummariesByPlatform, closed: false)
             }
-            closedFundCards
+            if !closedSummaries.isEmpty {
+                fundCardSections(grouped: closedSummariesByPlatform, closed: true)
+            }
         }
     }
 
     @ViewBuilder
-    private var fundCards: some View {
-        let grouped = activeSummariesByPlatform
+    private func fundCardSections(grouped: [String: [FundSummary]], closed: Bool) -> some View {
         ForEach(grouped.keys.sorted(), id: \.self) { platform in
             if let platformFunds = grouped[platform] {
+                let collapsed = isDashCollapsed(platform, closed: closed)
                 Section {
-                    if !isDashCollapsed(platform, closed: false) {
+                    if !collapsed {
                         #if os(macOS)
                         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                         LazyVGrid(columns: columns, spacing: 10) {
@@ -723,17 +725,17 @@ struct DashboardView: View, SizeClassAware {
                         #endif
                     }
                 } header: {
-                    CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: false)) {
-                        toggleDashPlatform(platform, closed: false)
+                    CollapsibleSectionHeader(isExpanded: !collapsed) {
+                        toggleDashPlatform(platform, closed: closed)
                     } label: {
                         HStack {
-                            Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
+                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                                 .font(.caption2).foregroundColor(.textMuted)
                                 .frame(width: 12)
                                 .accessibilityHidden(true)
-                            Text(platform.capitalized)
+                            Text(closed ? "\(platform.capitalized) (Closed)" : platform.capitalized)
                                 .font(.caption).fontWeight(.semibold)
-                                .foregroundColor(.textSecondary)
+                                .foregroundColor(closed ? .textMuted : .textSecondary)
                             Spacer()
                             Text("\(platformFunds.count) funds")
                                 .font(.caption2).foregroundColor(.textMuted)
@@ -741,71 +743,6 @@ struct DashboardView: View, SizeClassAware {
                     }
                     .sectionHeading()
                     .padding(.top, 8)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var closedFundCards: some View {
-        if !closedSummaries.isEmpty {
-            ForEach(closedSummariesByPlatform.keys.sorted(), id: \.self) { platform in
-                if let platformFunds = closedSummariesByPlatform[platform] {
-                    Section {
-                        if !isDashCollapsed(platform, closed: true) {
-                            #if os(macOS)
-                            let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
-                            LazyVGrid(columns: columns, spacing: 10) {
-                                ForEach(platformFunds, id: \.fund.id) { summary in
-                                    Button {
-                                        navigateToFund(summary.fund.id)
-                                    } label: {
-                                        FundCardView(summary: summary)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            #else
-                            if isWide {
-                                LazyVGrid(columns: [.init(.flexible(), spacing: 10), .init(.flexible(), spacing: 10)], spacing: 10) {
-                                    ForEach(platformFunds, id: \.fund.id) { summary in
-                                        NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
-                                            FundCardView(summary: summary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            } else {
-                                ForEach(platformFunds, id: \.fund.id) { summary in
-                                    NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
-                                        FundCardView(summary: summary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            #endif
-                        }
-                    } header: {
-                        CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: true)) {
-                            toggleDashPlatform(platform, closed: true)
-                        } label: {
-                            HStack {
-                                Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                    .font(.caption2).foregroundColor(.textMuted)
-                                    .frame(width: 12)
-                                    .accessibilityHidden(true)
-                                Text("\(platform.capitalized) (Closed)")
-                                    .font(.caption).fontWeight(.semibold)
-                                    .foregroundColor(.textMuted)
-                                Spacer()
-                                Text("\(platformFunds.count) funds")
-                                    .font(.caption2).foregroundColor(.textMuted)
-                            }
-                        }
-                        .sectionHeading()
-                        .padding(.top, 8)
-                    }
                 }
             }
         }

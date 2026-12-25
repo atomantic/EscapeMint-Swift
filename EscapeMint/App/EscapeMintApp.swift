@@ -813,61 +813,10 @@ struct MacContentView: View {
             }
 
             // Active funds grouped by platform
-            Section("Active Funds") {
-                ForEach(groupedActive, id: \.0) { platform, platformFunds in
-                    // Platform header — chevron toggles collapse, row navigates to platform
-                    sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: false)
-
-                    // Individual funds (collapsible)
-                    if !isSidebarCollapsed(platform, closed: false) {
-                        ForEach(platformFunds) { fund in
-                            HStack(spacing: 6) {
-                                CategoryBadge(category: fund.config.category, size: 9)
-                                Text(fund.ticker.uppercased())
-                                    .font(.callout)
-                                Spacer()
-                                if let summary = store.summaryMap[fund.id],
-                                   summary.isDueForAction,
-                                   let rec = summary.recommendation {
-                                    let isHold = rec.action == .HOLD
-                                    Text(rec.action.rawValue)
-                                        .font(.caption2).fontWeight(.semibold)
-                                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
-                                        .padding(.horizontal, 4).padding(.vertical, 1)
-                                        .background(Color.backgroundForAction(rec.action))
-                                        .cornerRadius(3)
-                                }
-                            }
-                            .padding(.leading, 20)
-                            .padding(.vertical, 1)
-                            .tag(NavItem.fund(fund.id))
-                        }
-                        .listRowBackground(Color.white.opacity(0.03))
-                    }
-                }
-            }
+            sidebarFundSection("Active Funds", grouped: groupedActive, closed: false)
 
             if !closedFunds.isEmpty {
-                Section("Closed Funds") {
-                    ForEach(groupedClosed, id: \.0) { platform, platformFunds in
-                        sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: true)
-
-                        if !isSidebarCollapsed(platform, closed: true) {
-                            ForEach(platformFunds) { fund in
-                                HStack(spacing: 6) {
-                                    CategoryBadge(category: fund.config.category, size: 9)
-                                    Text(fund.ticker.uppercased())
-                                        .font(.callout)
-                                        .foregroundColor(.textMuted)
-                                }
-                                .padding(.leading, 20)
-                                .padding(.vertical, 1)
-                                .tag(NavItem.fund(fund.id))
-                            }
-                            .listRowBackground(Color.white.opacity(0.03))
-                        }
-                    }
-                }
+                sidebarFundSection("Closed Funds", grouped: groupedClosed, closed: true)
             }
 
             // Bottom section
@@ -892,6 +841,46 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
+    }
+
+    @ViewBuilder
+    private func sidebarFundSection(_ title: String, grouped: [(String, [FundData])], closed: Bool) -> some View {
+        Section(title) {
+            ForEach(grouped, id: \.0) { platform, platformFunds in
+                let collapsed = isSidebarCollapsed(platform, closed: closed)
+                sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: closed)
+
+                // Individual funds (collapsible)
+                if !collapsed {
+                    ForEach(platformFunds) { fund in
+                        HStack(spacing: 6) {
+                            CategoryBadge(category: fund.config.category, size: 9)
+                            Text(fund.ticker.uppercased())
+                                .font(.callout)
+                                .foregroundColor(closed ? Color.textMuted : nil)
+                            if !closed {
+                                Spacer()
+                                if let summary = store.summaryMap[fund.id],
+                                   summary.isDueForAction,
+                                   let rec = summary.recommendation {
+                                    let isHold = rec.action == .HOLD
+                                    Text(rec.action.rawValue)
+                                        .font(.caption2).fontWeight(.semibold)
+                                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Color.backgroundForAction(rec.action))
+                                        .cornerRadius(3)
+                                }
+                            }
+                        }
+                        .padding(.leading, 20)
+                        .padding(.vertical, 1)
+                        .tag(NavItem.fund(fund.id))
+                    }
+                    .listRowBackground(Color.white.opacity(0.03))
+                }
+            }
+        }
     }
 
     @ViewBuilder
