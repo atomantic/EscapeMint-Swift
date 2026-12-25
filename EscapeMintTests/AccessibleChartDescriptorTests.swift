@@ -74,12 +74,12 @@ final class AccessibleChartDescriptorTests: XCTestCase {
 
         let xAxis = try XCTUnwrap(ax.xAxis as? AXNumericDataAxisDescriptor)
         XCTAssertEqual(xAxis.title, "Date")
-        XCTAssertLessThan(xAxis.lowerBound, xAxis.upperBound)
+        XCTAssertLessThan(xAxis.range.lowerBound, xAxis.range.upperBound)
 
         let yAxis = try XCTUnwrap(ax.yAxis)
         XCTAssertEqual(yAxis.title, "APY")
-        XCTAssertEqual(yAxis.lowerBound, -0.05, accuracy: 0.0001)
-        XCTAssertEqual(yAxis.upperBound, 0.22, accuracy: 0.0001)
+        XCTAssertEqual(yAxis.range.lowerBound, -0.05, accuracy: 0.0001)
+        XCTAssertEqual(yAxis.range.upperBound, 0.22, accuracy: 0.0001)
         XCTAssertTrue(yAxis.valueDescriptionProvider(0.1234).contains("%"))
         XCTAssertTrue(ax.series[0].dataPoints.last?.label?.contains("%") == true)
     }
@@ -123,8 +123,8 @@ final class AccessibleChartDescriptorTests: XCTestCase {
 
         // Primary Y-axis reflects currency bounds (Cash & Margin Locked), not Leverage
         let yAxis = try XCTUnwrap(ax.yAxis)
-        XCTAssertEqual(yAxis.lowerBound, 250.0, accuracy: 0.01)
-        XCTAssertEqual(yAxis.upperBound, 1200.0, accuracy: 0.01)
+        XCTAssertEqual(yAxis.range.lowerBound, 250.0, accuracy: 0.01)
+        XCTAssertEqual(yAxis.range.upperBound, 1200.0, accuracy: 0.01)
         XCTAssertTrue(yAxis.valueDescriptionProvider(1000).contains("$"))
 
         // Secondary axis formats leverage with "x"
@@ -194,8 +194,8 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         }
 
         let yAxis = try XCTUnwrap(ax.yAxis)
-        XCTAssertEqual(yAxis.lowerBound, 0, accuracy: 0.01)
-        XCTAssertEqual(yAxis.upperBound, 1600, accuracy: 0.01, "Stacked Y upper bound should reflect sum of all 8 funds")
+        XCTAssertEqual(yAxis.range.lowerBound, 0, accuracy: 0.01)
+        XCTAssertEqual(yAxis.range.upperBound, 1600, accuracy: 0.01, "Stacked Y upper bound should reflect sum of all 8 funds")
     }
 
     // MARK: - Price vs Target Zone Analysis
