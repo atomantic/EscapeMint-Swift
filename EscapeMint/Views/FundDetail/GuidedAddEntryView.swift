@@ -208,6 +208,7 @@ struct GuidedAddEntryView: View {
                     isStepTitleFocused = true
                 }
             }
+            .debouncedErrorAnnouncement(step == 3 && withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
     }
 

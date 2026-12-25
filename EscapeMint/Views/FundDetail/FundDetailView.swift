@@ -601,7 +601,7 @@ struct FundDetailView: View {
         .background(Color.bgCard)
         .cornerRadius(12)
         .onAppear { initVisibleColumnsIfNeeded(for: fund) }
-        .toast(isPresented: $showAdvancedToast, message: advancedToolsMessage)
+        .toast(isPresented: $showAdvancedToast, message: advancedToolsMessage, severity: .info)
     }
 
     /// All available columns in user-defined order (for the config UI)

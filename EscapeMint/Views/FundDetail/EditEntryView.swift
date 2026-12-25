@@ -100,7 +100,11 @@ struct EditEntryView: View {
                 Button("Delete", role: .destructive) { deleteEntry() }
                 Button("Cancel", role: .cancel) {}
             }
-            .toast(isPresented: $showConflict, message: "This entry changed on another device. Reopen it to edit.")
+            .toast(
+                isPresented: $showConflict,
+                message: "This entry changed on another device. Reopen it to edit.",
+                severity: .error
+            )
         }
     }
 

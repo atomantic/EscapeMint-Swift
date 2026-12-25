@@ -12,6 +12,10 @@ struct NumericFieldRow: View {
 
     @FocusState private var isFocused: Bool
 
+    private var validationError: String? {
+        isValidFormulaInput(text) ? nil : "Check number"
+    }
+
     private var formulaHint: String? {
         guard isFormula(text) else { return nil }
         let result = parseFormulaValue(text)
@@ -40,6 +44,7 @@ struct NumericFieldRow: View {
                 .multilineTextAlignment(.trailing)
                 .focused($isFocused)
                 .accessibilityLabel(label)
+                .accessibilityHint(validationError ?? hint ?? "")
                 #if os(macOS)
                 .frame(maxWidth: 200)
                 .textFieldStyle(.roundedBorder)
@@ -49,8 +54,8 @@ struct NumericFieldRow: View {
                         text = newValue.replacingOccurrences(of: "-", with: "")
                     }
                 }
-            if !isValidFormulaInput(text) {
-                Text("Check number")
+            if let validationError {
+                Text(validationError)
                     .font(.caption)
                     .foregroundColor(.red)
             } else if let formulaHint {
@@ -65,6 +70,7 @@ struct NumericFieldRow: View {
                     .frame(minWidth: 50, alignment: .trailing)
             }
         }
+        .debouncedErrorAnnouncement(validationError.map { "\(label): \($0)" })
         #if os(iOS)
         .onChange(of: isFocused) { _, focused in
             if focused {
@@ -210,6 +216,7 @@ struct AddEntryView: View {
             .onChange(of: showOptional) { _, newValue in
                 UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: fundId))
             }
+            .debouncedErrorAnnouncement(isCash && cashEntry == nil ? cashWithdrawalTooLargeMessage : nil)
         }
     }
 

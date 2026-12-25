@@ -29,6 +29,7 @@ struct SettingsView: View {
     @State private var pendingBackupFundCount: Int?
     @State private var pendingBackupCountFailed = false
     @State private var statusMessage = ""
+    @State private var statusSeverity: ToastSeverity = .info
     @State private var showStatus = false
     @State private var showClearConfirm = false
     @State private var showLoadTestConfirm = false
@@ -53,7 +54,12 @@ struct SettingsView: View {
         tabContainer
             .task(id: store.revision) { await refreshStats() }
             .onChange(of: store.isICloud) { Task { await refreshStats() } }
-            .toast(isPresented: $showStatus, message: statusMessage)
+            .toast(isPresented: $showStatus, message: statusMessage, severity: statusSeverity)
+            .onChange(of: auth.settingError) { _, newError in
+                if let newError, !newError.isEmpty {
+                    postAccessibilityAnnouncement(newError, priority: .error)
+                }
+            }
             .sheet(isPresented: $showIntroGuide) {
                 IntroGuideView(isPresented: $showIntroGuide)
             }
@@ -240,7 +246,8 @@ struct SettingsView: View {
                 get: { notifications.permissionDeniedMessage != nil },
                 set: { if !$0 { notifications.permissionDeniedMessage = nil } }
             ),
-            message: notifications.permissionDeniedMessage ?? ""
+            message: notifications.permissionDeniedMessage ?? "",
+            severity: .error
         )
 
         Section("Intro Guide") {
@@ -282,13 +289,13 @@ struct SettingsView: View {
                         await ICloudSyncMonitor.shared.syncNow()
                         await refreshStats()
                         if let error = store.readError {
-                            showToast(error)
+                            showToast(error, severity: .error)
                         } else if !store.unreadableFundIds.isEmpty {
-                            showToast("Some fund files are damaged and couldn’t be read. See the dashboard for their names.")
+                            showToast("Some fund files are damaged and couldn’t be read. See the dashboard for their names.", severity: .error)
                         } else if store.pendingFundCount > 0 {
-                            showToast("Some files are still unavailable. Sync again after they download.")
+                            showToast("Some files are still unavailable. Sync again after they download.", severity: .error)
                         } else {
-                            showToast("Portfolio refreshed from iCloud Drive")
+                            showToast("Portfolio refreshed from iCloud Drive", severity: .info)
                         }
                     }
                 } label: {
@@ -392,8 +399,9 @@ struct SettingsView: View {
 
     // MARK: - Actions
 
-    private func showToast(_ message: String) {
+    private func showToast(_ message: String, severity: ToastSeverity = .info) {
         statusMessage = message
+        statusSeverity = severity
         showStatus = true
     }
 
@@ -463,9 +471,9 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.importFromBackupJSON(url, replacingExisting: mode == .replace)
                 let action = mode == .replace ? "Replaced data with" : "Merged"
-                showToast("\(action) \(count) fund(s) from backup")
+                showToast("\(action) \(count) fund(s) from backup", severity: .info)
             } catch {
-                showToast("Import failed: \(error.localizedDescription)")
+                showToast("Import failed: \(error.localizedDescription)", severity: .error)
             }
             await refreshStats()
         }
@@ -489,13 +497,13 @@ struct SettingsView: View {
                 if response == .OK, let dest = panel.url {
                     try? FileManager.default.removeItem(at: dest)
                     try FileManager.default.copyItem(at: url, to: dest)
-                    showToast("Backup saved")
+                    showToast("Backup saved", severity: .info)
                 }
                 #else
                 backupShareItem = BackupShareItem(url: url)
                 #endif
             } catch {
-                showToast("Export failed. \(error.localizedDescription)")
+                showToast("Export failed. \(error.localizedDescription)", severity: .error)
             }
         }
     }
@@ -505,9 +513,9 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.loadTestData()
                 await refreshStats()
-                showToast("Created \(count) test funds with simulated DCA history")
+                showToast("Created \(count) test funds with simulated DCA history", severity: .info)
             } catch {
-                showToast("Failed to load test data")
+                showToast("Failed to load test data", severity: .error)
             }
         }
     }
@@ -517,9 +525,9 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.deleteTestFunds()
                 await refreshStats()
-                showToast("Deleted \(count) test fund(s)")
+                showToast("Deleted \(count) test fund(s)", severity: .info)
             } catch {
-                showToast("Failed to remove test data")
+                showToast("Failed to remove test data", severity: .error)
             }
         }
     }
@@ -541,12 +549,12 @@ struct SettingsView: View {
                     #if os(macOS)
                     NSWorkspace.shared.activateFileViewerSelecting([backupURL])
                     #endif
-                    showToast("Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared")
+                    showToast("Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared", severity: .info)
                 } else {
-                    showToast("All data cleared")
+                    showToast("All data cleared", severity: .info)
                 }
             } catch {
-                showToast("Couldn’t finish clearing data. \(error.localizedDescription)")
+                showToast("Couldn’t finish clearing data. \(error.localizedDescription)", severity: .error)
             }
         }
     }

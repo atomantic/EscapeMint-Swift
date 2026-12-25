@@ -303,7 +303,8 @@ struct ContentView: View {
                 get: { store.lastDiskWriteError != nil },
                 set: { if !$0 { store.lastDiskWriteError = nil } }
             ),
-            message: store.lastDiskWriteError ?? ""
+            message: store.lastDiskWriteError ?? "",
+            severity: .error
         )
         .alert(
             "Changed on Two Devices",
