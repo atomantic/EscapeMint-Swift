@@ -1,6 +1,7 @@
 import XCTest
 import CoreSpotlight
 import LocalAuthentication
+import Security
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -223,6 +224,91 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(auth.isEnabled)
         XCTAssertFalse(auth.isUnlocked)
         XCTAssertNil(auth.settingError)
+    }
+
+    @MainActor
+    func testKeychainReadErrorFailsClosedAndUnlocksOnlyWhenConfirmedDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.biometricAuth)
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            externalAccessChanged: { externalLockChanges.append($0) },
+            legacyDefaults: defaults
+        )
+
+        XCTAssertTrue(auth.isEnabled, "Unreadable Keychain must fail closed as enabled")
+        XCTAssertFalse(auth.isUnlocked, "Unreadable Keychain must not unlock the app")
+        XCTAssertEqual(externalLockChanges, [true], "Unreadable Keychain must lock external portfolio access")
+
+        // Still unreadable on active phase — must remain locked.
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        // Recovery confirming disabled unlocks automatically and restores external access.
+        readResult = .success(false)
+        auth.reconcileDeferredLockState()
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "Confirming disabled after Keychain recovery must unlock")
+        XCTAssertEqual(externalLockChanges, [true, false])
+    }
+
+    @MainActor
+    func testKeychainRecoveryConfirmingEnabledRemainsLocked() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            externalAccessChanged: { externalLockChanges.append($0) },
+            legacyDefaults: makeScratchDefaults()
+        )
+
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        readResult = .success(true)
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked, "Confirming enabled after Keychain recovery must keep app locked")
+        XCTAssertEqual(externalLockChanges, [true], "External portfolio access must remain locked")
+    }
+
+    @MainActor
+    func testAuthenticateReconcilesDeferredLockStateWithoutPromptWhenDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: factory,
+            externalAccessChanged: { externalLockChanges.append($0) },
+            legacyDefaults: makeScratchDefaults()
+        )
+
+        XCTAssertFalse(auth.isUnlocked)
+        readResult = .success(false)
+        auth.authenticate()
+
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "authenticate() must unlock without prompting when Keychain confirms disabled")
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertEqual(factory.context.evaluationCount, 0, "Should not prompt biometrics when lock is disabled")
+        XCTAssertEqual(externalLockChanges, [true, false])
     }
 
     // MARK: - DCANotificationManager

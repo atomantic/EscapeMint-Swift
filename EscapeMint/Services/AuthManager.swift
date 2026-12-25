@@ -67,9 +67,18 @@ final class AuthManager {
     /// Exists only for the injectable initializer used by unit tests. Production
     /// continues to persist the setting in the Keychain below.
     private var enabledOverride: Bool?
+    private let readEnabledOverride: (() throws -> Bool?)?
     private let persistEnabledOverride: ((Bool) throws -> Void)?
     private let externalAccessChangedOverride: ((Bool) -> Void)?
+    private let legacyDefaults: UserDefaults
+    private var pendingKeychainRecheck = false
     private(set) var settingError: String?
+
+    private enum StoredLockState {
+        case enabled
+        case disabled
+        case unreadable
+    }
 
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "AuthManager")
 
@@ -80,38 +89,53 @@ final class AuthManager {
     private static let keychainService = "net.shadowpuppet.EscapeMint"
     private static let keychainAccount = "biometric-auth-enabled"
 
-    /// Reads the enabled flag from Keychain.  On first access, migrates the
+    /// Reads the enabled flag from Keychain. On first access, migrates the
     /// legacy UserDefaults value if present, then removes it.
     ///
-    /// Error posture: if Keychain returns an actual error (not "not found"),
-    /// we fail toward the safer state — enabled if the migration source said
-    /// enabled, otherwise disabled — and log the status code.
+    /// Error posture: if Keychain returns an actual error (e.g.
+    /// `errSecInteractionNotAllowed` while the device is locked), we fail
+    /// closed (`.unreadable` -> treated as enabled) rather than falling back
+    /// to `UserDefaults`.
     var isEnabled: Bool {
-        if let enabledOverride { return enabledOverride }
+        readStoredLockState() != .disabled
+    }
+
+    private func readStoredLockState() -> StoredLockState {
+        if let enabledOverride {
+            return enabledOverride ? .enabled : .disabled
+        }
         do {
-            if let stored = try KeychainHelper.readBool(
-                service: Self.keychainService,
-                account: Self.keychainAccount
-            ) {
-                return stored
+            let stored: Bool?
+            if let readEnabledOverride {
+                stored = try readEnabledOverride()
+            } else {
+                stored = try KeychainHelper.readBool(
+                    service: Self.keychainService,
+                    account: Self.keychainAccount
+                )
+            }
+            if let stored {
+                return stored ? .enabled : .disabled
             }
             // No Keychain entry yet — perform one-time migration from UserDefaults.
-            let legacy = UserDefaults.standard.bool(forKey: AppStorageKeys.biometricAuth)
-            try KeychainHelper.writeBool(
-                service: Self.keychainService,
-                account: Self.keychainAccount,
-                value: legacy
-            )
-            UserDefaults.standard.removeObject(forKey: AppStorageKeys.biometricAuth)
-            return legacy
+            let legacy = legacyDefaults.bool(forKey: AppStorageKeys.biometricAuth)
+            if let persistEnabledOverride {
+                try persistEnabledOverride(legacy)
+            } else {
+                try KeychainHelper.writeBool(
+                    service: Self.keychainService,
+                    account: Self.keychainAccount,
+                    value: legacy
+                )
+            }
+            legacyDefaults.removeObject(forKey: AppStorageKeys.biometricAuth)
+            return legacy ? .enabled : .disabled
         } catch {
-            // Keychain read/write error: fail toward safer state.
-            // If the legacy UserDefaults key exists its value is the safer
-            // fallback; otherwise treat as disabled (no gate is better than
-            // a broken gate in a read-error scenario).
-            let legacy = UserDefaults.standard.object(forKey: AppStorageKeys.biometricAuth) as? Bool
-            Self.logger.error("Keychain read error — falling back to UserDefaults: \(error.localizedDescription)")
-            return legacy ?? false
+            // Keychain read/write error: fail closed so biometric lock and
+            // external portfolio protection stay enforced until Keychain
+            // confirms the lock is disabled.
+            Self.logger.error("Keychain read error — failing closed: \(error.localizedDescription)")
+            return .unreadable
         }
     }
 
@@ -127,10 +151,14 @@ final class AuthManager {
 
     private init() {
         self.contextFactory = SystemAuthenticationContextFactory()
+        self.readEnabledOverride = nil
         self.persistEnabledOverride = nil
         self.externalAccessChangedOverride = nil
+        self.legacyDefaults = .standard
         refreshBiometry()
-        let enabled = isEnabled
+        let state = readStoredLockState()
+        let enabled = state != .disabled
+        pendingKeychainRecheck = (state == .unreadable)
         // Remove entries from earlier versions even if loading the portfolio fails.
         if enabled { SpotlightIndexer.shared.deindexAll() }
         else { isUnlocked = true }
@@ -147,13 +175,66 @@ final class AuthManager {
     ) {
         self.contextFactory = contextFactory
         self.enabledOverride = isEnabled
+        self.readEnabledOverride = nil
         self.persistEnabledOverride = persistEnabled
         self.externalAccessChangedOverride = externalAccessChanged
+        self.legacyDefaults = .standard
         self.isUnlocked = !isEnabled
         refreshBiometry()
     }
 
+    /// Test-only initializer injecting a Keychain read seam so tests can verify
+    /// fail-closed startup and deferred reconciliation without touching the
+    /// real Keychain or `UserDefaults.standard`.
+    init(
+        readEnabled: @escaping () throws -> Bool?,
+        contextFactory: any AuthenticationContextFactory,
+        persistEnabled: @escaping (Bool) throws -> Void = { _ in },
+        externalAccessChanged: @escaping (Bool) -> Void = { _ in },
+        legacyDefaults: UserDefaults
+    ) {
+        self.contextFactory = contextFactory
+        self.enabledOverride = nil
+        self.readEnabledOverride = readEnabled
+        self.persistEnabledOverride = persistEnabled
+        self.externalAccessChangedOverride = externalAccessChanged
+        self.legacyDefaults = legacyDefaults
+        refreshBiometry()
+        let state = readStoredLockState()
+        let enabled = state != .disabled
+        pendingKeychainRecheck = (state == .unreadable)
+        isUnlocked = !enabled
+        syncExternalPortfolioAccess(locked: enabled)
+    }
+
+    /// Re-reads Keychain if an earlier check failed closed because Keychain was
+    /// unreadable (e.g. during locked-device app prewarming). Unlocks
+    /// automatically only if Keychain now confirms the lock is disabled.
+    func reconcileDeferredLockState() {
+        guard pendingKeychainRecheck else { return }
+        switch readStoredLockState() {
+        case .unreadable:
+            return
+        case .enabled:
+            pendingKeychainRecheck = false
+        case .disabled:
+            pendingKeychainRecheck = false
+            cancelAuthenticationAttempt()
+            isUnlocked = true
+            syncExternalPortfolioAccess(locked: false)
+            if externalAccessChangedOverride == nil {
+                if FundDataStore.shared.isLoaded {
+                    SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: false)
+                }
+                #if os(iOS)
+                WidgetDataProvider.shared.updateSnapshot()
+                #endif
+            }
+        }
+    }
+
     func authenticate() {
+        reconcileDeferredLockState()
         guard isEnabled, !isUnlocked, !isEvaluating else { return }
 
         isEvaluating = true
@@ -165,7 +246,11 @@ final class AuthManager {
     }
 
     func lock() {
-        guard isEnabled else { return }
+        let state = readStoredLockState()
+        if state == .unreadable {
+            pendingKeychainRecheck = true
+        }
+        guard state != .disabled else { return }
         cancelAuthenticationAttempt()
         isUnlocked = false
         syncExternalPortfolioAccess(locked: true)
@@ -175,6 +260,7 @@ final class AuthManager {
     func setEnabled(_ enabled: Bool) -> Bool {
         cancelAuthenticationAttempt()
         guard persistEnabledSetting(enabled) else { return false }
+        pendingKeychainRecheck = false
         isUnlocked = !enabled
         syncExternalPortfolioAccess(locked: enabled)
         if externalAccessChangedOverride == nil {
@@ -197,13 +283,14 @@ final class AuthManager {
             if enabledOverride != nil {
                 try persistEnabledOverride?(enabled)
                 enabledOverride = enabled
+            } else if let persistEnabledOverride {
+                try persistEnabledOverride(enabled)
             } else {
                 try KeychainHelper.writeBool(
                     service: Self.keychainService,
                     account: Self.keychainAccount,
                     value: enabled
                 )
-                UserDefaults.standard.set(enabled, forKey: AppStorageKeys.biometricAuth)
             }
             settingError = nil
             return true
