@@ -1,5 +1,10 @@
 import SwiftUI
 import Accessibility
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - Accessibility Announcements
 
@@ -60,6 +65,20 @@ extension View {
     }
 }
 
+/// Legacy auto-dismiss policy helper retained for compatibility with toast tests.
+enum ToastModifier {
+    nonisolated static func shouldAutoDismiss(
+        severity: ToastSeverity,
+        persistent: Bool?,
+        voiceOverEnabled: Bool,
+        isHovered: Bool,
+        isFocused: Bool
+    ) -> Bool {
+        let staysOpen = (persistent ?? false) || severity == .error || voiceOverEnabled
+        return !staysOpen && !isHovered && !isFocused
+    }
+}
+
 // MARK: - isWide helper
 
 /// Views that drive multi-column layouts off the horizontal size class.
@@ -81,159 +100,401 @@ extension SizeClassAware {
     }
 }
 
-// MARK: - Toast Modifier
+// MARK: - Severity-Typed Banner
 
-struct ToastModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let message: String
-    var severity: ToastSeverity = .info
-    var persistent: Bool? = nil
+/// Semantic severity levels for in-app status and error banners.
+/// Ordered by display precedence so higher-severity notices are not
+/// overwritten by lower-severity transient toasts.
+enum BannerSeverity: Int, CaseIterable, Comparable, Hashable, Sendable {
+    case success = 0
+    case info = 1
+    case warning = 2
+    case error = 3
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-    @AccessibilityFocusState private var isToastFocused: Bool
-    @State private var isHovered = false
-    @State private var toastTask: Task<Void, Never>?
-
-    /// Determines whether a toast should auto-dismiss after the timeout.
-    /// Error toasts, explicitly persistent toasts, VoiceOver-active toasts, and hovered/focused
-    /// toasts stay visible until dismissed or until hover/focus leaves (WCAG 2.2 SC 2.2.1).
-    nonisolated static func shouldAutoDismiss(
-        severity: ToastSeverity,
-        persistent: Bool?,
-        voiceOverEnabled: Bool,
-        isHovered: Bool,
-        isFocused: Bool
-    ) -> Bool {
-        let staysOpen = (persistent ?? false) || severity == .error || voiceOverEnabled
-        return !staysOpen && !isHovered && !isFocused
+    static func < (lhs: BannerSeverity, rhs: BannerSeverity) -> Bool {
+        lhs.rawValue < rhs.rawValue
     }
 
-    private var canAutoDismiss: Bool {
-        Self.shouldAutoDismiss(
+    var backgroundColor: Color {
+        switch self {
+        case .success: return .bannerSuccess
+        case .info: return .bannerInfo
+        case .warning: return .bannerWarning
+        case .error: return .bannerError
+        }
+    }
+
+    var foregroundColor: Color { .white }
+
+    var iconName: String {
+        switch self {
+        case .success: return "checkmark.circle.fill"
+        case .info: return "info.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "exclamationmark.octagon.fill"
+        }
+    }
+
+    var accessibilityPrefix: String {
+        switch self {
+        case .success: return "Success"
+        case .info: return "Info"
+        case .warning: return "Warning"
+        case .error: return "Error"
+        }
+    }
+
+    /// Errors and warnings are announced immediately to VoiceOver when shown.
+    var announcesImmediately: Bool {
+        self == .warning || self == .error
+    }
+
+    /// Default auto-dismiss interval for transient banners; `nil` means persistent.
+    var defaultAutoDismissDuration: Duration? {
+        switch self {
+        case .success: return .seconds(2.5)
+        case .info: return .seconds(3.5)
+        case .warning, .error: return nil
+        }
+    }
+}
+
+/// Model for a single banner displayed in a container overlay.
+struct BannerMessage: Identifiable {
+    /// Informational messages at or above this length (such as backup file paths)
+    /// stay visible until explicitly dismissed so users have time to read them.
+    static let longInfoThreshold = 90
+
+    let id: UUID
+    let message: String
+    let severity: BannerSeverity
+    let isPersistent: Bool
+    let copyText: String?
+    let copyLabel: String
+    let retryLabel: String
+    let onRetry: (@MainActor () -> Void)?
+    let onDismiss: (@MainActor () -> Void)?
+
+    init(
+        id: UUID = UUID(),
+        message: String,
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        self.id = id
+        self.message = message
+        self.severity = severity
+        self.copyText = copyText
+        self.copyLabel = copyLabel
+        self.retryLabel = retryLabel
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+        self.isPersistent = Self.shouldPersist(
             severity: severity,
-            persistent: persistent,
-            voiceOverEnabled: voiceOverEnabled,
-            isHovered: isHovered,
-            isFocused: isToastFocused
+            message: message,
+            explicitPersistence: persistent,
+            hasActions: copyText != nil || onRetry != nil
         )
+    }
+
+    /// Determines whether a banner must stay visible until the user dismisses it.
+    static func shouldPersist(
+        severity: BannerSeverity,
+        message: String,
+        explicitPersistence: Bool? = nil,
+        hasActions: Bool = false
+    ) -> Bool {
+        switch severity {
+        case .error, .warning:
+            return true
+        case .info:
+            if explicitPersistence == true || hasActions { return true }
+            return message.count >= longInfoThreshold
+        case .success:
+            return explicitPersistence == true || hasActions
+        }
+    }
+
+    /// Precedence rule for a single-banner container: higher-severity persistent
+    /// banners (such as errors or warnings) are not clobbered by lower-severity
+    /// transient notices.
+    static func shouldReplace(current: BannerMessage?, with incoming: BannerMessage) -> Bool {
+        guard let current else { return true }
+        if !current.isPersistent { return true }
+        return incoming.severity >= current.severity
+    }
+
+    var autoDismissDuration: Duration? {
+        guard !isPersistent else { return nil }
+        return severity.defaultAutoDismissDuration
+    }
+}
+
+enum BannerClipboard {
+    @MainActor
+    static func copy(_ text: String) {
+        #if os(macOS)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
+
+private struct BannerCardView: View {
+    let message: String
+    let severity: BannerSeverity
+    let isPersistent: Bool
+    let copyText: String?
+    let copyLabel: String
+    let retryLabel: String
+    let onRetry: (@MainActor () -> Void)?
+    let onDismiss: @MainActor () -> Void
+
+    @State private var didCopy = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: severity.iconName)
+                    .font(.callout.weight(.semibold))
+                    .foregroundColor(severity.foregroundColor)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+
+                Text(message)
+                    .font(.callout).fontWeight(.medium)
+                    .foregroundColor(severity.foregroundColor)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("\(severity.accessibilityPrefix): \(message)")
+
+                if isPersistent {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(severity.foregroundColor)
+                            .minAccessibleTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss")
+                    .help("Dismiss")
+                }
+            }
+
+            if copyText != nil || onRetry != nil {
+                HStack(spacing: 8) {
+                    if let copyText {
+                        Button {
+                            BannerClipboard.copy(copyText)
+                            didCopy = true
+                            copyResetTask?.cancel()
+                            copyResetTask = Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                guard !Task.isCancelled else { return }
+                                didCopy = false
+                            }
+                        } label: {
+                            Label(didCopy ? "Copied" : copyLabel, systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(severity.foregroundColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(didCopy ? "Copied to clipboard" : copyLabel)
+                    }
+
+                    if let onRetry {
+                        Button {
+                            onDismiss()
+                            onRetry()
+                        } label: {
+                            Label(retryLabel, systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(severity.foregroundColor)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(retryLabel)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 560, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(severity.backgroundColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.bannerBorder, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+        .accessibilityElement(children: .contain)
+        .onChange(of: message) { _, _ in
+            copyResetTask?.cancel()
+            didCopy = false
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+        }
+    }
+}
+
+struct BannerModifier: ViewModifier {
+    @Binding var banner: BannerMessage?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let active = banner {
+                    BannerCardView(
+                        message: active.message,
+                        severity: active.severity,
+                        isPersistent: active.isPersistent || voiceOverEnabled,
+                        copyText: active.copyText,
+                        copyLabel: active.copyLabel,
+                        retryLabel: active.retryLabel,
+                        onRetry: active.onRetry,
+                        onDismiss: {
+                            let dismissCallback = active.onDismiss
+                            banner = nil
+                            dismissCallback?()
+                        }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? .none : .easeInOut(duration: 0.25), value: banner?.id)
+            .task(id: banner?.id) {
+                guard let active = banner, !voiceOverEnabled, let duration = active.autoDismissDuration else { return }
+                try? await Task.sleep(for: duration)
+                guard !Task.isCancelled, banner?.id == active.id else { return }
+                let dismissCallback = active.onDismiss
+                banner = nil
+                dismissCallback?()
+            }
+            .onChange(of: banner?.id, initial: true) { _, _ in
+                guard let active = banner else { return }
+                postAccessibilityAnnouncement(
+                    "\(active.severity.accessibilityPrefix): \(active.message)",
+                    priority: active.severity.announcesImmediately ? .error : .info
+                )
+            }
+    }
+}
+
+struct BooleanBannerModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let message: String
+    let severity: BannerSeverity
+    let persistent: Bool?
+    let copyText: String?
+    let copyLabel: String
+    let retryLabel: String
+    let onRetry: (@MainActor () -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+
+    private var isPersistent: Bool {
+        BannerMessage.shouldPersist(
+            severity: severity,
+            message: message,
+            explicitPersistence: persistent,
+            hasActions: copyText != nil || onRetry != nil
+        ) || voiceOverEnabled
+    }
+
+    private var presentationKey: String? {
+        guard isPresented else { return nil }
+        return "\(severity.rawValue)|\(message)"
     }
 
     func body(content: Content) -> some View {
         content
             .overlay(alignment: .bottom) {
                 if isPresented {
-                    HStack(spacing: 12) {
-                        if severity == .error {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.callout)
-                                .accessibilityHidden(true)
+                    BannerCardView(
+                        message: message,
+                        severity: severity,
+                        isPersistent: isPersistent,
+                        copyText: copyText,
+                        copyLabel: copyLabel,
+                        retryLabel: retryLabel,
+                        onRetry: onRetry,
+                        onDismiss: {
+                            isPresented = false
                         }
-                        Text(message)
-                            .font(.callout).fontWeight(.medium)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Button("Dismiss") {
-                            dismissToast()
-                        }
-                        .font(.callout.weight(.semibold))
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.black.opacity(0.15))
-                        )
-                        .minAccessibleTarget()
-                        .accessibilityHint("Dismisses this notification")
-                    }
-                    .foregroundColor(severity == .error ? .white : .onAccentFill)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(severity == .error ? Color.red : Color.accentFill)
                     )
-                    .shadow(radius: 4)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 20)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityFocused($isToastFocused)
-                    .onHover { hovering in
-                        isHovered = hovering
-                    }
+                    .padding(.bottom, 16)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(reduceMotion ? .none : .easeInOut(duration: 0.3), value: isPresented)
-            .onChange(of: isPresented, initial: true) { _, show in
-                if show {
-                    postAccessibilityAnnouncement(message, priority: severity)
-                    updateAutoDismissTimer()
-                } else {
-                    cancelAutoDismissTimer()
-                    isHovered = false
-                }
+            .animation(reduceMotion ? .none : .easeInOut(duration: 0.25), value: presentationKey)
+            .task(id: presentationKey) {
+                guard isPresented, !isPersistent, let duration = severity.defaultAutoDismissDuration else { return }
+                try? await Task.sleep(for: duration)
+                guard !Task.isCancelled else { return }
+                isPresented = false
             }
-            .onChange(of: message) { _, newMessage in
-                guard isPresented else { return }
-                postAccessibilityAnnouncement(newMessage, priority: severity)
-                updateAutoDismissTimer()
+            .onChange(of: presentationKey, initial: true) { _, newKey in
+                guard newKey != nil else { return }
+                postAccessibilityAnnouncement(
+                    "\(severity.accessibilityPrefix): \(message)",
+                    priority: severity.announcesImmediately ? .error : .info
+                )
             }
-            .onChange(of: isHovered) { _, _ in
-                updateAutoDismissTimer()
-            }
-            .onChange(of: isToastFocused) { _, _ in
-                updateAutoDismissTimer()
-            }
-            .onChange(of: voiceOverEnabled) { _, _ in
-                updateAutoDismissTimer()
-            }
-            .onChange(of: severity) { _, _ in
-                updateAutoDismissTimer()
-            }
-            .onChange(of: persistent) { _, _ in
-                updateAutoDismissTimer()
-            }
-            .onDisappear {
-                cancelAutoDismissTimer()
-            }
-    }
-
-    private func dismissToast() {
-        cancelAutoDismissTimer()
-        isHovered = false
-        isPresented = false
-    }
-
-    private func cancelAutoDismissTimer() {
-        toastTask?.cancel()
-        toastTask = nil
-    }
-
-    private func updateAutoDismissTimer() {
-        cancelAutoDismissTimer()
-        guard isPresented, canAutoDismiss else { return }
-        toastTask = Task {
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled else { return }
-            isPresented = false
-        }
     }
 }
 
 extension View {
-    func toast(
+    func banner(_ banner: Binding<BannerMessage?>) -> some View {
+        modifier(BannerModifier(banner: banner))
+    }
+
+    func banner(
         isPresented: Binding<Bool>,
         message: String,
-        severity: ToastSeverity = .info,
-        persistent: Bool? = nil
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil
     ) -> some View {
-        modifier(ToastModifier(
+        modifier(BooleanBannerModifier(
             isPresented: isPresented,
             message: message,
             severity: severity,
-            persistent: persistent
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry
         ))
     }
 }

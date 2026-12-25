@@ -28,9 +28,7 @@ struct SettingsView: View {
     @State private var pendingBackupImportURL: URL?
     @State private var pendingBackupFundCount: Int?
     @State private var pendingBackupCountFailed = false
-    @State private var statusMessage = ""
-    @State private var statusSeverity: ToastSeverity = .info
-    @State private var showStatus = false
+    @State private var activeBanner: BannerMessage?
     @State private var showClearConfirm = false
     @State private var showLoadTestConfirm = false
     @State private var showRemoveTestConfirm = false
@@ -54,12 +52,20 @@ struct SettingsView: View {
         tabContainer
             .task(id: store.revision) { await refreshStats() }
             .onChange(of: store.isICloud) { Task { await refreshStats() } }
-            .toast(isPresented: $showStatus, message: statusMessage, severity: statusSeverity)
             .onChange(of: auth.settingError) { _, newError in
                 if let newError, !newError.isEmpty {
                     postAccessibilityAnnouncement(newError, priority: .error)
                 }
             }
+            .onChange(of: notifications.permissionDeniedMessage, initial: true) { _, message in
+                guard let message else { return }
+                presentBanner(
+                    message,
+                    severity: .warning,
+                    onDismiss: { notifications.permissionDeniedMessage = nil }
+                )
+            }
+            .banner($activeBanner)
             .sheet(isPresented: $showIntroGuide) {
                 IntroGuideView(isPresented: $showIntroGuide)
             }
@@ -241,14 +247,6 @@ struct SettingsView: View {
         } footer: {
             Text("Get notified when a fund is due for its next DCA action based on its interval setting.")
         }
-        .toast(
-            isPresented: Binding(
-                get: { notifications.permissionDeniedMessage != nil },
-                set: { if !$0 { notifications.permissionDeniedMessage = nil } }
-            ),
-            message: notifications.permissionDeniedMessage ?? "",
-            severity: .error
-        )
 
         Section("Intro Guide") {
             Toggle("Show intro on launch", isOn: $showIntroOnLaunch)
@@ -285,19 +283,7 @@ struct SettingsView: View {
             }
             if store.isICloud {
                 Button {
-                    Task {
-                        await ICloudSyncMonitor.shared.syncNow()
-                        await refreshStats()
-                        if let error = store.readError {
-                            showToast(error, severity: .error)
-                        } else if !store.unreadableFundIds.isEmpty {
-                            showToast("Some fund files are damaged and couldn’t be read. See the dashboard for their names.", severity: .error)
-                        } else if store.pendingFundCount > 0 {
-                            showToast("Some files are still unavailable. Sync again after they download.", severity: .error)
-                        } else {
-                            showToast("Portfolio refreshed from iCloud Drive", severity: .info)
-                        }
-                    }
+                    syncWithICloud()
                 } label: {
                     HStack {
                         Label("Sync with iCloud", systemImage: "arrow.triangle.2.circlepath.icloud")
@@ -399,10 +385,64 @@ struct SettingsView: View {
 
     // MARK: - Actions
 
-    private func showToast(_ message: String, severity: ToastSeverity = .info) {
-        statusMessage = message
-        statusSeverity = severity
-        showStatus = true
+    private func presentBanner(
+        _ message: String,
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        let incoming = BannerMessage(
+            message: message,
+            severity: severity,
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        )
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
+    private func syncWithICloud() {
+        Task {
+            await ICloudSyncMonitor.shared.syncNow()
+            await refreshStats()
+            if let error = store.readError {
+                presentBanner(
+                    error,
+                    severity: .error,
+                    copyText: error,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { syncWithICloud() }
+                )
+            } else if !store.unreadableFundIds.isEmpty {
+                let message = "Some fund files are damaged and couldn’t be read. See the dashboard for their names."
+                presentBanner(
+                    message,
+                    severity: .warning,
+                    copyText: message,
+                    retryLabel: "Retry",
+                    onRetry: { syncWithICloud() }
+                )
+            } else if store.pendingFundCount > 0 {
+                presentBanner(
+                    "Some files are still unavailable. Sync again after they download.",
+                    severity: .warning,
+                    retryLabel: "Retry",
+                    onRetry: { syncWithICloud() }
+                )
+            } else {
+                presentBanner("Portfolio refreshed from iCloud Drive", severity: .success)
+            }
+        }
     }
 
     private func refreshStats() async {
@@ -471,9 +511,17 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.importFromBackupJSON(url, replacingExisting: mode == .replace)
                 let action = mode == .replace ? "Replaced data with" : "Merged"
-                showToast("\(action) \(count) fund(s) from backup", severity: .info)
+                presentBanner("\(action) \(count) fund(s) from backup", severity: .success)
             } catch {
-                showToast("Import failed: \(error.localizedDescription)", severity: .error)
+                let message = "Import failed: \(error.localizedDescription)"
+                presentBanner(
+                    message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { importBackupJSON(from: url, mode: mode) }
+                )
             }
             await refreshStats()
         }
@@ -497,13 +545,21 @@ struct SettingsView: View {
                 if response == .OK, let dest = panel.url {
                     try? FileManager.default.removeItem(at: dest)
                     try FileManager.default.copyItem(at: url, to: dest)
-                    showToast("Backup saved", severity: .info)
+                    presentBanner("Backup saved", severity: .success)
                 }
                 #else
                 backupShareItem = BackupShareItem(url: url)
                 #endif
             } catch {
-                showToast("Export failed. \(error.localizedDescription)", severity: .error)
+                let message = "Export failed. \(error.localizedDescription)"
+                presentBanner(
+                    message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { exportBackup() }
+                )
             }
         }
     }
@@ -513,9 +569,16 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.loadTestData()
                 await refreshStats()
-                showToast("Created \(count) test funds with simulated DCA history", severity: .info)
+                presentBanner("Created \(count) test funds with simulated DCA history", severity: .success)
             } catch {
-                showToast("Failed to load test data", severity: .error)
+                presentBanner(
+                    "Failed to load test data",
+                    severity: .error,
+                    copyText: "Failed to load test data: \(error.localizedDescription)",
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { loadTestData() }
+                )
             }
         }
     }
@@ -525,9 +588,16 @@ struct SettingsView: View {
             do {
                 let count = try await FundDataStore.shared.deleteTestFunds()
                 await refreshStats()
-                showToast("Deleted \(count) test fund(s)", severity: .info)
+                presentBanner("Deleted \(count) test fund(s)", severity: .success)
             } catch {
-                showToast("Failed to remove test data", severity: .error)
+                presentBanner(
+                    "Failed to remove test data",
+                    severity: .error,
+                    copyText: "Failed to remove test data: \(error.localizedDescription)",
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { removeTestData() }
+                )
             }
         }
     }
@@ -549,12 +619,24 @@ struct SettingsView: View {
                     #if os(macOS)
                     NSWorkspace.shared.activateFileViewerSelecting([backupURL])
                     #endif
-                    showToast("Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared", severity: .info)
+                    presentBanner(
+                        "Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared",
+                        severity: .info,
+                        persistent: true,
+                        copyText: backupURL.path(percentEncoded: false),
+                        copyLabel: "Copy Path"
+                    )
                 } else {
-                    showToast("All data cleared", severity: .info)
+                    presentBanner("All data cleared", severity: .success)
                 }
             } catch {
-                showToast("Couldn’t finish clearing data. \(error.localizedDescription)", severity: .error)
+                let message = "Couldn’t finish clearing data. \(error.localizedDescription)"
+                presentBanner(
+                    message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error"
+                )
             }
         }
     }

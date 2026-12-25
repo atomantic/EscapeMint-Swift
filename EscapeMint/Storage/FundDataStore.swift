@@ -124,10 +124,13 @@ final class FundDataStore {
     }
 
     /// Set whenever a mutation's disk write fails. The root view observes this
-    /// and shows a toast so the user knows their change didn't persist, instead
-    /// of discovering it silently on next relaunch / iCloud reload.
+    /// and shows a persistent banner so the user knows their change didn't persist,
+    /// instead of discovering it silently on next relaunch / iCloud reload.
     /// Also used when a trade was saved but its cash entry needs checking by hand.
     var lastDiskWriteError: String?
+    /// Semantic severity for `lastDiskWriteError` (`.error` for data-loss disk failures,
+    /// `.warning` for creation conflicts and manual cash balance review notices).
+    var lastDiskWriteSeverity: BannerSeverity = .error
 
     /// Funds edited here and on another device whose changes couldn't be combined.
     /// The root view explains where both versions were saved, then clears this.
@@ -135,6 +138,7 @@ final class FundDataStore {
 
     private func recordDiskError(_ context: String, _ error: Error) {
         Self.logger.error("\(context, privacy: .public) disk op failed: \(error)")
+        lastDiskWriteSeverity = .error
         lastDiskWriteError = "Couldn't save changes (\(context)). Changes may be lost on next launch."
     }
 
@@ -779,6 +783,7 @@ final class FundDataStore {
         guard !newFunds.isEmpty else { return }
         await startupTask?.value
         if let conflict = creationConflict(for: newFunds.map(\.id)) {
+            lastDiskWriteSeverity = .warning
             lastDiskWriteError = conflict
             return
         }
@@ -1131,6 +1136,7 @@ final class FundDataStore {
         await replaceEntries(writes: writes)
         // Don't hide a failed write of the trade itself.
         if let cashReviewFundId, lastDiskWriteError == nil {
+            lastDiskWriteSeverity = .warning
             lastDiskWriteError = "Your change was saved. \(cashReviewFundId) was left as it was, so check its cash balance."
         }
     }

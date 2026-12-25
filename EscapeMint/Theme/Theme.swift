@@ -139,6 +139,25 @@ extension Color {
         light: Color(red: 106/255, green: 58/255, blue: 210/255),   // #6A3AD2
         dark: Color(red: 167/255, green: 139/255, blue: 250/255)    // #A78BFA
     )
+
+    // Semantic banner backgrounds (all >= 5.0:1 contrast with white text in light & dark modes)
+    static let bannerSuccess = Color(
+        light: Color(red: 4/255, green: 120/255, blue: 87/255),     // emerald-700
+        dark: Color(red: 6/255, green: 95/255, blue: 70/255)       // emerald-800
+    )
+    static let bannerInfo = Color(
+        light: Color(red: 29/255, green: 78/255, blue: 216/255),    // blue-700
+        dark: Color(red: 30/255, green: 64/255, blue: 175/255)     // blue-800
+    )
+    static let bannerWarning = Color(
+        light: Color(red: 180/255, green: 83/255, blue: 9/255),     // amber-700
+        dark: Color(red: 146/255, green: 64/255, blue: 14/255)     // amber-800
+    )
+    static let bannerError = Color(
+        light: Color(red: 185/255, green: 28/255, blue: 28/255),    // red-700
+        dark: Color(red: 153/255, green: 27/255, blue: 27/255)     // red-800
+    )
+    static let bannerBorder = Color.white.opacity(0.18)
 }
 
 // MARK: - Chart Color Palettes

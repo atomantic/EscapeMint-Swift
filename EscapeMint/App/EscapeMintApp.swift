@@ -298,13 +298,20 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
-        .toast(
+        .banner(
             isPresented: Binding(
                 get: { store.lastDiskWriteError != nil },
-                set: { if !$0 { store.lastDiskWriteError = nil } }
+                set: {
+                    if !$0 {
+                        store.lastDiskWriteError = nil
+                        store.lastDiskWriteSeverity = .error
+                    }
+                }
             ),
             message: store.lastDiskWriteError ?? "",
-            severity: .error
+            severity: store.lastDiskWriteSeverity,
+            copyText: store.lastDiskWriteError,
+            copyLabel: "Copy Details"
         )
         .alert(
             "Changed on Two Devices",

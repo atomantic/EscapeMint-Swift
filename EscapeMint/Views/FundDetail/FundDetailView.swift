@@ -22,8 +22,7 @@ struct FundDetailView: View {
     @State private var showColumnConfig = false
     @State private var showStats = true
     @State private var isRecalculating = false
-    @State private var advancedToolsMessage = ""
-    @State private var showAdvancedToast = false
+    @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
     @State private var viewModel = FundDetailViewModel()
@@ -102,6 +101,7 @@ struct FundDetailView: View {
         .sheet(item: $editTarget) { target in
             EditEntryView(entry: target.entry, entryIndex: target.index, fundId: fundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
         }
+        .banner($activeBanner)
     }
 
     @ViewBuilder
@@ -407,10 +407,9 @@ struct FundDetailView: View {
             guard !isRecalculating else { return }
             isRecalculating = true
             Task {
-                let (_, msg) = await store.recalculatePrices(fundId: fund.id)
-                advancedToolsMessage = msg
+                let (success, msg) = await store.recalculatePrices(fundId: fund.id)
                 isRecalculating = false
-                showAdvancedToast = true
+                presentAdvancedBanner(success: success, message: msg)
             }
         } label: {
             Label(isRecalculating ? "..." : "Recalc Prices", systemImage: "arrow.triangle.2.circlepath")
@@ -429,10 +428,9 @@ struct FundDetailView: View {
             guard !isRecalculating else { return }
             isRecalculating = true
             Task {
-                let (_, msg) = await store.recalculateFund(fundId: fund.id)
-                advancedToolsMessage = msg
+                let (success, msg) = await store.recalculateFund(fundId: fund.id)
                 isRecalculating = false
-                showAdvancedToast = true
+                presentAdvancedBanner(success: success, message: msg)
             }
         } label: {
             Text(isRecalculating ? "..." : "Recalculate")
@@ -451,10 +449,9 @@ struct FundDetailView: View {
                     guard !isRecalculating else { return }
                     isRecalculating = true
                     Task {
-                        let (_, msg) = await store.interpolateFundColumn(fundId: fund.id, column: column)
-                        advancedToolsMessage = msg
+                        let (success, msg) = await store.interpolateFundColumn(fundId: fund.id, column: column)
                         isRecalculating = false
-                        showAdvancedToast = true
+                        presentAdvancedBanner(success: success, message: msg)
                     }
                 }
             }
@@ -593,7 +590,17 @@ struct FundDetailView: View {
         .background(Color.bgCard)
         .cornerRadius(12)
         .onAppear { initVisibleColumnsIfNeeded(for: fund) }
-        .toast(isPresented: $showAdvancedToast, message: advancedToolsMessage, severity: .info)
+    }
+
+    private func presentAdvancedBanner(success: Bool, message: String) {
+        let incoming = BannerMessage(
+            message: message,
+            severity: success ? .success : .error,
+            copyText: success ? nil : message
+        )
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
     }
 
     /// All available columns in user-defined order (for the config UI)

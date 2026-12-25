@@ -531,4 +531,73 @@ final class FundDataStoreTests: XCTestCase {
         await store.addFund(fund)
         XCTAssertNil(store.lastDiskWriteError, "a successful add should not surface a disk-write error")
     }
+
+    func testCreationConflictSetsWarningSeverity() async {
+        let fund = makeTradingFund(ticker: "dup", entries: sampleEntries())
+        track(fund)
+        await store.addFund(fund)
+        await store.addFunds([fund])
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+    }
+
+    // MARK: - Severity-Typed Banner Model
+
+    func testBannerSeverityPrecedenceAndDistinctSemantics() {
+        XCTAssertLessThan(BannerSeverity.success, .info)
+        XCTAssertLessThan(BannerSeverity.info, .warning)
+        XCTAssertLessThan(BannerSeverity.warning, .error)
+
+        let icons = Set(BannerSeverity.allCases.map(\.iconName))
+        XCTAssertEqual(icons.count, BannerSeverity.allCases.count, "every severity must have a distinct SF Symbol icon")
+
+        let prefixes = Set(BannerSeverity.allCases.map(\.accessibilityPrefix))
+        XCTAssertEqual(prefixes.count, BannerSeverity.allCases.count, "every severity must have a distinct VoiceOver prefix")
+
+        XCTAssertTrue(BannerSeverity.error.announcesImmediately)
+        XCTAssertTrue(BannerSeverity.warning.announcesImmediately)
+        XCTAssertFalse(BannerSeverity.info.announcesImmediately)
+        XCTAssertFalse(BannerSeverity.success.announcesImmediately)
+    }
+
+    func testBannerPersistencePolicy() {
+        let shortSuccess = BannerMessage(message: "Backup saved", severity: .success)
+        XCTAssertFalse(shortSuccess.isPersistent)
+        XCTAssertNotNil(shortSuccess.autoDismissDuration)
+
+        let shortInfo = BannerMessage(message: "Syncing complete", severity: .info)
+        XCTAssertFalse(shortInfo.isPersistent)
+        XCTAssertNotNil(shortInfo.autoDismissDuration)
+
+        let longBackupPath = BannerMessage(
+            message: "Backed up 5 fund(s) to escapemint-backup-2026-12-25.json in Files › On My iPhone › EscapeMint › Backups, then cleared",
+            severity: .info,
+            copyText: "/tmp/escapemint-backup-2026-12-25.json"
+        )
+        XCTAssertTrue(longBackupPath.isPersistent)
+        XCTAssertNil(longBackupPath.autoDismissDuration)
+
+        let warning = BannerMessage(message: "Enable notifications in System Settings to use DCA reminders.", severity: .warning)
+        XCTAssertTrue(warning.isPersistent)
+        XCTAssertNil(warning.autoDismissDuration)
+
+        let error = BannerMessage(message: "Couldn't save changes (adding entry). Changes may be lost on next launch.", severity: .error)
+        XCTAssertTrue(error.isPersistent)
+        XCTAssertNil(error.autoDismissDuration)
+    }
+
+    func testBannerPrecedenceProtectsPersistentErrorsFromTransientToasts() {
+        let persistentError = BannerMessage(message: "Disk write failed", severity: .error)
+        let persistentWarning = BannerMessage(message: "Conflict detected", severity: .warning)
+        let transientSuccess = BannerMessage(message: "Saved", severity: .success)
+        let transientInfo = BannerMessage(message: "Refreshed", severity: .info)
+
+        XCTAssertFalse(BannerMessage.shouldReplace(current: persistentError, with: transientSuccess))
+        XCTAssertFalse(BannerMessage.shouldReplace(current: persistentError, with: transientInfo))
+        XCTAssertFalse(BannerMessage.shouldReplace(current: persistentError, with: persistentWarning))
+        XCTAssertTrue(BannerMessage.shouldReplace(current: persistentWarning, with: persistentError))
+        XCTAssertTrue(BannerMessage.shouldReplace(current: persistentError, with: persistentError))
+        XCTAssertTrue(BannerMessage.shouldReplace(current: transientSuccess, with: transientInfo))
+        XCTAssertTrue(BannerMessage.shouldReplace(current: nil, with: transientSuccess))
+    }
 }
