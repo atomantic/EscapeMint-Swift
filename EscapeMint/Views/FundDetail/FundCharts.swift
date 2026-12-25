@@ -58,9 +58,9 @@ struct ChartTooltipCard: View {
                 HStack(spacing: 3) {
                     Circle().fill(line.color).frame(width: 5, height: 5)
                     Text("\(line.label):")
-                        .font(.system(size: 9)).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundColor(.textMuted)
                     Text(line.value)
-                        .font(.system(size: 9, weight: .medium)).foregroundColor(line.color)
+                        .font(.caption2).fontWeight(.medium).foregroundColor(line.color)
                 }
             }
         }
@@ -69,6 +69,80 @@ struct ChartTooltipCard: View {
         .cornerRadius(6)
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.textMuted.opacity(0.3), lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+    }
+}
+
+/// Computes a tooltip center point clamped inside `plotFrame` so enlarged
+/// Dynamic Type tooltips never clip past the chart's leading, trailing, top,
+/// or bottom edges.
+func clampedTooltipCenter(
+    xPos: CGFloat,
+    plotFrame: CGRect,
+    tooltipSize: CGSize,
+    horizontalGap: CGFloat = 10,
+    edgePadding: CGFloat = 4
+) -> CGPoint {
+    let halfW = tooltipSize.width / 2
+    let halfH = tooltipSize.height / 2
+
+    let preferredX = xPos > plotFrame.midX
+        ? xPos - halfW - horizontalGap
+        : xPos + halfW + horizontalGap
+
+    let minX = plotFrame.minX + halfW + edgePadding
+    let maxX = plotFrame.maxX - halfW - edgePadding
+    let x: CGFloat = minX <= maxX
+        ? min(max(preferredX, minX), maxX)
+        : plotFrame.midX
+
+    let minY = plotFrame.minY + halfH + edgePadding
+    let maxY = plotFrame.maxY - halfH - edgePadding
+    let y: CGFloat = minY <= maxY
+        ? minY
+        : plotFrame.midY
+
+    return CGPoint(x: x, y: y)
+}
+
+private struct ChartTooltipSizeKey: PreferenceKey {
+    static let defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero {
+            value = next
+        }
+    }
+}
+
+struct ClampedChartTooltip: View {
+    let date: String
+    let lines: [(label: String, value: String, color: Color)]
+    let xPos: CGFloat
+    let plotFrame: CGRect
+
+    @State private var tooltipSize: CGSize = .zero
+
+    private static let edgePadding: CGFloat = 4
+
+    var body: some View {
+        let center = clampedTooltipCenter(
+            xPos: xPos,
+            plotFrame: plotFrame,
+            tooltipSize: tooltipSize,
+            edgePadding: Self.edgePadding
+        )
+
+        ChartTooltipCard(date: date, lines: lines)
+            .frame(maxWidth: max(0, plotFrame.width - Self.edgePadding * 2))
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ChartTooltipSizeKey.self, value: proxy.size)
+                }
+            )
+            .onPreferenceChange(ChartTooltipSizeKey.self) { size in
+                tooltipSize = size
+            }
+            .position(center)
     }
 }
 
@@ -118,11 +192,12 @@ func chartHoverOverlay<T: DateIdentifiable>(
                         ChartHoverLine(xPos: xPos, yStart: frame.origin.y, yEnd: frame.origin.y + frame.height)
                             .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-                        ChartTooltipCard(date: entry.date, lines: tooltipLines(entry))
-                            .position(
-                                x: xPos > frame.midX ? xPos - 70 : xPos + 70,
-                                y: frame.origin.y + 40
-                            )
+                        ClampedChartTooltip(
+                            date: entry.date,
+                            lines: tooltipLines(entry),
+                            xPos: xPos,
+                            plotFrame: frame
+                        )
                     }
                 }
         }

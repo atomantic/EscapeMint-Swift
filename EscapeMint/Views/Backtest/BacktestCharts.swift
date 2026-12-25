@@ -39,58 +39,75 @@ struct BacktestChartsGrid: View, SizeClassAware {
     @Binding var hoverGB: Int?
     @Binding var hoverAPY: Int?
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .body) private var plotMinHeight: CGFloat = 120
+    #else
+    @ScaledMetric(relativeTo: .body) private var widePlotMinHeight: CGFloat = 140
+    @ScaledMetric(relativeTo: .body) private var compactPlotMinHeight: CGFloat = 160
+    private var plotMinHeight: CGFloat { isWide ? widePlotMinHeight : compactPlotMinHeight }
+    #endif
+
+    private var useTwoColumns: Bool {
+        guard !dynamicTypeSize.isAccessibilitySize else { return false }
+        #if os(macOS)
+        return true
+        #else
+        return isWide
+        #endif
+    }
 
     var body: some View {
         let sampled = sampleArray(result.entries, maxPoints: 120)
 
-        #if os(macOS)
-        HStack(spacing: 8) {
-            valueAllocationChart(sampled)
-                .accessibilityIdentifier("chart-value-allocation")
-            capturedProfitChart(sampled)
-                .accessibilityIdentifier("chart-captured-profit")
-        }
-        .frame(height: 160)
-
-        HStack(spacing: 8) {
-            gainBreakdownChart(sampled)
-                .accessibilityIdentifier("chart-gain-breakdown")
-            apyBreakdownChart(sampled)
-                .accessibilityIdentifier("chart-apy-breakdown")
-        }
-        .frame(height: 160)
-        #else
-        if isWide {
-            // iPad: 2x2 grid
-            HStack(spacing: 8) {
+        if useTwoColumns {
+            HStack(alignment: .top, spacing: 8) {
                 valueAllocationChart(sampled)
                     .accessibilityIdentifier("chart-value-allocation")
                 capturedProfitChart(sampled)
                     .accessibilityIdentifier("chart-captured-profit")
             }
-            .frame(height: 180)
-            HStack(spacing: 8) {
+
+            HStack(alignment: .top, spacing: 8) {
                 gainBreakdownChart(sampled)
                     .accessibilityIdentifier("chart-gain-breakdown")
                 apyBreakdownChart(sampled)
                     .accessibilityIdentifier("chart-apy-breakdown")
             }
-            .frame(height: 180)
         } else {
             valueAllocationChart(sampled)
                 .accessibilityIdentifier("chart-value-allocation")
-                .frame(height: 200)
             capturedProfitChart(sampled)
                 .accessibilityIdentifier("chart-captured-profit")
-                .frame(height: 200)
             gainBreakdownChart(sampled)
                 .accessibilityIdentifier("chart-gain-breakdown")
-                .frame(height: 200)
             apyBreakdownChart(sampled)
                 .accessibilityIdentifier("chart-apy-breakdown")
-                .frame(height: 200)
         }
-        #endif
+    }
+
+    @ViewBuilder
+    private func chartHeader<Legend: View>(title: String, @ViewBuilder legend: () -> Legend) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Text(title)
+                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                HStack(spacing: 8) { legend() }
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
+                FlowLayout(spacing: 8, lineSpacing: 4, alignment: .leading) {
+                    legend()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     // MARK: - Value & Allocation Chart
@@ -98,16 +115,11 @@ struct BacktestChartsGrid: View, SizeClassAware {
     @ViewBuilder
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Value & Allocation")
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    LegendDot(color: .orange, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
-                    LegendDot(color: .purple, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
-                    LegendDot(color: .green, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
-                    LegendDot(color: .cyan, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
-                }
+            chartHeader(title: "Value & Allocation") {
+                LegendDot(color: .orange, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
+                LegendDot(color: .purple, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
+                LegendDot(color: .green, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
+                LegendDot(color: .cyan, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
             }
 
             Chart {
@@ -141,6 +153,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     ]
                 }
             }
+            .frame(minHeight: plotMinHeight)
         }
         .chartCard()
     }
@@ -150,15 +163,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
     @ViewBuilder
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Captured Profit")
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    LegendDot(color: .blue, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
-                    LegendDot(color: .cyan, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
-                    LegendDot(color: .mint, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
-                }
+            chartHeader(title: "Captured Profit") {
+                LegendDot(color: .blue, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
+                LegendDot(color: .cyan, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
+                LegendDot(color: .mint, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
             }
 
             Chart(entries) { entry in
@@ -187,6 +195,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     ]
                 }
             }
+            .frame(minHeight: plotMinHeight)
         }
         .chartCard()
     }
@@ -198,15 +207,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
         let hasNegative = entries.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
 
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Gain Breakdown")
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    LegendDot(color: .purple, label: "Liquid")
-                    LegendDot(color: .orange, label: "Unrealized")
-                    LegendDot(color: .mint, label: "Realized")
-                }
+            chartHeader(title: "Gain Breakdown") {
+                LegendDot(color: .purple, label: "Liquid")
+                LegendDot(color: .orange, label: "Unrealized")
+                LegendDot(color: .mint, label: "Realized")
             }
 
             Chart {
@@ -236,6 +240,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     ]
                 }
             }
+            .frame(minHeight: plotMinHeight)
         }
         .chartCard()
     }
@@ -271,15 +276,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
         let hasNegative = apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
 
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("APY Breakdown")
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
-                Spacer()
-                HStack(spacing: 8) {
-                    LegendDot(color: .purple, label: "Liquid")
-                    LegendDot(color: .orange, label: "Unrealized")
-                    LegendDot(color: .mint, label: "Realized")
-                }
+            chartHeader(title: "APY Breakdown") {
+                LegendDot(color: .purple, label: "Liquid")
+                LegendDot(color: .orange, label: "Unrealized")
+                LegendDot(color: .mint, label: "Realized")
             }
 
             Chart {
@@ -309,6 +309,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     ]
                 }
             }
+            .frame(minHeight: plotMinHeight)
         }
         .chartCard()
     }
@@ -316,40 +317,53 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
 // MARK: - Charts Placeholder
 
-struct BacktestChartsPlaceholder: View {
-    var body: some View {
+struct BacktestChartsPlaceholder: View, SizeClassAware {
+    @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .body) private var plotMinHeight: CGFloat = 120
+    #else
+    @ScaledMetric(relativeTo: .body) private var widePlotMinHeight: CGFloat = 140
+    @ScaledMetric(relativeTo: .body) private var compactPlotMinHeight: CGFloat = 160
+    private var plotMinHeight: CGFloat { isWide ? widePlotMinHeight : compactPlotMinHeight }
+    #endif
+
+    private var useTwoColumns: Bool {
+        guard !dynamicTypeSize.isAccessibilitySize else { return false }
         #if os(macOS)
-        HStack(spacing: 8) {
+        return true
+        #else
+        return isWide
+        #endif
+    }
+
+    var body: some View {
+        if useTwoColumns {
+            HStack(alignment: .top, spacing: 8) {
+                chartPlaceholderCard("Value & Allocation")
+                chartPlaceholderCard("Captured Profit")
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                chartPlaceholderCard("Gain Breakdown")
+                chartPlaceholderCard("APY Breakdown")
+            }
+        } else {
             chartPlaceholderCard("Value & Allocation")
             chartPlaceholderCard("Captured Profit")
-        }
-        .frame(height: 160)
-
-        HStack(spacing: 8) {
             chartPlaceholderCard("Gain Breakdown")
             chartPlaceholderCard("APY Breakdown")
         }
-        .frame(height: 160)
-        #else
-        chartPlaceholderCard("Value & Allocation").frame(height: 200)
-        chartPlaceholderCard("Captured Profit").frame(height: 200)
-        chartPlaceholderCard("Gain Breakdown").frame(height: 200)
-        chartPlaceholderCard("APY Breakdown").frame(height: 200)
-        #endif
     }
 
     private func chartPlaceholderCard(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
-            Spacer()
-            HStack {
-                Spacer()
-                ProgressView()
-                    .scaleEffect(0.8)
-                Spacer()
-            }
-            Spacer()
+            ProgressView()
+                .scaleEffect(0.8)
+                .frame(maxWidth: .infinity, minHeight: plotMinHeight)
         }
         .chartCard()
     }

@@ -10,6 +10,9 @@ struct EscapeMintLoadingView: View {
     var recoveryAction: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Scale the hero glyph with Dynamic Type so it grows alongside the
+    // surrounding title instead of staying a fixed 44pt.
+    @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 44
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
@@ -17,7 +20,7 @@ struct EscapeMintLoadingView: View {
             VStack(spacing: 28) {
                 VStack(spacing: 10) {
                     Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 44, weight: .semibold))
+                        .font(.system(size: iconSize, weight: .semibold))
                         .foregroundStyle(Color.mint)
                         .rotationEffect(.degrees(sin(time * 1.4) * 4))
                         .accessibilityHidden(true)

@@ -468,12 +468,16 @@ struct DerivativesMarginChart: View {
                         ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
                             .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-                        ChartTooltipCard(date: pt.date, lines: [
-                            (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
-                            (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
-                            (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
-                        ])
-                        .position(x: xPos > geo.size.width / 2 ? xPos - 70 : xPos + 70, y: 40)
+                        ClampedChartTooltip(
+                            date: pt.date,
+                            lines: [
+                                (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
+                                (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
+                                (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                            ],
+                            xPos: xPos,
+                            plotFrame: CGRect(origin: .zero, size: geo.size)
+                        )
                     }
                 }
         }

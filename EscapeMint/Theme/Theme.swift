@@ -171,6 +171,86 @@ enum Layout {
     #endif
 }
 
+// MARK: - Wrapping Flow Layout
+
+/// Horizontal wrapping layout for chart legends and chip groups so items stay
+/// on one line at default Dynamic Type sizes and wrap cleanly when text grows.
+struct FlowLayout: SwiftUI.Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 4
+    var alignment: HorizontalAlignment = .leading
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let width = rows.map(\.width).max() ?? 0
+        let height = rows.enumerated().reduce(CGFloat(0)) { acc, pair in
+            acc + pair.element.height + (pair.offset > 0 ? lineSpacing : 0)
+        }
+        return CGSize(width: min(width, maxWidth), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            let xOffset: CGFloat
+            switch alignment {
+            case .center:
+                xOffset = (bounds.width - row.width) / 2
+            case .trailing:
+                xOffset = bounds.width - row.width
+            default:
+                xOffset = 0
+            }
+            var x = bounds.minX + max(0, xOffset)
+            for item in row.items {
+                let itemY = y + (row.height - item.size.height) / 2
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: itemY),
+                    proposal: ProposedViewSize(width: item.size.width, height: item.size.height)
+                )
+                x += item.size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+
+    private struct RowItem {
+        let index: Int
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var currentRow = Row()
+        let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(itemProposal)
+            let neededWidth = currentRow.items.isEmpty ? size.width : currentRow.width + spacing + size.width
+            if !currentRow.items.isEmpty && neededWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = Row(items: [RowItem(index: index, size: size)], width: size.width, height: size.height)
+            } else {
+                currentRow.items.append(RowItem(index: index, size: size))
+                currentRow.width = neededWidth
+                currentRow.height = max(currentRow.height, size.height)
+            }
+        }
+        if !currentRow.items.isEmpty {
+            rows.append(currentRow)
+        }
+        return rows
+    }
+}
+
 // MARK: - Card Style Modifier
 
 struct CardStyle: ViewModifier {

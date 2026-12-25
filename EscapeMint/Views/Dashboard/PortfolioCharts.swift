@@ -98,15 +98,34 @@ struct PortfolioAllocationChart: View {
                 let cat = categories[i]
                 let pct = total > 0 ? cat.value / total : 0
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(cat.label)
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Spacer()
-                        Text(formatCurrency(cat.value))
-                            .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
-                        Text(formatPercent(pct))
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 44, alignment: .trailing)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text(cat.label)
+                                .font(.caption).foregroundColor(.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(formatCurrency(cat.value))
+                                .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(formatPercent(pct))
+                                .font(.caption2).foregroundColor(.textMuted)
+                                .monospacedDigit()
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minWidth: 44, alignment: .trailing)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(cat.label)
+                                .font(.caption).foregroundColor(.textSecondary)
+                            HStack(spacing: 8) {
+                                Text(formatCurrency(cat.value))
+                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                Text(formatPercent(pct))
+                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3)
@@ -120,16 +139,35 @@ struct PortfolioAllocationChart: View {
             if margin.available > 0 || margin.borrowed > 0 {
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text("Margin Capacity")
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Spacer()
-                        Text(formatCurrency(margin.available))
-                            .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
-                        if margin.borrowed > 0 {
-                            Text("(\(formatCurrency(margin.borrowed)) used)")
-                                .font(.caption2).foregroundColor(.textMuted)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text("Margin Capacity")
+                                .font(.caption).foregroundColor(.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(formatCurrency(margin.available))
+                                .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if margin.borrowed > 0 {
+                                Text("(\(formatCurrency(margin.borrowed)) used)")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Margin Capacity")
+                                .font(.caption).foregroundColor(.textSecondary)
+                            FlowLayout(spacing: 6, lineSpacing: 2, alignment: .leading) {
+                                Text(formatCurrency(margin.available))
+                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                if margin.borrowed > 0 {
+                                    Text("(\(formatCurrency(margin.borrowed)) used)")
+                                        .font(.caption2).foregroundColor(.textMuted)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     GeometryReader { geo in
                         let totalMargin = margin.available + margin.borrowed
@@ -596,11 +634,24 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                    .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
-                Spacer()
-                HStack(spacing: 6) { legend() }
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title)
+                        .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 6) { legend() }
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                    FlowLayout(spacing: 6, lineSpacing: 4, alignment: .leading) {
+                        legend()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             chart()
         }

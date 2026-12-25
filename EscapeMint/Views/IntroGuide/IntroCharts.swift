@@ -226,7 +226,7 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
             if let xPos = proxy.position(forX: pt.x),
                let yPos = proxy.position(forY: pt.price) {
                 Text(badge.isBuy ? "BUY" : "SELL")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.caption2).fontWeight(.bold)
                     .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(badge.isBuy ? Color.accentFill : Color.red)
@@ -396,7 +396,7 @@ struct VolatilityComparisonChart: View {
             .chartLegend(.hidden)
             .frame(height: 220)
 
-            HStack(spacing: 16) {
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
                 LegendDot(color: .textMuted, label: "Expected (10%)")
                 LegendDot(color: .mint, label: "Reality")
             }
@@ -461,7 +461,7 @@ struct TraditionalDCAChart: View {
             }
             .frame(height: 220)
 
-            HStack(spacing: 16) {
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(Color.orange.opacity(0.5)).frame(width: 12, height: 12)
                     Text("Missed sell opportunity").font(.caption2).foregroundColor(.textMuted)
@@ -523,7 +523,7 @@ struct BuySellZonesChart: View {
             }
             .frame(height: 220)
 
-            HStack(spacing: 16) {
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(Color.mint.opacity(0.5)).frame(width: 12, height: 12)
                     Text("Buy zone (below target)").font(.caption2).foregroundColor(.textMuted)
@@ -547,6 +547,7 @@ struct BuySellZonesChart: View {
 
 struct LeverageComparisonChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var animationProgress: Double = 0
     @State private var viewMode: LeverageViewMode = .price
     @State private var cachedPriceData: [LeveragePoint] = []
@@ -568,12 +569,28 @@ struct LeverageComparisonChart: View {
         return minVal...maxVal
     }
 
+    private var viewModePicker: some View {
+        Picker("View", selection: $viewMode) {
+            ForEach(LeverageViewMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("View", selection: $viewMode) {
-                ForEach(LeverageViewMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    viewModePicker.pickerStyle(.menu)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        viewModePicker
+                            .pickerStyle(.segmented)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        viewModePicker
+                            .pickerStyle(.menu)
+                    }
+                }
             }
-            .pickerStyle(.segmented).frame(width: 200)
             .frame(maxWidth: .infinity, alignment: .center)
 
             Text(viewMode == .price ? "Price: Normalized to 100 at start" : "DCA: $100/week invested")
@@ -610,7 +627,7 @@ struct LeverageComparisonChart: View {
             .chartLegend(.hidden)
             .frame(height: 220)
 
-            HStack(spacing: 16) {
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
                 LegendDot(color: .blue, label: "BRGNX (Russell 1000)")
                 LegendDot(color: .mint, label: "SPXL (3x leveraged)")
             }
@@ -669,16 +686,25 @@ struct LeverageComparisonChart: View {
 
 struct ModeComparisonChart: View {
     var preloader: ModeComparisonPreloader
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var chartMinHeight: CGFloat = 180
 
     var body: some View {
         VStack(spacing: 12) {
             if let harvest = preloader.harvestResult, let accumulate = preloader.accumulateResult {
-                HStack(spacing: 12) {
-                    modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                    modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 12) {
+                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                    }
                 }
 
-                HStack(spacing: 12) {
+                FlowLayout(spacing: 12, lineSpacing: 4, alignment: .center) {
                     legendItem(color: .orange, label: "Value", style: .line)
                     legendItem(color: .investedPurple, label: "Invested", style: .square)
                     legendItem(color: .mint, label: "Cash", style: .square)
@@ -687,7 +713,7 @@ struct ModeComparisonChart: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 ProgressView("Loading backtest data...")
-                    .frame(height: 180).frame(maxWidth: .infinity)
+                    .frame(minHeight: chartMinHeight).frame(maxWidth: .infinity)
             }
         }
         .introCardStyle()
@@ -708,7 +734,7 @@ struct ModeComparisonChart: View {
                     ForEach(0..<3, id: \.self) { _ in Rectangle().fill(color).frame(width: 3, height: 2) }
                 }
             }
-            Text(label).font(.system(size: 9)).foregroundColor(.textMuted)
+            Text(label).font(.caption2).foregroundColor(.textMuted)
         }
     }
 
@@ -757,15 +783,15 @@ struct ModeComparisonChart: View {
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
                             Text(yearFormatter.string(from: date))
-                                .font(.system(size: 8)).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundColor(.textMuted)
                         }
                     }
                 }
             }
             .chartYScale(domain: 0...yMax)
-            .chartYAxis { introKAxis(desiredCount: 4, labelFont: .system(size: 8)) }
+            .chartYAxis { introKAxis(desiredCount: 4) }
             .chartLegend(.hidden)
-            .frame(height: 180)
+            .frame(minHeight: chartMinHeight)
         }
     }
 }
@@ -824,7 +850,7 @@ struct PathRiskChart: View {
                 .frame(height: 220)
                 .accessibilityLabel(summary)
 
-                HStack(spacing: 16) {
+                FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
                     LegendDot(color: .orange, label: "3x only")
                     LegendDot(color: .mint, label: "1x fallback")
                     LegendDot(color: .blue, label: "VTI")
