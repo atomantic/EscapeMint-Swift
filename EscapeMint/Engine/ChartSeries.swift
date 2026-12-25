@@ -154,17 +154,17 @@ func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint
     // Collapse to end-of-day, sample, then compute target per sampled point
     let sampled = sampleArray(latestPerDate(allWithInvested) { $0.entry.date })
 
-    // Binary-search each sampled date's upper bound in the ordered entries rather than
-    // filtering the whole history per point.
+    // Walk ordered entries once alongside the sampled dates, updating expected target incrementally.
+    var targetAcc = ExpectedTargetAccumulator(config: config)
+    var cursor = 0
     return sampled.map { item in
-        var lo = 0
-        var hi = ordered.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if ordered[mid].date <= item.entry.date { lo = mid + 1 } else { hi = mid }
+        while cursor < ordered.count && ordered[cursor].date <= item.entry.date {
+            if let trade = entryToTrade(ordered[cursor]) {
+                targetAcc.apply(trade)
+            }
+            cursor += 1
         }
-        let trades = entriesToTrades(Array(ordered[0..<lo]))
-        let target = computeExpectedTarget(config: config, trades: trades, asOfDate: item.entry.date)
+        let target = targetAcc.target(asOf: item.entry.date)
         return ValuePoint(id: item.entry.date, date: item.entry.date, value: item.entry.value, invested: item.invested, target: target)
     }
 }
