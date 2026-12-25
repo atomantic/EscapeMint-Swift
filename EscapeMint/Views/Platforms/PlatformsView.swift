@@ -64,6 +64,7 @@ struct PlatformsView: View {
                 Image(systemName: "plus.circle.fill")
                     .foregroundColor(.mint)
             }
+            .accessibilityLabel("Add Fund")
         }
         #endif
         .confirmationDialog(

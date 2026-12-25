@@ -40,6 +40,7 @@ struct PlatformDetailView: View {
                 Image(systemName: "plus.circle.fill")
                     .foregroundColor(.mint)
             }
+            .accessibilityLabel("Add Fund")
         }
         #endif
         .sheet(isPresented: $showCreateFund) {

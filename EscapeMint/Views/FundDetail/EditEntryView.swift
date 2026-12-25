@@ -130,6 +130,7 @@ struct EditEntryView: View {
                 NumericFieldRow(label: "Margin Borrowed ($)", text: $marginBorrowed, sign: "-")
             }
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         } header: {
             Text("Optional")
         }
@@ -175,6 +176,7 @@ struct EditEntryView: View {
             }
             NumericFieldRow(label: "Fund Size ($)", text: $fundSizeText)
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         } header: {
             Text("Optional")
         }

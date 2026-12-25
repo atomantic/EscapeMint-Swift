@@ -116,9 +116,11 @@ struct CreateFundView: View {
             TextField("Platform (e.g. robinhood)", text: $platform)
                 .noAutoCapitalization()
                 .autocorrectionDisabled()
+                .accessibilityLabel("Platform")
             TextField("Ticker (e.g. TQQQ)", text: $ticker)
                 .uppercaseCapitalization()
                 .autocorrectionDisabled()
+                .accessibilityLabel("Ticker")
                 .onChange(of: ticker) { _, newTicker in
                     category = autoCategory(for: newTicker)
                 }
@@ -213,6 +215,7 @@ struct CreateFundView: View {
             Text("Options").tag(1)
         }
         .pickerStyle(.segmented)
+        .accessibilityLabel("Fund Configuration Section")
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
 
@@ -237,6 +240,7 @@ struct CreateFundView: View {
                         .font(.title3).foregroundColor(.textMuted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
             .padding(20)
 
@@ -393,11 +397,13 @@ struct CreateFundView: View {
             Text(label)
                 .font(.callout)
                 .foregroundColor(.textSecondary)
+                .accessibilityHidden(true)
             Spacer(minLength: 12)
-            TextField(placeholder, text: text)
+            TextField("", text: text, prompt: Text(placeholder))
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
                 .foregroundColor(.textPrimary)
+                .accessibilityLabel(label)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 34)
@@ -410,11 +416,12 @@ struct CreateFundView: View {
                     .font(.callout)
                     .foregroundColor(.textSecondary)
                 Spacer(minLength: 12)
-                TextField(placeholder, text: text)
+                TextField("", text: text, prompt: Text(placeholder))
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 92)
                     .foregroundColor(.textPrimary)
+                    .accessibilityLabel(label)
             }
             if !isValidNumericInput(text.wrappedValue, kind: kind) {
                 Text("Not a number").font(.caption).foregroundStyle(.red)
@@ -439,12 +446,14 @@ struct CreateFundView: View {
             Text(label)
                 .font(.callout)
                 .foregroundColor(.textSecondary)
+                .accessibilityHidden(true)
             Spacer(minLength: 12)
             Picker("", selection: selection) {
                 content()
             }
             .labelsHidden()
             .pickerStyle(.menu)
+            .accessibilityLabel(label)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 34)

@@ -82,6 +82,7 @@ struct EditFundView: View {
                         Text("Options").tag(2)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityLabel("Edit Fund Section")
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }
@@ -129,9 +130,11 @@ struct EditFundView: View {
             TextField("Platform", text: $platform)
                 .autocorrectionDisabled()
                 .noAutoCapitalization()
+                .accessibilityLabel("Platform")
             TextField("Ticker", text: $ticker)
                 .autocorrectionDisabled()
                 .noAutoCapitalization()
+                .accessibilityLabel("Ticker")
                 .onChange(of: ticker) { _, newValue in
                     ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
                 }

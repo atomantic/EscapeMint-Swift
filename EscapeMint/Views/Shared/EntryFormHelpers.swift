@@ -138,6 +138,7 @@ func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholde
                 .multilineTextAlignment(.trailing)
                 .frame(width: 100)
                 .numericKeyboard()
+                .accessibilityLabel(label)
         }
         if !isValidNumericInput(text.wrappedValue, kind: kind) {
             Text("Not a number").font(.caption).foregroundStyle(.red)

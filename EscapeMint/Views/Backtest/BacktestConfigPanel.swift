@@ -274,6 +274,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         Image(systemName: config.reinvest ? "checkmark.square.fill" : "square")
                             .font(.caption)
                             .foregroundColor(config.reinvest ? .blue : .textMuted)
+                            .accessibilityHidden(true)
                         Text("Re-invest proceeds")
                             .font(.caption2)
                             .foregroundColor(.textSecondary)
@@ -281,6 +282,9 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .minAccessibleTarget(alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Re-invest proceeds")
+                .accessibilityValue(config.reinvest ? "On" : "Off")
+                .accessibilityAddTraits(config.reinvest ? [.isSelected] : [])
                 .accessibilityIdentifier("btn-reinvest")
             }
 

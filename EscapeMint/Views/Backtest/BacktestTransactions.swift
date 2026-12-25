@@ -53,9 +53,13 @@ struct BacktestTransactions: View {
                                         Text(col.title)
                                         Text(sortOrder == .asc ? "\u{25B2}" : "\u{25BC}")
                                             .font(.caption2)
+                                            .accessibilityHidden(true)
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Date")
+                                .accessibilityValue(sortOrder == .asc ? "Ascending" : "Descending")
+                                .accessibilityHint("Toggles sort order")
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)

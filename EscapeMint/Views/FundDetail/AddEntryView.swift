@@ -30,6 +30,7 @@ struct NumericFieldRow: View {
                 .foregroundColor(.textPrimary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
             Spacer()
             if let sign {
                 Text(sign)
@@ -40,6 +41,7 @@ struct NumericFieldRow: View {
                 .formulaKeyboard()
                 .multilineTextAlignment(.trailing)
                 .focused($isFocused)
+                .accessibilityLabel(label)
                 #if os(macOS)
                 .frame(maxWidth: 200)
                 .textFieldStyle(.roundedBorder)
@@ -244,6 +246,7 @@ struct AddEntryView: View {
                 NumericFieldRow(label: "Margin Borrowed ($)", text: $marginBorrowed, sign: "-")
             }
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         }
     }
 
@@ -287,6 +290,7 @@ struct AddEntryView: View {
             NumericFieldRow(label: "Deposit ($)", text: $deposit)
             NumericFieldRow(label: "Withdrawal ($)", text: $withdrawal, sign: "-")
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         } header: {
             HStack {
                 Text("Optional")

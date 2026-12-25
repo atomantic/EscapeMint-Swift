@@ -168,9 +168,9 @@ struct BacktestView: View, SizeClassAware {
                     }
                 )
 
-                dateInput(selection: startBinding, in: lowerBound...upperBound)
+                dateInput(label: "Start Date", selection: startBinding, in: lowerBound...upperBound)
                 Text("to").font(.caption).foregroundColor(.textMuted)
-                dateInput(selection: endBinding, in: lowerBound...upperBound)
+                dateInput(label: "End Date", selection: endBinding, in: lowerBound...upperBound)
 
                 if let dr = dateRange ?? availableRange {
                     Text("\(dr.daysElapsed)d (\(String(format: "%.1f", dr.yearsElapsed))y)")
@@ -196,9 +196,10 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
-    private func dateInput(selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
+    private func dateInput(label: String, selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
         DatePicker("", selection: selection, in: range, displayedComponents: .date)
             .labelsHidden()
+            .accessibilityLabel(label)
             .font(.caption)
             .foregroundColor(.textPrimary)
             #if os(macOS)

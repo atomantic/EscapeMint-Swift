@@ -556,6 +556,7 @@ private struct BigDollarInput: View {
     var prefix: String = "$"
     var suffix: String? = nil
     var placeholder: String = "0.00"
+    let accessibilityLabel: String
     @FocusState private var focused: Bool
     // Scale the hero point sizes with Dynamic Type (anchored to the largeTitle style)
     // so the primary input grows at accessibility text sizes like the rest of the UI.
@@ -574,6 +575,7 @@ private struct BigDollarInput: View {
                 .formulaKeyboard()
                 .focused($focused)
                 .textFieldStyle(.plain)
+                .accessibilityLabel(accessibilityLabel)
             if let suffix {
                 Text(suffix)
                     .font(.title3)
@@ -633,7 +635,10 @@ private struct GuidedStep1: View {
                 : "What's your current equity?",
             subtitle: "Enter the total value of this fund as shown on your trading platform right now.",
             input: {
-                BigDollarInput(text: $enteredEquity)
+                BigDollarInput(
+                    text: $enteredEquity,
+                    accessibilityLabel: isCashFund(fund.config.fund_type) ? "Current cash balance" : "Current equity"
+                )
             },
             footer: {
                 VStack(spacing: 16) {
@@ -659,7 +664,8 @@ private struct GuidedStep1: View {
                     text: $sharesForDca,
                     prefix: "",
                     suffix: "shares",
-                    placeholder: "0"
+                    placeholder: "0",
+                    accessibilityLabel: "Shares for \(formatCurrency(preliminaryDcaAmount, decimals: dd))"
                 )
             },
             footer: {
@@ -693,9 +699,11 @@ private struct DateFooter: View {
     var body: some View {
         HStack {
             Text("Date").font(.caption).foregroundColor(.textMuted)
+                .accessibilityHidden(true)
             Spacer()
             DatePicker("", selection: $date, displayedComponents: .date)
                 .labelsHidden()
+                .accessibilityLabel("Date")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -753,7 +761,10 @@ private struct GuidedStep2: View {
                     }
                     .pickerStyle(.segmented)
 
-                    BigDollarInput(text: $actualAmount)
+                    BigDollarInput(
+                        text: $actualAmount,
+                        accessibilityLabel: "Actual amount ($)"
+                    )
                         .opacity(actualAction == .HOLD ? 0.4 : 1)
                         .disabled(actualAction == .HOLD)
 
@@ -762,7 +773,8 @@ private struct GuidedStep2: View {
                             text: $actualShares,
                             prefix: "",
                             suffix: "shares",
-                            placeholder: "0"
+                            placeholder: "0",
+                            accessibilityLabel: "Actual shares"
                         )
                         .opacity(actualAction == .HOLD ? 0.4 : 1)
                         .disabled(actualAction == .HOLD)
@@ -1015,9 +1027,11 @@ private struct GuidedStep3: View {
             Text("Date")
                 .font(.subheadline)
                 .foregroundColor(.textMuted)
+                .accessibilityHidden(true)
             Spacer()
             DatePicker("", selection: $date, displayedComponents: .date)
                 .labelsHidden()
+                .accessibilityLabel("Date")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -1029,6 +1043,7 @@ private struct GuidedStep3: View {
             Text("Action")
                 .font(.subheadline)
                 .foregroundColor(.textMuted)
+                .accessibilityHidden(true)
             Spacer()
             Picker("", selection: $action) {
                 ForEach(allowedActions, id: \.self) { a in
@@ -1037,6 +1052,7 @@ private struct GuidedStep3: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .accessibilityLabel("Action")
             .frame(maxWidth: 220)
         }
         .padding(.horizontal, 14)
@@ -1098,7 +1114,9 @@ private struct GuidedStep3: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Notes (optional)")
                 .font(.caption).foregroundColor(.textMuted)
+                .accessibilityHidden(true)
             TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundColor(.textMuted.opacity(0.5)))
+                .accessibilityLabel("Notes")
                 .padding(12)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)

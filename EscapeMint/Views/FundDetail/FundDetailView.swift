@@ -75,6 +75,7 @@ struct FundDetailView: View {
                     Button { showEditFund = true } label: {
                         Image(systemName: "gearshape")
                     }
+                    .accessibilityLabel("Edit Fund")
                 }
                 #endif
             }
@@ -570,6 +571,7 @@ struct FundDetailView: View {
                         .font(.callout).foregroundColor(.mint)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Configure Columns")
                 .popover(isPresented: $showColumnConfig) {
                     columnConfigPopover(fund)
                 }
@@ -580,6 +582,7 @@ struct FundDetailView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.callout).foregroundColor(.mint)
                 }
+                .accessibilityLabel("Configure Columns")
                 .sheet(isPresented: $showColumnConfig) {
                     columnConfigSheet(fund)
                 }
@@ -900,6 +903,7 @@ struct FundDetailView: View {
                     .minAccessibleTarget()
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Edit Entry for \(entry.date)")
             .frame(width: editColumnWidth)
         }
         .font(.caption)
