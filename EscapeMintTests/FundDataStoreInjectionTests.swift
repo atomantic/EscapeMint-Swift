@@ -96,6 +96,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var writeCount = 0
             var batchWriteCount = 0
             var readAllCount = 0
+            var targetedReadCalls = 0
+            var targetedReadIds: [Set<String>] = []
             var appendCount = 0
             var singleAppendCallCount = 0
             var batchAppendCallCount = 0
@@ -138,6 +140,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var writeCount: Int { lock.withLock { $0.writeCount } }
         var batchWriteCount: Int { lock.withLock { $0.batchWriteCount } }
         var readAllCount: Int { lock.withLock { $0.readAllCount } }
+        var targetedReadCalls: Int { lock.withLock { $0.targetedReadCalls } }
+        var targetedReadIds: [Set<String>] { lock.withLock { $0.targetedReadIds } }
         var appendCount: Int { lock.withLock { $0.appendCount } }
         var singleAppendCallCount: Int { lock.withLock { $0.singleAppendCallCount } }
         var batchAppendCallCount: Int { lock.withLock { $0.batchAppendCallCount } }
@@ -150,6 +154,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func storedFund(_ id: String) -> FundData? { lock.withLock { $0.funds[id] } }
         /// Simulate an edit made elsewhere (another device) by overwriting a stored fund.
         func overwriteStoredFund(_ fund: FundData) { lock.withLock { $0.funds[fund.id] = fund } }
+        /// Simulate a deletion made elsewhere (another device) by removing a stored fund.
+        func removeStoredFund(_ id: String) { lock.withLock { _ = $0.funds.removeValue(forKey: id) } }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
         // iCloud lifecycle: this fake is purely local, so it always reports "no iCloud".
@@ -192,6 +198,22 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 state.readAllCount += 1
                 state.events.append("readFundDirectory")
                 return FundDirectorySnapshot(funds: Array(state.funds.values))
+            }
+        }
+        func readFunds(ids: Set<String>) async -> [String: FundReadResult] {
+            lock.withLock { state in
+                state.targetedReadCalls += 1
+                state.targetedReadIds.append(ids)
+                state.events.append("readFunds")
+                var results: [String: FundReadResult] = [:]
+                for id in ids {
+                    if let fund = state.funds[id] {
+                        results[id] = .loaded(fund)
+                    } else {
+                        results[id] = .missing
+                    }
+                }
+                return results
             }
         }
 
@@ -916,5 +938,102 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(live.config.target_apy, 0.77)
         let persisted = try XCTUnwrap(fake.storedFund(fund.id))
         XCTAssertEqual(persisted.config.target_apy, 0.77)
+    }
+
+    // MARK: - Targeted Reload
+
+    func testTargetedReloadReadsOnlyRequestedFundAndUpdatesDerivedState() async throws {
+        let a = makeFund(platform: "target", ticker: "a", entries: sampleEntries())
+        let b = makeFund(platform: "target", ticker: "b", entries: sampleEntries())
+        let c = makeFund(platform: "target", ticker: "c", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [a, b, c])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let readAllBefore = fake.readAllCount
+        let revisionBefore = store.revision
+        let versionABefore = store.contentVersion(for: a.id)
+        let versionBBefore = store.contentVersion(for: b.id)
+        var invalidations: [String] = []
+        store.addFundInvalidationObserver { invalidations.append($0) }
+
+        var updatedB = b
+        updatedB.entries.append(FundEntry(date: "2025-03-01", value: 1800, cash: 0, action: .HOLD, shares: 10))
+        fake.overwriteStoredFund(updatedB)
+
+        await store.reload(fundIds: [b.id])
+
+        XCTAssertEqual(fake.readAllCount, readAllBefore, "targeted reload must not scan the full directory")
+        XCTAssertEqual(fake.targetedReadCalls, 1)
+        XCTAssertEqual(fake.targetedReadIds, [[b.id]])
+        XCTAssertEqual(invalidations, [b.id])
+        XCTAssertEqual(store.contentVersion(for: a.id), versionABefore)
+        XCTAssertEqual(store.contentVersion(for: b.id), versionBBefore + 1)
+        XCTAssertEqual(store.revision, revisionBefore + 1)
+        XCTAssertEqual(store.summary(byId: b.id)?.currentValue ?? 0, 1800, accuracy: 0.01)
+
+        // Repeating targeted reload with no further changes is a no-op.
+        await store.reload(fundIds: [b.id])
+        XCTAssertEqual(fake.targetedReadCalls, 2)
+        XCTAssertEqual(store.revision, revisionBefore + 1)
+    }
+
+    func testTargetedReloadHandlesRemoteDeletion() async throws {
+        let a = makeFund(platform: "del", ticker: "a", entries: sampleEntries())
+        let b = makeFund(platform: "del", ticker: "b", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [a, b])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let readAllBefore = fake.readAllCount
+        fake.removeStoredFund(b.id)
+
+        await store.reload(fundIds: [b.id])
+
+        XCTAssertEqual(fake.readAllCount, readAllBefore)
+        XCTAssertEqual(fake.targetedReadCalls, 1)
+        XCTAssertNotNil(store.fund(byId: a.id))
+        XCTAssertNil(store.fund(byId: b.id))
+        XCTAssertNil(store.summary(byId: b.id))
+    }
+
+    func testTargetedReloadFallsBackToFullScanWhenNotLoadedEmptyOrInterrupted() async throws {
+        let a = makeFund(platform: "fallback", ticker: "a", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [a])
+        let store = FundDataStore(store: fake)
+
+        // Not loaded yet -> falls back to full directory scan.
+        await store.reload(fundIds: [a.id])
+        XCTAssertEqual(fake.readAllCount, 1)
+        XCTAssertEqual(fake.targetedReadCalls, 0)
+        XCTAssertTrue(store.isLoaded)
+
+        // Empty set -> falls back to full directory scan.
+        await store.reload(fundIds: [])
+        XCTAssertEqual(fake.readAllCount, 2)
+        XCTAssertEqual(fake.targetedReadCalls, 0)
+
+        // Interrupted reload -> falls back to full directory scan.
+        var shouldPause = false
+        let pauseGate = RecomputeGate()
+        let interruptedFake = FakeFundStore(seed: [a])
+        let interruptedStore = FundDataStore(store: interruptedFake, beforeApplyingRecompute: {
+            if shouldPause { await pauseGate.pauseOnce() }
+        })
+        await interruptedStore.loadIfNeeded()
+        shouldPause = true
+        var edited = a
+        edited.entries.append(FundEntry(date: "2025-04-01", value: 1600, action: .HOLD, shares: 10))
+        interruptedFake.overwriteStoredFund(edited)
+
+        let first = Task { await interruptedStore.reload(fundIds: [a.id]) }
+        await pauseGate.waitForCalls(1)
+        // Second targeted reload arrives while first reload is still active -> escalates to full scan.
+        await interruptedStore.reload(fundIds: [a.id])
+        await pauseGate.release()
+        await first.value
+
+        XCTAssertEqual(interruptedFake.readAllCount, 1, "interrupted targeted reload must fall back to a full directory scan")
+        XCTAssertEqual(interruptedStore.summary(byId: a.id)?.currentValue ?? 0, 1600, accuracy: 0.01)
     }
 }

@@ -466,6 +466,13 @@ final class FundDataStore {
     }
 
     func reload() async {
+        await reload(fundIds: nil)
+    }
+
+    /// Reload either a targeted set of fund IDs (O(k) off-actor reads) or the full
+    /// directory when `fundIds` is `nil`/empty, startup hasn't completed, or a prior
+    /// reload was interrupted mid-flight.
+    func reload(fundIds: Set<String>?) async {
         await startupTask?.value
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
@@ -481,6 +488,11 @@ final class FundDataStore {
                 activeReloadGeneration = nil
                 loadingPhase = .ready
             }
+        }
+
+        if let targetIds = fundIds, !targetIds.isEmpty, isLoaded, !interruptedReload {
+            await performTargetedReload(fundIds: targetIds, generation: generation)
+            return
         }
 
         // Include newly arrived and evicted configs, even when no JSON was
@@ -517,6 +529,96 @@ final class FundDataStore {
         isConfigLoaded = true
         isLoaded = true
         await recomputeWith(loaded, generation: generation)
+    }
+
+    private func performTargetedReload(fundIds targetIds: Set<String>, generation: Int) async {
+        let snapshots: [String: FundReadResult]
+        do {
+            snapshots = try await store.readFunds(ids: targetIds)
+        } catch {
+            if isCurrentMutation(generation) { recordReadError(error) }
+            return
+        }
+
+        var pendingOrUnavailable: Set<String> = []
+        for (id, result) in snapshots {
+            switch result {
+            case .pendingTSV, .unavailableConfig:
+                pendingOrUnavailable.insert(id)
+            case .loaded, .missing:
+                break
+            }
+        }
+        let downloadedForTargets = await downloadedIDs(among: pendingOrUnavailable)
+        guard isCurrentMutation(generation) else { return }
+
+        readError = nil
+        isICloud = store.isICloud
+
+        var nextFunds = funds
+        var nextPendingFunds = pendingFunds
+        var nextUnavailableConfigIDs = unavailableConfigIDs
+        var nextDownloadedPendingIDs = downloadedPendingIDs
+        var needsDownloads = false
+
+        for id in targetIds {
+            guard let result = snapshots[id] else { continue }
+            switch result {
+            case .loaded(let fund):
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.remove(id)
+                nextDownloadedPendingIDs.remove(id)
+                if let idx = nextFunds.firstIndex(where: { $0.id == id }) {
+                    nextFunds[idx] = fund
+                } else {
+                    nextFunds.append(fund)
+                }
+            case .pendingTSV(let configOnly):
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds[id] = configOnly
+                nextUnavailableConfigIDs.remove(id)
+                if downloadedForTargets.contains(id) {
+                    nextDownloadedPendingIDs.insert(id)
+                } else {
+                    nextDownloadedPendingIDs.remove(id)
+                }
+                needsDownloads = true
+            case .unavailableConfig:
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.insert(id)
+                if downloadedForTargets.contains(id) {
+                    nextDownloadedPendingIDs.insert(id)
+                } else {
+                    nextDownloadedPendingIDs.remove(id)
+                }
+                needsDownloads = true
+            case .missing:
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.remove(id)
+                nextDownloadedPendingIDs.remove(id)
+            }
+        }
+
+        if needsDownloads {
+            requestICloudDownloads()
+        }
+
+        pendingFunds = nextPendingFunds
+        unavailableConfigIDs = nextUnavailableConfigIDs
+        downloadedPendingIDs = nextDownloadedPendingIDs
+
+        let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
+        if changedIds.isEmpty { return }
+
+        funds = nextFunds
+        loadedFundCount = nextFunds.count
+        for id in changedIds {
+            fundMetricsCache.removeValue(forKey: id)
+            bumpFundVersion(id)
+        }
+        await recomputeWith(nextFunds, generation: generation)
     }
 
     /// Ids of funds added, removed, or changed between memory and a disk snapshot.
