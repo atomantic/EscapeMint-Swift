@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Backtest Types
 
-struct HistoricalData: Codable {
+struct HistoricalData: Codable, Sendable {
     let ticker: String
     let name: String
     let type: String
@@ -14,12 +14,12 @@ struct HistoricalData: Codable {
     /// Where the bundled series came from. Older files omit the key.
     var source: String?
 
-    struct PricePoint: Codable {
+    struct PricePoint: Codable, Sendable {
         let date: String
         let value: Double
     }
 
-    struct DividendPoint: Codable {
+    struct DividendPoint: Codable, Sendable {
         let exDate: String
         let amount: Double
     }
