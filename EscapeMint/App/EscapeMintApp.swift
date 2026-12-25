@@ -3,10 +3,61 @@ import CoreSpotlight
 import UserNotifications
 
 #if os(macOS)
+import AppKit
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var reopenWindow: (() -> Void)?
     static let portfolioWindows = NSHashTable<NSWindow>.weakObjects()
+    private var isObservingLifecycle = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests, !isObservingLifecycle else { return }
+        isObservingLifecycle = true
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+            NSWorkspace.willSleepNotification,
+        ] {
+            workspaceCenter.addObserver(
+                self,
+                selector: #selector(handleWorkspaceLockNotification(_:)),
+                name: name,
+                object: nil
+            )
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard isObservingLifecycle else { return }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+        isObservingLifecycle = false
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AuthManager.shared.lock()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        // Avoid locking during brief focus shifts caused by NSSavePanel / NSOpenPanel
+        // modals or sheets (e.g. backup export/import in SettingsView).
+        guard !Self.hasActiveFilePanel(in: NSApp.windows, modalWindow: NSApp.modalWindow) else { return }
+        // Presenting the system Touch ID modal while locked also resigns active;
+        // lockIfUnlocked() avoids cancelling an in-flight authentication prompt.
+        AuthManager.shared.lockIfUnlocked()
+    }
 
     nonisolated func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
@@ -32,6 +83,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         reopenWindow?()
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func handleWorkspaceLockNotification(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AuthManager.shared.lock()
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        guard let closingWindow = notification.object as? NSWindow,
+              Self.isAppContentWindow(closingWindow) else { return }
+
+        let hasOtherVisibleWindow = NSApp.windows.contains { window in
+            window !== closingWindow && window.isVisible && Self.isAppContentWindow(window)
+        }
+        if !hasOtherVisibleWindow {
+            AuthManager.shared.lock()
+        }
+    }
+
+    private static func isAppContentWindow(_ window: NSWindow) -> Bool {
+        if portfolioWindows.contains(window) {
+            return true
+        }
+        return !(window is NSPanel) && window.sheetParent == nil && window.canBecomeMain
+    }
+
+    private static func hasActiveFilePanel(in windows: [NSWindow], modalWindow: NSWindow?) -> Bool {
+        if modalWindow is NSSavePanel {
+            return true
+        }
+        return windows.contains { window in
+            if window is NSSavePanel, window.isVisible {
+                return true
+            }
+            if window.attachedSheet is NSSavePanel {
+                return true
+            }
+            return window.sheets.contains { $0 is NSSavePanel }
+        }
     }
 }
 

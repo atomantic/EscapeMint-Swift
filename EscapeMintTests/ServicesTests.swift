@@ -394,6 +394,95 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(externalLockChanges, [true, false])
     }
 
+    @MainActor
+    func testAuthManagerLockIfUnlockedLocksWhenUnlocked() async {
+        var externalLockChanges: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+
+        auth.lockIfUnlocked()
+
+        XCTAssertFalse(auth.isUnlocked, "lockIfUnlocked must re-lock an unlocked manager")
+        XCTAssertEqual(externalLockChanges, [true])
+    }
+
+    @MainActor
+    func testAuthManagerLockIfUnlockedPreservesInFlightEvaluationWhenLocked() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { _ in }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        XCTAssertTrue(auth.isEvaluating)
+        XCTAssertFalse(auth.isUnlocked)
+
+        // Simulates macOS applicationDidResignActive firing while the system Touch ID modal is shown.
+        auth.lockIfUnlocked()
+
+        XCTAssertFalse(factory.context.wasInvalidated, "lockIfUnlocked must not invalidate an active prompt when already locked")
+        XCTAssertTrue(auth.isEvaluating, "lockIfUnlocked must leave an active evaluation intact")
+        XCTAssertFalse(auth.isUnlocked)
+
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked, "Completing the preserved prompt should unlock the manager")
+        XCTAssertFalse(auth.isEvaluating)
+    }
+
+    @MainActor
+    func testAuthManagerLockIfUnlockedIsNoOpWhenDisabled() {
+        let auth = makeAuth(isEnabled: false)
+        XCTAssertTrue(auth.isUnlocked)
+
+        auth.lockIfUnlocked()
+
+        XCTAssertTrue(auth.isUnlocked, "lockIfUnlocked must not lock when biometric auth is disabled")
+    }
+
+    @MainActor
+    func testAuthManagerExplicitLockCancelsInFlightEvaluationAfterLockIfUnlocked() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { _ in }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+
+        // Resign-active preserves the prompt, then hide/screen-lock explicitly cancels it.
+        auth.lockIfUnlocked()
+        XCTAssertFalse(factory.context.wasInvalidated)
+        XCTAssertTrue(auth.isEvaluating)
+
+        auth.lock()
+        XCTAssertTrue(factory.context.wasInvalidated, "Explicit lock must still invalidate an in-flight prompt on hide or screen lock")
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertFalse(auth.isUnlocked)
+
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertFalse(auth.isUnlocked, "A late success after explicit lock must not unlock")
+    }
+
     // MARK: - DCANotificationManager
 
     /// A future-dated last entry (today + interval ahead of `now`) means the next DCA
