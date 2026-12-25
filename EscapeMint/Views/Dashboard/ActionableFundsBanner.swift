@@ -29,6 +29,7 @@ struct ActionableFundsBanner: View {
                         } label: {
                             Text(showDismissed ? "Hide dismissed" : "Show \(dismissedCount) dismissed")
                                 .font(.caption2).foregroundColor(.textSecondary)
+                                .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
                     }
@@ -92,12 +93,7 @@ struct ActionableFundCard: View {
             Button(action: onDismiss) {
                 Image(systemName: isDismissed ? "arrow.uturn.backward" : "xmark")
                     .font(.caption).foregroundColor(.textSecondary)
-                    #if os(iOS)
-                    .frame(width: 44, height: 44)
-                    #else
-                    .padding(10)
-                    #endif
-                    .contentShape(Rectangle())
+                    .minAccessibleTarget()
             }
             .accessibilityLabel("\(isDismissed ? "Restore" : "Dismiss") \(actionableFund.fund.ticker.uppercased()) reminder")
         }

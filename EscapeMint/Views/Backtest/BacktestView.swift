@@ -177,7 +177,7 @@ struct BacktestView: View, SizeClassAware {
                         .font(.caption2).foregroundColor(.textMuted)
                 }
 
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     ForEach(["YTD", "1Y", "2Y", "3Y", "4Y", "ALL"], id: \.self) { preset in
                         Button {
                             applyDatePreset(preset, available: avail)
@@ -187,6 +187,7 @@ struct BacktestView: View, SizeClassAware {
                                 .padding(.horizontal, 4).padding(.vertical, 2)
                                 .background(Color.bgInput)
                                 .cornerRadius(3)
+                                .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
                     }

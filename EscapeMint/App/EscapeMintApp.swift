@@ -655,13 +655,16 @@ struct MacContentView: View {
                     Button {
                         Task { await ICloudSyncMonitor.shared.syncNow() }
                     } label: {
-                        if ICloudSyncMonitor.shared.isSyncing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                                .foregroundColor(.textMuted)
-                                .font(.callout)
+                        Group {
+                            if ICloudSyncMonitor.shared.isSyncing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath.icloud")
+                                    .foregroundColor(.textMuted)
+                                    .font(.callout)
+                            }
                         }
+                        .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)

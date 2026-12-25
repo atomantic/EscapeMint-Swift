@@ -286,6 +286,7 @@ struct IntroGuideView: View {
                     } label: {
                         Text("\u{2190} Previous")
                             .font(.callout).foregroundColor(.textSecondary)
+                            .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -299,6 +300,7 @@ struct IntroGuideView: View {
                 } label: {
                     Text("Close")
                         .font(.callout).foregroundColor(.textMuted)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 12)

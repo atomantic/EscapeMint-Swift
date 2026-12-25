@@ -177,7 +177,9 @@ struct AuditTrailView: View {
                 Button {
                     clearFilters()
                 } label: {
-                    Text("Clear").font(.caption).foregroundColor(.mint)
+                    Text("Clear")
+                        .font(.caption).foregroundColor(.mint)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
             }
@@ -216,7 +218,9 @@ struct AuditTrailView: View {
 
                 if hasActiveFilters {
                     Button { clearFilters() } label: {
-                        Text("Clear").font(.caption).foregroundColor(.mint)
+                        Text("Clear")
+                            .font(.caption).foregroundColor(.mint)
+                            .minAccessibleTarget()
                     }
                 }
             }
@@ -239,14 +243,16 @@ struct AuditTrailView: View {
     @ViewBuilder
     private func dateFilter(_ label: String, selection: Binding<Date?>) -> some View {
         if let date = selection.wrappedValue {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 DatePicker(label, selection: Binding(
                     get: { selection.wrappedValue ?? date },
                     set: { selection.wrappedValue = $0 }
                 ), displayedComponents: .date)
                 .fixedSize()
                 Button { selection.wrappedValue = nil } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(.textSecondary)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.textSecondary)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear \(label.lowercased()) date")

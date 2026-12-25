@@ -278,6 +278,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .font(.caption2)
                             .foregroundColor(.textSecondary)
                     }
+                    .minAccessibleTarget(alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("btn-reinvest")
@@ -305,6 +306,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                                         : Color.bgInput)
                             .foregroundColor(selectedPreset == preset ? .white : .textSecondary)
                             .cornerRadius(4)
+                            .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Preset \(preset.rawValue)")

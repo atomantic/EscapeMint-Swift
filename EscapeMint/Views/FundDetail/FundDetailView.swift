@@ -449,7 +449,7 @@ struct FundDetailView: View {
             Text(isRecalculating ? "..." : "Recalculate")
                 .font(.caption2).fontWeight(.medium)
                 .foregroundColor(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7))
+                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -473,7 +473,7 @@ struct FundDetailView: View {
             Text("Interpolate")
                 .font(.caption2).fontWeight(.medium)
                 .foregroundColor(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7))
+                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -707,10 +707,14 @@ struct FundDetailView: View {
         }
     }
 
+    private var editColumnWidth: CGFloat {
+        max(30, Layout.minAccessibleTargetSize)
+    }
+
     @ViewBuilder
     private func entriesScrollTable(_ fund: FundData) -> some View {
         let cols = orderedVisibleColumns(for: fund.config.fund_type)
-        let contentWidth = cols.reduce(CGFloat(0)) { $0 + columnWidth($1.id) } + CGFloat(cols.count - 1) * 6 + 30
+        let contentWidth = cols.reduce(CGFloat(0)) { $0 + columnWidth($1.id) } + CGFloat(cols.count - 1) * 6 + editColumnWidth
 
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
@@ -720,7 +724,7 @@ struct FundDetailView: View {
                         Text(col.label)
                             .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
                     }
-                    Text("").frame(width: 30) // Edit column
+                    Text("").frame(width: editColumnWidth) // Edit column
                 }
                 .font(.caption2).fontWeight(.semibold)
                 .foregroundColor(.textMuted)
@@ -893,9 +897,10 @@ struct FundDetailView: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
                     .font(.caption).foregroundColor(.secondary)
+                    .minAccessibleTarget()
             }
             .buttonStyle(.plain)
-            .frame(width: 30)
+            .frame(width: editColumnWidth)
         }
         .font(.caption)
         .foregroundColor(.textPrimary)

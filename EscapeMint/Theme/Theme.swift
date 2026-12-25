@@ -162,6 +162,13 @@ enum Layout {
     /// Height of the compact dashboard time-series charts (shorter than the
     /// fund-detail `chartFrameHeight` since several stack on one screen).
     static let dashboardChartHeight: CGFloat = 150
+    /// Minimum interactive target dimension (WCAG 2.2 SC 2.5.8 / Apple HIG):
+    /// 44pt on iOS, 28pt on macOS.
+    #if os(macOS)
+    static let minAccessibleTargetSize: CGFloat = 28
+    #else
+    static let minAccessibleTargetSize: CGFloat = 44
+    #endif
 }
 
 // MARK: - Card Style Modifier
@@ -200,6 +207,24 @@ extension View {
     }
 }
 
+// MARK: - Accessible Hit Targets
+
+extension View {
+    /// Enforces WCAG 2.2 SC 2.5.8 (and Apple HIG on iOS) minimum interactive
+    /// target dimensions: 44x44pt on iOS, 28x28pt on macOS, paired with a
+    /// rectangular hit-testing shape so the full target frame responds to taps
+    /// and pointer clicks.
+    func minAccessibleTarget(alignment: Alignment = .center) -> some View {
+        self
+            .frame(
+                minWidth: Layout.minAccessibleTargetSize,
+                minHeight: Layout.minAccessibleTargetSize,
+                alignment: alignment
+            )
+            .contentShape(Rectangle())
+    }
+}
+
 // MARK: - Status / Action Badges
 
 extension View {
@@ -214,11 +239,19 @@ extension View {
 
     /// Larger action chip (e.g. BUY/SELL/recalc buttons). Horizontal 8 /
     /// vertical 4 padding, rounded 6. Caller supplies the background fill.
-    func actionBadge(background: Color) -> some View {
-        self
+    /// Pass `interactive: true` on buttons or menus to enforce minimum
+    /// accessible target dimensions while keeping the compact chip chrome.
+    @ViewBuilder
+    func actionBadge(background: Color, interactive: Bool = false) -> some View {
+        let badge = self
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(background)
             .cornerRadius(6)
+        if interactive {
+            badge.minAccessibleTarget()
+        } else {
+            badge
+        }
     }
 }
 
