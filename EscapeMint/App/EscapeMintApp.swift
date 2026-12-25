@@ -316,12 +316,15 @@ struct ContentView: View {
             copyText: store.lastDiskWriteError,
             copyLabel: "Copy Details"
         )
-        .toast(
+        .banner(
             isPresented: Binding(
                 get: { ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
                 set: { if !$0 { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
             ),
-            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? ""
+            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
+            severity: store.readError != nil
+                ? .error
+                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
         )
         .alert(
             "Changed on Two Devices",
