@@ -66,6 +66,8 @@ final class ThemeContrastTests: XCTestCase {
             return RGBA(r: 0, g: 0, b: 0, a: 1)
         }
         var resolved: NSColor?
+        Color.setHighContrastOverrideForTesting(mode.isHighContrast)
+        defer { Color.setHighContrastOverrideForTesting(nil) }
         appearance.performAsCurrentDrawingAppearance {
             resolved = NSColor(color).usingColorSpace(.sRGB)
         }
@@ -148,7 +150,7 @@ final class ThemeContrastTests: XCTestCase {
             ("textPrimary", .textPrimary),
             ("textSecondary", .textSecondary),
             ("textMuted", .textMuted),
-            ("mint", .mint)
+            ("mint", .brandMint)
         ]
         let backgrounds: [(String, Color)] = [
             ("bg", .bg),
@@ -286,12 +288,12 @@ final class ThemeContrastTests: XCTestCase {
     // MARK: - Color Equality (StatBox VoiceOver Guard)
 
     func testColorEqualityPreservedForVoiceOverAnnouncements() {
-        XCTAssertEqual(Color.mint, .mint)
-        XCTAssertEqual(Color.gain(10), .mint)
-        XCTAssertEqual(Color.gain(0, includingZero: true), .mint)
+        XCTAssertEqual(Color.brandMint, .brandMint)
+        XCTAssertEqual(Color.gain(10), .brandMint)
+        XCTAssertEqual(Color.gain(0, includingZero: true), .brandMint)
         XCTAssertEqual(Color.gain(-10), .red)
-        XCTAssertEqual(Color.forAction(.BUY), .mint)
-        XCTAssertEqual(Color.forAction(.DEPOSIT), .mint)
+        XCTAssertEqual(Color.forAction(.BUY), .brandMint)
+        XCTAssertEqual(Color.forAction(.DEPOSIT), .brandMint)
         XCTAssertEqual(Color.mintDark, .accentFill)
         XCTAssertEqual(Color.backgroundForAction(.BUY), .accentFill)
         XCTAssertEqual(Color.backgroundForAction(.DEPOSIT), .accentFill)

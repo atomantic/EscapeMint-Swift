@@ -1,8 +1,24 @@
 import SwiftUI
+#if os(macOS)
+import os
+#endif
 
 // MARK: - Adaptive Colors (light + dark mode)
 
+#if os(macOS)
+private let macHighContrastOverrideLock = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+#endif
+
 extension Color {
+    #if os(macOS)
+    /// Test seam for simulating macOS Increase Contrast in unit tests on macOS 26+,
+    /// where `NSAppearance(named: .accessibilityHighContrastAqua)` resolves to `.aqua`
+    /// unless system Increase Contrast is enabled.
+    static func setHighContrastOverrideForTesting(_ enabled: Bool?) {
+        macHighContrastOverrideLock.withLock { $0 = enabled }
+    }
+    #endif
+
     init(
         light: Color,
         dark: Color,
@@ -11,21 +27,27 @@ extension Color {
     ) {
         #if os(macOS)
         self.init(nsColor: NSColor(name: nil) { appearance in
-            let match = appearance.bestMatch(from: [
-                .aqua,
-                .darkAqua,
-                .accessibilityHighContrastAqua,
-                .accessibilityHighContrastDarkAqua
-            ])
-            switch match {
-            case .accessibilityHighContrastDarkAqua:
-                return NSColor(darkHighContrast ?? dark)
-            case .accessibilityHighContrastAqua:
-                return NSColor(lightHighContrast ?? light)
-            case .darkAqua:
-                return NSColor(dark)
-            default:
-                return NSColor(light)
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let isHighContrast: Bool
+            if let override = macHighContrastOverrideLock.withLock({ $0 }) {
+                isHighContrast = override
+            } else {
+                let appearanceIsHighContrast: Bool
+                switch appearance.name {
+                case .accessibilityHighContrastAqua,
+                     .accessibilityHighContrastDarkAqua,
+                     .accessibilityHighContrastVibrantLight,
+                     .accessibilityHighContrastVibrantDark:
+                    appearanceIsHighContrast = true
+                default:
+                    appearanceIsHighContrast = false
+                }
+                isHighContrast = appearanceIsHighContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            }
+            if isDark {
+                return NSColor(isHighContrast ? (darkHighContrast ?? dark) : dark)
+            } else {
+                return NSColor(isHighContrast ? (lightHighContrast ?? light) : light)
             }
         })
         #else
@@ -64,6 +86,8 @@ extension Color {
         light: Color(red: 4/255, green: 120/255, blue: 87/255),     // #047857 (emerald-700)
         dark: Color(red: 52/255, green: 211/255, blue: 153/255)     // #34D399 (emerald-400)
     )
+    /// Unambiguous alias for `Color.mint` in test targets that import both `SwiftUI` and `EscapeMint`.
+    static var brandMint: Color { mint }
     /// Solid accent surface for buttons, toasts, and action badges
     /// (6.44:1 standard, 6.99:1 in Increase Contrast with `onAccentFill`).
     static let accentFill = Color(
