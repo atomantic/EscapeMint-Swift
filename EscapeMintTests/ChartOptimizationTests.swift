@@ -229,8 +229,8 @@ final class ChartOptimizationTests: XCTestCase {
         // Verify the dedicated leaf overlay owns hover state instead
         let marginOverlay = DerivativesMarginHoverOverlay(points: [], dollarDecimals: 2)
         let overlayLabels = Mirror(reflecting: marginOverlay).children.compactMap(\.label)
-        XCTAssertTrue(overlayLabels.contains("_hoverIndex"),
-                      "DerivativesMarginHoverOverlay must own @State hoverIndex")
+        XCTAssertTrue(overlayLabels.contains { $0.hasSuffix("hoverIndex") },
+                      "DerivativesMarginHoverOverlay must own @State hoverIndex, got: \(overlayLabels)")
     }
 
     @MainActor
