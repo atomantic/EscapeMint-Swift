@@ -103,6 +103,22 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Verify Xcode project is up to date
+        run: |
+          drift=0
+          if ! git diff --exit-code EscapeMint.xcodeproj; then
+            drift=1
+          fi
+          status="$(git status --porcelain EscapeMint.xcodeproj)"
+          if [ -n "$status" ]; then
+            echo "$status"
+            drift=1
+          fi
+          if [ "$drift" -ne 0 ]; then
+            echo "::error::EscapeMint.xcodeproj is out of sync with project.yml. Run 'xcodegen generate' (using XcodeGen 2.46.0) and commit the updated EscapeMint.xcodeproj files." >&2
+            exit 1
+          fi
+
       - name: Select iOS simulator
         run: |
           DEVICE_ID=""

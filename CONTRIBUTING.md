@@ -17,6 +17,8 @@ xcodegen generate
 open EscapeMint.xcodeproj
 ```
 
+`project.yml` is the source of truth for the Xcode project, and `EscapeMint.xcodeproj` is committed to git. Whenever you change `project.yml` or add, remove, or move source files, run `xcodegen generate` using the CI-pinned XcodeGen version (`2.46.0`, see `.github/actions/setup-xcodegen/action.yml`) and commit the updated `EscapeMint.xcodeproj` files. CI runs `xcodegen generate` and fails if `git diff --exit-code EscapeMint.xcodeproj` or `git status --porcelain EscapeMint.xcodeproj` reports any drift (using a different local XcodeGen version can also introduce formatting diffs).
+
 If you're signing for a real device, open `EscapeMint.xcodeproj` in Xcode and change the Team under *Signing & Capabilities* to your own Apple Developer team. The team ID in `project.yml` is the upstream maintainer's and is there to make local builds "just work" for them — automatic signing will override it for you.
 
 ## Tests

@@ -29,7 +29,7 @@ The web app uses Playwright browser automation to import data directly from plat
 
 - Swift 6.0, SwiftUI, Swift Charts
 - iOS 17.0+ / macOS 14.0+
-- XcodeGen (`project.yml` is source of truth, not `.xcodeproj`)
+- XcodeGen `2.46.0` (`project.yml` is source of truth; regenerate and commit `EscapeMint.xcodeproj` using the CI-pinned version in `.github/actions/setup-xcodegen/action.yml`)
 - File-based storage (TSV + JSON) — same format as web app for portability
 - Actor-based `FundStore` for thread-safe file I/O
 - iCloud Documents for cross-device sync (with local fallback)
@@ -39,6 +39,7 @@ The web app uses Playwright browser automation to import data directly from plat
 
 ```bash
 xcodegen generate
+git diff --exit-code EscapeMint.xcodeproj   # CI fails if generated project differs from git
 xcodebuild build -project EscapeMint.xcodeproj -scheme EscapeMint_iOS \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
   -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
