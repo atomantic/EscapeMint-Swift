@@ -88,7 +88,7 @@ final class ChartInspectionTests: XCTestCase {
 
         let selectedText = ChartScrubbing.accessibilityValue(entries: points, selectedIndex: 0) { pt in
             [
-                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint),
                 ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
             ]
         }
@@ -99,7 +99,7 @@ final class ChartInspectionTests: XCTestCase {
 
         let unselectedText = ChartScrubbing.accessibilityValue(entries: points, selectedIndex: nil) { pt in
             [
-                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint),
                 ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
             ]
         }
