@@ -20,6 +20,17 @@ func recommendationForLiveEquity(fund: FundData, currentEquity: Double, external
     return FundSummary.recommendation(for: fund, state: state)
 }
 
+/// Format the recommendation headline for display in fund detail and guided entry cards.
+func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
+    if rec.action == .HOLD { return "HOLD" }
+    if rec.action == .BUY,
+       let ticker = rec.routeTicker?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !ticker.isEmpty {
+        return "BUY \(ticker) \(formatCurrency(rec.amount, decimals: decimals))"
+    }
+    return "\(rec.action.rawValue) \(formatCurrency(rec.amount, decimals: decimals))"
+}
+
 /// Calculate price from amount/shares and derive equity from prior shares.
 /// Returns (price, equity) or nil if inputs are invalid.
 func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEntry], date: Date, dollarDecimals: Int = 2) -> (price: String, value: String)? {

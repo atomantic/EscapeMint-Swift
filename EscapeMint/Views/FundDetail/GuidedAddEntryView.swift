@@ -841,11 +841,10 @@ private struct GuidedStep2: View {
                     .tracking(1.5)
                     .foregroundColor(.textMuted)
                 if let rec = recommendation {
-                    Text(rec.action == .HOLD
-                         ? "HOLD"
-                         : "\(rec.action.rawValue) \(formatCurrency(rec.amount, decimals: dd))")
+                    Text(recommendationTitle(rec, decimals: dd))
                         .font(.system(size: recAmountSize, weight: .bold, design: .rounded))
                         .foregroundColor(Color.forAction(rec.action))
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(rec.reasoning)
                         .font(.caption)
                         .foregroundColor(.textSecondary)
