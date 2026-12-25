@@ -123,18 +123,15 @@ struct EditEntryView: View {
             Text("Cash Balance Entry")
                 .foregroundColor(.mint)
         } footer: {
-            Text("Positive amount = deposit, negative = withdraw")
+            cashEntryAmountFooter()
         }
 
         Section(isExpanded: $showOptional) {
-            NumericFieldRow(label: "Interest Earned ($)", text: $cashInterest)
-            NumericFieldRow(label: "Expense ($)", text: $expense, sign: "-")
-            if features.supportsMargin {
-                NumericFieldRow(label: "Margin Available ($)", text: $marginAvailable)
-                NumericFieldRow(label: "Margin Borrowed ($)", text: $marginBorrowed, sign: "-")
-            }
-            TextField("Notes", text: $notes)
-                .accessibilityLabel("Notes")
+            cashEntryDetailRows(
+                feeLabel: "Expense ($)", supportsMargin: features.supportsMargin,
+                cashInterest: $cashInterest, feeOrExpense: $expense,
+                marginAvailable: $marginAvailable, marginBorrowed: $marginBorrowed, notes: $notes
+            )
         } header: {
             Text("Optional")
         }
@@ -144,84 +141,46 @@ struct EditEntryView: View {
 
     @ViewBuilder
     private var tradingForm: some View {
-        Section {
-            DatePicker("Date", selection: $date, displayedComponents: .date)
-            Picker("Action", selection: $action) {
-                Text("BUY").tag(FundAction.BUY)
-                Text("SELL").tag(FundAction.SELL)
-                Text("HOLD").tag(FundAction.HOLD)
-            }
-        }
-
-        Section {
-            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $value)
-            NumericFieldRow(label: "Amount ($)", placeholder: action == .HOLD ? "N/A" : "Buy/sell amount", text: $amount)
-                .disabled(action == .HOLD)
-                .opacity(action == .HOLD ? 0.5 : 1)
-        } header: {
-            Text("Action")
-        }
-
-        Section(isExpanded: $showOptional) {
-            if features.supportsShares {
-                NumericFieldRow(label: "Shares/Units", text: $shares)
-                NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $price)
-                Button("Calc Price/Equity") { calcPriceEquity() }
-                    .font(.callout)
-                    .foregroundColor(.mint)
-            }
-            if features.supportsDividends {
-                NumericFieldRow(label: "Dividend ($)", text: $dividend)
-            }
-            NumericFieldRow(label: "Expense ($)", text: $expense, sign: "-")
-            if features.supportsMargin {
-                NumericFieldRow(label: "Margin Available ($)", text: $marginAvailable)
-                NumericFieldRow(label: "Margin Borrowed ($)", text: $marginBorrowed, sign: "-")
-            }
-            NumericFieldRow(label: "Fund Size ($)", text: $fundSizeText)
-            TextField("Notes", text: $notes)
-                .accessibilityLabel("Notes")
-        } header: {
-            Text("Optional")
-        }
-    }
-
-    private func calcPriceEquity() {
-        guard let result = calcPriceAndEquity(amount: amount, shares: shares, existingEntries: existingEntries, date: date, dollarDecimals: fundConfig.dollarDec) else { return }
-        price = result.price
-        if !result.value.isEmpty { value = result.value }
+        tradingEntryFormSections(
+            features: features, existingEntries: existingEntries, dollarDecimals: fundConfig.dollarDec,
+            date: $date, action: $action, value: $value, amount: $amount,
+            shares: $shares, price: $price, dividend: $dividend,
+            marginAvailable: $marginAvailable, marginBorrowed: $marginBorrowed,
+            notes: $notes, showOptional: $showOptional,
+            afterDividend: { NumericFieldRow(label: "Expense ($)", text: $expense, sign: "-") },
+            afterMargin: { NumericFieldRow(label: "Fund Size ($)", text: $fundSizeText) }
+        )
     }
 
     func updatedEntry(amount: String, notes: String) -> FundEntry {
         var updated = entry
         updated.date = isoDateFormatter.string(from: date)
-        func r(_ v: Double) -> Double { (v * 100).rounded() / 100 }
-        let parsedValue = r(parseFormulaValue(value))
+        let parsedValue = roundedCurrency(parseFormulaValue(value))
 
         if isCash {
             // Cash fund: value, cash, and fund_size are all the cash balance
             updated.value = parsedValue
             updated.cash = parsedValue > 0 ? parsedValue : nil
             updated.fund_size = parsedValue > 0 ? parsedValue : nil
-            let amt = r(parseFormulaValue(amount)); updated.amount = amt != 0 ? abs(amt) : nil
+            let amt = roundedCurrency(parseFormulaValue(amount)); updated.amount = amt != 0 ? abs(amt) : nil
             updated.action = amt > 0 ? .DEPOSIT : amt < 0 ? .WITHDRAW : entry.action
-            let ci = r(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
+            let ci = roundedCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
         } else {
             updated.value = parsedValue
             // The picker shows an entry without an action as HOLD; don't turn it into one.
             updated.action = entry.action == nil && action == .HOLD ? nil : action
-            let amt = r(parseFormulaValue(amount)); updated.amount = amt != 0 ? amt : nil
+            let amt = roundedCurrency(parseFormulaValue(amount)); updated.amount = amt != 0 ? amt : nil
             let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
             // An entry that was already a HOLD may carry a deliberate cash amount; keep it.
             if entry.action != .HOLD { updated.clearTradeOnHold() }
             let pr = parseFormulaValue(price); updated.price = pr != 0 ? pr : nil
-            let div = r(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
-            let fs = r(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil
+            let div = roundedCurrency(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
+            let fs = roundedCurrency(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil
         }
 
-        let exp = r(parseFormulaValue(expense)); updated.expense = exp != 0 ? exp : nil
-        let mav = r(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
-        let mbr = r(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
+        let exp = roundedCurrency(parseFormulaValue(expense)); updated.expense = exp != 0 ? exp : nil
+        let mav = roundedCurrency(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
+        let mbr = roundedCurrency(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
         updated.notes = notes.isEmpty ? nil : notes
         return updated
     }

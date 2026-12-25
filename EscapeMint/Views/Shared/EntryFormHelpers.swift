@@ -31,6 +31,12 @@ func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
     return "\(rec.action.rawValue) \(formatCurrency(rec.amount, decimals: decimals))"
 }
 
+/// Round a currency value to `decimals` decimal places (defaults to 2 for cents).
+func roundedCurrency(_ value: Double, decimals: Int = 2) -> Double {
+    let factor = pow(10.0, Double(decimals))
+    return (value * factor).rounded() / factor
+}
+
 /// Calculate price from amount/shares and derive equity from prior shares.
 /// Returns (price, equity) or nil if inputs are invalid.
 func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEntry], date: Date, dollarDecimals: Int = 2) -> (price: String, value: String)? {
@@ -49,6 +55,91 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
         return (priceStr, String(format: fmt, equity))
     }
     return (priceStr, "")
+}
+
+// MARK: - Shared Entry Form Sections
+
+@MainActor @ViewBuilder
+func cashEntryAmountFooter(errorMessage: String? = nil) -> some View {
+    if let errorMessage { Text(errorMessage).foregroundColor(.red) }
+    else { Text("Positive amount = deposit, negative = withdraw") }
+}
+
+@MainActor @ViewBuilder
+func cashEntryDetailRows(
+    feeLabel: String, supportsMargin: Bool,
+    cashInterest: Binding<String>, feeOrExpense: Binding<String>,
+    marginAvailable: Binding<String>, marginBorrowed: Binding<String>, notes: Binding<String>
+) -> some View {
+    NumericFieldRow(label: "Interest Earned ($)", text: cashInterest)
+    NumericFieldRow(label: feeLabel, text: feeOrExpense, sign: "-")
+    if supportsMargin {
+        NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
+        NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
+    }
+    TextField("Notes", text: notes)
+        .accessibilityLabel("Notes")
+}
+
+@MainActor @ViewBuilder
+func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
+    features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,
+    showOptionalChevron: Bool = false,
+    date: Binding<Date>, action: Binding<FundAction>, value: Binding<String>, amount: Binding<String>,
+    shares: Binding<String>, price: Binding<String>, dividend: Binding<String>,
+    marginAvailable: Binding<String>, marginBorrowed: Binding<String>, notes: Binding<String>,
+    showOptional: Binding<Bool>,
+    @ViewBuilder afterDividend: () -> AfterDividend = { EmptyView() },
+    @ViewBuilder afterMargin: () -> AfterMargin
+) -> some View {
+    Section {
+        DatePicker("Date", selection: date, displayedComponents: .date)
+        Picker("Action", selection: action) {
+            Text("BUY").tag(FundAction.BUY); Text("SELL").tag(FundAction.SELL); Text("HOLD").tag(FundAction.HOLD)
+        }
+    }
+    Section("Action") {
+        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value)
+        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount)
+            .disabled(action.wrappedValue == .HOLD)
+            .opacity(action.wrappedValue == .HOLD ? 0.5 : 1)
+    }
+    Section(isExpanded: showOptional) {
+        if features.supportsShares {
+            NumericFieldRow(label: "Shares/Units", text: shares)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price)
+            Button("Calc Price/Equity") {
+                guard let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }
+                price.wrappedValue = result.price
+                if !result.value.isEmpty { value.wrappedValue = result.value }
+            }
+            .font(.callout).foregroundColor(.mint)
+        }
+        if features.supportsDividends { NumericFieldRow(label: "Dividend ($)", text: dividend) }
+        afterDividend()
+        if features.supportsMargin {
+            NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
+            NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
+        }
+        afterMargin()
+        TextField("Notes", text: notes)
+            .accessibilityLabel("Notes")
+    } header: {
+        if showOptionalChevron {
+            CollapsibleSectionHeader(isExpanded: showOptional.wrappedValue) {
+                showOptional.wrappedValue.toggle()
+            } label: {
+                HStack {
+                    Text("Optional"); Spacer()
+                    Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundColor(.textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+        } else {
+            Text("Optional")
+        }
+    }
 }
 
 // MARK: - Form Number Input

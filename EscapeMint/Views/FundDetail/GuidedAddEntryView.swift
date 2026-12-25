@@ -394,12 +394,8 @@ struct GuidedAddEntryView: View {
         guard !isSaving, !withdrawalIsTooLarge, let fund else { return }
         isSaving = true
         let dd = fund.config.dollarDec
-        func r(_ v: Double) -> Double {
-            let m = pow(10.0, Double(dd))
-            return (v * m).rounded() / m
-        }
 
-        let amt = r(parseFormulaValue(actualAmount))
+        let amt = roundedCurrency(parseFormulaValue(actualAmount), decimals: dd)
         var shares = parseFormulaValue(actualShares)
         let fullExit = isFullExit && amt > 0
 
@@ -440,16 +436,16 @@ struct GuidedAddEntryView: View {
         } else {
             entry = FundEntry(
                 date: isoDateFormatter.string(from: date),
-                value: r(max(0, equityForEntry)),
+                value: roundedCurrency(max(0, equityForEntry), decimals: dd),
                 action: actualAction
             )
             if amt != 0 { entry.amount = amt }
             if shares != 0 { entry.shares = shares }
-            if execPrice > 0 { entry.price = r(execPrice) }
+            if execPrice > 0 { entry.price = roundedCurrency(execPrice, decimals: dd) }
             entry.clearTradeOnHold()
         }
         func assign(_ str: String, _ keyPath: WritableKeyPath<FundEntry, Double?>) {
-            let v = r(parseFormulaValue(str))
+            let v = roundedCurrency(parseFormulaValue(str), decimals: dd)
             if v != 0 { entry[keyPath: keyPath] = v }
         }
         assign(dividendStr, \.dividend)
