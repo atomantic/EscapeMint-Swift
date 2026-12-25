@@ -286,31 +286,74 @@ struct BacktestChartsGrid: View, SizeClassAware {
         .chartCard()
     }
 
-    // MARK: - Gain Breakdown Chart
+    // MARK: - Gain & APY Breakdown Charts
 
     @ViewBuilder
     private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+        breakdownChart(
+            title: "Gain Breakdown",
+            yAxisTitle: "Gain",
+            entries: entries,
+            isPercent: false,
+            hasNegative: prepared.hasNegativeGain,
+            seriesSuffix: "",
+            liquid: \.liquidPnL,
+            unrealized: \.unrealized,
+            realized: \.realized,
+            formatValue: { formatCurrency($0) }
+        )
+    }
+
+    @ViewBuilder
+    private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
+        breakdownChart(
+            title: "APY Breakdown",
+            yAxisTitle: "APY",
+            entries: apyEntries,
+            isPercent: true,
+            hasNegative: prepared.hasNegativeAPY,
+            seriesSuffix: " APY",
+            liquid: \.liquidAPY,
+            unrealized: \.unrealizedAPY,
+            realized: \.realizedAPY,
+            formatValue: { formatPercent($0) }
+        )
+    }
+
+    @ViewBuilder
+    private func breakdownChart<Entry: DateIdentifiable>(
+        title: String,
+        yAxisTitle: String,
+        entries: [Entry],
+        isPercent: Bool,
+        hasNegative: Bool,
+        seriesSuffix: String,
+        liquid: @escaping (Entry) -> Double,
+        unrealized: @escaping (Entry) -> Double,
+        realized: @escaping (Entry) -> Double,
+        formatValue: @escaping (Double) -> String
+    ) -> some View {
         let descriptor: AccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
-            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid \(formatCurrency(last.liquidPnL)), Unrealized \(formatCurrency(last.unrealized)), Realized \(formatCurrency(last.realized))."
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid\(seriesSuffix) \(formatValue(liquid(last))), Unrealized\(seriesSuffix) \(formatValue(unrealized(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
             return AccessibleChartDescriptor.timeSeries(
-                title: "Gain Breakdown",
+                title: title,
                 summary: summary,
                 points: entries,
                 date: \.dateValue,
                 dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Gain",
-                yFormat: .currency(decimals: 2),
+                yAxisTitle: yAxisTitle,
+                yFormat: isPercent ? .percent : .currency(decimals: 2),
                 series: [
-                    AccessibleSeriesSpec(name: "Liquid", value: \.liquidPnL),
-                    AccessibleSeriesSpec(name: "Unrealized", value: \.unrealized),
-                    AccessibleSeriesSpec(name: "Realized", value: \.realized),
+                    AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
+                    AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),
+                    AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
                 ]
             )
         }()
 
         VStack(alignment: .leading, spacing: 4) {
-            chartHeader(title: "Gain Breakdown") {
+            chartHeader(title: title) {
                 LegendLine(color: .purple, style: .solid, label: "Liquid")
                 LegendLine(color: .orange, style: .dashed, label: "Unrealized")
                 LegendLine(color: .mint, style: .dotted, label: "Realized")
@@ -318,102 +361,35 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
             Chart {
                 ForEach(entries) { e in
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.liquidPnL))
+                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", liquid(e)))
                         .foregroundStyle(by: .value("Series", "Liquid"))
                         .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.unrealized))
+                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", unrealized(e)))
                         .foregroundStyle(by: .value("Series", "Unrealized"))
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Gain", e.realized))
+                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", realized(e)))
                         .foregroundStyle(by: .value("Series", "Realized"))
                         .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
-                if prepared.hasNegativeGain { emZeroLine() }
+                if hasNegative { emZeroLine() }
             }
             .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
             .chartXAxis { emDateAxisTemporal() }
-            .chartYAxis { emCurrencyAxis() }
+            .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
             .chartLegend(.hidden)
             .frame(minHeight: plotMinHeight)
             .accessibleChartInspection(
-                title: "Gain Breakdown",
+                title: title,
                 entries: entries,
                 descriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Liquid", value: formatCurrency(entry.liquidPnL), color: Color.purple),
-                    ChartReadoutLine(label: "Unrealized", value: formatCurrency(entry.unrealized), color: Color.orange),
-                    ChartReadoutLine(label: "Realized", value: formatCurrency(entry.realized), color: Color.mint),
-                ]
-            }
-        }
-        .chartCard()
-    }
-
-    // MARK: - APY Breakdown Chart
-
-    @ViewBuilder
-    private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
-        let descriptor: AccessibleChartDescriptor? = {
-            guard !apyEntries.isEmpty, let first = apyEntries.first, let last = apyEntries.last else { return nil }
-            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid APY \(formatPercent(last.liquidAPY)), Unrealized APY \(formatPercent(last.unrealizedAPY)), Realized APY \(formatPercent(last.realizedAPY))."
-            return AccessibleChartDescriptor.timeSeries(
-                title: "APY Breakdown",
-                summary: summary,
-                points: apyEntries,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "APY",
-                yFormat: .percent,
-                series: [
-                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
-                    AccessibleSeriesSpec(name: "Unrealized APY", value: \.unrealizedAPY),
-                    AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
-                ]
-            )
-        }()
-
-        VStack(alignment: .leading, spacing: 4) {
-            chartHeader(title: "APY Breakdown") {
-                LegendLine(color: .purple, style: .solid, label: "Liquid")
-                LegendLine(color: .orange, style: .dashed, label: "Unrealized")
-                LegendLine(color: .mint, style: .dotted, label: "Realized")
-            }
-
-            Chart {
-                ForEach(apyEntries) { e in
-                    LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.liquidAPY))
-                        .foregroundStyle(by: .value("Series", "Liquid"))
-                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.unrealizedAPY))
-                        .foregroundStyle(by: .value("Series", "Unrealized"))
-                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("APY", e.realizedAPY))
-                        .foregroundStyle(by: .value("Series", "Realized"))
-                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
-                        .interpolationMethod(.monotone)
-                }
-                if prepared.hasNegativeAPY { emZeroLine() }
-            }
-            .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
-            .chartXAxis { emDateAxisTemporal() }
-            .chartYAxis { emPercentAxis() }
-            .chartLegend(.hidden)
-            .frame(minHeight: plotMinHeight)
-            .accessibleChartInspection(
-                title: "APY Breakdown",
-                entries: apyEntries,
-                descriptor: descriptor
-            ) { entry in
-                [
-                    ChartReadoutLine(label: "Liquid", value: formatPercent(entry.liquidAPY), color: Color.purple),
-                    ChartReadoutLine(label: "Unrealized", value: formatPercent(entry.unrealizedAPY), color: Color.orange),
-                    ChartReadoutLine(label: "Realized", value: formatPercent(entry.realizedAPY), color: Color.mint),
+                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple),
+                    ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.orange),
+                    ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint),
                 ]
             }
         }

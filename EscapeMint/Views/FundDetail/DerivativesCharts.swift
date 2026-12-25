@@ -210,51 +210,58 @@ private struct DerivativesChartEmptyState: View {
     }
 }
 
-// MARK: - P&L Chart (Derivatives)
+// MARK: - P&L & APY Charts (Derivatives)
 
-struct DerivativesPLChart: View {
+private struct DerivativesDualLineChart: View {
+    let title: String
+    let boundsKey: String
+    let isPercent: Bool
+    let yFormat: AccessibleChartValueFormat
+    let seriesSuffix: String
     let points: [DerivativesChartPoint]
-    var fundId: String = ""
-    var bounds: ChartBounds?
-    var dollarDecimals: Int = 2
+    let fundId: String
+    let bounds: ChartBounds?
+    let liquid: (DerivativesChartPoint) -> Double
+    let realized: (DerivativesChartPoint) -> Double
+    let formatValue: (Double) -> String
 
     private var chartDescriptor: AccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let dd = dollarDecimals
-        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] })
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid \(formatCurrency(last.liquidPL, decimals: dd)), Realized \(formatCurrency(last.capturedProfit, decimals: dd))."
+        let domain = chartYDomain(bounds, points: points.flatMap { [liquid($0), realized($0)] })
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid\(seriesSuffix) \(formatValue(liquid(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
         return AccessibleChartDescriptor.timeSeries(
-            title: "P&L",
+            title: title,
             summary: summary,
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "P&L",
-            yFormat: .currency(decimals: dd),
+            yAxisTitle: title,
+            yFormat: yFormat,
             yDomain: domain,
             series: [
-                AccessibleSeriesSpec(name: "Liquid", value: \.liquidPL),
-                AccessibleSeriesSpec(name: "Realized", value: \.capturedProfit),
+                AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
+                AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
             ]
         )
     }
 
     var body: some View {
-        EMChartCard(title: "P&L") {
+        EMChartCard(title: title) {
             LegendLine(color: .orange, style: .solid, label: "Liquid")
             LegendLine(color: .mint, style: .dashed, label: "Realized")
-            if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds) }
+            if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: boundsKey, isPercent: isPercent, bounds: bounds) }
         } chart: {
             if !points.isEmpty {
-                let hasNeg = points.contains { $0.capturedProfit < 0 || $0.liquidPL < 0 }
+                let hasNeg = points.contains { realized($0) < 0 || liquid($0) < 0 }
+                let domain = chartYDomain(bounds, points: points.flatMap { [liquid($0), realized($0)] })
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
-                        LineMark(x: .value("Date", d), y: .value("Liquid", pt.liquidPL))
+                        LineMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
                             .foregroundStyle(by: .value("Series", "Liquid"))
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Realized", pt.capturedProfit))
+                        LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
                             .foregroundStyle(by: .value("Series", "Realized"))
                             .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
@@ -263,16 +270,15 @@ struct DerivativesPLChart: View {
                 }
                 .chartForegroundStyleScale(["Liquid": Color.orange, "Realized": Color.mint])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emCurrencyAxis() }
-                .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] }))
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "P&L", entries: points, descriptor: chartDescriptor) { pt in
-                    let dd = dollarDecimals
-                    return [
-                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
-                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
+                .accessibleChartInspection(title: title, entries: points, descriptor: chartDescriptor) { pt in
+                    [
+                        ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .orange),
+                        ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
                     ]
                 }
             } else {
@@ -282,72 +288,49 @@ struct DerivativesPLChart: View {
     }
 }
 
-// MARK: - APY Chart (Derivatives)
+struct DerivativesPLChart: View {
+    let points: [DerivativesChartPoint]
+    var fundId: String = ""
+    var bounds: ChartBounds?
+    var dollarDecimals: Int = 2
+
+    var body: some View {
+        let dd = dollarDecimals
+        DerivativesDualLineChart(
+            title: "P&L",
+            boundsKey: "pnl",
+            isPercent: false,
+            yFormat: .currency(decimals: dd),
+            seriesSuffix: "",
+            points: points,
+            fundId: fundId,
+            bounds: bounds,
+            liquid: \.liquidPL,
+            realized: \.capturedProfit,
+            formatValue: { formatCurrency($0, decimals: dd) }
+        )
+    }
+}
 
 struct DerivativesAPYChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
-        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] })
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid APY \(formatPercent(last.liquidAPY)), Realized APY \(formatPercent(last.realizedAPY))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: "APY",
-            summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "APY",
-            yFormat: .percent,
-            yDomain: domain,
-            series: [
-                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
-                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
-            ]
-        )
-    }
-
     var body: some View {
-        EMChartCard(title: "APY") {
-            LegendLine(color: .orange, style: .solid, label: "Liquid")
-            LegendLine(color: .mint, style: .dashed, label: "Realized")
-            if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds) }
-        } chart: {
-            if !points.isEmpty {
-                let hasNeg = points.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
-                Chart {
-                    ForEach(points) { pt in
-                        let d = pt.dateValue
-                        LineMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
-                            .foregroundStyle(by: .value("Series", "Liquid"))
-                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("R.APY", pt.realizedAPY))
-                            .foregroundStyle(by: .value("Series", "Realized"))
-                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNeg { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Liquid": Color.orange, "Realized": Color.mint])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emPercentAxis() }
-                .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] }))
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "APY", entries: points, descriptor: chartDescriptor) { pt in
-                    [
-                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
-                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                    ]
-                }
-            } else {
-                DerivativesChartEmptyState()
-            }
-        }
+        DerivativesDualLineChart(
+            title: "APY",
+            boundsKey: "apy",
+            isPercent: true,
+            yFormat: .percent,
+            seriesSuffix: " APY",
+            points: points,
+            fundId: fundId,
+            bounds: bounds,
+            liquid: \.liquidAPY,
+            realized: \.realizedAPY,
+            formatValue: { formatPercent($0) }
+        )
     }
 }
 

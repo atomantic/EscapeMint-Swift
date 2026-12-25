@@ -290,103 +290,149 @@ struct ValueChartView: View {
     }
 }
 
-struct PLChartView: View {
-    let entries: [FundEntry]
-    let config: FundConfig
+private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
+    let title: String
+    let yAxisTitle: String
+    let boundsKey: String
+    let isPercent: Bool
+    let yFormat: AccessibleChartValueFormat
+    let seriesSuffix: String
+    let useBaselineArea: Bool
     let fundId: String
     let version: Int
-    @State private var points: [PLPoint]?
-    @State private var metadata: PLChartMetadata?
+    let bounds: ChartBounds?
+    let priority: TaskPriority
+    let compute: @Sendable () -> [Point]
+    let makeMetadata: ([Point], ChartBounds?) -> (hasNegative: Bool, domain: ClosedRange<Double>)
+    let realized: (Point) -> Double
+    let liquid: (Point) -> Double
+    let formatValue: (Double) -> String
 
-    private var bounds: ChartBounds? { config.chart_bounds?["pnl"] }
+    @State private var points: [Point]?
+    @State private var cachedMeta: (hasNegative: Bool, domain: ClosedRange<Double>)?
 
-    private var pointsBinding: Binding<[PLPoint]?> {
+    private var pointsBinding: Binding<[Point]?> {
         Binding(
             get: { points },
             set: { newPoints in
                 points = newPoints
-                metadata = newPoints.map { PLChartMetadata(points: $0, bounds: bounds) }
+                cachedMeta = newPoints.map { makeMetadata($0, bounds) }
             }
         )
     }
 
-    private func makeChartDescriptor(points: [PLPoint], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
+    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let d = config.dollarDec
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.realized, decimals: d)), Liquid \(formatCurrency(last.liquid, decimals: d))."
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized\(seriesSuffix) \(formatValue(realized(last))), Liquid\(seriesSuffix) \(formatValue(liquid(last)))."
         return AccessibleChartDescriptor.timeSeries(
-            title: "P&L Over Time",
+            title: title,
             summary: summary,
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "P&L",
-            yFormat: .currency(decimals: d),
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
             yDomain: domain,
             series: [
-                AccessibleSeriesSpec(name: "Realized", value: \.realized),
-                AccessibleSeriesSpec(name: "Liquid", value: \.liquid),
+                AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
+                AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
             ]
         )
     }
 
     var body: some View {
-        EMChartCard(title: "P&L Over Time") {
+        EMChartCard(title: title) {
             if let last = points?.last {
-                let d = config.dollarDec
-                LegendLine(color: .mint, style: .solid, label: "Realized \(formatCurrency(last.realized, decimals: d))")
-                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatCurrency(last.liquid, decimals: d))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
+                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatValue(liquid(last)))")
             }
-            ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds)
+            ChartBoundsButton(fundId: fundId, boundsKey: boundsKey, isPercent: isPercent, bounds: bounds)
         } chart: {
-            if let points, let metadata {
-                let domain = metadata.domain
+            if let points, let meta = cachedMeta {
+                let domain = meta.domain
                 let descriptor = makeChartDescriptor(points: points, domain: domain)
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
-                        AreaMark(
-                            x: .value("Date", d),
-                            yStart: .value("Baseline", domain.clamping(0)),
-                            yEnd: .value("Liquid", domain.clamping(pt.liquid))
-                        )
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Realized", domain.clamping(pt.realized)))
+                        let rVal = domain.clamping(realized(pt))
+                        let lVal = domain.clamping(liquid(pt))
+                        if useBaselineArea {
+                            AreaMark(
+                                x: .value("Date", d),
+                                yStart: .value("Baseline", domain.clamping(0)),
+                                yEnd: .value("Liquid", lVal)
+                            )
+                                .foregroundStyle(Color.blue.opacity(0.1))
+                                .interpolationMethod(.linear)
+                        } else {
+                            AreaMark(x: .value("Date", d), y: .value("Liquid", lVal))
+                                .foregroundStyle(Color.blue.opacity(0.1))
+                                .interpolationMethod(.linear)
+                        }
+                        LineMark(x: .value("Date", d), y: .value("Realized", rVal))
                             .foregroundStyle(by: .value("Type", "Realized"))
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Liquid", domain.clamping(pt.liquid)))
+                        LineMark(x: .value("Date", d), y: .value("Liquid", lVal))
                             .foregroundStyle(by: .value("Type", "Liquid"))
                             .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
-                    if metadata.hasNegative { emZeroLine() }
+                    if meta.hasNegative { emZeroLine() }
                 }
                 .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emCurrencyAxis() }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "P&L Over Time", entries: points, descriptor: descriptor) { pt in
-                    let d = config.dollarDec
-                    return [
-                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
-                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquid, decimals: d), color: .blue),
+                .accessibleChartInspection(title: title, entries: points, descriptor: descriptor) { pt in
+                    [
+                        ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
+                        ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue),
                     ]
                 }
             } else {
                 EMChartLoadingPlaceholder()
             }
         }
-        .chartDataTask(fundId: fundId, version: version, points: pointsBinding, priority: .userInitiated) { [entries, config] in
-            computePLPoints(entries: entries, config: config)
-        }
+        .chartDataTask(fundId: fundId, version: version, points: pointsBinding, priority: priority, compute: compute)
         .onChange(of: bounds) { _, newBounds in
-            metadata = points.map { PLChartMetadata(points: $0, bounds: newBounds) }
+            cachedMeta = points.map { makeMetadata($0, newBounds) }
         }
+    }
+}
+
+struct PLChartView: View {
+    let entries: [FundEntry]
+    let config: FundConfig
+    let fundId: String
+    let version: Int
+
+    var body: some View {
+        let d = config.dollarDec
+        FundDualSeriesChart(
+            title: "P&L Over Time",
+            yAxisTitle: "P&L",
+            boundsKey: "pnl",
+            isPercent: false,
+            yFormat: .currency(decimals: d),
+            seriesSuffix: "",
+            useBaselineArea: true,
+            fundId: fundId,
+            version: version,
+            bounds: config.chart_bounds?["pnl"],
+            priority: .userInitiated,
+            compute: { [entries, config] in computePLPoints(entries: entries, config: config) },
+            makeMetadata: { pts, b in
+                let m = PLChartMetadata(points: pts, bounds: b)
+                return (m.hasNegative, m.domain)
+            },
+            realized: \.realized,
+            liquid: \.liquid,
+            formatValue: { formatCurrency($0, decimals: d) }
+        )
     }
 }
 
@@ -395,95 +441,29 @@ struct APYChartView: View {
     let config: FundConfig
     let fundId: String
     let version: Int
-    @State private var points: [APYPoint]?
-    @State private var metadata: APYChartMetadata?
-
-    private var bounds: ChartBounds? { config.chart_bounds?["apy"] }
-
-    private var pointsBinding: Binding<[APYPoint]?> {
-        Binding(
-            get: { points },
-            set: { newPoints in
-                points = newPoints
-                metadata = newPoints.map { APYChartMetadata(points: $0, bounds: bounds) }
-            }
-        )
-    }
-
-    private func makeChartDescriptor(points: [APYPoint], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
-        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized APY \(formatPercent(last.realizedAPY)), Liquid APY \(formatPercent(last.liquidAPY))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: "APY Over Time",
-            summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "APY",
-            yFormat: .percent,
-            yDomain: domain,
-            series: [
-                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
-                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
-            ]
-        )
-    }
 
     var body: some View {
-        EMChartCard(title: "APY Over Time") {
-            if let last = points?.last {
-                LegendLine(color: .mint, style: .solid, label: "Realized \(formatPercent(last.realizedAPY))")
-                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatPercent(last.liquidAPY))")
-            }
-            ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds)
-        } chart: {
-            if let points, let metadata {
-                let domain = metadata.domain
-                let descriptor = makeChartDescriptor(points: points, domain: domain)
-                Chart {
-                    ForEach(points) { pt in
-                        let d = pt.dateValue
-                        // Clamp into the domain: early-life APYs can annualize to
-                        // absurd values; saturate at the edge (tooltip shows truth).
-                        let rAPY = domain.clamping(pt.realizedAPY)
-                        let lAPY = domain.clamping(pt.liquidAPY)
-                        AreaMark(x: .value("Date", d), y: .value("L.APY", lAPY))
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("R.APY", rAPY))
-                            .foregroundStyle(by: .value("Type", "Realized"))
-                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("L.APY", lAPY))
-                            .foregroundStyle(by: .value("Type", "Liquid"))
-                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                            .interpolationMethod(.monotone)
-                    }
-                    if metadata.hasNegative { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emPercentAxis() }
-                .chartYScale(domain: domain)
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "APY Over Time", entries: points, descriptor: descriptor) { pt in
-                    [
-                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                    ]
-                }
-            } else {
-                EMChartLoadingPlaceholder()
-            }
-        }
-        .chartDataTask(fundId: fundId, version: version, points: pointsBinding) { [entries, config] in
-            computeAPYPoints(entries: entries, config: config)
-        }
-        .onChange(of: bounds) { _, newBounds in
-            metadata = points.map { APYChartMetadata(points: $0, bounds: newBounds) }
-        }
+        FundDualSeriesChart(
+            title: "APY Over Time",
+            yAxisTitle: "APY",
+            boundsKey: "apy",
+            isPercent: true,
+            yFormat: .percent,
+            seriesSuffix: " APY",
+            useBaselineArea: false,
+            fundId: fundId,
+            version: version,
+            bounds: config.chart_bounds?["apy"],
+            priority: .utility,
+            compute: { [entries, config] in computeAPYPoints(entries: entries, config: config) },
+            makeMetadata: { pts, b in
+                let m = APYChartMetadata(points: pts, bounds: b)
+                return (m.hasNegative, m.domain)
+            },
+            realized: \.realizedAPY,
+            liquid: \.liquidAPY,
+            formatValue: { formatPercent($0) }
+        )
     }
 }
 

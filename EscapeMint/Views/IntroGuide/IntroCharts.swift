@@ -484,23 +484,73 @@ struct VolatilityComparisonChart: View {
     }
 }
 
-// MARK: - Traditional DCA Chart (Step 4)
+// MARK: - Shared Price/Target Zone Chart (Steps 4, 5, 6, 8)
 
-struct TraditionalDCAChart: View {
+private struct PriceTargetZoneChart<Legend: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animationProgress: Double = 0
 
-    private let data: [PriceTargetPoint]
-    private let yMin: Double
-    private let yMax: Double
+    let subtitle: String
+    let badges: [BuySellBadge]
+    let sellColor: Color
+    var showBuyZone: Bool = true
+    let chartDescriptor: AccessibleChartDescriptor?
+    @ViewBuilder let legend: () -> Legend
+
+    var body: some View {
+        let shared = sharedPriceTargetData
+        let data = shared.data
+        let yMin = shared.yMin
+        let yMax = shared.yMax
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text(subtitle)
+                .font(.caption).foregroundColor(.textMuted)
+                .frame(maxWidth: .infinity, alignment: .center)
+
+            let visibleCount = max(1, Int(animationProgress * Double(data.count)))
+            let visible = Array(data.prefix(visibleCount))
+
+            Chart { priceTargetLines(visible) }
+            .chartXAxis(.hidden)
+            .chartXScale(domain: 0...60)
+            .chartYScale(domain: yMin...yMax)
+            .chartYAxis { introDollarAxis() }
+            .chartLegend(.hidden)
+            .chartBackground { proxy in
+                zoneBackground(proxy: proxy, data: data, visibleCount: visibleCount, sellColor: sellColor,
+                               showBuyZone: showBuyZone, xDomain: 0...60, yDomain: yMin...yMax)
+            }
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    badgeOverlay(badges: badges, data: data, visibleCount: visibleCount, proxy: proxy, geo: geo)
+                }
+                .accessibilityHidden(true)
+            }
+            .frame(height: 220)
+            .accessibleChart(descriptor: chartDescriptor)
+
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                legend()
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .introCardStyle()
+        .task {
+            if reduceMotion { animationProgress = 1.0 }
+            else { withAnimation(.easeInOut(duration: 2.5)) { animationProgress = 1.0 } }
+        }
+    }
+}
+
+// MARK: - Traditional DCA Chart (Step 4)
+
+struct TraditionalDCAChart: View {
     private let buyPoints: [BuySellBadge]
     private let chartDescriptor: AccessibleChartDescriptor?
 
     init() {
         let shared = sharedPriceTargetData
-        self.data = shared.data
-        self.yMin = shared.yMin
-        self.yMax = shared.yMax
         // Place BUY badges at evenly-spaced x positions across the chart
         let targetXs: [Double] = [5, 15, 25, 35, 45, 55]
         let computedBuyPoints: [BuySellBadge] = targetXs.enumerated().compactMap { idx, targetX in
@@ -542,43 +592,15 @@ struct TraditionalDCAChart: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Traditional DCA: Always buying, never selling")
-                .font(.caption).foregroundColor(.textMuted)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            let visibleCount = max(1, Int(animationProgress * Double(data.count)))
-            let visible = Array(data.prefix(visibleCount))
-
-            Chart { priceTargetLines(visible) }
-            .chartXAxis(.hidden)
-            .chartXScale(domain: 0...60)
-            .chartYScale(domain: yMin...yMax)
-            .chartYAxis { introDollarAxis() }
-            .chartLegend(.hidden)
-            .chartBackground { proxy in
-                zoneBackground(proxy: proxy, data: data, visibleCount: visibleCount, sellColor: .orange,
-                               showBuyZone: false, xDomain: 0...60, yDomain: yMin...yMax)
-            }
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    badgeOverlay(badges: buyPoints, data: data, visibleCount: visibleCount, proxy: proxy, geo: geo)
-                }
-                .accessibilityHidden(true)
-            }
-            .frame(height: 220)
-            .accessibleChart(descriptor: chartDescriptor)
-
-            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                LegendAreaSwatch(color: .orange, label: "Missed sell opportunity", dash: [5, 3], hatch: .backSlash)
-                LegendLine(color: .orange, style: .dashed, label: "Target growth")
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .introCardStyle()
-        .task {
-            if reduceMotion { animationProgress = 1.0 }
-            else { withAnimation(.easeInOut(duration: 2.5)) { animationProgress = 1.0 } }
+        PriceTargetZoneChart(
+            subtitle: "Traditional DCA: Always buying, never selling",
+            badges: buyPoints,
+            sellColor: .orange,
+            showBuyZone: false,
+            chartDescriptor: chartDescriptor
+        ) {
+            LegendAreaSwatch(color: .orange, label: "Missed sell opportunity", dash: [5, 3], hatch: .backSlash)
+            LegendLine(color: .orange, style: .dashed, label: "Target growth")
         }
     }
 }
@@ -586,20 +608,11 @@ struct TraditionalDCAChart: View {
 // MARK: - Buy/Sell Zones Chart (Steps 5, 6, 8)
 
 struct BuySellZonesChart: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var animationProgress: Double = 0
-
-    private let data: [PriceTargetPoint]
-    private let yMin: Double
-    private let yMax: Double
     private let badges: [BuySellBadge]
     private let chartDescriptor: AccessibleChartDescriptor?
 
     init() {
         let shared = sharedPriceTargetData
-        self.data = shared.data
-        self.yMin = shared.yMin
-        self.yMax = shared.yMax
         let computedBadges = findBuySellBadges(in: shared.data)
         self.badges = computedBadges
 
@@ -644,43 +657,14 @@ struct BuySellZonesChart: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Buy low, sell high — automatically")
-                .font(.caption).foregroundColor(.textMuted)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            let visibleCount = max(1, Int(animationProgress * Double(data.count)))
-            let visible = Array(data.prefix(visibleCount))
-
-            Chart { priceTargetLines(visible) }
-            .chartXAxis(.hidden)
-            .chartXScale(domain: 0...60)
-            .chartYScale(domain: yMin...yMax)
-            .chartYAxis { introDollarAxis() }
-            .chartLegend(.hidden)
-            .chartBackground { proxy in
-                zoneBackground(proxy: proxy, data: data, visibleCount: visibleCount, sellColor: .red,
-                               xDomain: 0...60, yDomain: yMin...yMax)
-            }
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    badgeOverlay(badges: badges, data: data, visibleCount: visibleCount, proxy: proxy, geo: geo)
-                }
-                .accessibilityHidden(true)
-            }
-            .frame(height: 220)
-            .accessibleChart(descriptor: chartDescriptor)
-
-            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-                LegendAreaSwatch(color: .mint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
-                LegendAreaSwatch(color: .red, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .introCardStyle()
-        .task {
-            if reduceMotion { animationProgress = 1.0 }
-            else { withAnimation(.easeInOut(duration: 2.5)) { animationProgress = 1.0 } }
+        PriceTargetZoneChart(
+            subtitle: "Buy low, sell high — automatically",
+            badges: badges,
+            sellColor: .red,
+            chartDescriptor: chartDescriptor
+        ) {
+            LegendAreaSwatch(color: .mint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
+            LegendAreaSwatch(color: .red, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
         }
     }
 }

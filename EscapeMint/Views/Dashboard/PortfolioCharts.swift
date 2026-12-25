@@ -272,65 +272,97 @@ private struct AllocationPieChart: View {
 
 // MARK: - Dashboard Time Series Charts
 
-struct DashboardAPYChart: View {
+private struct DashboardPerformanceChart: View {
+    let title: String
+    let inspectionTitle: String
+    let yAxisTitle: String
+    let isPercent: Bool
+    let seriesSuffix: String
     let points: [PortfolioTimeSeriesPoint]
+    let realized: (PortfolioTimeSeriesPoint) -> Double
+    let unrealized: ((PortfolioTimeSeriesPoint) -> Double)?
+    let liquid: (PortfolioTimeSeriesPoint) -> Double
+    let formatValue: (Double) -> String
 
     private var chartDescriptor: AccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized APY \(formatPercent(last.realizedAPY)), Liquid APY \(formatPercent(last.liquidAPY))."
+        var specs: [AccessibleSeriesSpec<PortfolioTimeSeriesPoint>] = [
+            AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized)
+        ]
+        var parts = ["Realized\(seriesSuffix) \(formatValue(realized(last)))"]
+        if let unrealized {
+            specs.append(AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized))
+            parts.append("Unrealized\(seriesSuffix) \(formatValue(unrealized(last)))")
+        }
+        specs.append(AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid))
+        parts.append("Liquid\(seriesSuffix) \(formatValue(liquid(last)))")
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
         return AccessibleChartDescriptor.timeSeries(
-            title: "APY",
+            title: title,
             summary: summary,
             points: points,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "APY",
-            yFormat: .percent,
-            series: [
-                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
-                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
-            ]
+            yAxisTitle: yAxisTitle,
+            yFormat: isPercent ? .percent : .currency(decimals: 2),
+            series: specs
         )
     }
 
     var body: some View {
         let data = points
-        let hasNegative = data.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
+        let hasNegative = data.contains { realized($0) < 0 || liquid($0) < 0 }
+        let liquidStyle: ChartSeriesStyle = unrealized == nil ? .dashed : .dotted
 
-        EMChartCard(title: "APY") {
+        EMChartCard(title: title) {
             if let last = data.last {
-                LegendLine(color: .mint, style: .solid, label: "Realized \(formatPercent(last.realizedAPY))")
-                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatPercent(last.liquidAPY))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
+                if let unrealized {
+                    LegendLine(color: .orange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
+                }
+                LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
             }
         } chart: {
             if data.count >= 2 {
                 Chart {
                     ForEach(data) { pt in
                         let d = pt.parsedDate
-                        AreaMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
+                        AreaMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
                             .foregroundStyle(Color.blue.opacity(0.1))
                             .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("R.APY", pt.realizedAPY))
+                        LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
                             .foregroundStyle(by: .value("Type", "Realized"))
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
+                        if let unrealized {
+                            LineMark(x: .value("Date", d), y: .value("Unrealized", unrealized(pt)))
+                                .foregroundStyle(by: .value("Type", "Unrealized"))
+                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
+                        LineMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
                             .foregroundStyle(by: .value("Type", "Liquid"))
-                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                            .lineStyle(liquidStyle.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNegative { emZeroLine() }
                 }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
+                .chartForegroundStyleScale(
+                    unrealized == nil
+                        ? ["Realized": Color.mint, "Liquid": Color.blue]
+                        : ["Realized": Color.mint, "Unrealized": Color.orange, "Liquid": Color.blue]
+                )
                 .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emPercentAxis() }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
                 .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "APY (%)", entries: data, descriptor: chartDescriptor) { pt in
-                    [
-                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                    ]
+                .accessibleChartInspection(title: inspectionTitle, entries: data, descriptor: chartDescriptor) { pt in
+                    var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
+                    if let unrealized {
+                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange))
+                    }
+                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue))
+                    return lines
                 }
             } else {
                 emChartPlaceholder
@@ -339,77 +371,41 @@ struct DashboardAPYChart: View {
     }
 }
 
+struct DashboardAPYChart: View {
+    let points: [PortfolioTimeSeriesPoint]
+
+    var body: some View {
+        DashboardPerformanceChart(
+            title: "APY",
+            inspectionTitle: "APY (%)",
+            yAxisTitle: "APY",
+            isPercent: true,
+            seriesSuffix: " APY",
+            points: points,
+            realized: \.realizedAPY,
+            unrealized: nil,
+            liquid: \.liquidAPY,
+            formatValue: { formatPercent($0) }
+        )
+    }
+}
+
 struct DashboardGainChart: View {
     let points: [PortfolioTimeSeriesPoint]
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
-        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.realized)), Unrealized \(formatCurrency(last.unrealized)), Liquid \(formatCurrency(last.liquid))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: "Gain ($)",
-            summary: summary,
-            points: points,
-            date: \.parsedDate,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Gain",
-            yFormat: .currency(decimals: 2),
-            series: [
-                AccessibleSeriesSpec(name: "Realized", value: \.realized),
-                AccessibleSeriesSpec(name: "Unrealized", value: \.unrealized),
-                AccessibleSeriesSpec(name: "Liquid", value: \.liquid),
-            ]
-        )
-    }
-
     var body: some View {
-        let data = points
-        let hasNegative = data.contains { $0.realized < 0 || $0.liquid < 0 }
-
-        EMChartCard(title: "Gain ($)") {
-            if let last = data.last {
-                LegendLine(color: .mint, style: .solid, label: "Realized \(formatCurrency(last.realized))")
-                LegendLine(color: .orange, style: .dashed, label: "Unrealized \(formatCurrency(last.unrealized))")
-                LegendLine(color: .blue, style: .dotted, label: "Liquid \(formatCurrency(last.liquid))")
-            }
-        } chart: {
-            if data.count >= 2 {
-                Chart {
-                    ForEach(data) { pt in
-                        let d = pt.parsedDate
-                        AreaMark(x: .value("Date", d), y: .value("Liquid", pt.liquid))
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Realized", pt.realized))
-                            .foregroundStyle(by: .value("Type", "Realized"))
-                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Unrealized", pt.unrealized))
-                            .foregroundStyle(by: .value("Type", "Unrealized"))
-                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Liquid", pt.liquid))
-                            .foregroundStyle(by: .value("Type", "Liquid"))
-                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNegative { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Unrealized": Color.orange, "Liquid": Color.blue])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emCurrencyAxis() }
-                .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Gain ($)", entries: data, descriptor: chartDescriptor) { pt in
-                    [
-                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.realized), color: .mint),
-                        ChartReadoutLine(label: "Unrealized", value: formatCurrency(pt.unrealized), color: .orange),
-                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquid), color: .blue),
-                    ]
-                }
-            } else {
-                emChartPlaceholder
-            }
-        }
+        DashboardPerformanceChart(
+            title: "Gain ($)",
+            inspectionTitle: "Gain ($)",
+            yAxisTitle: "Gain",
+            isPercent: false,
+            seriesSuffix: "",
+            points: points,
+            realized: \.realized,
+            unrealized: \.unrealized,
+            liquid: \.liquid,
+            formatValue: { formatCurrency($0) }
+        )
     }
 }
 
@@ -565,6 +561,80 @@ struct DashboardFundSizeChart: View {
     }
 }
 
+private func cashAssetRatios(for pt: PortfolioTimeSeriesPoint) -> (cash: Double, asset: Double) {
+    let total = pt.cashBalance + pt.assetValue
+    return total > 0 ? (pt.cashBalance / total, pt.assetValue / total) : (0, 0)
+}
+
+private struct DashboardCashAssetStackedChart<Legend: View>: View {
+    let title: String
+    let assetSeriesName: String
+    let isPercent: Bool
+    let points: [PortfolioTimeSeriesPoint]
+    let chartDescriptor: AccessibleChartDescriptor?
+    let values: (PortfolioTimeSeriesPoint) -> (cash: Double, asset: Double)
+    let formatValue: (Double) -> String
+    @ViewBuilder let legend: () -> Legend
+
+    var body: some View {
+        let data = points
+        EMChartCard(title: title) {
+            legend()
+        } chart: {
+            if data.count >= 2 {
+                let chartView = Chart(data) { pt in
+                    let d = pt.parsedDate
+                    let pair = values(pt)
+                    AreaMark(
+                        x: .value("Date", d),
+                        y: .value("Value", pair.cash),
+                        stacking: .standard
+                    )
+                    .foregroundStyle(by: .value("Type", "Cash"))
+                    .interpolationMethod(.linear)
+                    AreaMark(
+                        x: .value("Date", d),
+                        y: .value("Value", pair.asset),
+                        stacking: .standard
+                    )
+                    .foregroundStyle(by: .value("Type", assetSeriesName))
+                    .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", d), y: .value("Boundary", pair.cash), series: .value("Boundary", "Cash"))
+                        .foregroundStyle(Color.mint)
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
+                        .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", d), y: .value("Boundary", pair.cash + pair.asset), series: .value("Boundary", assetSeriesName))
+                        .foregroundStyle(Color.purple)
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                        .interpolationMethod(.linear)
+                }
+                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), assetSeriesName: Color.purple.opacity(0.6)])
+                .chartXAxis { emDateAxisTemporal() }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartLegend(.hidden)
+                .frame(height: Layout.dashboardChartHeight)
+
+                Group {
+                    if isPercent {
+                        chartView.chartYScale(domain: 0.0...1.0)
+                    } else {
+                        chartView
+                    }
+                }
+                .accessibleChartInspection(title: title, entries: data, descriptor: chartDescriptor) { pt in
+                    let pair = values(pt)
+                    return [
+                        ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint),
+                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .purple),
+                    ]
+                }
+            } else {
+                emChartPlaceholder
+            }
+        }
+    }
+}
+
 struct DashboardLiquidValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
 
@@ -588,52 +658,17 @@ struct DashboardLiquidValueChart: View {
     }
 
     var body: some View {
-        let data = points
-
-        EMChartCard(title: "Liquid Value") {
+        DashboardCashAssetStackedChart(
+            title: "Liquid Value",
+            assetSeriesName: "Assets",
+            isPercent: false,
+            points: points,
+            chartDescriptor: chartDescriptor,
+            values: { ($0.cashBalance, $0.assetValue) },
+            formatValue: { formatCurrency($0) }
+        ) {
             LegendLine(color: .mint, style: .solid, label: "Cash")
             LegendLine(color: .purple, style: .dashed, label: "Assets")
-        } chart: {
-            if data.count >= 2 {
-                Chart(data) { pt in
-                    let d = pt.parsedDate
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Value", pt.cashBalance),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Cash"))
-                    .interpolationMethod(.linear)
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Value", pt.assetValue),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Assets"))
-                    .interpolationMethod(.linear)
-                    LineMark(x: .value("Date", d), y: .value("Boundary", pt.cashBalance), series: .value("Boundary", "Cash"))
-                        .foregroundStyle(Color.mint)
-                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                        .interpolationMethod(.linear)
-                    LineMark(x: .value("Date", d), y: .value("Boundary", pt.cashBalance + pt.assetValue), series: .value("Boundary", "Assets"))
-                        .foregroundStyle(Color.purple)
-                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                        .interpolationMethod(.linear)
-                }
-                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), "Assets": Color.purple.opacity(0.6)])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emCurrencyAxis() }
-                .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Liquid Value", entries: data, descriptor: chartDescriptor) { pt in
-                    [
-                        ChartReadoutLine(label: "Cash", value: formatCurrency(pt.cashBalance), color: .mint),
-                        ChartReadoutLine(label: "Assets", value: formatCurrency(pt.assetValue), color: .purple),
-                    ]
-                }
-            } else {
-                emChartPlaceholder
-            }
         }
     }
 }
@@ -718,10 +753,8 @@ struct DashboardCashVsAssetChart: View {
 
     private var chartDescriptor: AccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
-        let total = last.cashBalance + last.assetValue
-        let cashPct = total > 0 ? last.cashBalance / total : 0
-        let assetPct = total > 0 ? last.assetValue / total : 0
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatPercent(cashPct)), Asset \(formatPercent(assetPct))."
+        let pair = cashAssetRatios(for: last)
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatPercent(pair.cash)), Asset \(formatPercent(pair.asset))."
         return AccessibleChartDescriptor.stackedArea(
             title: "Cash vs Asset",
             summary: summary,
@@ -732,76 +765,26 @@ struct DashboardCashVsAssetChart: View {
             yFormat: .percent,
             yDomain: 0.0...1.0,
             series: [
-                AccessibleSeriesSpec(name: "Cash") { pt in
-                    let t = pt.cashBalance + pt.assetValue
-                    return t > 0 ? pt.cashBalance / t : 0
-                },
-                AccessibleSeriesSpec(name: "Asset") { pt in
-                    let t = pt.cashBalance + pt.assetValue
-                    return t > 0 ? pt.assetValue / t : 0
-                },
+                AccessibleSeriesSpec(name: "Cash", value: { cashAssetRatios(for: $0).cash }),
+                AccessibleSeriesSpec(name: "Asset", value: { cashAssetRatios(for: $0).asset }),
             ]
         )
     }
 
     var body: some View {
-        let data = points
-
-        EMChartCard(title: "Cash vs Asset") {
-            if let last = data.last {
-                let total = last.cashBalance + last.assetValue
-                let cashPct = total > 0 ? last.cashBalance / total : 0
-                let assetPct = total > 0 ? last.assetValue / total : 0
-                LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(cashPct))")
-                LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(assetPct))")
-            }
-        } chart: {
-            if data.count >= 2 {
-                Chart(data) { pt in
-                    let d = pt.parsedDate
-                    let total = pt.cashBalance + pt.assetValue
-                    let cashPct = total > 0 ? pt.cashBalance / total : 0
-                    let assetPct = total > 0 ? pt.assetValue / total : 0
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Pct", cashPct),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Cash"))
-                    .interpolationMethod(.linear)
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Pct", assetPct),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Asset"))
-                    .interpolationMethod(.linear)
-                    LineMark(x: .value("Date", d), y: .value("Boundary", cashPct), series: .value("Boundary", "Cash"))
-                        .foregroundStyle(Color.mint)
-                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                        .interpolationMethod(.linear)
-                    LineMark(x: .value("Date", d), y: .value("Boundary", cashPct + assetPct), series: .value("Boundary", "Asset"))
-                        .foregroundStyle(Color.purple)
-                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                        .interpolationMethod(.linear)
-                }
-                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), "Asset": Color.purple.opacity(0.6)])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emPercentAxis() }
-                .chartYScale(domain: 0.0...1.0)
-                .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Cash vs Asset", entries: data, descriptor: chartDescriptor) { pt in
-                    let total = pt.cashBalance + pt.assetValue
-                    let cashPct = total > 0 ? pt.cashBalance / total : 0
-                    let assetPct = total > 0 ? pt.assetValue / total : 0
-                    return [
-                        ChartReadoutLine(label: "Cash", value: formatPercent(cashPct), color: .mint),
-                        ChartReadoutLine(label: "Asset", value: formatPercent(assetPct), color: .purple),
-                    ]
-                }
-            } else {
-                emChartPlaceholder
+        DashboardCashAssetStackedChart(
+            title: "Cash vs Asset",
+            assetSeriesName: "Asset",
+            isPercent: true,
+            points: points,
+            chartDescriptor: chartDescriptor,
+            values: cashAssetRatios(for:),
+            formatValue: { formatPercent($0) }
+        ) {
+            if let last = points.last {
+                let pair = cashAssetRatios(for: last)
+                LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(pair.cash))")
+                LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
             }
         }
     }
