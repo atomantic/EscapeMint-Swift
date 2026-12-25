@@ -29,38 +29,56 @@ struct PortfolioTimeSeriesPoint: DateIdentifiable {
 /// Tracks running state for a single fund's entries, enabling O(total_entries)
 /// computation across all sampled dates instead of O(dates × entries) per fund.
 private struct FundMetricsCursor {
+    private enum Accumulator {
+        case standard(FundAccumulator)
+        case derivatives(DerivativesAccumulator)
+
+        func position(config: FundConfig, asOfDate: String) -> FundPosition {
+            switch self {
+            case .standard(let acc):
+                return acc.position(config: config, asOfDate: asOfDate)
+            case .derivatives(let acc):
+                return acc.position(config: config, asOfDate: asOfDate)
+            }
+        }
+    }
+
     let fund: FundData
     let sortedEntries: [FundEntry]
     private(set) var index = 0
-    private var accumulator: FundAccumulator
+    private var accumulator: Accumulator
 
     init(fund: FundData) {
         self.fund = fund
         self.sortedEntries = sortedChronologically(fund.entries)
-        self.accumulator = FundAccumulator(config: fund.config)
+        if fund.config.fund_type == .derivatives {
+            self.accumulator = .derivatives(DerivativesAccumulator())
+        } else {
+            self.accumulator = .standard(FundAccumulator(config: fund.config))
+        }
     }
 
     /// Advance cursor to include all entries with date <= target date
     mutating func advance(to date: String) {
-        while index < sortedEntries.count && sortedEntries[index].date <= date {
-            accumulator.apply(sortedEntries[index])
-            index += 1
+        switch accumulator {
+        case .standard(var acc):
+            while index < sortedEntries.count && sortedEntries[index].date <= date {
+                acc.apply(sortedEntries[index])
+                index += 1
+            }
+            accumulator = .standard(acc)
+        case .derivatives(var acc):
+            while index < sortedEntries.count && sortedEntries[index].date <= date {
+                acc.apply(sortedEntries[index])
+                index += 1
+            }
+            accumulator = .derivatives(acc)
         }
     }
 
     /// Fund totals at the current cursor position.
     func position(asOfDate: String) -> FundPosition {
-        guard fund.config.fund_type == .derivatives else {
-            return accumulator.position(config: fund.config, asOfDate: asOfDate)
-        }
-        var fundCopy = fund
-        fundCopy.entries = Array(sortedEntries[0..<index])
-        let metrics = computeDerivativesFundMetrics(fundCopy, asOfDate: asOfDate).metrics
-        return FundPosition(
-            fundSize: metrics.fundSize, currentValue: metrics.currentValue, cash: metrics.cash,
-            startInput: metrics.startInput, realized: metrics.realizedGains, unrealized: metrics.unrealizedGains,
-            weightedCapital: metrics.timeWeightedFundSize * Double(metrics.daysActive), daysActive: metrics.daysActive
-        )
+        accumulator.position(config: fund.config, asOfDate: asOfDate)
     }
 }
 
