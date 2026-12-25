@@ -1,26 +1,111 @@
 import SwiftUI
 
+/// Persists snoozed alert IDs stamped with their local calendar date so overdue
+/// reminders stay hidden for the rest of the day and automatically return the next day.
+enum DismissedAlertsStore {
+    static func calendarDayKey(for date: Date = Date(), calendar: Calendar = .current) -> String {
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(
+            format: "%04d-%02d-%02d",
+            components.year ?? 0,
+            components.month ?? 0,
+            components.day ?? 0
+        )
+    }
+
+    static func load(
+        from defaults: UserDefaults = .standard,
+        key: String = AppStorageKeys.dismissedAlerts,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Set<String> {
+        guard let stored = defaults.dictionary(forKey: key) as? [String: String] else {
+            return []
+        }
+        let today = calendarDayKey(for: now, calendar: calendar)
+        let active = stored.filter { $0.value == today }
+        if active.count != stored.count {
+            if active.isEmpty {
+                defaults.removeObject(forKey: key)
+            } else {
+                defaults.set(active, forKey: key)
+            }
+        }
+        return Set(active.keys)
+    }
+
+    static func save(
+        _ ids: Set<String>,
+        to defaults: UserDefaults = .standard,
+        key: String = AppStorageKeys.dismissedAlerts,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) {
+        if ids.isEmpty {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        let today = calendarDayKey(for: now, calendar: calendar)
+        var payload: [String: String] = [:]
+        payload.reserveCapacity(ids.count)
+        for id in ids {
+            payload[id] = today
+        }
+        defaults.set(payload, forKey: key)
+    }
+}
+
 struct ActionableFundsBanner: View {
     let actionableFunds: [ActionableFund]
     @Binding var dismissedIds: Set<String>
     @State private var showDismissed = false
 
-    var visibleFunds: [ActionableFund] {
+    nonisolated static func visibleFunds(
+        from actionableFunds: [ActionableFund],
+        dismissedIds: Set<String>,
+        showDismissed: Bool
+    ) -> [ActionableFund] {
         showDismissed ? actionableFunds : actionableFunds.filter { !dismissedIds.contains($0.id) }
+    }
+
+    nonisolated static func headerCount(
+        actionableFunds: [ActionableFund],
+        dismissedIds: Set<String>,
+        showDismissed: Bool
+    ) -> Int {
+        showDismissed
+            ? actionableFunds.count
+            : visibleFunds(from: actionableFunds, dismissedIds: dismissedIds, showDismissed: false).count
+    }
+
+    nonisolated static func headerTitle(count: Int) -> String {
+        "\(count) fund\(count == 1 ? "" : "s") need\(count == 1 ? "s" : "") attention"
+    }
+
+    var visibleFunds: [ActionableFund] {
+        Self.visibleFunds(from: actionableFunds, dismissedIds: dismissedIds, showDismissed: showDismissed)
     }
 
     var dismissedCount: Int {
         actionableFunds.filter { dismissedIds.contains($0.id) }.count
     }
 
+    private var headerCount: Int {
+        Self.headerCount(
+            actionableFunds: actionableFunds,
+            dismissedIds: dismissedIds,
+            showDismissed: showDismissed
+        )
+    }
+
     var body: some View {
-        if !visibleFunds.isEmpty || dismissedCount > 0 {
+        if !visibleFunds.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "bell.badge.fill")
                         .foregroundColor(.orange)
                         .accessibilityHidden(true)
-                    Text("\(actionableFunds.count) fund\(actionableFunds.count == 1 ? "" : "s") need\(actionableFunds.count == 1 ? "s" : "") attention")
+                    Text(Self.headerTitle(count: headerCount))
                         .font(.headline).foregroundColor(.textPrimary)
                     Spacer()
                     if dismissedCount > 0 {

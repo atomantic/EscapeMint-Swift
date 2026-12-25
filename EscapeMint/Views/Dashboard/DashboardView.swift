@@ -17,10 +17,11 @@ struct DashboardView: View, SizeClassAware {
     @State private var isLoadingSampleData = false
     @State private var toastMessage: String?
     @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
-    @State private var showCharts = true
+    @AppStorage(AppStorageKeys.dashboardShowCharts) private var showCharts = true
+    @AppStorage(AppStorageKeys.dashboardSegment) private var selectedSegment: DashboardSegment = .funds
     @State private var platformFilter: String? = nil
     @State private var viewMode: ViewMode = .grid
-    @State private var dismissedAlertIds: Set<String> = []
+    @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
     @State private var collapsedDashPlatforms: Set<String> = []
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
@@ -35,6 +36,12 @@ struct DashboardView: View, SizeClassAware {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    enum DashboardSegment: String, CaseIterable, Sendable {
+        case funds = "Funds"
+        case analytics = "Analytics"
+    }
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -83,8 +90,36 @@ struct DashboardView: View, SizeClassAware {
         store.isLoaded && activeSummaries.contains { !$0.fund.entries.isEmpty }
     }
 
+    private var dismissedAlertCount: Int {
+        filteredAlerts.filter { dismissedAlertIds.contains($0.id) }.count
+    }
+
+    private var visibleAlertCount: Int {
+        filteredAlerts.filter { !dismissedAlertIds.contains($0.id) }.count
+    }
+
+    private var hasAllAlertsDismissed: Bool {
+        dismissedAlertCount > 0 && visibleAlertCount == 0
+    }
+
+    private func restoreDismissedAlerts() {
+        dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+    }
+
+    nonisolated static func shouldLoadCharts(isMacOS: Bool, showCharts: Bool, segment: DashboardSegment) -> Bool {
+        isMacOS ? showCharts : segment == .analytics
+    }
+
+    private var shouldLoadCharts: Bool {
+        #if os(macOS)
+        Self.shouldLoadCharts(isMacOS: true, showCharts: showCharts, segment: selectedSegment)
+        #else
+        Self.shouldLoadCharts(isMacOS: false, showCharts: showCharts, segment: selectedSegment)
+        #endif
+    }
+
     private var chartScope: DashboardScope? {
-        showCharts && chartDataAvailable ? dashboardScope : nil
+        shouldLoadCharts && chartDataAvailable ? dashboardScope : nil
     }
 
     var body: some View {
@@ -114,7 +149,24 @@ struct DashboardView: View, SizeClassAware {
             guard let chartScope else { return }
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onAppear { loadDashCollapsedState() }
+        .onChange(of: dismissedAlertIds) { _, newValue in
+            DismissedAlertsStore.save(newValue)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                let loaded = DismissedAlertsStore.load()
+                if loaded != dismissedAlertIds {
+                    dismissedAlertIds = loaded
+                }
+            }
+        }
+        .onAppear {
+            loadDashCollapsedState()
+            let loaded = DismissedAlertsStore.load()
+            if loaded != dismissedAlertIds {
+                dismissedAlertIds = loaded
+            }
+        }
         .portfolioImportPresenter(coordinator: importCoordinator)
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)
@@ -249,24 +301,39 @@ struct DashboardView: View, SizeClassAware {
                         }
                         .padding(.horizontal)
                     }
-                    if !filteredAlerts.isEmpty {
-                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                    switch selectedSegment {
+                    case .funds:
+                        if !filteredAlerts.isEmpty {
+                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                                .padding(.horizontal)
+                        }
+                        if hasEntryData {
+                            iosFundsSummaryGrid
+                        }
+                        fundList
                             .padding(.horizontal)
+                    case .analytics:
+                        if hasEntryData {
+                            iosMetricsGrid
+                        }
+                        if let chartScope {
+                            if let points = cache.dashboardTimeSeries[chartScope] {
+                                let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                                iosDashboardCharts(points: points, marginPoints: marginPoints)
+                            } else {
+                                chartLoadingIndicator
+                            }
+                        } else if !hasEntryData {
+                            Text("Add entries to view analytics")
+                                .font(.subheadline)
+                                .foregroundColor(.textSecondary)
+                                .padding(.vertical, 32)
+                        }
                     }
-                    if hasEntryData {
-                        iosMetricsGrid
-                    }
+                } else {
+                    fundList
+                        .padding(.horizontal)
                 }
-                if let chartScope {
-                    if let points = cache.dashboardTimeSeries[chartScope] {
-                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                        iosDashboardCharts(points: points, marginPoints: marginPoints)
-                    } else {
-                        chartLoadingIndicator
-                    }
-                }
-                fundList
-                    .padding(.horizontal)
             }
             .padding(.bottom, 32)
         }
@@ -282,20 +349,32 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - iOS Header Controls
 
     @ViewBuilder
+    private var iosSegmentPicker: some View {
+        Picker("Dashboard section", selection: $selectedSegment) {
+            ForEach(DashboardSegment.allCases, id: \.self) { segment in
+                Text(segment.rawValue).tag(segment)
+            }
+        }
+        .pickerStyle(.segmented)
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+        .accessibilityLabel("Dashboard section")
+    }
+
+    @ViewBuilder
     private var iosHeaderControls: some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                    .font(.caption).foregroundColor(.textSecondary)
-                Spacer()
-                if chartDataAvailable {
-                    Toggle("Show charts", isOn: $showCharts)
-                    .toggleStyle(.switch)
-                    .tint(.mint)
-                    .labelsHidden()
-                    .accessibilityLabel("Show charts")
-                    Text("Charts")
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
                         .font(.caption).foregroundColor(.textSecondary)
+                    iosSegmentPicker
+                }
+            } else {
+                HStack {
+                    Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
+                        .font(.caption).foregroundColor(.textSecondary)
+                    Spacer()
+                    iosSegmentPicker
                 }
             }
             if platforms.count > 1 {
@@ -319,12 +398,41 @@ struct DashboardView: View, SizeClassAware {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if selectedSegment == .funds && hasAllAlertsDismissed {
+                HStack {
+                    Button(action: restoreDismissedAlerts) {
+                        Label(
+                            "Restore \(dismissedAlertCount) snoozed alert\(dismissedAlertCount == 1 ? "" : "s")",
+                            systemImage: "bell.badge"
+                        )
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
+                    Spacer()
+                }
+            }
         }
         .padding(.horizontal)
         .padding(.top, 4)
     }
 
-    // MARK: - iOS Metrics Grid
+    // MARK: - iOS Metrics Grids
+
+    @ViewBuilder
+    private var iosFundsSummaryGrid: some View {
+        let p = filteredPortfolio
+        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
+        LazyVGrid(columns: columns, spacing: 8) {
+            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
+            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
+            MetricCard(label: "Realized", value: formatCurrency(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false))
+            MetricCard(label: "Liquid", value: formatCurrency(p.totalGainUsd), color: Color.gain(p.totalGainUsd))
+        }
+        .padding(.horizontal)
+    }
 
     @ViewBuilder
     private var iosMetricsGrid: some View {
@@ -420,6 +528,25 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private func headerControls(compact: Bool) -> some View {
         HStack {
+            if hasAllAlertsDismissed {
+                Button(action: restoreDismissedAlerts) {
+                    if compact {
+                        Image(systemName: "bell.badge")
+                            .font(.callout)
+                    } else {
+                        Label(
+                            "Restore \(dismissedAlertCount) alert\(dismissedAlertCount == 1 ? "" : "s")",
+                            systemImage: "bell.badge"
+                        )
+                        .font(.callout)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .help("Restore \(dismissedAlertCount) snoozed reminder\(dismissedAlertCount == 1 ? "" : "s")")
+                .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
+            }
+
             if chartDataAvailable {
                 // Charts toggle
                 Toggle(isOn: $showCharts) {
