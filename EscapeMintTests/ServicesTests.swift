@@ -1086,26 +1086,27 @@ final class ServicesTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = FundDataStore(store: makeIsolatedFundStore())
-        // 8 non-due funds (last entry on asOfDate, 30-day interval) + 2 due funds (old entry, 7-day interval).
+        let today = todayString()
+        // 8 non-due funds (last entry today, 30-day interval) + 2 due funds (old entry, 7-day interval).
         var funds: [FundData] = (1...8).map { i in
             FundData(
                 platform: "broker", ticker: "ND\(i)",
                 config: FundConfig(fund_type: .crypto, status: .active, interval_days: 30, accumulate: true),
-                entries: [FundEntry(date: "2026-02-01", value: 1000, action: .BUY, amount: 1000)]
+                entries: [FundEntry(date: today, value: 1000, action: .BUY, amount: 1000)]
             )
         }
         funds.append(FundData(
             platform: "coinbase", ticker: "DUE1",
             config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
-            entries: [FundEntry(date: "2026-01-01", value: 500, action: .BUY, amount: 500)]
+            entries: [FundEntry(date: "2020-01-01", value: 500, action: .BUY, amount: 500)]
         ))
         funds.append(FundData(
             platform: "coinbase", ticker: "DUE2",
             config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
-            entries: [FundEntry(date: "2026-01-01", value: 600, action: .BUY, amount: 600)]
+            entries: [FundEntry(date: "2020-01-01", value: 600, action: .BUY, amount: 600)]
         ))
 
-        store.seedForPreview(funds, asOfDate: "2026-02-01")
+        store.seedForPreview(funds, asOfDate: today)
         let provider = WidgetDataProvider()
         provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
         await provider.flush()
