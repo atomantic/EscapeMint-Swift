@@ -78,11 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let window = NSApp.orderedWindows.first(where: portfolioWindows.contains)
             ?? portfolioWindows.anyObject {
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         reopenWindow?()
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     @objc private func handleWorkspaceLockNotification(_ notification: Notification) {
@@ -303,7 +303,8 @@ struct ContentView: View {
                 get: { store.lastDiskWriteError != nil },
                 set: { if !$0 { store.lastDiskWriteError = nil } }
             ),
-            message: store.lastDiskWriteError ?? ""
+            message: store.lastDiskWriteError ?? "",
+            severity: .error
         )
         .alert(
             "Changed on Two Devices",
@@ -650,18 +651,22 @@ struct MacContentView: View {
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 if store.isICloud {
                     Button {
                         Task { await ICloudSyncMonitor.shared.syncNow() }
                     } label: {
-                        if ICloudSyncMonitor.shared.isSyncing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                                .foregroundColor(.textMuted)
-                                .font(.callout)
+                        Group {
+                            if ICloudSyncMonitor.shared.isSyncing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath.icloud")
+                                    .foregroundColor(.textMuted)
+                                    .font(.callout)
+                            }
                         }
+                        .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
@@ -701,34 +706,14 @@ struct MacContentView: View {
             // Active funds grouped by platform
             Section("Active Funds") {
                 ForEach(groupedActive, id: \.0) { platform, platformFunds in
-                    // Platform header — tap navigates AND toggles collapse
-                    HStack {
-                        Image(systemName: isSidebarCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Image(systemName: "building.2")
-                            .font(.caption).foregroundColor(.textMuted)
-                        Text(platform.capitalized)
-                            .font(.callout).fontWeight(.medium)
-                            .foregroundColor(selectedNav == .platform(platform) ? .mint : .textPrimary)
-                        Spacer()
-                        Text("\(platformFunds.count)")
-                            .font(.caption2)
-                            .foregroundColor(.textMuted)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        selectedNav = .platform(platform)
-                        toggleSidebarPlatform(platform, closed: false)
-                    }
+                    // Platform header — navigates AND toggles collapse
+                    sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: false)
 
                     // Individual funds (collapsible)
                     if !isSidebarCollapsed(platform, closed: false) {
                         ForEach(platformFunds) { fund in
                             HStack(spacing: 6) {
-                                Circle()
-                                    .fill(Color.forCategory(fund.config.category))
-                                    .frame(width: 6, height: 6)
+                                CategoryBadge(category: fund.config.category, size: 9)
                                 Text(fund.ticker.uppercased())
                                     .font(.callout)
                                 Spacer()
@@ -738,7 +723,7 @@ struct MacContentView: View {
                                     let isHold = rec.action == .HOLD
                                     Text(rec.action.rawValue)
                                         .font(.caption2).fontWeight(.semibold)
-                                        .foregroundColor(isHold ? .textMuted : .white)
+                                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
                                         .padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Color.backgroundForAction(rec.action))
                                         .cornerRadius(3)
@@ -756,32 +741,12 @@ struct MacContentView: View {
             if !closedFunds.isEmpty {
                 Section("Closed Funds") {
                     ForEach(groupedClosed, id: \.0) { platform, platformFunds in
-                        HStack {
-                            Image(systemName: isSidebarCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                            Image(systemName: "building.2")
-                                .font(.caption).foregroundColor(.textMuted)
-                            Text(platform.capitalized)
-                                .font(.callout).fontWeight(.medium)
-                                .foregroundColor(selectedNav == .platform(platform) ? .mint : .textMuted)
-                            Spacer()
-                            Text("\(platformFunds.count)")
-                                .font(.caption2)
-                                .foregroundColor(.textMuted)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            selectedNav = .platform(platform)
-                            toggleSidebarPlatform(platform, closed: true)
-                        }
+                        sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: true)
 
                         if !isSidebarCollapsed(platform, closed: true) {
                             ForEach(platformFunds) { fund in
                                 HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(Color.forCategory(fund.config.category))
-                                        .frame(width: 6, height: 6)
+                                    CategoryBadge(category: fund.config.category, size: 9)
                                     Text(fund.ticker.uppercased())
                                         .font(.callout)
                                         .foregroundColor(.textMuted)
@@ -818,6 +783,50 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
+    }
+
+    @ViewBuilder
+    private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
+        let isSelected = selectedNav == .platform(platform)
+        let isCollapsed = isSidebarCollapsed(platform, closed: closed)
+        CollapsibleSectionHeader(isExpanded: !isCollapsed) {
+            selectedNav = .platform(platform)
+            toggleSidebarPlatform(platform, closed: closed)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2).foregroundColor(.textMuted)
+                    .frame(width: 12)
+                    .accessibilityHidden(true)
+                Image(systemName: isSelected ? "building.2.fill" : "building.2")
+                    .font(.caption).foregroundColor(isSelected ? .mint : .textMuted)
+                    .accessibilityHidden(true)
+                Text(platform.capitalized)
+                    .font(.callout).fontWeight(isSelected ? .bold : .medium)
+                    .foregroundColor(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundColor(.mint)
+                        .accessibilityHidden(true)
+                }
+                Spacer()
+                Text("\(count)")
+                    .font(.caption2)
+                    .foregroundColor(.textMuted)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(isSelected ? Color.mint.opacity(0.12) : .clear)
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
+            )
+        }
+        .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityHint("Selects \(platform.capitalized) and toggles fund list")
     }
 
     @ViewBuilder

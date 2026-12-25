@@ -21,7 +21,7 @@ final class StorageTests: XCTestCase {
 
     // MARK: - TSV Round-Trip
 
-    func testTSVRoundTripAllFields() {
+    func testTSVRoundTripAllFields() throws {
         let entry = FundEntry(
             date: "2025-01-15", value: 1500.50, cash: 3000, action: .BUY,
             amount: 500, shares: 10, price: 150.05, dividend: 25.50,
@@ -33,7 +33,7 @@ final class StorageTests: XCTestCase {
         )
 
         let tsv = buildTSV([entry])
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 1)
         let p = parsed[0]
@@ -61,10 +61,10 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(p.margin, 750)
     }
 
-    func testTSVRoundTripMinimalEntry() {
+    func testTSVRoundTripMinimalEntry() throws {
         let entry = FundEntry(date: "2025-06-01", value: 42.0)
         let tsv = buildTSV([entry])
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].date, "2025-06-01")
@@ -75,7 +75,7 @@ final class StorageTests: XCTestCase {
         XCTAssertNil(parsed[0].shares)
     }
 
-    func testTSVRoundTripMultipleEntries() {
+    func testTSVRoundTripMultipleEntries() throws {
         let entries = [
             FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
             FundEntry(date: "2025-01-08", value: 1050, action: .HOLD),
@@ -83,7 +83,7 @@ final class StorageTests: XCTestCase {
             FundEntry(date: "2025-01-22", value: 900, action: .BUY, amount: 100),
         ]
         let tsv = buildTSV(entries)
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 4)
         XCTAssertEqual(parsed[0].action, .BUY)
@@ -92,41 +92,41 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(parsed[3].action, .BUY)
     }
 
-    func testTSVNotesEscapeRoundTrip() {
+    func testTSVNotesEscapeRoundTrip() throws {
         let entry = FundEntry(date: "2025-01-01", value: 100, notes: "line1\tcolumn2\nnewline")
         let tsv = buildTSV([entry])
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].notes, "line1\tcolumn2\nnewline")
     }
 
-    func testTSVNotesUnicodeRoundTrip() {
+    func testTSVNotesUnicodeRoundTrip() throws {
         // Emoji, combining marks, RTL. All must survive TSV serialization
         // since notes is the only free-form user-entered field.
         let notes = "✅ café — Ω شكرا 🎉 a\u{0301}"  // emoji + accented + RTL + combining
         let entry = FundEntry(date: "2025-01-01", value: 100, notes: notes)
         let tsv = buildTSV([entry])
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].notes, notes)
     }
 
-    func testTSVWindowsLineEndings() {
+    func testTSVWindowsLineEndings() throws {
         let tsv = "date\tvalue\tcash\taction\r\n2025-01-01\t1000\t\tBUY\r\n"
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
         XCTAssertEqual(parsed.count, 1)
         XCTAssertEqual(parsed[0].date, "2025-01-01")
         XCTAssertEqual(parsed[0].value, 1000)
     }
 
-    func testTSVAllActions() {
+    func testTSVAllActions() throws {
         var entries: [FundEntry] = []
         for action in FundAction.allCases {
             entries.append(FundEntry(date: "2025-01-01", value: 100, action: action, amount: 10))
         }
         let tsv = buildTSV(entries)
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, FundAction.allCases.count)
         for (i, action) in FundAction.allCases.enumerated() {
@@ -140,10 +140,10 @@ final class StorageTests: XCTestCase {
 
     /// A data row with FEWER columns than the header must still parse, with the absent
     /// trailing columns left nil — not crash or shift values.
-    func testParseTSVShortRowFillsMissingColumnsWithNil() {
+    func testReadableTSVShortRowFillsMissingColumnsWithNil() throws {
         // Only date, value, cash, action provided (4 of 22 columns).
         let tsv = "\(Self.tsvHeader)\n2025-01-01\t1000\t250\tBUY\n"
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 1)
         let e = parsed[0]
@@ -159,20 +159,16 @@ final class StorageTests: XCTestCase {
         XCTAssertNil(e.margin)
     }
 
-    /// Per #18, a row with an empty `date` column is DROPPED (not surfaced as a zeroed
-    /// FundEntry that would poison APY/gain math). Contract pinned here.
-    func testParseTSVEmptyDateRowIsDropped() {
-        // Row 1: empty date (should be dropped). Row 2: valid.
+    /// Strict `readableTSV` rejects a file containing a row with an empty `date` column
+    /// (returning `nil` rather than silently dropping the row and risking a rewrite).
+    func testReadableTSVRejectsEmptyDateRow() {
+        // Row 1: empty date (causes strict rejection). Row 2: valid.
         let tsv = "\(Self.tsvHeader)\n\t1000\t\tBUY\n2025-02-01\t1100\t\tHOLD\n"
-        let parsed = parseTSV(tsv)
-
-        XCTAssertEqual(parsed.count, 1, "Empty-date row must be filtered out")
-        XCTAssertEqual(parsed[0].date, "2025-02-01")
-        XCTAssertEqual(parsed[0].action, .HOLD)
+        XCTAssertNil(readableTSV(tsv), "Empty-date row must cause readableTSV to return nil")
     }
 
-    /// parseEntryRow is the per-row gate: a missing/empty date returns nil so parseTSV's
-    /// compactMap drops it; a good row returns a populated entry.
+    /// parseEntryRow is the per-row gate: a missing/empty date returns nil so readableTSV
+    /// rejects the file; a good row returns a populated entry.
     func testParseEntryRowReturnsNilForEmptyDate() {
         let headers = Self.tsvHeader.split(separator: "\t").map(String.init)
         let dropped = parseEntryRow("\t999\t\tBUY", headers: headers, rowIndex: 1)
@@ -183,15 +179,16 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(kept?.action, .SELL)
     }
 
-    /// Non-numeric text in a numeric column falls back to 0 (via `Double(val) ?? 0`) for
-    /// `value`, and to nil for optional numeric columns that fail to parse.
-    func testParseTSVNonNumericValueFallsBackToZero() {
-        let tsv = "\(Self.tsvHeader)\n2025-01-01\tNaNsense\tabc\tBUY\n"
-        let parsed = parseTSV(tsv)
+    /// Strict `readableTSV` rejects rows with non-numeric `value`, while optional numeric
+    /// columns that fail to parse still fall back to `nil` on rows with a valid `value`.
+    func testReadableTSVRejectsNonNumericValueAndDropsInvalidOptionalNumbers() throws {
+        let badValueTSV = "\(Self.tsvHeader)\n2025-01-01\tNaNsense\tabc\tBUY\n"
+        XCTAssertNil(readableTSV(badValueTSV), "Non-numeric value must cause readableTSV to return nil")
 
+        let validValueTSV = "\(Self.tsvHeader)\n2025-01-01\t1000\tabc\tBUY\n"
+        let parsed = try XCTUnwrap(readableTSV(validValueTSV))
         XCTAssertEqual(parsed.count, 1)
-        // `value` is non-optional → bad text becomes 0.
-        XCTAssertEqual(parsed[0].value, 0, accuracy: 0.01)
+        XCTAssertEqual(parsed[0].value, 1000, accuracy: 0.01)
         // `cash` is optional → `roundCurrency(Double("abc"))` = nil.
         XCTAssertNil(parsed[0].cash)
         XCTAssertEqual(parsed[0].action, .BUY)
@@ -199,9 +196,9 @@ final class StorageTests: XCTestCase {
 
     /// Extra columns BEYOND the header are ignored — the parser only consumes columns
     /// named by the header, so trailing junk doesn't corrupt parsed fields.
-    func testParseTSVIgnoresExtraColumnsBeyondHeader() {
+    func testReadableTSVIgnoresExtraColumnsBeyondHeader() throws {
         let tsv = "\(Self.tsvHeader)\n2025-01-01\t1000\t250\tBUY\t100\t10\t150\t\t\t\t\t\t\t\tnote\t\t\t\t\t\t\t\tEXTRA1\tEXTRA2\n"
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 1)
         let e = parsed[0]
@@ -216,15 +213,16 @@ final class StorageTests: XCTestCase {
 
     /// A file with only a header (no data rows) yields no entries — and crucially does
     /// not trap on the `lines.count > 1` guard boundary.
-    func testParseTSVHeaderOnlyFileReturnsEmpty() {
-        let parsed = parseTSV("\(Self.tsvHeader)\n")
+    func testReadableTSVHeaderOnlyFileReturnsEmpty() throws {
+        let parsed = try XCTUnwrap(readableTSV("\(Self.tsvHeader)\n"))
         XCTAssertEqual(parsed.count, 0)
     }
 
-    /// A truly empty string yields no entries (guard handles count <= 1).
-    func testParseTSVEmptyFileReturnsEmpty() {
-        XCTAssertEqual(parseTSV("").count, 0)
-        XCTAssertEqual(parseTSV("\n").count, 0)
+    /// A truly empty string is rejected (`nil`) by `readableTSV` so an empty download
+    /// is never mistaken for an empty history.
+    func testReadableTSVEmptyFileReturnsNil() {
+        XCTAssertNil(readableTSV(""))
+        XCTAssertNil(readableTSV("\n"))
     }
 
     // MARK: - JSON Config Round-Trip
@@ -600,7 +598,7 @@ final class StorageTests: XCTestCase {
     // MARK: - Backup JSON Entry Serialization
 
     func testBackupEntryRoundTripThroughTSV() {
-        // Simulate the backup JSON -> TSV -> parseTSV pipeline
+        // Simulate the backup JSON -> TSV -> readableTSV pipeline
         let entryDict: [String: Any] = [
             "date": "2025-03-01",
             "value": 1500.0,
@@ -679,7 +677,7 @@ final class StorageTests: XCTestCase {
         let backedUpEntries = try String(
             contentsOf: backupDir.appending(path: "\(original.id).tsv", directoryHint: .notDirectory), encoding: .utf8
         )
-        let parsedBackup = parseTSV(backedUpEntries)
+        let parsedBackup = try XCTUnwrap(readableTSV(backedUpEntries))
         XCTAssertEqual(parsedBackup.count, 1)
         XCTAssertEqual(parsedBackup.first?.date, original.entries[0].date)
         XCTAssertEqual(parsedBackup.first?.value, original.entries[0].value)

@@ -32,11 +32,12 @@ private let columns: [Col] = [
 ]
 
 struct BacktestTransactions: View {
-    let result: BacktestResult
+    let entries: [BacktestResult.BacktestEntry]
+    let reversedEntries: [BacktestResult.BacktestEntry]
     @Binding var sortOrder: BacktestView.SortOrder
 
     var body: some View {
-        let sorted = sortOrder == .asc ? result.entries : result.entries.reversed()
+        let sorted = sortOrder == .asc ? entries : reversedEntries
 
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: true) {
@@ -53,9 +54,13 @@ struct BacktestTransactions: View {
                                         Text(col.title)
                                         Text(sortOrder == .asc ? "\u{25B2}" : "\u{25BC}")
                                             .font(.caption2)
+                                            .accessibilityHidden(true)
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Date")
+                                .accessibilityValue(sortOrder == .asc ? "Ascending" : "Descending")
+                                .accessibilityHint("Toggles sort order")
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
@@ -93,7 +98,7 @@ struct BacktestTransactions: View {
 
             // Footer
             HStack {
-                Text("\(result.entries.count) entries")
+                Text("\(entries.count) entries")
                     .font(.caption2).foregroundColor(.textMuted)
                 Spacer()
             }
@@ -125,12 +130,16 @@ struct BacktestTransactions: View {
             cell(entry.dividend > 0.01 ? formatCurrency(entry.dividend) : "-", width: columns[6].width, color: .mint)
             cell(formatCurrency(entry.sumDividends), width: columns[7].width, color: .mint.opacity(0.7))
             cell(entry.action?.rawValue ?? "HOLD", width: columns[8].width, color: actionColor(entry.action))
-            cell(entry.amount > 0 ? formatCurrency(entry.amount) : "-", width: columns[9].width,
-                 color: entry.amount > 0 ? (entry.action == .BUY ? .green : .red) : .textMuted)
+            cell(
+                signedActionAmount(entry),
+                width: columns[9].width,
+                color: entry.amount > 0 ? (entry.action == .BUY ? .green : .red) : .textMuted,
+                trend: entry.amount > 0 ? (entry.action == .BUY ? .inflow : .outflow) : .neutral
+            )
             cell(formatCurrency(max(0, entry.invested)), width: columns[10].width, color: .blue)
-            cell(formatCurrency(entry.unrealized), width: columns[11].width, color: entry.unrealized >= 0 ? .green : .red)
-            cell(formatCurrency(entry.realized), width: columns[12].width, color: entry.realized >= 0 ? .green : .red)
-            cell(formatCurrency(entry.liquidPnL), width: columns[13].width, color: entry.liquidPnL >= 0 ? .green : .red)
+            cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: entry.unrealized >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.unrealized))
+            cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: entry.realized >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.realized))
+            cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: entry.liquidPnL >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.liquidPnL))
             cell(formatCurrency(entry.expectedTarget), width: columns[14].width, color: .cyan)
         }
         .font(.caption2.monospaced())
@@ -139,12 +148,20 @@ struct BacktestTransactions: View {
         .background(bgColor)
     }
 
-    private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color) -> some View {
-        Text(text)
+    private func signedActionAmount(_ entry: BacktestResult.BacktestEntry) -> String {
+        guard entry.amount > 0 else { return "-" }
+        let sign = entry.action == .BUY ? "+" : "-"
+        return "\(sign)\(formatCurrency(entry.amount))"
+    }
+
+    private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color, trend: MetricTrend = .neutral) -> some View {
+        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        return Text(text)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .frame(width: width, alignment: alignment)
             .foregroundColor(color)
+            .accessibilityLabel("\(text)\(suffix)")
     }
 
     private func actionColor(_ action: FundAction?) -> Color {

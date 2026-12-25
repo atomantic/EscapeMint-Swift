@@ -189,12 +189,37 @@ private func zoneBackground(proxy: ChartProxy, data: [PriceTargetPoint], visible
                 }
 
                 if showBuyZone {
-                    context.fill(buyPath, with: .color(.mint.opacity(0.4)))
+                    context.fill(buyPath, with: .color(.mint.opacity(0.35)))
+                    var buyCtx = context
+                    buyCtx.clip(to: buyPath)
+                    var hatch = Path()
+                    let step: CGFloat = 8
+                    var x = plotArea.minX - plotArea.height
+                    while x < plotArea.maxX + plotArea.height {
+                        hatch.move(to: CGPoint(x: x, y: plotArea.maxY))
+                        hatch.addLine(to: CGPoint(x: x + plotArea.height, y: plotArea.minY))
+                        x += step
+                    }
+                    buyCtx.stroke(hatch, with: .color(.mint.opacity(0.75)), lineWidth: 1)
+                    context.stroke(buyPath, with: .color(.mint), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                 }
-                context.fill(sellPath, with: .color(sellColor.opacity(0.4)))
+                context.fill(sellPath, with: .color(sellColor.opacity(0.35)))
+                var sellCtx = context
+                sellCtx.clip(to: sellPath)
+                var sellHatch = Path()
+                let sellStep: CGFloat = 8
+                var sxStart = plotArea.minX - plotArea.height
+                while sxStart < plotArea.maxX + plotArea.height {
+                    sellHatch.move(to: CGPoint(x: sxStart, y: plotArea.minY))
+                    sellHatch.addLine(to: CGPoint(x: sxStart + plotArea.height, y: plotArea.maxY))
+                    sxStart += sellStep
+                }
+                sellCtx.stroke(sellHatch, with: .color(sellColor.opacity(0.75)), lineWidth: 1)
+                context.stroke(sellPath, with: .color(sellColor), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
             }
         }
     }
+    .accessibilityHidden(true)
 }
 
 /// Finds local minima (BUY) and maxima (SELL) relative to target line
@@ -226,13 +251,14 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
             if let xPos = proxy.position(forX: pt.x),
                let yPos = proxy.position(forY: pt.price) {
                 Text(badge.isBuy ? "BUY" : "SELL")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(.white)
+                    .font(.caption2).fontWeight(.bold)
+                    .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(badge.isBuy ? Color.mint : Color.red)
+                    .background(badge.isBuy ? Color.accentFill : Color.red)
                     .cornerRadius(3)
                     .position(x: plotArea.origin.x + xPos,
                               y: plotArea.origin.y + yPos + (badge.isBuy ? 16 : -16))
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -280,15 +306,36 @@ struct MarketGrowthChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animationProgress: Double = 0
 
-    private let data: [GrowthPoint] = {
+    private let data: [GrowthPoint]
+    private let chartDescriptor: AccessibleChartDescriptor?
+
+    init() {
         var pts: [GrowthPoint] = []
         var value = 100.0
         for i in 0...20 {
             pts.append(GrowthPoint(id: i, year: 2005 + i, value: value))
             value *= 1.10
         }
-        return pts
-    }()
+        self.data = pts
+        let endValue = pts.last?.value ?? 673
+        let summary = "$100 invested growing at 10% annually from 2005 to 2025, ending at $\(Int(endValue.rounded()))."
+        self.chartDescriptor = AccessibleChartDescriptor.numericSeries(
+            title: "Market Growth",
+            summary: summary,
+            points: pts,
+            xAxisTitle: "Year",
+            xIsYear: true,
+            x: { Double($0.year) },
+            xLabel: { "\($0.year)" },
+            xDomain: 2005...2025,
+            yAxisTitle: "Value",
+            yFormat: .wholeDollar,
+            yDomain: 0...(endValue * 1.1),
+            series: [
+                AccessibleSeriesSpec(name: "Value", value: \.value)
+            ]
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -321,6 +368,7 @@ struct MarketGrowthChart: View {
             }
             .chartYAxis { introDollarAxis() }
             .frame(height: 220)
+            .accessibleChart(descriptor: chartDescriptor)
 
             if visibleCount >= data.count {
                 Text("$\(Int(data.last?.value ?? 0))")
@@ -346,6 +394,7 @@ struct VolatilityComparisonChart: View {
     private let data: [DualLinePoint]
     private let yMin: Double
     private let yMax: Double
+    private let chartDescriptor: AccessibleChartDescriptor?
 
     init() {
         var pts: [DualLinePoint] = []
@@ -361,8 +410,32 @@ struct VolatilityComparisonChart: View {
         }
         self.data = pts
         let allValues = pts.flatMap { [$0.straight, $0.volatile] }
-        self.yMin = (allValues.min() ?? 0) * 0.9
-        self.yMax = (allValues.max() ?? 200) * 1.1
+        let computedYMin = (allValues.min() ?? 0) * 0.9
+        let computedYMax = (allValues.max() ?? 200) * 1.1
+        self.yMin = computedYMin
+        self.yMax = computedYMax
+
+        let startVal = Int((pts.first?.straight ?? 100).rounded())
+        let endVal = Int((pts.last?.straight ?? 161).rounded())
+        let minVolatile = Int((pts.map(\.volatile).min() ?? 100).rounded())
+        let maxVolatile = Int((pts.map(\.volatile).max() ?? 161).rounded())
+        let summary = "Same destination, different journey. Expected 10% growth moves smoothly from $\(startVal) to $\(endVal), while Reality fluctuates between $\(minVolatile) and $\(maxVolatile) before finishing at $\(endVal)."
+        self.chartDescriptor = AccessibleChartDescriptor.numericSeries(
+            title: "Volatility Comparison",
+            summary: summary,
+            points: pts,
+            xAxisTitle: "Progress",
+            x: \.x,
+            xLabel: { "Step \(Int($0.x.rounded()))" },
+            xDomain: 0...100,
+            yAxisTitle: "Value",
+            yFormat: .wholeDollar,
+            yDomain: computedYMin...computedYMax,
+            series: [
+                AccessibleSeriesSpec(name: "Expected (10%)", value: \.straight),
+                AccessibleSeriesSpec(name: "Reality", value: \.volatile),
+            ]
+        )
     }
 
     var body: some View {
@@ -395,10 +468,11 @@ struct VolatilityComparisonChart: View {
             .chartYAxis { introDollarAxis() }
             .chartLegend(.hidden)
             .frame(height: 220)
+            .accessibleChart(descriptor: chartDescriptor)
 
-            HStack(spacing: 16) {
-                LegendDot(color: .textMuted, label: "Expected (10%)")
-                LegendDot(color: .mint, label: "Reality")
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                LegendLine(color: .textMuted, style: .dashed, label: "Expected (10%)")
+                LegendLine(color: .mint, style: .solid, label: "Reality")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -420,6 +494,7 @@ struct TraditionalDCAChart: View {
     private let yMin: Double
     private let yMax: Double
     private let buyPoints: [BuySellBadge]
+    private let chartDescriptor: AccessibleChartDescriptor?
 
     init() {
         let shared = sharedPriceTargetData
@@ -428,11 +503,42 @@ struct TraditionalDCAChart: View {
         self.yMax = shared.yMax
         // Place BUY badges at evenly-spaced x positions across the chart
         let targetXs: [Double] = [5, 15, 25, 35, 45, 55]
-        self.buyPoints = targetXs.enumerated().compactMap { idx, targetX in
+        let computedBuyPoints: [BuySellBadge] = targetXs.enumerated().compactMap { idx, targetX in
             // Find the data point closest to this x position
             guard let pt = shared.data.min(by: { abs($0.x - targetX) < abs($1.x - targetX) }) else { return nil }
             return BuySellBadge(id: idx, x: Double(pt.id), price: pt.price, isBuy: true)
         }
+        self.buyPoints = computedBuyPoints
+
+        let zones = analyzePriceTargetZones(points: shared.data.map { ($0.x, $0.price, $0.target) })
+        let buySignalPoints: [AccessibleChartPoint] = computedBuyPoints.map { badge in
+            let pt = shared.data[Int(badge.x)]
+            return AccessibleChartPoint(
+                x: pt.x,
+                y: pt.price,
+                label: "Buy signal at period \(Int(pt.x.rounded())): \(AccessibleChartValueFormat.wholeDollar.format(pt.price))"
+            )
+        }
+        let summary = "Traditional DCA: always buying, never selling. \(computedBuyPoints.count) scheduled buy signals and 0 sell signals across \(zones.sellZones.count) missed sell opportunity zones above target (periods \(zones.formattedIntervals(zones.sellZones))) and \(zones.buyZones.count) below-target zones (periods \(zones.formattedIntervals(zones.buyZones)))."
+        self.chartDescriptor = AccessibleChartDescriptor.numericSeries(
+            title: "Traditional DCA",
+            summary: summary,
+            points: shared.data,
+            xAxisTitle: "Period",
+            x: \.x,
+            xLabel: { "Period \(Int($0.x.rounded()))" },
+            xDomain: 0...60,
+            yAxisTitle: "Price",
+            yFormat: .wholeDollar,
+            yDomain: shared.yMin...shared.yMax,
+            series: [
+                AccessibleSeriesSpec(name: "Price", value: \.price),
+                AccessibleSeriesSpec(name: "Target", value: \.target),
+            ],
+            discreteSeries: [
+                AccessibleChartSeries(name: "Buy Signals", isContinuous: false, points: buySignalPoints)
+            ]
+        )
     }
 
     var body: some View {
@@ -458,15 +564,14 @@ struct TraditionalDCAChart: View {
                 GeometryReader { geo in
                     badgeOverlay(badges: buyPoints, data: data, visibleCount: visibleCount, proxy: proxy, geo: geo)
                 }
+                .accessibilityHidden(true)
             }
             .frame(height: 220)
+            .accessibleChart(descriptor: chartDescriptor)
 
-            HStack(spacing: 16) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.orange.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Missed sell opportunity").font(.caption2).foregroundColor(.textMuted)
-                }
-                LegendDot(color: .orange, label: "Target growth")
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                LegendAreaSwatch(color: .orange, label: "Missed sell opportunity", dash: [5, 3], hatch: .backSlash)
+                LegendLine(color: .orange, style: .dashed, label: "Target growth")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -488,13 +593,54 @@ struct BuySellZonesChart: View {
     private let yMin: Double
     private let yMax: Double
     private let badges: [BuySellBadge]
+    private let chartDescriptor: AccessibleChartDescriptor?
 
     init() {
         let shared = sharedPriceTargetData
         self.data = shared.data
         self.yMin = shared.yMin
         self.yMax = shared.yMax
-        self.badges = findBuySellBadges(in: shared.data)
+        let computedBadges = findBuySellBadges(in: shared.data)
+        self.badges = computedBadges
+
+        let zones = analyzePriceTargetZones(points: shared.data.map { ($0.x, $0.price, $0.target) })
+        let buySignalPoints: [AccessibleChartPoint] = computedBadges.filter(\.isBuy).map { badge in
+            let pt = shared.data[Int(badge.x)]
+            return AccessibleChartPoint(
+                x: pt.x,
+                y: pt.price,
+                label: "Buy signal at period \(Int(pt.x.rounded())): \(AccessibleChartValueFormat.wholeDollar.format(pt.price))"
+            )
+        }
+        let sellSignalPoints: [AccessibleChartPoint] = computedBadges.filter { !$0.isBuy }.map { badge in
+            let pt = shared.data[Int(badge.x)]
+            return AccessibleChartPoint(
+                x: pt.x,
+                y: pt.price,
+                label: "Sell signal at period \(Int(pt.x.rounded())): \(AccessibleChartValueFormat.wholeDollar.format(pt.price))"
+            )
+        }
+        let summary = "Buy low, sell high automatically. \(zones.buyZones.count) buy zones below target (periods \(zones.formattedIntervals(zones.buyZones))) with \(buySignalPoints.count) buy signals, and \(zones.sellZones.count) sell zones above target (periods \(zones.formattedIntervals(zones.sellZones))) with \(sellSignalPoints.count) sell signals."
+        self.chartDescriptor = AccessibleChartDescriptor.numericSeries(
+            title: "Buy and Sell Zones",
+            summary: summary,
+            points: shared.data,
+            xAxisTitle: "Period",
+            x: \.x,
+            xLabel: { "Period \(Int($0.x.rounded()))" },
+            xDomain: 0...60,
+            yAxisTitle: "Price",
+            yFormat: .wholeDollar,
+            yDomain: shared.yMin...shared.yMax,
+            series: [
+                AccessibleSeriesSpec(name: "Price", value: \.price),
+                AccessibleSeriesSpec(name: "Target", value: \.target),
+            ],
+            discreteSeries: [
+                AccessibleChartSeries(name: "Buy Signals", isContinuous: false, points: buySignalPoints),
+                AccessibleChartSeries(name: "Sell Signals", isContinuous: false, points: sellSignalPoints),
+            ]
+        )
     }
 
     var body: some View {
@@ -520,18 +666,14 @@ struct BuySellZonesChart: View {
                 GeometryReader { geo in
                     badgeOverlay(badges: badges, data: data, visibleCount: visibleCount, proxy: proxy, geo: geo)
                 }
+                .accessibilityHidden(true)
             }
             .frame(height: 220)
+            .accessibleChart(descriptor: chartDescriptor)
 
-            HStack(spacing: 16) {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.mint.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Buy zone (below target)").font(.caption2).foregroundColor(.textMuted)
-                }
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 2).fill(Color.red.opacity(0.5)).frame(width: 12, height: 12)
-                    Text("Sell zone (above target)").font(.caption2).foregroundColor(.textMuted)
-                }
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                LegendAreaSwatch(color: .mint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
+                LegendAreaSwatch(color: .red, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -547,6 +689,7 @@ struct BuySellZonesChart: View {
 
 struct LeverageComparisonChart: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var animationProgress: Double = 0
     @State private var viewMode: LeverageViewMode = .price
     @State private var cachedPriceData: [LeveragePoint] = []
@@ -568,12 +711,28 @@ struct LeverageComparisonChart: View {
         return minVal...maxVal
     }
 
+    private var viewModePicker: some View {
+        Picker("View", selection: $viewMode) {
+            ForEach(LeverageViewMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("View", selection: $viewMode) {
-                ForEach(LeverageViewMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    viewModePicker.pickerStyle(.menu)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        viewModePicker
+                            .pickerStyle(.segmented)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        viewModePicker
+                            .pickerStyle(.menu)
+                    }
+                }
             }
-            .pickerStyle(.segmented).frame(width: 200)
             .frame(maxWidth: .infinity, alignment: .center)
 
             Text(viewMode == .price ? "Price: Normalized to 100 at start" : "DCA: $100/week invested")
@@ -594,13 +753,34 @@ struct LeverageComparisonChart: View {
                 return minDate...maxDate
             }()
 
+            let descriptor: AccessibleChartDescriptor? = {
+                guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
+                let yFmt: AccessibleChartValueFormat = viewMode == .price ? .number(decimals: 1) : .wholeDollar
+                let chartTitle = viewMode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+                let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final BRGNX \(yFmt.format(last.brgnx)), SPXL \(yFmt.format(last.spxl))."
+                return AccessibleChartDescriptor.timeSeries(
+                    title: chartTitle,
+                    summary: summary,
+                    points: sampled,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: viewMode == .price ? "Normalized Price" : "Portfolio Value",
+                    yFormat: yFmt,
+                    yDomain: fullRange,
+                    series: [
+                        AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
+                        AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
+                    ]
+                )
+            }()
+
             Chart {
                 ForEach(visible) { point in
                     let date = point.dateValue
                     LineMark(x: .value("Date", date), y: .value("BRGNX", point.brgnx), series: .value("Series", "BRGNX"))
-                        .foregroundStyle(Color.blue).lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.monotone)
+                        .foregroundStyle(Color.blue).lineStyle(ChartSeriesStyle.solid.strokeStyle).interpolationMethod(.monotone)
                     LineMark(x: .value("Date", date), y: .value("SPXL", point.spxl), series: .value("Series", "SPXL"))
-                        .foregroundStyle(Color.mint).lineStyle(StrokeStyle(lineWidth: 2)).interpolationMethod(.monotone)
+                        .foregroundStyle(Color.mint).lineStyle(ChartSeriesStyle.dashed.strokeStyle).interpolationMethod(.monotone)
                 }
             }
             .chartXAxis { emDateAxisTemporal() }
@@ -609,10 +789,14 @@ struct LeverageComparisonChart: View {
             .chartYAxis { introKAxis() }
             .chartLegend(.hidden)
             .frame(height: 220)
+            .accessibleChart(
+                label: descriptor?.accessibilityLabel ?? "Leverage Comparison. Loading historical data.",
+                descriptor: descriptor
+            )
 
-            HStack(spacing: 16) {
-                LegendDot(color: .blue, label: "BRGNX (Russell 1000)")
-                LegendDot(color: .mint, label: "SPXL (3x leveraged)")
+            FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                LegendLine(color: .blue, style: .solid, label: "BRGNX (Russell 1000)")
+                LegendLine(color: .mint, style: .dashed, label: "SPXL (3x leveraged)")
             }
             .frame(maxWidth: .infinity, alignment: .center)
         }
@@ -669,47 +853,37 @@ struct LeverageComparisonChart: View {
 
 struct ModeComparisonChart: View {
     var preloader: ModeComparisonPreloader
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var chartMinHeight: CGFloat = 180
 
     var body: some View {
         VStack(spacing: 12) {
             if let harvest = preloader.harvestResult, let accumulate = preloader.accumulateResult {
-                HStack(spacing: 12) {
-                    modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                    modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 12) {
+                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                    }
                 }
 
-                HStack(spacing: 12) {
-                    legendItem(color: .orange, label: "Value", style: .line)
-                    legendItem(color: .investedPurple, label: "Invested", style: .square)
-                    legendItem(color: .mint, label: "Cash", style: .square)
-                    legendItem(color: .cyan, label: "Target", style: .dashed)
+                FlowLayout(spacing: 12, lineSpacing: 4, alignment: .center) {
+                    LegendLine(color: .orange, style: .solid, label: "Value")
+                    LegendLine(color: .investedPurple, style: .dotted, label: "Invested")
+                    LegendLine(color: .mint, style: .dashDot, label: "Cash")
+                    LegendLine(color: .cyan, style: .dashed, label: "Target")
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 ProgressView("Loading backtest data...")
-                    .frame(height: 180).frame(maxWidth: .infinity)
+                    .frame(minHeight: chartMinHeight).frame(maxWidth: .infinity)
             }
         }
         .introCardStyle()
-    }
-
-    private enum LegendStyle { case line, square, dashed }
-
-    @ViewBuilder
-    private func legendItem(color: Color, label: String, style: LegendStyle) -> some View {
-        HStack(spacing: 4) {
-            switch style {
-            case .line:
-                RoundedRectangle(cornerRadius: 1).fill(color).frame(width: 12, height: 2)
-            case .square:
-                RoundedRectangle(cornerRadius: 2).fill(color.opacity(0.6)).frame(width: 8, height: 8)
-            case .dashed:
-                HStack(spacing: 1) {
-                    ForEach(0..<3, id: \.self) { _ in Rectangle().fill(color).frame(width: 3, height: 2) }
-                }
-            }
-            Text(label).font(.system(size: 9)).foregroundColor(.textMuted)
-        }
     }
 
     @ViewBuilder
@@ -720,6 +894,27 @@ struct ModeComparisonChart: View {
             var m = 0.0
             for e in result.entries { m = max(m, e.equity, e.invested + e.cash, e.expectedTarget) }
             return m * 1.1
+        }()
+
+        let descriptor: AccessibleChartDescriptor? = {
+            guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
+            let summary = "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity, decimals: 0)), Invested \(formatCurrency(last.invested, decimals: 0)), Cash \(formatCurrency(last.cash, decimals: 0)), Target \(formatCurrency(last.expectedTarget, decimals: 0))."
+            return AccessibleChartDescriptor.timeSeries(
+                title: title,
+                summary: summary,
+                points: sampled,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 0),
+                yDomain: sanitizedChartRange(0, yMax),
+                series: [
+                    AccessibleSeriesSpec(name: "Value", value: \.equity),
+                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                ]
+            )
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -739,15 +934,24 @@ struct ModeComparisonChart: View {
                     AreaMark(x: .value("Date", date), y: .value("Amount", entry.cash), stacking: .standard)
                         .foregroundStyle(by: .value("Fill", "Cash"))
                         .interpolationMethod(.linear)
+                    // Distinct boundary strokes for stacked areas
+                    LineMark(x: .value("Date", date), y: .value("InvestedTop", entry.invested), series: .value("Series", "InvestedBoundary"))
+                        .foregroundStyle(Color.investedPurple)
+                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
+                        .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", date), y: .value("CashTop", entry.invested + entry.cash), series: .value("Series", "CashBoundary"))
+                        .foregroundStyle(Color.mint)
+                        .lineStyle(ChartSeriesStyle.dashDot.strokeStyle)
+                        .interpolationMethod(.linear)
                     // Target line (dashed cyan)
                     LineMark(x: .value("Date", date), y: .value("Target", entry.expectedTarget), series: .value("Series", "Target"))
                         .foregroundStyle(Color.cyan)
-                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
-                    // Value/equity line (orange)
+                    // Value/equity line (solid orange)
                     LineMark(x: .value("Date", date), y: .value("Value", entry.equity), series: .value("Series", "Value"))
                         .foregroundStyle(Color.orange)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
             }
@@ -757,15 +961,19 @@ struct ModeComparisonChart: View {
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
                             Text(yearFormatter.string(from: date))
-                                .font(.system(size: 8)).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundColor(.textMuted)
                         }
                     }
                 }
             }
             .chartYScale(domain: 0...yMax)
-            .chartYAxis { introKAxis(desiredCount: 4, labelFont: .system(size: 8)) }
+            .chartYAxis { introKAxis(desiredCount: 4) }
             .chartLegend(.hidden)
-            .frame(height: 180)
+            .frame(minHeight: chartMinHeight)
+            .accessibleChart(
+                label: descriptor?.accessibilityLabel ?? title,
+                descriptor: descriptor
+            )
         }
     }
 }
@@ -802,18 +1010,33 @@ struct PathRiskChart: View {
                 let visible = Array(points.prefix(visibleCount))
                 let yMax = (points.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
                 let xDomain = (points.first?.date ?? Date())...(points.last?.date ?? Date())
+                let descriptor = AccessibleChartDescriptor.timeSeries(
+                    title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
+                    summary: summary,
+                    points: points,
+                    date: \.date,
+                    dateLabel: { $0.date.formatted(date: .abbreviated, time: .omitted) },
+                    yAxisTitle: "Portfolio Value",
+                    yFormat: .currency(decimals: 0),
+                    yDomain: sanitizedChartRange(0, yMax),
+                    series: [
+                        AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
+                        AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),
+                        AccessibleSeriesSpec(name: "VTI", value: \.benchmark),
+                    ]
+                )
 
                 Chart {
                     ForEach(visible) { point in
                         LineMark(x: .value("Date", point.date), y: .value("3x only", point.leveraged), series: .value("Series", "3x only"))
                             .foregroundStyle(Color.orange)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         LineMark(x: .value("Date", point.date), y: .value("1x fallback", point.fallback), series: .value("Series", "1x fallback"))
                             .foregroundStyle(Color.mint)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         LineMark(x: .value("Date", point.date), y: .value("VTI", point.benchmark), series: .value("Series", "VTI"))
                             .foregroundStyle(Color.blue)
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     }
                 }
                 .chartXScale(domain: xDomain)
@@ -822,12 +1045,15 @@ struct PathRiskChart: View {
                 .chartYAxis { introKAxis() }
                 .chartLegend(.hidden)
                 .frame(height: 220)
-                .accessibilityLabel(summary)
+                .accessibleChart(
+                    label: descriptor?.accessibilityLabel ?? summary,
+                    descriptor: descriptor
+                )
 
-                HStack(spacing: 16) {
-                    LegendDot(color: .orange, label: "3x only")
-                    LegendDot(color: .mint, label: "1x fallback")
-                    LegendDot(color: .blue, label: "VTI")
+                FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+                    LegendLine(color: .orange, style: .solid, label: "3x only")
+                    LegendLine(color: .mint, style: .dashed, label: "1x fallback")
+                    LegendLine(color: .blue, style: .dotted, label: "VTI")
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
 

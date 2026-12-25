@@ -654,7 +654,7 @@ final class ServicesTests: XCTestCase {
     /// With the injectable `SearchableIndexing` seam (#63) we can now assert the
     /// items handed to Spotlight directly rather than only proving the call path
     /// doesn't trap. The per-fund `uniqueIdentifier` must be exactly `FundData.id`
-    /// ("platform-ticker") — if that drifts, deindexFund(id:) targets the wrong item.
+    /// ("platform-ticker") — if that drifts, Spotlight reconciliation targets the wrong item.
     func testSpotlightIndexerIndexesItemsWithFundIdAndDomain() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
@@ -687,17 +687,14 @@ final class ServicesTests: XCTestCase {
                        "Spotlight description must not leak monetary values (PII)")
     }
 
-    /// deindexFund(id:) and deindexAll() route to the right delete API with the
-    /// expected identifiers — now observable through the injected index.
+    /// deindexAll() routes to the right delete API with the expected domain
+    /// identifier — now observable through the injected index.
     func testSpotlightIndexerDeindexRoutesToCorrectIdentifiers() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
 
-        indexer.deindexFund(id: "coinbase-BTC")
         indexer.deindexAll()
 
-        XCTAssertEqual(spy.deletedIdentifiers, ["coinbase-BTC"],
-                       "deindexFund deletes by the fund's unique identifier")
         XCTAssertEqual(spy.deletedDomains, ["net.shadowpuppet.EscapeMint.funds"],
                        "deindexAll deletes the whole funds domain")
     }

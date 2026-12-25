@@ -10,20 +10,24 @@ struct EscapeMintLoadingView: View {
     var recoveryAction: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Scale the hero glyph with Dynamic Type so it grows alongside the
+    // surrounding title instead of staying a fixed 44pt.
+    @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 44
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
             let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             VStack(spacing: 28) {
                 VStack(spacing: 10) {
                     Image(systemName: "chart.xyaxis.line")
-                        .font(.system(size: 44, weight: .semibold))
+                        .font(.system(size: iconSize, weight: .semibold))
                         .foregroundStyle(Color.mint)
                         .rotationEffect(.degrees(sin(time * 1.4) * 4))
                         .accessibilityHidden(true)
                     Text("EscapeMint")
                         .font(.system(.largeTitle, design: .rounded, weight: .bold))
                         .foregroundStyle(Color.textPrimary)
+                        .sectionHeading()
                 }
 
                 VStack(spacing: 16) {
@@ -68,10 +72,13 @@ struct EscapeMintLoadingBanner: View {
     var totalCount: Int = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isMotionPaused = false
+
+    private var motionPaused: Bool { reduceMotion || isMotionPaused }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
-            let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: motionPaused)) { timeline in
+            let time = motionPaused ? 0 : timeline.date.timeIntervalSinceReferenceDate
             HStack(spacing: 12) {
                 MiniMarketPulse(time: time)
                     .frame(width: 64, height: 36)
@@ -94,6 +101,19 @@ struct EscapeMintLoadingBanner: View {
                 }
 
                 Spacer()
+                if !reduceMotion {
+                    Button {
+                        isMotionPaused.toggle()
+                    } label: {
+                        Image(systemName: isMotionPaused ? "play.circle" : "pause.circle")
+                            .font(.callout)
+                            .foregroundColor(.textSecondary)
+                            .minAccessibleTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
+                    .help(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
+                }
                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                     .font(.callout)
                     .foregroundColor(.mint)

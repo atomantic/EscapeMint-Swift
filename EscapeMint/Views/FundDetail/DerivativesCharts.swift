@@ -32,8 +32,8 @@ struct ClosedFundStateCard: View {
                     StatBox(label: "Total Returned", value: formatCurrencyFull(cm.totalReturnedUsd, decimals: d), showCard: false)
                 }
                 GridRow {
-                    StatBox(label: "Net Gain/Loss", value: "\(formatCurrencyFull(cm.netGainUsd, decimals: d)) (\(formatPercent(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false)
-                    StatBox(label: "Annualized Return", value: formatPercent(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false)
+                    StatBox(label: "Net Gain/Loss", value: "\(formatCurrencySigned(cm.netGainUsd, decimals: d)) (\(formatPercentSigned(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false, trend: MetricTrend.forValue(cm.netGainUsd))
+                    StatBox(label: "Annualized Return", value: formatPercentSigned(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false, trend: MetricTrend.forValue(cm.apy))
                 }
                 GridRow {
                     StatBox(label: "Dividends", value: formatCurrencyFull(cm.totalDividendsUsd, decimals: d), showCard: false)
@@ -41,7 +41,7 @@ struct ClosedFundStateCard: View {
                 }
                 GridRow {
                     StatBox(label: "Duration", value: "\(cm.durationDays) days", showCard: false)
-                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .red : .textPrimary, showCard: false)
+                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .red : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
                 }
             }
         }
@@ -65,18 +65,18 @@ struct ActiveFundStateCard: View {
                     StatBox(label: "Asset Value", value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
                 }
                 GridRow {
-                    StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false)
+                    StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false, trend: MetricTrend.forValue(summary.unrealizedGains))
                     if manageCash {
                         StatBox(label: "Cash", value: formatCurrencyFull(summary.metrics.cash, decimals: d), showCard: false)
                     }
                 }
                 GridRow {
-                    StatBox(label: "Realized", value: formatCurrencyFull(state.realizedGainsUsd, decimals: d), color: state.realizedGainsUsd > 0 ? .mint : .textPrimary, showCard: false)
-                    StatBox(label: "Realized APY", value: formatPercent(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false)
+                    StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: state.realizedGainsUsd > 0 ? .mint : .textPrimary, showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
+                    StatBox(label: "Realized APY", value: formatPercentSigned(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.realizedAPY))
                 }
                 GridRow {
-                    StatBox(label: "Liquid P&L", value: formatCurrencyFull(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false)
-                    StatBox(label: "Liquid APY", value: formatPercent(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false)
+                    StatBox(label: "Liquid P&L", value: formatCurrencySigned(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false, trend: MetricTrend.forValue(summary.liquidGain))
+                    StatBox(label: "Liquid APY", value: formatPercentSigned(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.liquidAPY))
                 }
             }
         }
@@ -96,6 +96,20 @@ struct ChartBoundsButton: View {
 
     private var hasCustomBounds: Bool { bounds?.yMin != nil || bounds?.yMax != nil }
 
+    nonisolated static func boundsAccessibilityValue(bounds: ChartBounds?, isPercent: Bool) -> String {
+        guard let bounds, bounds.yMin != nil || bounds.yMax != nil else {
+            return "Automatic"
+        }
+        var parts: [String] = []
+        if let yMin = bounds.yMin {
+            parts.append("min \(isPercent ? formatPercent(yMin) : formatCurrency(yMin, decimals: 0))")
+        }
+        if let yMax = bounds.yMax {
+            parts.append("max \(isPercent ? formatPercent(yMax) : formatCurrency(yMax, decimals: 0))")
+        }
+        return "Custom: \(parts.joined(separator: ", "))"
+    }
+
     var body: some View {
         Button { showPopover.toggle() } label: {
             Image(systemName: "slider.horizontal.3")
@@ -103,6 +117,8 @@ struct ChartBoundsButton: View {
                 .foregroundColor(hasCustomBounds ? .mint : .textMuted)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Adjust Y-axis bounds")
+        .accessibilityValue(Self.boundsAccessibilityValue(bounds: bounds, isPercent: isPercent))
         .popover(isPresented: $showPopover) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
@@ -190,12 +206,32 @@ struct DerivativesPLChart: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] })
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid \(formatCurrency(last.liquidPL, decimals: dd)), Realized \(formatCurrency(last.capturedProfit, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "P&L",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "P&L",
+            yFormat: .currency(decimals: dd),
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Liquid", value: \.liquidPL),
+                AccessibleSeriesSpec(name: "Realized", value: \.capturedProfit),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "P&L") {
-            LegendDot(color: .orange, label: "Liquid")
-            LegendDot(color: .mint, label: "Realized")
+            LegendLine(color: .orange, style: .solid, label: "Liquid")
+            LegendLine(color: .mint, style: .dashed, label: "Realized")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds) }
         } chart: {
             if !points.isEmpty {
@@ -205,9 +241,11 @@ struct DerivativesPLChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("Liquid", pt.liquidPL))
                             .foregroundStyle(by: .value("Series", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Realized", pt.capturedProfit))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }
@@ -218,16 +256,14 @@ struct DerivativesPLChart: View {
                 .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidPL, $0.capturedProfit] }))
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
-                            (label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "P&L", entries: points, descriptor: chartDescriptor) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Liquid", value: formatCurrency(pt.liquidPL, decimals: dd), color: .orange),
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.capturedProfit, decimals: dd), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -241,12 +277,31 @@ struct DerivativesAPYChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let domain = chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] })
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid APY \(formatPercent(last.liquidAPY)), Realized APY \(formatPercent(last.realizedAPY))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "APY",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "APY",
+            yFormat: .percent,
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
+                AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "APY") {
-            LegendDot(color: .orange, label: "Liquid")
-            LegendDot(color: .mint, label: "Realized")
+            LegendLine(color: .orange, style: .solid, label: "Liquid")
+            LegendLine(color: .mint, style: .dashed, label: "Realized")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds) }
         } chart: {
             if !points.isEmpty {
@@ -256,9 +311,11 @@ struct DerivativesAPYChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
                             .foregroundStyle(by: .value("Series", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("R.APY", pt.realizedAPY))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }
@@ -269,15 +326,13 @@ struct DerivativesAPYChart: View {
                 .chartYScale(domain: chartYDomain(bounds, points: points.flatMap { [$0.liquidAPY, $0.realizedAPY] }))
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "APY", entries: points, descriptor: chartDescriptor) { pt in
+                    [
+                        ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .orange),
+                        ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -290,13 +345,32 @@ struct DerivativesAPYChart: View {
 struct DerivativesValueChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.costBasis, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Value & Allocation",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: dd),
+            series: [
+                AccessibleSeriesSpec(name: "Notional", value: \.costBasis),
+                AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
+                AccessibleSeriesSpec(name: "Position Value", value: \.positionValue),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
-            LegendDot(color: .purple, label: "Notional")
-            LegendDot(color: .blue, label: "Cost Basis")
-            LegendDot(color: .mint, label: "Position Value")
+            LegendLine(color: .purple, style: .solid, label: "Notional")
+            LegendLine(color: .blue, style: .dashed, label: "Cost Basis")
+            LegendLine(color: .mint, style: .dotted, label: "Position Value")
         } chart: {
             if !points.isEmpty {
                 Chart {
@@ -307,13 +381,15 @@ struct DerivativesValueChart: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Notional", pt.costBasis))
                             .foregroundStyle(by: .value("Series", "Notional"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Cost Basis", pt.costBasis))
                             .foregroundStyle(by: .value("Series", "Cost Basis"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
                         LineMark(x: .value("Date", d), y: .value("Position Value", pt.positionValue))
                             .foregroundStyle(by: .value("Series", "Position Value"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                 }
@@ -321,17 +397,15 @@ struct DerivativesValueChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
-                            (label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
-                            (label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
+                        ChartReadoutLine(label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
+                        ChartReadoutLine(label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -341,71 +415,135 @@ struct DerivativesValueChart: View {
 
 // MARK: - Price & Liquidation Chart
 
+struct DerivativesClampedPricePoint: Identifiable, Equatable {
+    let id: String
+    let date: String
+    let dateValue: Date
+    let avgEntry: Double
+    let liqPrice: Double
+}
+
+struct DerivativesPriceChartData: Equatable {
+    let withPosition: [DerivativesChartPoint]
+    let clampedPoints: [DerivativesClampedPricePoint]
+    let spanDays: Int?
+    let domain: ClosedRange<Double>
+
+    init(points: [DerivativesChartPoint], bounds: ChartBounds?) {
+        let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
+        self.withPosition = withPosition
+        // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
+        let maxReasonableLiq = (withPosition.map(\.avgEntry).max() ?? 1) * 3
+        let clampedPoints = withPosition.map { pt in
+            let clamped = pt.liqPrice < 0 ? 0 : min(pt.liqPrice, maxReasonableLiq)
+            return DerivativesClampedPricePoint(
+                id: pt.id,
+                date: pt.date,
+                dateValue: parseISODate(pt.date),
+                avgEntry: pt.avgEntry,
+                liqPrice: clamped
+            )
+        }
+        self.clampedPoints = clampedPoints
+        self.spanDays = chartSpanDays(withPosition)
+        self.domain = chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] })
+    }
+}
+
 struct DerivativesPriceChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
+    @State private var prepared: DerivativesPriceChartData?
+
+    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> AccessibleChartDescriptor? {
+        let clampedPoints = prepared.clampedPoints
+        guard clampedPoints.count >= 2, let first = clampedPoints.first, let last = clampedPoints.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Average Entry \(formatCurrency(last.avgEntry, decimals: dd)), Liquidation Price \(formatCurrency(last.liqPrice, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Price & Liquidation",
+            summary: summary,
+            points: clampedPoints,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Price",
+            yFormat: .currency(decimals: dd),
+            yDomain: prepared.domain,
+            series: [
+                AccessibleSeriesSpec(name: "Avg Entry") { $0.avgEntry },
+                AccessibleSeriesSpec(name: "Liq Price") { $0.liqPrice },
+            ]
+        )
+    }
 
     var body: some View {
-        let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
-        // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
-        let maxReasonableLiq = (withPosition.map(\.avgEntry).max() ?? 1) * 3
-        let clampedPoints = withPosition.map { pt -> (id: String, dateValue: Date, avgEntry: Double, liqPrice: Double) in
-            let clamped = pt.liqPrice < 0 ? 0 : min(pt.liqPrice, maxReasonableLiq)
-            return (id: pt.id, dateValue: pt.dateValue, avgEntry: pt.avgEntry, liqPrice: clamped)
-        }
         EMChartCard(title: "Price & Liquidation") {
-            LegendDot(color: .orange, label: "Avg Entry")
-            LegendDot(color: .mint, label: "Liq Price")
+            LegendLine(color: .orange, style: .solid, label: "Avg Entry")
+            LegendLine(color: .mint, style: .dashed, label: "Liq Price")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "derivativesPrice", isPercent: false, bounds: bounds) }
         } chart: {
-            if clampedPoints.count >= 2 {
-                Chart {
-                    ForEach(clampedPoints, id: \.id) { pt in
-                        LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
-                            .foregroundStyle(by: .value("Series", "Avg Entry"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
-                            .foregroundStyle(by: .value("Series", "Liq Price"))
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
+            if let prepared {
+                if prepared.clampedPoints.count >= 2 {
+                    Chart {
+                        ForEach(prepared.clampedPoints) { pt in
+                            LineMark(x: .value("Date", pt.dateValue), y: .value("Avg Entry", pt.avgEntry))
+                                .foregroundStyle(by: .value("Series", "Avg Entry"))
+                                .lineStyle(ChartSeriesStyle.solid.strokeStyle)
+                                .interpolationMethod(.monotone)
+                            LineMark(x: .value("Date", pt.dateValue), y: .value("Liq Price", pt.liqPrice))
+                                .foregroundStyle(by: .value("Series", "Liq Price"))
+                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
                     }
-                }
-                .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(withPosition)) }
-                .chartYAxis { emCurrencyAxis() }
-                .chartYScale(domain: chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] }))
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: withPosition, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
-                            (label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
+                    .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
+                    .chartXAxis { emDateAxisTemporal(spanDays: prepared.spanDays) }
+                    .chartYAxis { emCurrencyAxis() }
+                    .chartYScale(domain: prepared.domain)
+                    .chartPlotStyle { $0.clipped() }
+                    .chartLegend(.hidden)
+                    .frame(height: Layout.chartFrameHeight)
+                    .accessibleChartInspection(
+                        title: "Price & Liquidation",
+                        entries: prepared.withPosition,
+                        descriptor: makeChartDescriptor(prepared: prepared)
+                    ) { pt in
+                        let dd = dollarDecimals
+                        return [
+                            ChartReadoutLine(label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange),
+                            ChartReadoutLine(label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint),
                         ]
                     }
+                } else {
+                    Text("Not enough position data")
+                        .font(.caption).foregroundColor(.textMuted)
+                        .frame(height: Layout.chartFrameHeight)
                 }
-                .frame(height: Layout.chartFrameHeight)
             } else {
-                Text("Not enough position data")
-                    .font(.caption).foregroundColor(.textMuted)
-                    .frame(height: Layout.chartFrameHeight)
+                EMChartLoadingPlaceholder()
             }
+        }
+        .onChange(of: points, initial: true) { _, newPoints in
+            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds)
+        }
+        .onChange(of: bounds) { _, newBounds in
+            prepared = DerivativesPriceChartData(points: points, bounds: newBounds)
         }
     }
 }
 
 // MARK: - Capital & Leverage Chart
 
+func derivativesMaxLeverage(_ points: [DerivativesChartPoint]) -> Double {
+    max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2)
+}
+
 struct DerivativesMarginChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
-
-    private var maxLev: Double { max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2) }
+    @State private var maxLev: Double = 5.0
 
     private var primaryChart: some View {
         Chart {
@@ -416,9 +554,11 @@ struct DerivativesMarginChart: View {
                     .interpolationMethod(.linear)
                 LineMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
                     .foregroundStyle(by: .value("Series", "Cash"))
+                    .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                     .interpolationMethod(.monotone)
                 LineMark(x: .value("Date", d), y: .value("Margin Locked", pt.marginLocked))
                     .foregroundStyle(by: .value("Series", "Margin Locked"))
+                    .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     .interpolationMethod(.monotone)
             }
         }
@@ -434,8 +574,8 @@ struct DerivativesMarginChart: View {
                 let d = pt.dateValue
                 LineMark(x: .value("Date", d), y: .value("Leverage", pt.leverage))
                     .foregroundStyle(Color.green)
+                    .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 2]))
             }
         }
         .chartXAxis(.hidden)
@@ -443,55 +583,69 @@ struct DerivativesMarginChart: View {
         .chartYScale(domain: 0...maxLev)
         .chartLegend(.hidden)
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
-    private func hoverOverlay() -> some View {
-        GeometryReader { geo in
-            Rectangle().fill(.clear).contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let loc):
-                        let frac = max(0, min(1, loc.x / geo.size.width))
-                        hoverIndex = Int(round(frac * Double(points.count - 1)))
-                    case .ended:
-                        hoverIndex = nil
-                    @unknown default:
-                        hoverIndex = nil
-                    }
-                }
-                .overlay {
-                    if let idx = hoverIndex, idx >= 0, idx < points.count {
-                        let pt = points[idx]
-                        let xFrac = Double(idx) / Double(max(1, points.count - 1))
-                        let xPos = xFrac * geo.size.width
-
-                        ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
-                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        ChartTooltipCard(date: pt.date, lines: [
-                            (label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dollarDecimals), color: .blue),
-                            (label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dollarDecimals), color: .orange),
-                            (label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
-                        ])
-                        .position(x: xPos > geo.size.width / 2 ? xPos - 70 : xPos + 70, y: 40)
-                    }
-                }
-        }
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.marginBalance, decimals: dd)), Margin Locked \(formatCurrency(last.marginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", last.leverage))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Capital & Leverage",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Capital",
+            yFormat: .currency(decimals: dd),
+            additionalAxes: [
+                AccessibleChartNumericAxis(
+                    title: "Leverage",
+                    range: sanitizedChartRange(0, maxLev),
+                    format: .leverage
+                )
+            ],
+            series: [
+                AccessibleSeriesSpec(name: "Cash", value: \.marginBalance),
+                AccessibleSeriesSpec(name: "Margin Locked", value: \.marginLocked),
+                AccessibleSeriesSpec(
+                    name: "Leverage",
+                    format: .leverage,
+                    usesPrimaryYAxis: false,
+                    value: \.leverage
+                ),
+            ]
+        )
     }
 
     var body: some View {
         EMChartCard(title: "Capital & Leverage") {
-            LegendDot(color: .blue, label: "Cash")
-            LegendDot(color: .orange, label: "Margin Locked")
-            LegendDot(color: .green, label: "Leverage")
+            LegendLine(color: .blue, style: .solid, label: "Cash")
+            LegendLine(color: .orange, style: .dotted, label: "Margin Locked")
+            LegendLine(color: .green, style: .dashed, label: "Leverage")
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
                     .frame(height: Layout.chartFrameHeight)
-                    .overlay { hoverOverlay() }
+                    .accessibleChartInspection(
+                        title: "Capital & Leverage",
+                        entries: points,
+                        descriptor: chartDescriptor,
+                        usesChartXSelection: false
+                    ) { pt in
+                        let dd = dollarDecimals
+                        return [
+                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .blue),
+                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .orange),
+                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                        ]
+                    }
             } else {
                 EMChartLoadingPlaceholder()
             }
+        }
+        .onChange(of: points, initial: true) { _, newPoints in
+            maxLev = derivativesMaxLeverage(newPoints)
         }
     }
 }
@@ -501,15 +655,36 @@ struct DerivativesMarginChart: View {
 struct DerivativesCapturedProfitChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = dollarDecimals
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.sumRealized, decimals: dd)), Funding \(formatCurrency(last.sumFunding, decimals: dd)), Interest \(formatCurrency(last.sumInterest, decimals: dd)), Rebates \(formatCurrency(last.sumRebates, decimals: dd)), Fees \(formatCurrency(-last.sumFees, decimals: dd))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Captured Profit",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Captured Profit",
+            yFormat: .currency(decimals: dd),
+            series: [
+                AccessibleSeriesSpec(name: "Realized", value: \.sumRealized),
+                AccessibleSeriesSpec(name: "Funding", value: \.sumFunding),
+                AccessibleSeriesSpec(name: "Interest", value: \.sumInterest),
+                AccessibleSeriesSpec(name: "Rebates", value: \.sumRebates),
+                AccessibleSeriesSpec(name: "Fees") { -$0.sumFees },
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "Captured Profit") {
-            LegendDot(color: .green, label: "Realized")
-            LegendDot(color: .blue, label: "Funding")
-            LegendDot(color: .purple, label: "Interest")
-            LegendDot(color: .cyan, label: "Rebates")
-            LegendDot(color: .red, label: "Fees")
+            LegendLine(color: .green, style: ChartSeriesStyle.style(for: 0), label: "Realized")
+            LegendLine(color: .blue, style: ChartSeriesStyle.style(for: 1), label: "Funding")
+            LegendLine(color: .purple, style: ChartSeriesStyle.style(for: 2), label: "Interest")
+            LegendLine(color: .cyan, style: ChartSeriesStyle.style(for: 3), label: "Rebates")
+            LegendLine(color: .red, style: ChartSeriesStyle.style(for: 4), label: "Fees")
         } chart: {
             if !points.isEmpty {
                 let hasNeg = points.contains { $0.sumFunding < 0 || $0.sumFees > 0 }
@@ -518,18 +693,23 @@ struct DerivativesCapturedProfitChart: View {
                         let d = pt.dateValue
                         LineMark(x: .value("Date", d), y: .value("Realized", pt.sumRealized))
                             .foregroundStyle(by: .value("Series", "Realized"))
+                            .lineStyle(ChartSeriesStyle.style(for: 0).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Funding", pt.sumFunding))
                             .foregroundStyle(by: .value("Series", "Funding"))
+                            .lineStyle(ChartSeriesStyle.style(for: 1).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Interest", pt.sumInterest))
                             .foregroundStyle(by: .value("Series", "Interest"))
+                            .lineStyle(ChartSeriesStyle.style(for: 2).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Rebates", pt.sumRebates))
                             .foregroundStyle(by: .value("Series", "Rebates"))
+                            .lineStyle(ChartSeriesStyle.style(for: 3).strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Fees", -pt.sumFees))
                             .foregroundStyle(by: .value("Series", "Fees"))
+                            .lineStyle(ChartSeriesStyle.style(for: 4).strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNeg { emZeroLine() }
@@ -541,19 +721,17 @@ struct DerivativesCapturedProfitChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = dollarDecimals
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),
-                            (label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue),
-                            (label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple),
-                            (label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .cyan),
-                            (label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: chartDescriptor) { pt in
+                    let dd = dollarDecimals
+                    return [
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),
+                        ChartReadoutLine(label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue),
+                        ChartReadoutLine(label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple),
+                        ChartReadoutLine(label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .cyan),
+                        ChartReadoutLine(label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }

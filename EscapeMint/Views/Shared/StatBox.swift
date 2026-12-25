@@ -7,23 +7,34 @@ struct StatBox: View {
     let value: String
     var color: Color = .textPrimary
     var showCard: Bool = true
+    var trend: MetricTrend = .neutral
 
-    /// VoiceOver announces gain/loss direction so it isn't conveyed by color alone.
-    /// When the value is colored .mint (gain) or .red (loss), append a spoken
-    /// direction derived from the leading "-" in the value string. Callers that
-    /// want explicit wording can pass an override.
+    /// Optional explicit VoiceOver direction override. When omitted, spoken
+    /// direction comes strictly from `trend` (never inferred from `color`).
     var accessibilityDirection: String? = nil
 
-    private var directionSuffix: String {
+    var directionSuffix: String {
         if let accessibilityDirection { return ", \(accessibilityDirection)" }
-        guard color == .mint || color == .red else { return "" }
-        return value.trimmingCharacters(in: .whitespaces).hasPrefix("-") ? ", loss" : ", gain"
+        if let word = trend.accessibilityWord { return ", \(word)" }
+        return ""
+    }
+
+    var accessibilityValueText: String {
+        "\(value)\(directionSuffix)"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption2).foregroundColor(.textMuted)
-            Text(value).font(.callout).fontWeight(.semibold).foregroundColor(color)
+            HStack(spacing: 3) {
+                if let symbolName = trend.symbolName {
+                    Image(systemName: symbolName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(color)
+                        .accessibilityHidden(true)
+                }
+                Text(value).font(.callout).fontWeight(.semibold).foregroundColor(color)
+            }
         }
         .frame(maxWidth: showCard ? .infinity : nil, alignment: .leading)
         .padding(showCard ? 10 : 0)
@@ -31,7 +42,7 @@ struct StatBox: View {
         .cornerRadius(showCard ? 8 : 0)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue("\(value)\(directionSuffix)")
+        .accessibilityValue(accessibilityValueText)
     }
 }
 
@@ -39,8 +50,8 @@ struct StatBox: View {
 #Preview("StatBox") {
     HStack {
         StatBox(label: "Size", value: "$1,510")
-        StatBox(label: "Realized", value: "+18.4%", color: .mint)
-        StatBox(label: "Liquid", value: "-3.1%", color: .red)
+        StatBox(label: "Realized", value: "+18.4%", color: .mint, trend: .gain)
+        StatBox(label: "Liquid", value: "-3.1%", color: .red, trend: .loss)
     }
     .padding()
     .background(Color.bg)
@@ -49,7 +60,7 @@ struct StatBox: View {
 #Preview("StatBox — Dark") {
     HStack {
         StatBox(label: "Size", value: "$1,510")
-        StatBox(label: "Realized", value: "+18.4%", color: .mint)
+        StatBox(label: "Realized", value: "+18.4%", color: .mint, trend: .gain)
     }
     .padding()
     .background(Color.bg)

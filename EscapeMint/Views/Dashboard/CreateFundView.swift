@@ -25,6 +25,7 @@ struct CreateFundView: View {
     @State private var cashBalance = ""
     @State private var selectedTab = 0
     @State private var isSaving = false
+    @State private var hasEditedIdentity = false
 
     init(initialPlatform: String = "", onCreated: @escaping () -> Void) {
         self.onCreated = onCreated
@@ -40,8 +41,41 @@ struct CreateFundView: View {
         return FundDataStore.shared.creationConflict(for: ids)
     }
 
+    private var identityError: String? {
+        fundIdentityValidationError(platform: platform, ticker: ticker)
+    }
+
+    private var platformAccessibilityHint: String {
+        let clean = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "Platform is required." }
+        if !FundStore.isSafeFundID(clean) {
+            return "Platform cannot contain slashes or null characters."
+        }
+        return ""
+    }
+
+    private var tickerAccessibilityHint: String {
+        let clean = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "Ticker is required." }
+        if !FundStore.isSafeFundID(clean) {
+            return "Ticker cannot contain slashes or null characters."
+        }
+        return ""
+    }
+
+    @ViewBuilder
+    private var identityErrorMessage: some View {
+        if let identityError {
+            let showAsError = hasEditedIdentity || !platform.isEmpty || !ticker.isEmpty
+            Label(identityError, systemImage: showAsError ? "exclamationmark.triangle" : "info.circle")
+                .font(.callout)
+                .foregroundStyle(showAsError ? Color.red : Color.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var canCreate: Bool {
-        isValidFundIdentity(platform: platform, ticker: ticker) && creationConflict == nil && numericFieldsValid
+        identityError == nil && creationConflict == nil && numericFieldsValid
     }
 
     @ViewBuilder
@@ -49,24 +83,61 @@ struct CreateFundView: View {
         if let creationConflict {
             Label(creationConflict, systemImage: "exclamationmark.triangle")
                 .font(.callout)
-                .foregroundStyle(.red)
+                .foregroundStyle(Color.red)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Invalid numeric field names grouped by tab (0 = DCA, 1 = Options).
+    private func invalidFieldNames(in tab: Int) -> [String] {
+        switch tab {
+        case 0:
+            let checks: [(String, String, NumericFieldKind)] = [
+                ("Target APY", targetApy, .decimal),
+                ("Interval", intervalDays, .integer),
+                ("Min DCA", inputMin, .decimal),
+                ("Mid DCA", inputMid, .decimal),
+                ("Max DCA", inputMax, .decimal),
+                ("Max threshold", maxAtPct, .decimal),
+            ]
+            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+        case 1:
+            var checks: [(String, String, NumericFieldKind)] = [
+                ("Min profit", minProfit, .decimal),
+            ]
+            if needsPlatformCash && !platformCashExists && !platform.isEmpty {
+                checks.append(("Cash balance", cashBalance, .decimal))
+            }
+            if isTradingFund && fallbackEnabled {
+                checks += [
+                    ("Drawdown", fallbackDrawdownPct, .decimal),
+                    ("Moving average", fallbackMADays, .integer),
+                ]
+            }
+            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+        default:
+            return []
+        }
+    }
+
+    private var offTabIssues: [TabValidationIssue] {
+        guard isTradingFund else { return [] }
+        let tabs: [(index: Int, name: String)] = [(0, "DCA"), (1, "Options")]
+        return tabs.compactMap { tab in
+            guard tab.index != selectedTab else { return nil }
+            let invalid = invalidFieldNames(in: tab.index)
+            guard !invalid.isEmpty else { return nil }
+            return TabValidationIssue(
+                tabIndex: tab.index,
+                tabName: tab.name,
+                message: "\(tab.name) tab has invalid values: \(invalid.joined(separator: ", "))."
+            )
         }
     }
 
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
     private var numericFieldsValid: Bool {
-        var checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
-            (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
-        ]
-        if needsPlatformCash && !platformCashExists && !platform.isEmpty {
-            checks.append((cashBalance, .decimal))
-        }
-        if isTradingFund && fallbackEnabled {
-            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .integer)]
-        }
-        return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1) }
+        invalidFieldNames(in: 0).isEmpty && invalidFieldNames(in: 1).isEmpty
     }
 
     private var isTradingFund: Bool {
@@ -91,11 +162,15 @@ struct CreateFundView: View {
     }
 
     var body: some View {
-        #if os(macOS)
-        macForm
-        #else
-        NavigationStack { iosForm }
-        #endif
+        Group {
+            #if os(macOS)
+            macForm
+            #else
+            NavigationStack { iosForm }
+            #endif
+        }
+        .debouncedErrorAnnouncement(creationConflict)
+        .debouncedErrorAnnouncement(hasEditedIdentity ? identityError : nil)
     }
 
     // MARK: - Auto-category
@@ -116,12 +191,21 @@ struct CreateFundView: View {
             TextField("Platform (e.g. robinhood)", text: $platform)
                 .noAutoCapitalization()
                 .autocorrectionDisabled()
+                .accessibilityLabel("Platform")
+                .accessibilityHint(platformAccessibilityHint)
+                .onChange(of: platform) { _, _ in
+                    hasEditedIdentity = true
+                }
             TextField("Ticker (e.g. TQQQ)", text: $ticker)
                 .uppercaseCapitalization()
                 .autocorrectionDisabled()
+                .accessibilityLabel("Ticker")
+                .accessibilityHint(tickerAccessibilityHint)
                 .onChange(of: ticker) { _, newTicker in
+                    hasEditedIdentity = true
                     category = autoCategory(for: newTicker)
                 }
+            identityErrorMessage
             conflictMessage
         }
 
@@ -213,8 +297,13 @@ struct CreateFundView: View {
             Text("Options").tag(1)
         }
         .pickerStyle(.segmented)
+        .accessibilityLabel("Fund Configuration Section")
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+
+        FormValidationBanner(issues: offTabIssues) { tab in
+            selectedTab = tab
+        }
 
         switch selectedTab {
         case 0: dcaSection
@@ -237,6 +326,7 @@ struct CreateFundView: View {
                         .font(.title3).foregroundColor(.textMuted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
             }
             .padding(20)
 
@@ -246,17 +336,30 @@ struct CreateFundView: View {
                 VStack(spacing: 16) {
                     HStack(alignment: .top, spacing: 16) {
                     macPanel("Fund Identity") {
-                        macTextField("Platform", placeholder: "robinhood", text: $platform)
+                        macTextField("Platform", placeholder: "robinhood", text: $platform, accessibilityHint: platformAccessibilityHint)
                             .noAutoCapitalization()
                             .autocorrectionDisabled()
+                            .onChange(of: platform) { _, _ in
+                                hasEditedIdentity = true
+                            }
                         macDivider
-                        macTextField("Ticker", placeholder: "TQQQ", text: $ticker)
+                        macTextField("Ticker", placeholder: "TQQQ", text: $ticker, accessibilityHint: tickerAccessibilityHint)
                             .uppercaseCapitalization()
                             .autocorrectionDisabled()
                             .onChange(of: ticker) { _, newTicker in
+                                hasEditedIdentity = true
                                 category = autoCategory(for: newTicker)
                             }
-                        conflictMessage
+                        if identityError != nil {
+                            identityErrorMessage
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        }
+                        if creationConflict != nil {
+                            conflictMessage
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        }
                     }
 
                     macPanel("Type & Category") {
@@ -382,46 +485,53 @@ struct CreateFundView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.cardBorder, lineWidth: 1)
+                    .stroke(Color.controlBorder, lineWidth: 1)
             )
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func macTextField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
+    private func macTextField(_ label: String, placeholder: String, text: Binding<String>, accessibilityHint: String = "") -> some View {
         HStack(spacing: 12) {
             Text(label)
                 .font(.callout)
                 .foregroundColor(.textSecondary)
+                .accessibilityHidden(true)
             Spacer(minLength: 12)
-            TextField(placeholder, text: text)
+            TextField("", text: text, prompt: Text(placeholder))
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
                 .foregroundColor(.textPrimary)
+                .accessibilityLabel(label)
+                .accessibilityHint(accessibilityHint)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 34)
     }
 
     private func macTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String, kind: NumericFieldKind = .decimal) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
+        return VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 12) {
                 InfoTipLabel(label: label, tip: tip)
                     .font(.callout)
                     .foregroundColor(.textSecondary)
                 Spacer(minLength: 12)
-                TextField(placeholder, text: text)
+                TextField("", text: text, prompt: Text(placeholder))
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 92)
                     .foregroundColor(.textPrimary)
+                    .accessibilityLabel(label)
+                    .accessibilityHint(errorText ?? "")
             }
-            if !isValidNumericInput(text.wrappedValue, kind: kind) {
-                Text("Not a number").font(.caption).foregroundStyle(.red)
+            if let errorText {
+                Text(errorText).font(.caption).foregroundStyle(Color.red)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 44)
+        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
     }
 
     private func macTipToggle(_ label: String, tip: String, isOn: Binding<Bool>) -> some View {
@@ -439,12 +549,14 @@ struct CreateFundView: View {
             Text(label)
                 .font(.callout)
                 .foregroundColor(.textSecondary)
+                .accessibilityHidden(true)
             Spacer(minLength: 12)
             Picker("", selection: selection) {
                 content()
             }
             .labelsHidden()
             .pickerStyle(.menu)
+            .accessibilityLabel(label)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 34)

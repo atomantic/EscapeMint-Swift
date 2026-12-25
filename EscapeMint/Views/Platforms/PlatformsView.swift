@@ -64,6 +64,7 @@ struct PlatformsView: View {
                 Image(systemName: "plus.circle.fill")
                     .foregroundColor(.mint)
             }
+            .accessibilityLabel("Add Fund")
         }
         #endif
         .confirmationDialog(
@@ -103,6 +104,7 @@ struct PlatformsView: View {
                 Text("Platforms")
                     .font(.largeTitle).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 Text("\(count) platform\(count == 1 ? "" : "s")")
                     .font(.subheadline).foregroundColor(.textSecondary)
             }
@@ -175,6 +177,7 @@ struct PlatformsView: View {
                     Text(info.name.capitalized)
                         .font(.headline).fontWeight(.semibold)
                         .foregroundColor(.textPrimary)
+                        .sectionHeading()
                     Text("\(info.activeFundCount) active / \(info.fundCount) total fund\(info.fundCount == 1 ? "" : "s")")
                         .font(.caption).foregroundColor(.textSecondary)
                 }
@@ -192,18 +195,18 @@ struct PlatformsView: View {
             LazyVGrid(columns: platformCardMetricColumns, alignment: .leading, spacing: 14) {
                 platformMetric("Fund Size", formatCurrency(info.totalFundSize))
                 platformMetric("Current Value", formatCurrency(info.totalValue), color: .mint)
-                platformMetric("Realized Gain", formatCurrency(info.totalRealized), color: Color.gain(info.totalRealized))
-                platformMetric("Unrealized Gain", formatCurrency(info.totalUnrealized), color: Color.gain(info.totalUnrealized))
+                platformMetric("Realized Gain", formatCurrencySigned(info.totalRealized), color: Color.gain(info.totalRealized), trend: MetricTrend.forValue(info.totalRealized))
+                platformMetric("Unrealized Gain", formatCurrencySigned(info.totalUnrealized), color: Color.gain(info.totalUnrealized), trend: MetricTrend.forValue(info.totalUnrealized))
                 platformMetric("Cash", formatCurrency(info.cashBalance))
             }
             #else
             LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
                 StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
                 StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
-                StatBox(label: "Realized", value: formatCurrency(info.totalRealized),
-                        color: Color.gain(info.totalRealized), showCard: false)
-                StatBox(label: "Unrealized", value: formatCurrency(info.totalUnrealized),
-                        color: Color.gain(info.totalUnrealized), showCard: false)
+                StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
+                        color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
+                StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
+                        color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
             }
             #endif
         }
@@ -217,8 +220,8 @@ struct PlatformsView: View {
         [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .leading)]
     }
 
-    private func platformMetric(_ label: String, _ value: String, color: Color = .textPrimary) -> some View {
-        StatBox(label: label, value: value, color: color, showCard: false)
+    private func platformMetric(_ label: String, _ value: String, color: Color = .textPrimary, trend: MetricTrend = .neutral) -> some View {
+        StatBox(label: label, value: value, color: color, showCard: false, trend: trend)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     #endif
@@ -246,8 +249,10 @@ struct PlatformsView: View {
         VStack(spacing: 12) {
             Image(systemName: "building.2")
                 .font(.largeTitle).foregroundColor(.mint)
+                .accessibilityHidden(true)
             Text("No platforms yet")
                 .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                .sectionHeading()
             Text("Platforms are created automatically when you add a fund. Head to the Dashboard to get started.")
                 .font(.subheadline).foregroundColor(.textSecondary)
                 .multilineTextAlignment(.center)

@@ -95,3 +95,13 @@ func formatPercentSigned(_ value: Double) -> String {
     let sign = pct >= 0 ? "+" : ""
     return "\(sign)\(String(format: "%.1f", pct))%"
 }
+
+/// Formats currency with an explicit leading "+" for positive values so gain/loss
+/// direction is never conveyed by color alone.
+func formatCurrencySigned(_ value: Double, decimals: Int = 2) -> String {
+    let formatted = formatCurrency(value, decimals: decimals)
+    if value > 0 && !formatted.hasPrefix("+") {
+        return "+\(formatted)"
+    }
+    return formatted
+}

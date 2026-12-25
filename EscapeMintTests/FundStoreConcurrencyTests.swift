@@ -78,7 +78,7 @@ final class FundStoreConcurrencyTests: XCTestCase {
                        "Every concurrent append must land exactly once")
 
         // Each row must be intact: a torn append would corrupt a line such that
-        // parseTSV either drops it (count would differ) or mangles its fields.
+        // readableTSV either rejects it or mangles its fields.
         let notes = Set(reloaded.entries.compactMap { $0.notes })
         let expected = Set((0..<count).map { "row-\($0)" })
         XCTAssertEqual(notes, expected, "All appended rows present and uncorrupted")

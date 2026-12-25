@@ -17,6 +17,7 @@ struct LockScreenView: View {
             Text("EscapeMint is Locked")
                 .font(.title2).fontWeight(.semibold)
                 .foregroundColor(.textPrimary)
+                .sectionHeading()
             Text("Authenticate to view your portfolio")
                 .font(.subheadline)
                 .foregroundColor(.textMuted)
@@ -28,10 +29,10 @@ struct LockScreenView: View {
                     Text("Unlock with \(auth.biometryName)")
                 }
                 .font(.headline)
-                .foregroundColor(.white)
+                .foregroundColor(.onAccentFill)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .background(Color.mint)
+                .background(Color.accentFill)
                 .cornerRadius(12)
             }
             .disabled(auth.isEvaluating)

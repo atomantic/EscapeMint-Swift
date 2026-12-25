@@ -34,14 +34,13 @@ final class SafetyBackupTests: XCTestCase {
         }
     }
 
-    func testExportToDocumentsWritesUnderBackupsRootAndRoundTrips() async throws {
+    func testExportToBackupJSONCreatesFileAndRoundTrips() async throws {
         let ids = ["coinbase-btc", "coinbase-eth"]
         let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
         try await seed(store, ["btc", "eth"])
 
-        let url = try await store.exportToDocuments()
-        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false),
-                       backupsDir.standardizedFileURL.path(percentEncoded: false))
+        let url = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: url) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
 
         // Restore into a fresh store: every fund comes back.

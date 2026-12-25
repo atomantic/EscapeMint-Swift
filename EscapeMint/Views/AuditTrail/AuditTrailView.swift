@@ -67,6 +67,7 @@ struct AuditTrailView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Audit Trail")
                             .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                            .sectionHeading()
                         Text("\(allEntries.count) total entries")
                             .font(.subheadline).foregroundColor(.textSecondary)
                     }
@@ -100,6 +101,7 @@ struct AuditTrailView: View {
                             .accessibilityHidden(true)
                         Text("No entries found")
                             .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                            .sectionHeading()
                         Text("Adjust your filters or add entries to your funds.")
                             .font(.subheadline).foregroundColor(.textSecondary)
                             .multilineTextAlignment(.center)
@@ -131,11 +133,12 @@ struct AuditTrailView: View {
 
     @ViewBuilder
     private func statsCards(_ s: Report) -> some View {
+        let netFlow = s.buys - s.sells
         MetricCard(label: "Entries", value: "\(s.entries.count)")
-        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red)
-        MetricCard(label: "Net Flow", value: formatCurrency(s.buys - s.sells), color: Color.gain(s.buys - s.sells))
-        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint)
+        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
+        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+        MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
+        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
     }
 
     // MARK: - macOS Filters
@@ -177,7 +180,9 @@ struct AuditTrailView: View {
                 Button {
                     clearFilters()
                 } label: {
-                    Text("Clear").font(.caption).foregroundColor(.mint)
+                    Text("Clear")
+                        .font(.caption).foregroundColor(.mint)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
             }
@@ -216,7 +221,9 @@ struct AuditTrailView: View {
 
                 if hasActiveFilters {
                     Button { clearFilters() } label: {
-                        Text("Clear").font(.caption).foregroundColor(.mint)
+                        Text("Clear")
+                            .font(.caption).foregroundColor(.mint)
+                            .minAccessibleTarget()
                     }
                 }
             }
@@ -239,14 +246,16 @@ struct AuditTrailView: View {
     @ViewBuilder
     private func dateFilter(_ label: String, selection: Binding<Date?>) -> some View {
         if let date = selection.wrappedValue {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 DatePicker(label, selection: Binding(
                     get: { selection.wrappedValue ?? date },
                     set: { selection.wrappedValue = $0 }
                 ), displayedComponents: .date)
                 .fixedSize()
                 Button { selection.wrappedValue = nil } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(.textSecondary)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundColor(.textSecondary)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear \(label.lowercased()) date")
@@ -276,6 +285,7 @@ struct AuditTrailView: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 12)
             .background(Color.bgCard.opacity(0.8))
+            .accessibilityHidden(true)
 
             Divider()
 
@@ -298,12 +308,29 @@ struct AuditTrailView: View {
                     .background(Color.bgCard)
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
 
                 Divider().opacity(0.5)
             }
         }
         .background(Color.bgCard)
         .cornerRadius(8)
+    }
+
+    private func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
+        var columns: [AccessibleTableColumn] = [
+            AccessibleTableColumn("Date", value: entry.date),
+            AccessibleTableColumn("Fund", value: entry.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: entry.platform),
+            AccessibleTableColumn("Value", value: formatCurrency(entry.value)),
+            AccessibleTableColumn("Action", value: entry.action?.rawValue),
+            AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
+            AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) })
+        ]
+        if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            columns.append(AccessibleTableColumn("Notes", value: notes))
+        }
+        return columns
     }
 
     // MARK: - iOS Entries List
@@ -347,6 +374,7 @@ struct AuditTrailView: View {
                     .cornerRadius(8)
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
             }
         }
     }

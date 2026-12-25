@@ -82,8 +82,13 @@ struct EditFundView: View {
                         Text("Options").tag(2)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityLabel("Edit Fund Section")
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+
+                    FormValidationBanner(issues: offTabIssues) { tab in
+                        selectedTab = tab
+                    }
                 }
 
                 switch selectedTab {
@@ -118,6 +123,7 @@ struct EditFundView: View {
             } message: {
                 Text("This will permanently delete all entries and configuration.")
             }
+            .debouncedErrorAnnouncement(identityError)
         }
     }
 
@@ -129,12 +135,22 @@ struct EditFundView: View {
             TextField("Platform", text: $platform)
                 .autocorrectionDisabled()
                 .noAutoCapitalization()
+                .accessibilityLabel("Platform")
+                .accessibilityHint(platformAccessibilityHint)
             TextField("Ticker", text: $ticker)
                 .autocorrectionDisabled()
                 .noAutoCapitalization()
+                .accessibilityLabel("Ticker")
+                .accessibilityHint(tickerAccessibilityHint)
                 .onChange(of: ticker) { _, newValue in
                     ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
                 }
+            if let identityError {
+                Label(identityError, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
 
         Section("Status") {
@@ -223,23 +239,110 @@ struct EditFundView: View {
         }
     }
 
+    private var identityError: String? {
+        fundIdentityValidationError(platform: platform, ticker: ticker)
+    }
+
+    private var platformAccessibilityHint: String {
+        let clean = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "Platform is required." }
+        if !FundStore.isSafeFundID(clean) {
+            return "Platform cannot contain slashes or null characters."
+        }
+        return ""
+    }
+
+    private var tickerAccessibilityHint: String {
+        let clean = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "Ticker is required." }
+        if !FundStore.isSafeFundID(clean) {
+            return "Ticker cannot contain slashes or null characters."
+        }
+        return ""
+    }
+
+    private func invalidNumericFieldNames(in tab: Int) -> [String] {
+        switch tab {
+        case 0:
+            return isValidNumericInput(dollarDecimals, kind: .integer) ? [] : ["Dollar decimals"]
+        case 1:
+            let checks: [(String, String, NumericFieldKind)] = [
+                ("Target APY", targetApy, .decimal),
+                ("Interval", intervalDays, .integer),
+                ("Min DCA", inputMin, .decimal),
+                ("Mid DCA", inputMid, .decimal),
+                ("Max DCA", inputMax, .decimal),
+                ("Max threshold", maxAtPct, .decimal),
+            ]
+            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+        case 2:
+            var checks: [(String, String, NumericFieldKind)] = [
+                ("Min profit", minProfitUsd, .decimal),
+            ]
+            if isTradingFund && fallbackEnabled {
+                checks += [
+                    ("Drawdown", fallbackDrawdownPct, .decimal),
+                    ("Moving average", fallbackMADays, .integer),
+                ]
+            }
+            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+        default:
+            return []
+        }
+    }
+
+    private var offTabIssues: [TabValidationIssue] {
+        guard isTradingFund else { return [] }
+        var issues: [TabValidationIssue] = []
+        if selectedTab != 0 {
+            var generalProblems: [String] = []
+            if let identityError {
+                generalProblems.append(identityError)
+            }
+            let invalidGeneral = invalidNumericFieldNames(in: 0)
+            if !invalidGeneral.isEmpty {
+                generalProblems.append("Invalid values: \(invalidGeneral.joined(separator: ", ")).")
+            }
+            if !generalProblems.isEmpty {
+                issues.append(TabValidationIssue(
+                    tabIndex: 0,
+                    tabName: "General",
+                    message: "General tab: \(generalProblems.joined(separator: " "))"
+                ))
+            }
+        }
+        if selectedTab != 1 {
+            let invalidDCA = invalidNumericFieldNames(in: 1)
+            if !invalidDCA.isEmpty {
+                issues.append(TabValidationIssue(
+                    tabIndex: 1,
+                    tabName: "DCA",
+                    message: "DCA tab has invalid values: \(invalidDCA.joined(separator: ", "))."
+                ))
+            }
+        }
+        if selectedTab != 2 {
+            let invalidOptions = invalidNumericFieldNames(in: 2)
+            if !invalidOptions.isEmpty {
+                issues.append(TabValidationIssue(
+                    tabIndex: 2,
+                    tabName: "Options",
+                    message: "Options tab has invalid values: \(invalidOptions.joined(separator: ", "))."
+                ))
+            }
+        }
+        return issues
+    }
+
     /// Save is blocked while the identity is unsafe or any number field can't be read.
     private var canSave: Bool {
-        isValidFundIdentity(platform: platform, ticker: ticker) && numericFieldsValid
+        identityError == nil && numericFieldsValid
     }
 
     private var numericFieldsValid: Bool {
-        let checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
-            (inputMid, .decimal), (inputMax, .decimal), (maxAtPct, .decimal),
-            (minProfitUsd, .decimal), (dollarDecimals, .integer),
-        ]
-        let fallbackChecks: [(String, NumericFieldKind)] = [
-            (fallbackDrawdownPct, .decimal), (fallbackMADays, .integer),
-        ]
-        let fallbackVisible = isTradingFund && fallbackEnabled
-        return (checks + (fallbackVisible ? fallbackChecks : []))
-            .allSatisfy { isValidNumericInput($0.0, kind: $0.1) }
+        invalidNumericFieldNames(in: 0).isEmpty
+            && invalidNumericFieldNames(in: 1).isEmpty
+            && invalidNumericFieldNames(in: 2).isEmpty
     }
 
     private func save() {

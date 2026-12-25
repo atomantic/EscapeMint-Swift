@@ -35,6 +35,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -198,7 +199,8 @@ struct DashboardView: View, SizeClassAware {
                 }
                 if let chartScope {
                     if let points = cache.dashboardTimeSeries[chartScope] {
-                        dashboardCharts(points: points)
+                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                        dashboardCharts(points: points, marginPoints: marginPoints)
                     } else {
                         chartLoadingIndicator
                     }
@@ -233,7 +235,8 @@ struct DashboardView: View, SizeClassAware {
                 }
                 if let chartScope {
                     if let points = cache.dashboardTimeSeries[chartScope] {
-                        iosDashboardCharts(points: points)
+                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                        iosDashboardCharts(points: points, marginPoints: marginPoints)
                     } else {
                         chartLoadingIndicator
                     }
@@ -310,35 +313,35 @@ struct DashboardView: View, SizeClassAware {
         let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
-            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
-            MetricCard(label: "Realized", value: formatCurrency(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false))
-            MetricCard(label: "R.APY", value: formatPercent(p.realizedAPY), color: Color.gain(p.realizedAPY, includingZero: false))
-            MetricCard(label: "Unrealized", value: formatCurrency(p.totalUnrealizedGains), color: Color.gain(p.totalUnrealizedGains))
-            MetricCard(label: "Liquid", value: formatCurrency(p.totalGainUsd), color: Color.gain(p.totalGainUsd))
-            MetricCard(label: "L.APY", value: formatPercent(p.liquidAPY), color: Color.gain(p.liquidAPY, includingZero: false))
-            MetricCard(label: "Projected", value: formatCurrency(p.projectedAnnualReturn), color: Color.gain(p.projectedAnnualReturn, includingZero: false))
-            MetricCard(label: "Cash", value: formatCurrency(p.cashBalance), sub: "\(cashFundCount) cash funds")
-            MetricCard(label: "Interest", value: formatCurrency(p.totalInterest), sub: "Earned to date")
+            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds", tooltip: "Total capital allocated across all funds")
+            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active", tooltip: "Current market value of all positions")
+            MetricCard(label: "Realized", value: formatCurrencySigned(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses", trend: MetricTrend.forValue(p.totalRealizedGains))
+            MetricCard(label: "R.APY", value: formatPercentSigned(p.realizedAPY), color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))", trend: MetricTrend.forValue(p.realizedAPY))
+            MetricCard(label: "Unrealized", value: formatCurrencySigned(p.totalUnrealizedGains), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)", trend: MetricTrend.forValue(p.totalUnrealizedGains))
+            MetricCard(label: "Liquid", value: formatCurrencySigned(p.totalGainUsd), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)", trend: MetricTrend.forValue(p.totalGainUsd))
+            MetricCard(label: "L.APY", value: formatPercentSigned(p.liquidAPY), color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain", trend: MetricTrend.forValue(p.liquidAPY))
+            MetricCard(label: "Projected", value: formatCurrencySigned(p.projectedAnnualReturn), color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues", trend: MetricTrend.forValue(p.projectedAnnualReturn))
+            MetricCard(label: "Cash", value: formatCurrency(p.cashBalance), sub: "\(cashFundCount) cash funds", tooltip: "Total cash across \(cashFundCount) platform cash funds")
+            MetricCard(label: "Interest", value: formatCurrency(p.totalInterest), sub: "Earned to date", trend: p.totalInterest > 0 ? .inflow : .neutral)
         }
         .padding(.horizontal)
     }
 
     @ViewBuilder
-    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         DashboardAPYChart(points: points)
         DashboardGainChart(points: points)
         DashboardFundSizeChart(points: points)
         DashboardLiquidValueChart(points: points)
         DashboardValueChart(points: points)
-        DashboardMarginChart(points: points)
+        DashboardMarginChart(marginData: marginPoints)
         DashboardCashVsAssetChart(points: points)
     }
 
     // MARK: - iOS Dashboard Charts
 
     @ViewBuilder
-    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
             if isWide {
@@ -352,7 +355,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 // iPad: time series in 2-column grid
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                    timeSeriesCharts(points: points)
+                    timeSeriesCharts(points: points, marginPoints: marginPoints)
                 }
             } else {
                 // iPhone: single column
@@ -361,7 +364,7 @@ struct DashboardView: View, SizeClassAware {
                     PortfolioAllocationChart(summaries: activeSummaries)
                     PlatformAllocationChart(summaries: activeSummaries)
                 }
-                timeSeriesCharts(points: points)
+                timeSeriesCharts(points: points, marginPoints: marginPoints)
             }
         }
         .padding(.horizontal)
@@ -376,6 +379,7 @@ struct DashboardView: View, SizeClassAware {
                 Text("Dashboard")
                     .font(.largeTitle).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 if store.isLoaded && !store.funds.isEmpty {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
                         .font(.subheadline).foregroundColor(.textSecondary)
@@ -469,12 +473,12 @@ struct DashboardView: View, SizeClassAware {
         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 10), count: colCount), spacing: 10) {
             MetricCard(label: "Total Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(fundCount) funds", tooltip: "Total capital allocated across all funds")
             MetricCard(label: "Current Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active", tooltip: "Current market value of all positions")
-            MetricCard(label: "Realized Gain", value: formatCurrency(p.totalRealizedGains), sub: "Divs + Interest + Sells", color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses")
-            MetricCard(label: "Realized APY", value: formatPercentSigned(p.realizedAPY), sub: "\(avgDays) avg days", color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))")
-            MetricCard(label: "Unrealized Gain", value: formatCurrency(p.totalUnrealizedGains), sub: formatPercentSigned(unrealizedPct), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)")
-            MetricCard(label: "Liquid Gain", value: formatCurrency(p.totalGainUsd), sub: formatPercentSigned(liquidPct), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)")
-            MetricCard(label: "Liquid APY", value: formatPercentSigned(p.liquidAPY), sub: "If liquidated now", color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain")
-            MetricCard(label: "Projected Annual", value: formatCurrency(p.projectedAnnualReturn), sub: "Based on realized APY", color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues")
+            MetricCard(label: "Realized Gain", value: formatCurrencySigned(p.totalRealizedGains), sub: "Divs + Interest + Sells", color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses", trend: MetricTrend.forValue(p.totalRealizedGains))
+            MetricCard(label: "Realized APY", value: formatPercentSigned(p.realizedAPY), sub: "\(avgDays) avg days", color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))", trend: MetricTrend.forValue(p.realizedAPY))
+            MetricCard(label: "Unrealized Gain", value: formatCurrencySigned(p.totalUnrealizedGains), sub: formatPercentSigned(unrealizedPct), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)", trend: MetricTrend.forValue(p.totalUnrealizedGains))
+            MetricCard(label: "Liquid Gain", value: formatCurrencySigned(p.totalGainUsd), sub: formatPercentSigned(liquidPct), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)", trend: MetricTrend.forValue(p.totalGainUsd))
+            MetricCard(label: "Liquid APY", value: formatPercentSigned(p.liquidAPY), sub: "If liquidated now", color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain", trend: MetricTrend.forValue(p.liquidAPY))
+            MetricCard(label: "Projected Annual", value: formatCurrencySigned(p.projectedAnnualReturn), sub: "Based on realized APY", color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues", trend: MetricTrend.forValue(p.projectedAnnualReturn))
             if hasCash {
                 MetricCard(label: "Cash Balance", value: formatCurrency(p.cashBalance), sub: "Interest: \(formatCurrency(p.totalInterest))", tooltip: "Total cash across \(cashFundCount) platform cash funds")
             }
@@ -484,7 +488,7 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Dashboard Charts
 
     @ViewBuilder
-    private func dashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         // Allocation pie charts row (only when there are active funds)
         if !activeSummaries.isEmpty {
             HStack(alignment: .top, spacing: 8) {
@@ -496,7 +500,7 @@ struct DashboardView: View, SizeClassAware {
 
         // Time series charts — adaptive grid so columns reflow on narrow detail panes
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
-            timeSeriesCharts(points: points)
+            timeSeriesCharts(points: points, marginPoints: marginPoints)
         }
     }
 
@@ -543,9 +547,13 @@ struct DashboardView: View, SizeClassAware {
                         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(platformFunds, id: \.fund.id) { summary in
-                                FundCardView(summary: summary)
-                                    .onTapGesture { navigateToFund(summary.fund.id) }
-                                    .accessibilityAddTraits(.isButton)
+                                Button {
+                                    navigateToFund(summary.fund.id)
+                                } label: {
+                                    FundCardView(summary: summary)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         #else
@@ -569,21 +577,24 @@ struct DashboardView: View, SizeClassAware {
                         #endif
                     }
                 } header: {
-                    HStack {
-                        Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Text(platform.capitalized)
-                            .font(.caption).fontWeight(.semibold)
-                            .foregroundColor(.textSecondary)
-                        Spacer()
-                        Text("\(platformFunds.count) funds")
-                            .font(.caption2).foregroundColor(.textMuted)
+                    CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: false)) {
+                        toggleDashPlatform(platform, closed: false)
+                    } label: {
+                        HStack {
+                            Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
+                                .font(.caption2).foregroundColor(.textMuted)
+                                .frame(width: 12)
+                                .accessibilityHidden(true)
+                            Text(platform.capitalized)
+                                .font(.caption).fontWeight(.semibold)
+                                .foregroundColor(.textSecondary)
+                            Spacer()
+                            Text("\(platformFunds.count) funds")
+                                .font(.caption2).foregroundColor(.textMuted)
+                        }
                     }
+                    .sectionHeading()
                     .padding(.top, 8)
-                    .contentShape(Rectangle())
-                    .onTapGesture { toggleDashPlatform(platform, closed: false) }
-                    .accessibilityAddTraits(.isButton)
                 }
             }
         }
@@ -600,9 +611,13 @@ struct DashboardView: View, SizeClassAware {
                             let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                             LazyVGrid(columns: columns, spacing: 10) {
                                 ForEach(platformFunds, id: \.fund.id) { summary in
-                                    FundCardView(summary: summary)
-                                        .onTapGesture { navigateToFund(summary.fund.id) }
-                                        .accessibilityAddTraits(.isButton)
+                                    Button {
+                                        navigateToFund(summary.fund.id)
+                                    } label: {
+                                        FundCardView(summary: summary)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             #else
@@ -626,21 +641,24 @@ struct DashboardView: View, SizeClassAware {
                             #endif
                         }
                     } header: {
-                        HStack {
-                            Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                            Text("\(platform.capitalized) (Closed)")
-                                .font(.caption).fontWeight(.semibold)
-                                .foregroundColor(.textMuted)
-                            Spacer()
-                            Text("\(platformFunds.count) funds")
-                                .font(.caption2).foregroundColor(.textMuted)
+                        CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: true)) {
+                            toggleDashPlatform(platform, closed: true)
+                        } label: {
+                            HStack {
+                                Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .frame(width: 12)
+                                    .accessibilityHidden(true)
+                                Text("\(platform.capitalized) (Closed)")
+                                    .font(.caption).fontWeight(.semibold)
+                                    .foregroundColor(.textMuted)
+                                Spacer()
+                                Text("\(platformFunds.count) funds")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                            }
                         }
+                        .sectionHeading()
                         .padding(.top, 8)
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleDashPlatform(platform, closed: true) }
-                        .accessibilityAddTraits(.isButton)
                     }
                 }
             }
@@ -665,50 +683,52 @@ struct DashboardView: View, SizeClassAware {
                 .foregroundColor(.textMuted)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.bgInput.opacity(0.5))
+                .accessibilityHidden(true)
 
                 ForEach(activeSummaries, id: \.fund.id) { s in
-                    Grid(horizontalSpacing: 8) {
-                        GridRow {
-                            Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.fund.platform)
-                                .foregroundColor(.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.features.label)
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(formatCurrency(s.metrics.fundSize))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.currentValue))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.metrics.realizedGains))
-                                .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized \(gainLossWord(s.metrics.realizedGains)) \(formatCurrency(s.metrics.realizedGains))")
-                            Text(formatPercent(s.realizedAPY))
-                                .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized APY \(gainLossWord(s.realizedAPY)) \(formatPercent(s.realizedAPY))")
-                            Text(formatCurrency(s.liquidGain))
-                                .foregroundColor(Color.gain(s.liquidGain))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid \(gainLossWord(s.liquidGain)) \(formatCurrency(s.liquidGain))")
-                            Text(formatPercent(s.liquidAPY))
-                                .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid APY \(gainLossWord(s.liquidAPY)) \(formatPercent(s.liquidAPY))")
-                            Text("\(s.fund.entries.count)")
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                    Button {
+                        navigateToFund(s.fund.id)
+                    } label: {
+                        Grid(horizontalSpacing: 8) {
+                            GridRow {
+                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.fund.platform)
+                                    .foregroundColor(.textSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.features.label)
+                                    .foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(formatCurrency(s.metrics.fundSize))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.currentValue))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.metrics.realizedGains))
+                                    .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.realizedAPY))
+                                    .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.liquidGain))
+                                    .foregroundColor(Color.gain(s.liquidGain))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.liquidAPY))
+                                    .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("\(s.fund.entries.count)")
+                                    .foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                         }
+                        .font(.caption)
+                        .foregroundColor(.textPrimary)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.bgCard)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption)
-                    .foregroundColor(.textPrimary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.bgCard)
-                    .contentShape(Rectangle())
-                    .onTapGesture { navigateToFund(s.fund.id) }
-                    .accessibilityAddTraits(.isButton)
+                    .buttonStyle(.plain)
+                    .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                     Divider().background(Color.bgInput)
                 }
@@ -717,9 +737,19 @@ struct DashboardView: View, SizeClassAware {
         }
     }
 
-    // Conveys the color-coded gain/loss state to VoiceOver, which can't perceive the tint.
-    private func gainLossWord(_ value: Double) -> String {
-        value >= 0 ? "gain" : "loss"
+    private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+        [
+            AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: s.fund.platform),
+            AccessibleTableColumn("Type", value: s.features.label),
+            AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
+            AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
+            .signed("Realized", formattedValue: formatCurrency(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
+            .signed("Realized APY", formattedValue: formatPercent(s.realizedAPY), numericValue: s.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrency(s.liquidGain), numericValue: s.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercent(s.liquidAPY), numericValue: s.liquidAPY),
+            AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
+        ]
     }
 
     private var tableColumns: [(label: String, alignment: Alignment)] {
@@ -739,6 +769,7 @@ struct DashboardView: View, SizeClassAware {
                 .accessibilityHidden(true)
             Text("No funds yet")
                 .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                .sectionHeading()
             Text("Create a fund or import a folder of fund files. To restore a JSON backup, open Settings.")
                 .font(.subheadline).foregroundColor(.textSecondary)
                 .multilineTextAlignment(.center)
@@ -773,7 +804,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func toggleDashPlatform(_ platform: String, closed: Bool) {
         let key = dashPlatformKey(platform, closed: closed)
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             if collapsedDashPlatforms.contains(key) {
                 collapsedDashPlatforms.remove(key)
             } else {

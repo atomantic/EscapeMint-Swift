@@ -14,9 +14,7 @@ struct FundCardView: View {
 
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Circle()
-                    .fill(Color.forCategory(fund.config.category))
-                    .frame(width: 8, height: 8)
+                CategoryBadge(category: fund.config.category, size: 10)
                 Text(fund.ticker.uppercased())
                     .font(.headline).foregroundColor(.textPrimary)
                 Text(features.label)
@@ -35,7 +33,7 @@ struct FundCardView: View {
                     let isHold = rec.action == .HOLD
                     Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
                         .font(.caption2).fontWeight(.semibold)
-                        .foregroundColor(isHold ? .textMuted : .white)
+                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
                         .actionBadge(background: Color.backgroundForAction(rec.action))
                 }
             }
@@ -43,23 +41,23 @@ struct FundCardView: View {
             HStack(spacing: 12) {
                 if fund.config.status == .closed {
                     StatBox(label: "Size", value: formatCurrency(summary.metrics.fundSize), showCard: false)
-                    StatBox(label: "Realized $", value: formatCurrency(summary.effectiveRealized),
-                            color: Color.gain(summary.effectiveRealized), showCard: false)
-                    StatBox(label: "Realized %", value: formatPercent(summary.effectiveRealizedAPY),
-                            color: Color.gain(summary.effectiveRealizedAPY), showCard: false)
+                    StatBox(label: "Realized $", value: formatCurrencySigned(summary.effectiveRealized),
+                            color: Color.gain(summary.effectiveRealized), showCard: false, trend: MetricTrend.forValue(summary.effectiveRealized))
+                    StatBox(label: "Realized %", value: formatPercentSigned(summary.effectiveRealizedAPY),
+                            color: Color.gain(summary.effectiveRealizedAPY), showCard: false, trend: MetricTrend.forValue(summary.effectiveRealizedAPY))
                 } else if summary.isCash {
                     StatBox(label: "Balance", value: formatCurrency(value), showCard: false)
                     StatBox(label: "Interest", value: "+\(formatCurrency(state.cashInterestUsd))",
-                            color: .mint, showCard: false)
+                            color: .mint, showCard: false, trend: state.cashInterestUsd > 0 ? .inflow : .neutral)
                     StatBox(label: "APY", value: formatPercent(realizedAPY),
-                            color: realizedAPY > 0 ? .mint : .textMuted, showCard: false)
+                            color: realizedAPY > 0 ? .mint : .textMuted, showCard: false, trend: MetricTrend.forValue(realizedAPY))
                 } else {
                     StatBox(label: "Size", value: formatCurrency(summary.metrics.fundSize), showCard: false)
                     StatBox(label: "Value", value: formatCurrency(value), showCard: false)
-                    StatBox(label: "Realized", value: formatPercent(realizedAPY),
-                            color: Color.gain(realizedAPY, includingZero: false), showCard: false)
-                    StatBox(label: "Liquid", value: formatPercent(liquidAPY),
-                            color: Color.gain(liquidAPY, includingZero: false), showCard: false)
+                    StatBox(label: "Realized", value: formatPercentSigned(realizedAPY),
+                            color: Color.gain(realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(realizedAPY))
+                    StatBox(label: "Liquid", value: formatPercentSigned(liquidAPY),
+                            color: Color.gain(liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(liquidAPY))
                 }
             }
 
@@ -73,6 +71,7 @@ struct FundCardView: View {
         }
         .padding(12)
         .cardStyle()
+        .accessibilityElement(children: .combine)
     }
 }
 

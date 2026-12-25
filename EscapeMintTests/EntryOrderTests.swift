@@ -53,14 +53,14 @@ final class EntryOrderTests: XCTestCase {
 
     // MARK: - Disk
 
-    func testOutOfOrderTSVLoadsSorted() {
+    func testOutOfOrderTSVLoadsSorted() throws {
         let text = buildTSV([
             FundEntry(date: "2025-01-15", value: 3, notes: "c"),
             FundEntry(date: "2025-01-01", value: 1, notes: "a"),
             FundEntry(date: "2025-01-15", value: 4, notes: "d"),
             FundEntry(date: "2025-01-08", value: 2, notes: "b"),
         ])
-        XCTAssertEqual(parseTSV(text).map(\.notes), ["a", "b", "c", "d"])
+        XCTAssertEqual(try XCTUnwrap(readableTSV(text)).map(\.notes), ["a", "b", "c", "d"])
     }
 
     func testBackdatedAppendIsStoredInDateOrderInMemoryAndOnDisk() async throws {
@@ -80,7 +80,7 @@ final class EntryOrderTests: XCTestCase {
         let rows = try String(contentsOf: tsvURL, encoding: .utf8).split(separator: "\n").dropFirst()
         XCTAssertEqual(rows.map { String($0.prefix(10)) }, ["2025-01-01", "2025-01-08", "2025-01-15", "2025-01-15"],
                        "TSV rows themselves should be in date order")
-        XCTAssertEqual(parseTSV(try String(contentsOf: tsvURL, encoding: .utf8)).map(\.notes), expected)
+        XCTAssertEqual(try XCTUnwrap(readableTSV(try String(contentsOf: tsvURL, encoding: .utf8))).map(\.notes), expected)
     }
 
     func testInOrderAppendStaysAFastAppend() async throws {

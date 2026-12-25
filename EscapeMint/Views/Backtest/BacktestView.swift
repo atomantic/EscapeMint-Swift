@@ -15,10 +15,6 @@ struct BacktestView: View, SizeClassAware {
     @State private var showIntroGuide = false
     @State private var dateRange: BacktestDateRange?
     @State private var sortOrder: SortOrder
-    @State private var hoverVA: Int?
-    @State private var hoverCP: Int?
-    @State private var hoverGB: Int?
-    @State private var hoverAPY: Int?
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -28,6 +24,7 @@ struct BacktestView: View, SizeClassAware {
 
     // Read expensive results from persistent cache
     private var result: BacktestResult? { cache.backtestResult }
+    private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
     private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
@@ -168,16 +165,16 @@ struct BacktestView: View, SizeClassAware {
                     }
                 )
 
-                dateInput(selection: startBinding, in: lowerBound...upperBound)
+                dateInput(label: "Start Date", selection: startBinding, in: lowerBound...upperBound)
                 Text("to").font(.caption).foregroundColor(.textMuted)
-                dateInput(selection: endBinding, in: lowerBound...upperBound)
+                dateInput(label: "End Date", selection: endBinding, in: lowerBound...upperBound)
 
                 if let dr = dateRange ?? availableRange {
                     Text("\(dr.daysElapsed)d (\(String(format: "%.1f", dr.yearsElapsed))y)")
                         .font(.caption2).foregroundColor(.textMuted)
                 }
 
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     ForEach(["YTD", "1Y", "2Y", "3Y", "4Y", "ALL"], id: \.self) { preset in
                         Button {
                             applyDatePreset(preset, available: avail)
@@ -187,6 +184,7 @@ struct BacktestView: View, SizeClassAware {
                                 .padding(.horizontal, 4).padding(.vertical, 2)
                                 .background(Color.bgInput)
                                 .cornerRadius(3)
+                                .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
                     }
@@ -195,9 +193,10 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
-    private func dateInput(selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
+    private func dateInput(label: String, selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
         DatePicker("", selection: selection, in: range, displayedComponents: .date)
             .labelsHidden()
+            .accessibilityLabel(label)
             .font(.caption)
             .foregroundColor(.textPrimary)
             #if os(macOS)
@@ -297,9 +296,9 @@ struct BacktestView: View, SizeClassAware {
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundColor(.white)
+                .font(.caption).fontWeight(.bold).foregroundColor(.onAccentFill)
                 .frame(width: 20, height: 20)
-                .background(Color.mint).cornerRadius(10)
+                .background(Color.accentFill).cornerRadius(10)
             Text(text)
                 .font(.caption).foregroundColor(.textSecondary)
         }
@@ -315,27 +314,33 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Final Value",
                            value: formatCurrency(result.finalValue),
                            sub: formatPercentSigned(result.liquidGain / max(1, config.initialCash)),
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Liquid APY",
-                           value: formatPercent(result.liquidAPY),
+                           value: formatPercentSigned(result.liquidAPY),
                            sub: "annualized",
-                           color: Color.gain(result.liquidAPY))
+                           color: Color.gain(result.liquidAPY),
+                           trend: MetricTrend.forValue(result.liquidAPY))
                 MetricCard(label: "Realized APY",
-                           value: formatPercent(result.realizedAPY),
+                           value: formatPercentSigned(result.realizedAPY),
                            sub: "from extractions",
-                           color: Color.gain(result.realizedAPY))
+                           color: Color.gain(result.realizedAPY),
+                           trend: MetricTrend.forValue(result.realizedAPY))
                 MetricCard(label: "Unrealized Gain",
-                           value: formatCurrency(result.unrealizedGain),
+                           value: formatCurrencySigned(result.unrealizedGain),
                            sub: "paper gains",
-                           color: Color.gain(result.unrealizedGain))
+                           color: Color.gain(result.unrealizedGain),
+                           trend: MetricTrend.forValue(result.unrealizedGain))
                 MetricCard(label: "Realized Gain",
-                           value: formatCurrency(result.realizedGain),
+                           value: formatCurrencySigned(result.realizedGain),
                            sub: "extracted profits",
-                           color: Color.gain(result.realizedGain))
+                           color: Color.gain(result.realizedGain),
+                           trend: MetricTrend.forValue(result.realizedGain))
                 MetricCard(label: "Liquid P&L",
-                           value: formatCurrency(result.liquidGain),
+                           value: formatCurrencySigned(result.liquidGain),
                            sub: "total gain/loss",
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Total Invested",
                            value: formatCurrency(result.totalInvested),
                            sub: "\(result.totalBuys) buys",
@@ -343,7 +348,8 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Total Extracted",
                            value: formatCurrency(result.totalExtracted),
                            sub: "\(result.totalSells) sells",
-                           color: .mint)
+                           color: .mint,
+                           trend: result.totalExtracted > 0 ? .inflow : .neutral)
             }
             .background(metricsGridWidthReader)
         } else if isRunning {
@@ -376,15 +382,8 @@ struct BacktestView: View, SizeClassAware {
 
     @ViewBuilder
     private var chartsGrid: some View {
-        if let result, result.entries.count > 1 {
-            BacktestChartsGrid(
-                result: result,
-                initialCash: config.initialCash,
-                hoverVA: $hoverVA,
-                hoverCP: $hoverCP,
-                hoverGB: $hoverGB,
-                hoverAPY: $hoverAPY
-            )
+        if let result, let prepared = preparedData, result.entries.count > 1 {
+            BacktestChartsGrid(prepared: prepared)
         } else if isRunning {
             BacktestChartsPlaceholder()
         }
@@ -396,8 +395,12 @@ struct BacktestView: View, SizeClassAware {
     private var entriesTable: some View {
         if result == nil, isRunning {
             BacktestTablePlaceholder()
-        } else if let result, !result.entries.isEmpty {
-            BacktestTransactions(result: result, sortOrder: $sortOrder)
+        } else if let result, let prepared = preparedData, !result.entries.isEmpty {
+            BacktestTransactions(
+                entries: result.entries,
+                reversedEntries: prepared.reversedEntries,
+                sortOrder: $sortOrder
+            )
         }
     }
 

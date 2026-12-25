@@ -1350,7 +1350,7 @@ actor FundStore {
         resolveStorageLocation()
         try requireSafeFundID(fundId)
         let tsvURL = try existingTSVURL(fundId: fundId)
-        // `parseTSV` maps rows through the file's own header, so the fast in-place
+        // `readableTSV` maps rows through the file's own header, so the fast in-place
         // append is only valid when that header is the canonical one. Legacy headers
         // (older web exports, bundled fixtures) are normalized by a full rewrite.
         // A backdated entry also takes the rewrite so the file stays in date order (#161).
@@ -1867,10 +1867,6 @@ actor FundStore {
         return try saveBackup(fundsForBackup(), in: exportDir)
     }
 
-    func exportToDocuments() throws -> URL {
-        try saveBackup(fundsForBackup(), in: backupsDirectory)
-    }
-
     private func saveBackup(_ funds: [FundData], in directory: URL) throws -> URL {
         let backupFunds: [BackupFund] = funds.map { fund in
             // Stamp the `__`-prefixed identity keys onto the config so the exported
@@ -1961,12 +1957,8 @@ private let entryHeaders = ["date", "value", "cash", "action", "amount", "shares
 
 /// A valid empty history has a header. Never treat an empty download, a
 /// damaged header, or a skipped data row as permission to rewrite the history.
-private func readableTSV(_ content: String) -> [FundEntry]? {
+func readableTSV(_ content: String) -> [FundEntry]? {
     parseHistory(content, requireComplete: true)
-}
-
-func parseTSV(_ content: String) -> [FundEntry] {
-    parseHistory(content, requireComplete: false) ?? []
 }
 
 private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntry]? {
@@ -1989,8 +1981,8 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
 }
 
 /// Parse a TSV row, returning `nil` (and logging a warning with the 1-based data-row
-/// index) when the `date` column is empty or missing so `parseTSV`'s `compactMap`
-/// drops it. `parseEntry` itself stays non-optional for callers that parse a single
+/// index) when the `date` column is empty or missing so `readableTSV` rejects it.
+/// `parseEntry` itself stays non-optional for callers that parse a single
 /// known-good row.
 ///
 /// With `requireComplete`, a row whose `value` is missing or not a number is rejected

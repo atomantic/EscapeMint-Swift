@@ -95,9 +95,67 @@ func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale 
 
 /// Fund identity rule shared by the create and edit forms.
 func isValidFundIdentity(platform: String, ticker: String) -> Bool {
+    fundIdentityValidationError(platform: platform, ticker: ticker) == nil
+}
+
+/// Human-readable reason why a fund identity is invalid, or nil when valid.
+func fundIdentityValidationError(platform: String, ticker: String) -> String? {
     let cleanPlatform = platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanTicker = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    return !cleanPlatform.isEmpty && !cleanTicker.isEmpty && FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)")
+    if cleanPlatform.isEmpty && cleanTicker.isEmpty {
+        return "Enter a platform and ticker."
+    }
+    if cleanPlatform.isEmpty {
+        return "Platform is required."
+    }
+    if cleanTicker.isEmpty {
+        return "Ticker is required."
+    }
+    if !FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)") {
+        return "Platform and ticker cannot contain slashes (/, \\) or null characters."
+    }
+    return nil
+}
+
+/// Represents a validation problem on an inactive form tab so the active tab can summarize it
+/// and offer a quick jump action (WCAG 2.2 SC 3.3.1).
+struct TabValidationIssue: Identifiable, Equatable {
+    let tabIndex: Int
+    let tabName: String
+    let message: String
+
+    var id: String { "\(tabIndex)-\(message)" }
+}
+
+/// Inline validation summary banner rendered on the active tab when another tab has errors.
+struct FormValidationBanner: View {
+    let issues: [TabValidationIssue]
+    let onSelectTab: (Int) -> Void
+
+    var body: some View {
+        if !issues.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(issues) { issue in
+                        HStack(alignment: .center, spacing: 8) {
+                            Label(issue.message, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout)
+                                .foregroundStyle(Color.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Go to \(issue.tabName)") {
+                                onSelectTab(issue.tabIndex)
+                            }
+                            .font(.callout.weight(.semibold))
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(Color.mint)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
 }
 
 /// Max threshold is stored as a negative fraction (-0.25) but entered as a loss size (25).
@@ -130,6 +188,7 @@ func cleanShares(_ val: Double?) -> String {
 /// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
+    let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
     VStack(alignment: .leading, spacing: 2) {
         HStack {
             InfoTipLabel(label: label, tip: tip)
@@ -138,11 +197,14 @@ func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholde
                 .multilineTextAlignment(.trailing)
                 .frame(width: 100)
                 .numericKeyboard()
+                .accessibilityLabel(label)
+                .accessibilityHint(errorText ?? "")
         }
-        if !isValidNumericInput(text.wrappedValue, kind: kind) {
-            Text("Not a number").font(.caption).foregroundStyle(.red)
+        if let errorText {
+            Text(errorText).font(.caption).foregroundStyle(Color.red)
         }
     }
+    .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
 }
 
 /// A labeled toggle with an info tip tooltip.

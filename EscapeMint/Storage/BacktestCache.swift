@@ -46,6 +46,7 @@ final class BacktestCache {
     private var lastBacktestConfig: BacktestConfig?
     private var lastBacktestDateRange: BacktestDateRange?
     private(set) var backtestResult: BacktestResult?
+    private(set) var backtestPreparedData: BacktestPreparedData?
     private(set) var backtestDateRange: BacktestDateRange?
     private(set) var backtestAvailableRange: BacktestDateRange?
     private(set) var backtestConfig = BacktestConfig()
@@ -112,11 +113,16 @@ final class BacktestCache {
                     self.activeBacktestRequest = nil
                 }
             }
-            let r = await Task.detached(priority: .userInitiated) {
-                runBacktest(config: config, historicalData: hist, dateRange: dr)
+            let (r, prepared): (BacktestResult?, BacktestPreparedData?) = await Task.detached(priority: .userInitiated) {
+                guard let result = runBacktest(config: config, historicalData: hist, dateRange: dr) else {
+                    return (nil, nil)
+                }
+                let data = BacktestPreparedData(entries: result.entries, initialCash: config.initialCash)
+                return (result, data)
             }.value
             guard !Task.isCancelled, let self, self.activeBacktestRequest == request else { return }
             self.backtestResult = r
+            self.backtestPreparedData = prepared
         }
     }
 }

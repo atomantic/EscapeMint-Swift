@@ -9,10 +9,12 @@ struct NumericFieldRow: View {
     @Binding var text: String
     var hint: String? = nil
     var sign: String? = nil
-    var autoFocus: Bool = false
 
     @FocusState private var isFocused: Bool
-    @State private var hasAutoFocused = false
+
+    private var validationError: String? {
+        isValidFormulaInput(text) ? nil : "Check number"
+    }
 
     private var formulaHint: String? {
         guard isFormula(text) else { return nil }
@@ -30,6 +32,7 @@ struct NumericFieldRow: View {
                 .foregroundColor(.textPrimary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
             Spacer()
             if let sign {
                 Text(sign)
@@ -40,6 +43,8 @@ struct NumericFieldRow: View {
                 .formulaKeyboard()
                 .multilineTextAlignment(.trailing)
                 .focused($isFocused)
+                .accessibilityLabel(label)
+                .accessibilityHint(validationError ?? hint ?? "")
                 #if os(macOS)
                 .frame(maxWidth: 200)
                 .textFieldStyle(.roundedBorder)
@@ -49,8 +54,8 @@ struct NumericFieldRow: View {
                         text = newValue.replacingOccurrences(of: "-", with: "")
                     }
                 }
-            if !isValidFormulaInput(text) {
-                Text("Check number")
+            if let validationError {
+                Text(validationError)
                     .font(.caption)
                     .foregroundColor(.red)
             } else if let formulaHint {
@@ -65,13 +70,7 @@ struct NumericFieldRow: View {
                     .frame(minWidth: 50, alignment: .trailing)
             }
         }
-        .onAppear {
-            guard autoFocus, !hasAutoFocused else { return }
-            hasAutoFocused = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                isFocused = true
-            }
-        }
+        .debouncedErrorAnnouncement(validationError.map { "\(label): \($0)" })
         #if os(iOS)
         .onChange(of: isFocused) { _, focused in
             if focused {
@@ -217,6 +216,7 @@ struct AddEntryView: View {
             .onChange(of: showOptional) { _, newValue in
                 UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: fundId))
             }
+            .debouncedErrorAnnouncement(isCash && cashEntry == nil ? cashWithdrawalTooLargeMessage : nil)
         }
     }
 
@@ -226,7 +226,7 @@ struct AddEntryView: View {
     private var cashForm: some View {
         Section {
             DatePicker("Date", selection: $date, displayedComponents: .date)
-            NumericFieldRow(label: "Cash Balance ($)", text: $value, autoFocus: true)
+            NumericFieldRow(label: "Cash Balance ($)", text: $value)
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $amount)
         } footer: {
             if cashEntry == nil {
@@ -244,6 +244,7 @@ struct AddEntryView: View {
                 NumericFieldRow(label: "Margin Borrowed ($)", text: $marginBorrowed, sign: "-")
             }
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         }
     }
 
@@ -262,7 +263,7 @@ struct AddEntryView: View {
 
         Section {
             NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $value)
-            NumericFieldRow(label: "Amount ($)", placeholder: action == .HOLD ? "N/A" : "Buy/sell amount", text: $amount, autoFocus: true)
+            NumericFieldRow(label: "Amount ($)", placeholder: action == .HOLD ? "N/A" : "Buy/sell amount", text: $amount)
                 .disabled(action == .HOLD)
                 .opacity(action == .HOLD ? 0.5 : 1)
         } header: {
@@ -287,15 +288,19 @@ struct AddEntryView: View {
             NumericFieldRow(label: "Deposit ($)", text: $deposit)
             NumericFieldRow(label: "Withdrawal ($)", text: $withdrawal, sign: "-")
             TextField("Notes", text: $notes)
+                .accessibilityLabel("Notes")
         } header: {
-            HStack {
-                Text("Optional")
-                Spacer()
-                Image(systemName: showOptional ? "chevron.up" : "chevron.down")
-                    .font(.caption2).foregroundColor(.textMuted)
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundColor(.textMuted)
+                        .accessibilityHidden(true)
+                }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { showOptional.toggle() }
         }
     }
 

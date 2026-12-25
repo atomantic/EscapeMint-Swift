@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Portfolio Time Series Data
 
-struct PortfolioTimeSeriesPoint: DateIdentifiable {
+struct PortfolioTimeSeriesPoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date
@@ -22,6 +22,15 @@ struct PortfolioTimeSeriesPoint: DateIdentifiable {
     /// Equity of each active fund, keyed by its chart label (see `fundChartLabels`).
     let perFundValues: [String: Double]
     let sortedTickers: [String]
+}
+
+/// Slice portfolio time-series points starting from the first point with non-zero margin
+/// access or borrowed balance. Returns an empty array when no margin activity exists.
+func dashboardMarginSlice(_ points: [PortfolioTimeSeriesPoint]) -> [PortfolioTimeSeriesPoint] {
+    guard let firstMarginIdx = points.firstIndex(where: { $0.marginAccess > 0 || $0.marginBorrowed > 0 }) else {
+        return []
+    }
+    return Array(points[firstMarginIdx...])
 }
 
 // MARK: - Incremental Fund Metrics Cursor
