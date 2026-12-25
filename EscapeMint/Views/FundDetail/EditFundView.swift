@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct EditFundView: View {
+    private static let fallbackFooter = "Leave this off for ordinary funds. For TQQQ, SOXL, or SPXL in a long bear, it sends the next buy to the 1x fund after a deep drop or a broken trend, then back when the trend recovers. Shares already held stay put. Do not use margin."
+
     @Environment(\.dismiss) private var dismiss
     let fund: FundData
     let onSaved: (String) -> Void
@@ -8,30 +10,20 @@ struct EditFundView: View {
 
     @State private var platform: String
     @State private var ticker: String
-    @State private var targetApy: String
-    @State private var inputMin: String
-    @State private var inputMid: String
-    @State private var inputMax: String
-    @State private var intervalDays: String
-    @State private var maxAtPct: String
-    @State private var minProfitUsd: String
+    @State private var fields: FundFormFields
     @State private var category: FundCategory
     @State private var status: FundStatus
-    @State private(set) var accumulate: Bool
-    @State private(set) var manageCash: Bool
-    @State private var marginEnabled: Bool
     @State private var dividendReinvest: Bool
     @State private var interestReinvest: Bool
     @State private var expenseFromFund: Bool
     @State private var dollarDecimals: String
     @State private var equityInput: EquityInputMethod
-    @State private var fallbackEnabled: Bool
-    @State private var fallbackTicker: String
-    @State private var fallbackDrawdownPct: String
-    @State private var fallbackMADays: String
     @State private var showDeleteConfirm = false
     @State private var isSaving = false
     @State private var selectedTab = 0
+
+    var accumulate: Bool { fields.accumulate }
+    var manageCash: Bool { fields.manageCash }
 
     init(fund: FundData, onSaved: @escaping (String) -> Void, onDeleted: (() -> Void)? = nil) {
         self.fund = fund
@@ -39,29 +31,15 @@ struct EditFundView: View {
         self.onDeleted = onDeleted
         _platform = State(initialValue: fund.platform)
         _ticker = State(initialValue: fund.ticker)
-        _targetApy = State(initialValue: cleanNum((fund.config.target_apy ?? 0) * 100))
-        _inputMin = State(initialValue: cleanNum(fund.config.input_min_usd))
-        _inputMid = State(initialValue: cleanNum(fund.config.input_mid_usd))
-        _inputMax = State(initialValue: cleanNum(fund.config.input_max_usd))
-        _intervalDays = State(initialValue: String(fund.config.interval_days ?? 7))
-        _maxAtPct = State(initialValue: maxThresholdDisplay(stored: fund.config.max_at_pct))
-        _minProfitUsd = State(initialValue: cleanNum(fund.config.min_profit_usd))
+        _fields = State(initialValue: FundFormFields(from: fund))
         _category = State(initialValue: fund.config.category ?? .volatility)
         _status = State(initialValue: fund.config.status ?? .active)
-        // Start from what the engine assumes for a missing flag, so saving can't change it.
-        _accumulate = State(initialValue: fund.config.accumulates)
-        _manageCash = State(initialValue: fund.config.managesOwnCash)
-        _marginEnabled = State(initialValue: fund.config.margin_enabled ?? false)
         // Engine treats a missing flag as on (`!= false`), so default to true here too.
         _dividendReinvest = State(initialValue: fund.config.dividend_reinvest ?? true)
         _interestReinvest = State(initialValue: fund.config.interest_reinvest ?? true)
         _expenseFromFund = State(initialValue: fund.config.expense_from_fund ?? true)
         _dollarDecimals = State(initialValue: fund.config.dollar_decimals.map(String.init) ?? "2")
         _equityInput = State(initialValue: fund.config.effectiveEquityInput)
-        _fallbackEnabled = State(initialValue: fund.config.fallbackEnabled)
-        _fallbackTicker = State(initialValue: fund.config.fallback_ticker ?? LeveragedPairs.suggestedUnderlying(for: fund.ticker) ?? "")
-        _fallbackDrawdownPct = State(initialValue: cleanNum((fund.config.fallback_drawdown ?? 0.60) * 100))
-        _fallbackMADays = State(initialValue: String(fund.config.fallback_ma_days ?? 200))
     }
 
     init(fund: FundData, onSaved: @escaping () -> Void, onDeleted: (() -> Void)? = nil) {
@@ -97,7 +75,7 @@ struct EditFundView: View {
 
                 switch selectedTab {
                 case 0: generalTab
-                case 1: dcaTab
+                case 1: FundDCAFormSection(fields: $fields, style: .grouped)
                 case 2: optionsTab
                 default: generalTab
                 }
@@ -188,30 +166,13 @@ struct EditFundView: View {
     }
 
     @ViewBuilder
-    private var dcaTab: some View {
-        Section("DCA Strategy") {
-            dcaTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy)
-            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, kind: .integer)
-        }
-
-        Section("DCA Amounts") {
-            dcaTipField("Min ($) — at/above target", tip: DCAHelp.minDCA, text: $inputMin)
-            dcaTipField("Mid ($) — below target", tip: DCAHelp.midDCA, text: $inputMid)
-            dcaTipField("Max ($) — significant loss", tip: DCAHelp.maxDCA, text: $inputMax)
-            dcaTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct)
-        }
-    }
-
-    @ViewBuilder
     private var optionsTab: some View {
-        Section("Sell & Cash") {
-            dcaTipField("Min profit ($) to sell", tip: DCAHelp.minProfit, text: $minProfitUsd)
-            dcaTipToggle("Accumulate mode", tip: DCAHelp.accumulate, isOn: $accumulate)
-            dcaTipToggle("Manage cash in fund", tip: DCAHelp.manageCash, isOn: $manageCash)
-            if features.supportsMargin {
-                dcaTipToggle("Margin enabled", tip: "Enable margin tracking for this fund", isOn: $marginEnabled)
-            }
-        }
+        FundSellCashFormSection(
+            fields: $fields,
+            supportsMargin: features.supportsMargin,
+            minProfitPlaceholder: "0",
+            style: .grouped
+        )
 
         Section("Cash flows") {
             dcaTipToggle("Reinvest dividends", tip: DCAHelp.dividendReinvest, isOn: $dividendReinvest)
@@ -219,28 +180,12 @@ struct EditFundView: View {
             dcaTipToggle("Pay expenses from fund", tip: DCAHelp.expenseFromFund, isOn: $expenseFromFund)
         }
 
-        fallbackSection
-    }
-
-    @ViewBuilder
-    private var fallbackSection: some View {
-        Section {
-            dcaTipToggle("1x fallback", tip: DCAHelp.fallback, isOn: $fallbackEnabled)
-                .onChange(of: fallbackEnabled) { _, isOn in
-                    if isOn && fallbackTicker.isEmpty {
-                        fallbackTicker = LeveragedPairs.suggestedUnderlying(for: ticker) ?? ""
-                    }
-                }
-            if fallbackEnabled {
-                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
-                dcaTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
-                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
-            }
-        } header: {
-            Text("Leveraged-fund fallback")
-        } footer: {
-            Text("Leave this off for ordinary funds. For TQQQ, SOXL, or SPXL in a long bear, it sends the next buy to the 1x fund after a deep drop or a broken trend, then back when the trend recovers. Shares already held stay put. Do not use margin.")
-        }
+        FundFallbackFormSection(
+            fields: $fields,
+            ticker: ticker,
+            footer: Self.fallbackFooter,
+            style: .grouped
+        )
     }
 
     private var identityError: String? {
@@ -271,22 +216,22 @@ struct EditFundView: View {
             return isValidNumericInput(dollarDecimals, kind: .integer) ? [] : ["Dollar decimals"]
         case 1:
             let checks: [(String, String, NumericFieldKind)] = [
-                ("Target APY", targetApy, .decimal),
-                ("Interval", intervalDays, .integer),
-                ("Min DCA", inputMin, .decimal),
-                ("Mid DCA", inputMid, .decimal),
-                ("Max DCA", inputMax, .decimal),
-                ("Max threshold", maxAtPct, .decimal),
+                ("Target APY", fields.targetApy, .decimal),
+                ("Interval", fields.intervalDays, .integer),
+                ("Min DCA", fields.inputMin, .decimal),
+                ("Mid DCA", fields.inputMid, .decimal),
+                ("Max DCA", fields.inputMax, .decimal),
+                ("Max threshold", fields.maxAtPct, .decimal),
             ]
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
         case 2:
             var checks: [(String, String, NumericFieldKind)] = [
-                ("Min profit", minProfitUsd, .decimal),
+                ("Min profit", fields.minProfit, .decimal),
             ]
-            if isTradingFund && fallbackEnabled {
+            if isTradingFund && fields.fallbackEnabled {
                 checks += [
-                    ("Drawdown", fallbackDrawdownPct, .decimal),
-                    ("Moving average", fallbackMADays, .integer),
+                    ("Drawdown", fields.fallbackDrawdownPct, .decimal),
+                    ("Moving average", fields.fallbackMADays, .integer),
                 ]
             }
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
@@ -344,9 +289,7 @@ struct EditFundView: View {
     }
 
     private var numericFieldsValid: Bool {
-        invalidNumericFieldNames(in: 0).isEmpty
-            && invalidNumericFieldNames(in: 1).isEmpty
-            && invalidNumericFieldNames(in: 2).isEmpty
+        fields.numericFieldsValid(isTradingFund: isTradingFund, extraChecks: [(dollarDecimals, .integer)])
     }
 
     private func save() {
@@ -354,18 +297,18 @@ struct EditFundView: View {
         isSaving = true
 
         var config = fund.config
-        config.target_apy = (parseDecimalInput(targetApy) ?? 0) / 100
-        config.input_min_usd = parseDecimalInput(inputMin) ?? 0
-        config.input_mid_usd = parseDecimalInput(inputMid) ?? 0
-        config.input_max_usd = parseDecimalInput(inputMax) ?? 0
-        config.interval_days = parseIntegerInput(intervalDays) ?? 7
-        config.max_at_pct = maxThresholdStored(entered: maxAtPct)
-        config.min_profit_usd = parseDecimalInput(minProfitUsd) ?? 0
+        config.target_apy = (parseDecimalInput(fields.targetApy) ?? 0) / 100
+        config.input_min_usd = parseDecimalInput(fields.inputMin) ?? 0
+        config.input_mid_usd = parseDecimalInput(fields.inputMid) ?? 0
+        config.input_max_usd = parseDecimalInput(fields.inputMax) ?? 0
+        config.interval_days = parseIntegerInput(fields.intervalDays) ?? 7
+        config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct)
+        config.min_profit_usd = parseDecimalInput(fields.minProfit) ?? 0
         config.category = category
         config.status = status
-        config.accumulate = accumulate
-        config.manage_cash = manageCash
-        config.margin_enabled = marginEnabled
+        config.accumulate = fields.accumulate
+        config.manage_cash = fields.manageCash
+        config.margin_enabled = fields.marginEnabled
         config.dividend_reinvest = dividendReinvest
         config.interest_reinvest = interestReinvest
         config.expense_from_fund = expenseFromFund
@@ -373,19 +316,7 @@ struct EditFundView: View {
         config.dollar_decimals = dd == 2 ? nil : dd
         config.equity_input = equityInput == .direct ? nil : equityInput
         let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if fallbackEnabled {
-            config.fallback_enabled = true
-            let typed = fallbackTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            config.fallback_ticker = typed.isEmpty ? LeveragedPairs.suggestedUnderlying(for: cleanTicker) : typed
-            let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
-            config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
-            let days = parseIntegerInput(fallbackMADays) ?? 200
-            config.fallback_ma_days = days > 0 ? days : 200
-        } else if fund.config.fallback_enabled != nil {
-            config.fallback_enabled = false
-        } else {
-            config.fallback_enabled = nil
-        }
+        fields.applyFallback(to: &config, ticker: cleanTicker, mode: .edit(existingEnabled: fund.config.fallback_enabled))
 
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let platformChanged = cleanPlatform != fund.platform
@@ -425,5 +356,4 @@ struct EditFundView: View {
             onDeleted?() ?? onSaved(fund.id)
         }
     }
-
 }

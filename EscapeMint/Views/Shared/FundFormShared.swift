@@ -1,0 +1,260 @@
+import SwiftUI
+
+/// Layout adapter for shared fund form sections (`.grouped` for iOS/`EditFundView`, `.macCard` for macOS `CreateFundView`).
+enum FundFormStyle: Sendable {
+    case grouped
+    case macCard
+}
+
+/// Controls how fallback settings are normalized onto `FundConfig` during save.
+enum FundFallbackSaveMode: Equatable, Sendable {
+    case create(isTradingFund: Bool)
+    case edit(existingEnabled: Bool?)
+}
+
+/// Shared form state for DCA, sell/cash, and leveraged-fund fallback inputs.
+struct FundFormFields: Equatable, Sendable {
+    var targetApy: String = "25"
+    var inputMin: String = "100"
+    var inputMid: String = "150"
+    var inputMax: String = "200"
+    var intervalDays: String = "7"
+    var minProfit: String = "100"
+    var maxAtPct: String = "25"
+    var accumulate: Bool = true
+    var manageCash: Bool = false
+    var marginEnabled: Bool = false
+    var fallbackEnabled: Bool = false
+    var fallbackTicker: String = ""
+    var fallbackDrawdownPct: String = "60"
+    var fallbackMADays: String = "200"
+}
+
+extension FundFormFields {
+    init(from fund: FundData) {
+        targetApy = cleanNum((fund.config.target_apy ?? 0) * 100)
+        inputMin = cleanNum(fund.config.input_min_usd)
+        inputMid = cleanNum(fund.config.input_mid_usd)
+        inputMax = cleanNum(fund.config.input_max_usd)
+        intervalDays = String(fund.config.interval_days ?? 7)
+        minProfit = cleanNum(fund.config.min_profit_usd)
+        maxAtPct = maxThresholdDisplay(stored: fund.config.max_at_pct)
+        // Start from what the engine assumes for a missing flag, so saving can't change it.
+        accumulate = fund.config.accumulates
+        manageCash = fund.config.managesOwnCash
+        marginEnabled = fund.config.margin_enabled ?? false
+        fallbackEnabled = fund.config.fallbackEnabled
+        fallbackTicker = fund.config.fallback_ticker ?? LeveragedPairs.suggestedUnderlying(for: fund.ticker) ?? ""
+        fallbackDrawdownPct = cleanNum((fund.config.fallback_drawdown ?? 0.60) * 100)
+        fallbackMADays = String(fund.config.fallback_ma_days ?? 200)
+    }
+
+    mutating func applyDefaults(for fundType: FundType) {
+        guard let defaults = fundTypeDefaults[fundType] else { return }
+        targetApy = String(Int((defaults.target_apy ?? 0) * 100))
+        inputMin = String(Int(defaults.input_min_usd ?? 0))
+        inputMid = String(Int(defaults.input_mid_usd ?? 0))
+        inputMax = String(Int(defaults.input_max_usd ?? 0))
+        intervalDays = String(defaults.interval_days ?? 7)
+        minProfit = String(Int(defaults.min_profit_usd ?? 0))
+        maxAtPct = maxThresholdDisplay(stored: defaults.max_at_pct)
+        accumulate = defaults.accumulate ?? true
+        manageCash = defaults.manage_cash ?? true
+    }
+
+    /// Validates the 7 common DCA/sell fields, caller-specific `extraChecks`, and fallback fields when visible.
+    func numericFieldsValid(
+        isTradingFund: Bool,
+        extraChecks: [(String, NumericFieldKind)] = [],
+        locale: Locale = .current
+    ) -> Bool {
+        var checks: [(String, NumericFieldKind)] = [
+            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
+            (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
+        ]
+        checks.append(contentsOf: extraChecks)
+        if isTradingFund && fallbackEnabled {
+            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .integer)]
+        }
+        return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1, locale: locale) }
+    }
+
+    /// Normalizes fallback fields onto `config` for create mode (`"qqq"` default) or edit mode (`nil` preservation).
+    func applyFallback(to config: inout FundConfig, ticker: String, mode: FundFallbackSaveMode) {
+        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch mode {
+        case .create(let isTradingFund):
+            guard isTradingFund && fallbackEnabled else { return }
+            applyEnabledFallback(to: &config, cleanTicker: cleanTicker, defaultTicker: "qqq")
+        case .edit(let existingEnabled):
+            if fallbackEnabled {
+                applyEnabledFallback(to: &config, cleanTicker: cleanTicker, defaultTicker: nil)
+            } else {
+                config.fallback_enabled = existingEnabled != nil ? false : nil
+            }
+        }
+    }
+
+    private func applyEnabledFallback(to config: inout FundConfig, cleanTicker: String, defaultTicker: String?) {
+        config.fallback_enabled = true
+        let typed = fallbackTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        config.fallback_ticker = typed.isEmpty ? (LeveragedPairs.suggestedUnderlying(for: cleanTicker) ?? defaultTicker) : typed
+        let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
+        config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
+        let days = parseIntegerInput(fallbackMADays) ?? 200
+        config.fallback_ma_days = days > 0 ? days : 200
+    }
+}
+
+// MARK: - Style-Adapted Form Rows
+
+@MainActor
+var fundFormDivider: some View {
+    Divider().overlay(Color.bgInput)
+}
+
+@MainActor @ViewBuilder
+func fundFormTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal, style: FundFormStyle) -> some View {
+    switch style {
+    case .grouped:
+        dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
+    case .macCard:
+        let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack(spacing: 12) {
+                InfoTipLabel(label: label, tip: tip)
+                    .font(.callout)
+                    .foregroundColor(.textSecondary)
+                Spacer(minLength: 12)
+                TextField("", text: text, prompt: Text(placeholder))
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 92)
+                    .foregroundColor(.textPrimary)
+                    .accessibilityLabel(label)
+                    .accessibilityHint(errorText ?? "")
+            }
+            if let errorText {
+                Text(errorText).font(.caption).foregroundStyle(Color.red)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 44)
+        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    }
+}
+
+@MainActor @ViewBuilder
+func fundFormTipToggle(_ label: String, tip: String, isOn: Binding<Bool>, style: FundFormStyle) -> some View {
+    switch style {
+    case .grouped:
+        dcaTipToggle(label, tip: tip, isOn: isOn)
+    case .macCard:
+        Toggle(isOn: isOn) {
+            InfoTipLabel(label: label, tip: tip)
+                .font(.callout)
+                .foregroundColor(.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(minHeight: 44)
+    }
+}
+
+// MARK: - Shared Form Sections
+
+struct FundDCAFormSection: View {
+    @Binding var fields: FundFormFields
+    var useCreatePlaceholders: Bool = false
+    var style: FundFormStyle = .grouped
+
+    var body: some View {
+        switch style {
+        case .grouped:
+            Section("DCA Strategy") { strategyRows }
+            Section("DCA Amounts") { amountRows }
+        case .macCard:
+            strategyRows
+            fundFormDivider
+            amountRows
+        }
+    }
+
+    @ViewBuilder
+    private var strategyRows: some View {
+        fundFormTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $fields.targetApy, placeholder: useCreatePlaceholders ? "25" : "0", style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .integer, style: style)
+    }
+
+    @ViewBuilder
+    private var amountRows: some View {
+        fundFormTipField("Min ($) — at/above target", tip: DCAHelp.minDCA, text: $fields.inputMin, placeholder: useCreatePlaceholders ? "100" : "0", style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipField("Mid ($) — below target", tip: DCAHelp.midDCA, text: $fields.inputMid, placeholder: useCreatePlaceholders ? "150" : "0", style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipField("Max ($) — significant loss", tip: DCAHelp.maxDCA, text: $fields.inputMax, placeholder: useCreatePlaceholders ? "200" : "0", style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $fields.maxAtPct, placeholder: useCreatePlaceholders ? "25" : "0", style: style)
+    }
+}
+
+struct FundSellCashFormSection: View {
+    @Binding var fields: FundFormFields
+    let supportsMargin: Bool
+    var minProfitPlaceholder: String = "0"
+    var style: FundFormStyle = .grouped
+
+    var body: some View {
+        switch style {
+        case .grouped: Section("Sell & Cash") { rows }
+        case .macCard: rows
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        fundFormTipField("Min profit ($) to sell", tip: DCAHelp.minProfit, text: $fields.minProfit, placeholder: minProfitPlaceholder, style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipToggle("Accumulate mode", tip: DCAHelp.accumulate, isOn: $fields.accumulate, style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipToggle("Manage cash in fund", tip: DCAHelp.manageCash, isOn: $fields.manageCash, style: style)
+        if supportsMargin {
+            if style == .macCard { fundFormDivider }
+            fundFormTipToggle("Margin enabled", tip: "Enable margin tracking for this fund", isOn: $fields.marginEnabled, style: style)
+        }
+    }
+}
+
+struct FundFallbackFormSection: View {
+    @Binding var fields: FundFormFields
+    let ticker: String
+    let footer: String
+    var style: FundFormStyle = .grouped
+
+    var body: some View {
+        switch style {
+        case .grouped:
+            Section { rows } header: { Text("Leveraged-fund fallback") } footer: { Text(footer) }
+        case .macCard:
+            rows
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        fundFormTipToggle("1x fallback", tip: DCAHelp.fallback, isOn: $fields.fallbackEnabled, style: style)
+            .onChange(of: fields.fallbackEnabled) { _, isOn in
+                if isOn && fields.fallbackTicker.isEmpty {
+                    fields.fallbackTicker = LeveragedPairs.suggestedUnderlying(for: ticker) ?? ""
+                }
+            }
+        if fields.fallbackEnabled {
+            if style == .macCard { fundFormDivider }
+            fundFormTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fields.fallbackTicker, placeholder: "QQQ", kind: .text, style: style)
+            if style == .macCard { fundFormDivider }
+            fundFormTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fields.fallbackDrawdownPct, placeholder: "60", style: style)
+            if style == .macCard { fundFormDivider }
+            fundFormTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fields.fallbackMADays, placeholder: "200", kind: .integer, style: style)
+        }
+    }
+}

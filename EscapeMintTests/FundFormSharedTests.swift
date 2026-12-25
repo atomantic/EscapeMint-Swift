@@ -1,0 +1,206 @@
+import XCTest
+@testable import EscapeMint
+
+final class FundFormSharedTests: XCTestCase {
+
+    private let usLocale = Locale(identifier: "en_US_POSIX")
+
+    // MARK: - Numeric validation
+
+    func testNumericFieldsValidWithDefaultsAndBlanks() {
+        let defaults = FundFormFields()
+        XCTAssertTrue(defaults.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        var blanks = FundFormFields()
+        blanks.targetApy = ""
+        blanks.intervalDays = ""
+        blanks.inputMin = ""
+        blanks.inputMid = ""
+        blanks.inputMax = ""
+        blanks.minProfit = ""
+        blanks.maxAtPct = ""
+        blanks.fallbackEnabled = true
+        blanks.fallbackDrawdownPct = ""
+        blanks.fallbackMADays = ""
+        XCTAssertTrue(blanks.numericFieldsValid(isTradingFund: true, extraChecks: [("", .decimal)], locale: usLocale))
+    }
+
+    func testNumericFieldsRejectsEachCommonField() {
+        let mutations: [(String, (inout FundFormFields) -> Void)] = [
+            ("targetApy", { $0.targetApy = "abc" }),
+            ("intervalDays non-int", { $0.intervalDays = "7.5" }),
+            ("inputMin", { $0.inputMin = "nope" }),
+            ("inputMid", { $0.inputMid = "12..3" }),
+            ("inputMax", { $0.inputMax = "$bad" }),
+            ("minProfit", { $0.minProfit = "nan" }),
+            ("maxAtPct", { $0.maxAtPct = "25%" }),
+        ]
+
+        for (label, mutate) in mutations {
+            var fields = FundFormFields()
+            mutate(&fields)
+            XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected invalid for \(label)")
+        }
+    }
+
+    func testNumericFieldsValidatesCallerExtraChecks() {
+        let fields = FundFormFields()
+        // Create-mode cashBalance check
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, extraChecks: [("$1,250.50", .decimal)], locale: usLocale))
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, extraChecks: [("bad", .decimal)], locale: usLocale))
+
+        // Edit-mode dollarDecimals check
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: false, extraChecks: [("5", .integer)], locale: usLocale))
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: false, extraChecks: [("2.5", .integer)], locale: usLocale))
+    }
+
+    func testNumericFieldsValidatesFallbackOnlyWhenTradingAndEnabled() {
+        var fields = FundFormFields()
+        fields.fallbackDrawdownPct = "bad"
+        fields.fallbackMADays = "200.5"
+
+        // Ignored when fallback is disabled
+        fields.fallbackEnabled = false
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        // Ignored for non-trading funds even if fallbackEnabled is true
+        fields.fallbackEnabled = true
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: false, locale: usLocale))
+
+        // Fails individually for drawdown or MA days
+        var badDrawdown = FundFormFields()
+        badDrawdown.fallbackEnabled = true
+        badDrawdown.fallbackDrawdownPct = "sixty"
+        XCTAssertFalse(badDrawdown.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        var badMA = FundFormFields()
+        badMA.fallbackEnabled = true
+        badMA.fallbackMADays = "200.5"
+        XCTAssertFalse(badMA.numericFieldsValid(isTradingFund: true, locale: usLocale))
+    }
+
+    // MARK: - Fallback save normalization (Create mode)
+
+    func testApplyFallbackCreateModeSkippedWhenDisabledOrNonTrading() {
+        var fields = FundFormFields()
+        fields.fallbackEnabled = false
+        var config = FundConfig()
+        fields.applyFallback(to: &config, ticker: "TQQQ", mode: .create(isTradingFund: true))
+        XCTAssertNil(config.fallback_enabled)
+        XCTAssertNil(config.fallback_ticker)
+        XCTAssertNil(config.fallback_drawdown)
+        XCTAssertNil(config.fallback_ma_days)
+
+        fields.fallbackEnabled = true
+        var cashConfig = FundConfig()
+        fields.applyFallback(to: &cashConfig, ticker: "cash", mode: .create(isTradingFund: false))
+        XCTAssertNil(cashConfig.fallback_enabled)
+        XCTAssertNil(cashConfig.fallback_ticker)
+    }
+
+    func testApplyFallbackCreateModeDefaultsUnknownTickerToQQQ() {
+        var fields = FundFormFields()
+        fields.fallbackEnabled = true
+        fields.fallbackTicker = "   "
+        fields.fallbackDrawdownPct = "50"
+        fields.fallbackMADays = "150"
+
+        var config = FundConfig()
+        fields.applyFallback(to: &config, ticker: "NVDA", mode: .create(isTradingFund: true))
+        XCTAssertEqual(config.fallback_enabled, true)
+        XCTAssertEqual(config.fallback_ticker, "qqq")
+        XCTAssertEqual(config.fallback_drawdown ?? 0, 0.50, accuracy: 0.0001)
+        XCTAssertEqual(config.fallback_ma_days, 150)
+    }
+
+    func testApplyFallbackCreateModeUsesSuggestedOrTypedTickerAndClampsDefaults() {
+        var suggested = FundFormFields()
+        suggested.fallbackEnabled = true
+        suggested.fallbackTicker = ""
+        suggested.fallbackDrawdownPct = "0"
+        suggested.fallbackMADays = "-10"
+
+        var config1 = FundConfig()
+        suggested.applyFallback(to: &config1, ticker: "  SOXL ", mode: .create(isTradingFund: true))
+        XCTAssertEqual(config1.fallback_enabled, true)
+        XCTAssertEqual(config1.fallback_ticker, "soxx")
+        XCTAssertEqual(config1.fallback_drawdown ?? 0, 0.60, accuracy: 0.0001)
+        XCTAssertEqual(config1.fallback_ma_days, 200)
+
+        var typed = FundFormFields()
+        typed.fallbackEnabled = true
+        typed.fallbackTicker = "  VOO "
+        typed.fallbackDrawdownPct = "45"
+        typed.fallbackMADays = "180"
+
+        var config2 = FundConfig()
+        typed.applyFallback(to: &config2, ticker: "TQQQ", mode: .create(isTradingFund: true))
+        XCTAssertEqual(config2.fallback_enabled, true)
+        XCTAssertEqual(config2.fallback_ticker, "voo")
+        XCTAssertEqual(config2.fallback_drawdown ?? 0, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(config2.fallback_ma_days, 180)
+    }
+
+    // MARK: - Fallback save normalization (Edit mode)
+
+    func testApplyFallbackEditModePreservesNilVsFalse() {
+        var fields = FundFormFields()
+        fields.fallbackEnabled = false
+
+        var neverEnabled = FundConfig()
+        fields.applyFallback(to: &neverEnabled, ticker: "tqqq", mode: .edit(existingEnabled: nil))
+        XCTAssertNil(neverEnabled.fallback_enabled)
+
+        var previouslyEnabled = FundConfig()
+        previouslyEnabled.fallback_enabled = true
+        fields.applyFallback(to: &previouslyEnabled, ticker: "tqqq", mode: .edit(existingEnabled: true))
+        XCTAssertEqual(previouslyEnabled.fallback_enabled, false)
+
+        var previouslyDisabled = FundConfig()
+        previouslyDisabled.fallback_enabled = false
+        fields.applyFallback(to: &previouslyDisabled, ticker: "tqqq", mode: .edit(existingEnabled: false))
+        XCTAssertEqual(previouslyDisabled.fallback_enabled, false)
+    }
+
+    func testApplyFallbackEditModeEnabledDoesNotForceQQQForUnknownTicker() {
+        var fields = FundFormFields()
+        fields.fallbackEnabled = true
+        fields.fallbackTicker = ""
+        fields.fallbackDrawdownPct = "55"
+        fields.fallbackMADays = "100"
+
+        var unknownConfig = FundConfig()
+        fields.applyFallback(to: &unknownConfig, ticker: "nvda", mode: .edit(existingEnabled: nil))
+        XCTAssertEqual(unknownConfig.fallback_enabled, true)
+        XCTAssertNil(unknownConfig.fallback_ticker)
+        XCTAssertEqual(unknownConfig.fallback_drawdown ?? 0, 0.55, accuracy: 0.0001)
+        XCTAssertEqual(unknownConfig.fallback_ma_days, 100)
+
+        var knownConfig = FundConfig()
+        fields.applyFallback(to: &knownConfig, ticker: "spxl", mode: .edit(existingEnabled: nil))
+        XCTAssertEqual(knownConfig.fallback_enabled, true)
+        XCTAssertEqual(knownConfig.fallback_ticker, "spy")
+    }
+
+    // MARK: - Init from existing fund
+
+    func testInitFromFundUsesEngineDefaultsAndSuggestedFallback() {
+        let fund = FundData(
+            platform: "broker",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, target_apy: 0.25, max_at_pct: -0.30),
+            entries: []
+        )
+        let fields = FundFormFields(from: fund)
+        XCTAssertEqual(fields.targetApy, "25")
+        XCTAssertEqual(fields.maxAtPct, "30")
+        XCTAssertEqual(fields.intervalDays, "7")
+        XCTAssertTrue(fields.manageCash)
+        XCTAssertFalse(fields.accumulate)
+        XCTAssertFalse(fields.fallbackEnabled)
+        XCTAssertEqual(fields.fallbackTicker, "qqq")
+        XCTAssertEqual(fields.fallbackDrawdownPct, "60")
+        XCTAssertEqual(fields.fallbackMADays, "200")
+    }
+}

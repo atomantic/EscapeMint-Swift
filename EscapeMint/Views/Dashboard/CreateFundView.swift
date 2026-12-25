@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct CreateFundView: View {
+    private static let fallbackFooter = "Off by default. For a 3x fund in a long bear, new buys can go to the 1x ticker after a deep drop or a broken trend, then back when it recovers. Shares already held stay put. Do not use margin."
+
     @Environment(\.dismiss) private var dismiss
     let onCreated: () -> Void
 
@@ -8,20 +10,7 @@ struct CreateFundView: View {
     @State private var ticker = ""
     @State private var fundType: FundType = .stock
     @State private var category: FundCategory = .volatility
-    @State private var targetApy = "25"
-    @State private var inputMin = "100"
-    @State private var inputMid = "150"
-    @State private var inputMax = "200"
-    @State private var intervalDays = "7"
-    @State private var minProfit = "100"
-    @State private var maxAtPct = "25"
-    @State private var accumulate = true
-    @State private var manageCash = false
-    @State private var marginEnabled = false
-    @State private var fallbackEnabled = false
-    @State private var fallbackTicker = ""
-    @State private var fallbackDrawdownPct = "60"
-    @State private var fallbackMADays = "200"
+    @State private var fields = FundFormFields()
     @State private var cashBalance = ""
     @State private var selectedTab = 0
     @State private var isSaving = false
@@ -93,25 +82,25 @@ struct CreateFundView: View {
         switch tab {
         case 0:
             let checks: [(String, String, NumericFieldKind)] = [
-                ("Target APY", targetApy, .decimal),
-                ("Interval", intervalDays, .integer),
-                ("Min DCA", inputMin, .decimal),
-                ("Mid DCA", inputMid, .decimal),
-                ("Max DCA", inputMax, .decimal),
-                ("Max threshold", maxAtPct, .decimal),
+                ("Target APY", fields.targetApy, .decimal),
+                ("Interval", fields.intervalDays, .integer),
+                ("Min DCA", fields.inputMin, .decimal),
+                ("Mid DCA", fields.inputMid, .decimal),
+                ("Max DCA", fields.inputMax, .decimal),
+                ("Max threshold", fields.maxAtPct, .decimal),
             ]
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
         case 1:
             var checks: [(String, String, NumericFieldKind)] = [
-                ("Min profit", minProfit, .decimal),
+                ("Min profit", fields.minProfit, .decimal),
             ]
-            if needsPlatformCash && !platformCashExists && !platform.isEmpty {
+            if showPlatformCashField {
                 checks.append(("Cash balance", cashBalance, .decimal))
             }
-            if isTradingFund && fallbackEnabled {
+            if isTradingFund && fields.fallbackEnabled {
                 checks += [
-                    ("Drawdown", fallbackDrawdownPct, .decimal),
-                    ("Moving average", fallbackMADays, .integer),
+                    ("Drawdown", fields.fallbackDrawdownPct, .decimal),
+                    ("Moving average", fields.fallbackMADays, .integer),
                 ]
             }
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
@@ -137,20 +126,14 @@ struct CreateFundView: View {
 
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
     private var numericFieldsValid: Bool {
-        invalidFieldNames(in: 0).isEmpty && invalidFieldNames(in: 1).isEmpty
+        let extra: [(String, NumericFieldKind)] = showPlatformCashField ? [(cashBalance, .decimal)] : []
+        return fields.numericFieldsValid(isTradingFund: isTradingFund, extraChecks: extra)
     }
 
-    private var isTradingFund: Bool {
-        fundType.isTradingType
-    }
-
-    /// Whether this fund needs a platform cash fund created alongside it
-    private var needsPlatformCash: Bool {
-        fundType != .cash && !manageCash
-    }
-
-    /// Whether a cash fund already exists for the entered platform
+    private var isTradingFund: Bool { fundType.isTradingType }
+    private var needsPlatformCash: Bool { fundType != .cash && !fields.manageCash }
     private var platformCashExists: Bool { platformCashFundId != nil }
+    private var showPlatformCashField: Bool { needsPlatformCash && !platformCashExists && !platform.isEmpty }
 
     private var platformCashFundId: String? {
         let store = FundDataStore.shared
@@ -186,108 +169,163 @@ struct CreateFundView: View {
     // MARK: - Shared Form Content
 
     @ViewBuilder
-    private var identitySection: some View {
-        Section("Fund Identity") {
-            TextField("Platform (e.g. robinhood)", text: $platform)
-                .noAutoCapitalization()
-                .autocorrectionDisabled()
-                .accessibilityLabel("Platform")
-                .accessibilityHint(platformAccessibilityHint)
-                .onChange(of: platform) { _, _ in
-                    hasEditedIdentity = true
-                }
-            TextField("Ticker (e.g. TQQQ)", text: $ticker)
-                .uppercaseCapitalization()
-                .autocorrectionDisabled()
-                .accessibilityLabel("Ticker")
-                .accessibilityHint(tickerAccessibilityHint)
-                .onChange(of: ticker) { _, newTicker in
-                    hasEditedIdentity = true
-                    category = autoCategory(for: newTicker)
-                }
+    private func styledTextField(
+        _ label: String,
+        iosPrompt: String,
+        macPlaceholder: String,
+        text: Binding<String>,
+        accessibilityHint: String = "",
+        style: FundFormStyle
+    ) -> some View {
+        switch style {
+        case .grouped:
+            TextField(iosPrompt, text: text)
+                .accessibilityLabel(label)
+                .accessibilityHint(accessibilityHint)
+        case .macCard:
+            HStack(spacing: 12) {
+                Text(label)
+                    .font(.callout)
+                    .foregroundColor(.textSecondary)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 12)
+                TextField("", text: text, prompt: Text(macPlaceholder))
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+                    .foregroundColor(.textPrimary)
+                    .accessibilityLabel(label)
+                    .accessibilityHint(accessibilityHint)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+        }
+    }
+
+    @ViewBuilder
+    private func styledPicker<SelectionValue: Hashable, Content: View>(
+        _ label: String,
+        selection: Binding<SelectionValue>,
+        style: FundFormStyle,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        switch style {
+        case .grouped:
+            Picker(label, selection: selection) { content() }
+        case .macCard:
+            HStack(spacing: 12) {
+                Text(label)
+                    .font(.callout)
+                    .foregroundColor(.textSecondary)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 12)
+                Picker("", selection: selection) { content() }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .accessibilityLabel(label)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 34)
+        }
+    }
+
+    @ViewBuilder
+    private func fundIdentityFields(style: FundFormStyle) -> some View {
+        styledTextField(
+            "Platform",
+            iosPrompt: "Platform (e.g. robinhood)",
+            macPlaceholder: "robinhood",
+            text: $platform,
+            accessibilityHint: platformAccessibilityHint,
+            style: style
+        )
+        .noAutoCapitalization()
+        .autocorrectionDisabled()
+        .onChange(of: platform) { _, _ in
+            hasEditedIdentity = true
+        }
+        if style == .macCard { fundFormDivider }
+        styledTextField(
+            "Ticker",
+            iosPrompt: "Ticker (e.g. TQQQ)",
+            macPlaceholder: "TQQQ",
+            text: $ticker,
+            accessibilityHint: tickerAccessibilityHint,
+            style: style
+        )
+        .uppercaseCapitalization()
+        .autocorrectionDisabled()
+        .onChange(of: ticker) { _, newTicker in
+            hasEditedIdentity = true
+            category = autoCategory(for: newTicker)
+        }
+        if style == .macCard {
+            if identityError != nil {
+                identityErrorMessage
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+            }
+            if creationConflict != nil {
+                conflictMessage
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 6)
+            }
+        } else {
             identityErrorMessage
             conflictMessage
         }
+    }
 
-        Section("Type & Category") {
-            Picker("Fund Type", selection: $fundType) {
-                ForEach(FundType.creatableCases, id: \.self) { type in
-                    Text(getFeatures(type).label).tag(type)
-                }
+    @ViewBuilder
+    private func typeCategoryFields(style: FundFormStyle) -> some View {
+        styledPicker("Fund Type", selection: $fundType, style: style) {
+            ForEach(FundType.creatableCases, id: \.self) { type in
+                Text(getFeatures(type).label).tag(type)
             }
-            .onChange(of: fundType) { _, newType in
-                applyDefaults(for: newType)
-                selectedTab = 0
-            }
+        }
+        .onChange(of: fundType) { _, newType in
+            fields.applyDefaults(for: newType)
+            selectedTab = 0
+        }
 
-            if fundType != .cash {
-                Picker("Category", selection: $category) {
-                    ForEach(FundCategory.allCases, id: \.self) { cat in
-                        Text(categoryConfig[cat]?.label ?? cat.rawValue).tag(cat)
-                    }
+        if fundType != .cash {
+            if style == .macCard { fundFormDivider }
+            styledPicker("Category", selection: $category, style: style) {
+                ForEach(FundCategory.allCases, id: \.self) { cat in
+                    Text(categoryConfig[cat]?.label ?? cat.rawValue).tag(cat)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private var dcaSection: some View {
-        Section("DCA Strategy") {
-            dcaTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy, placeholder: "25")
-            dcaTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7", kind: .integer)
-        }
-
-        Section("DCA Amounts") {
-            dcaTipField("Min ($) — at/above target", tip: DCAHelp.minDCA, text: $inputMin, placeholder: "100")
-            dcaTipField("Mid ($) — below target", tip: DCAHelp.midDCA, text: $inputMid, placeholder: "150")
-            dcaTipField("Max ($) — significant loss", tip: DCAHelp.maxDCA, text: $inputMax, placeholder: "200")
-            dcaTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "25")
-        }
-    }
-
-    @ViewBuilder
-    private var optionsSection: some View {
-        Section("Sell & Cash") {
-            dcaTipField("Min profit ($) to sell", tip: DCAHelp.minProfit, text: $minProfit, placeholder: "100")
-            dcaTipToggle("Accumulate mode", tip: DCAHelp.accumulate, isOn: $accumulate)
-            dcaTipToggle("Manage cash in fund", tip: DCAHelp.manageCash, isOn: $manageCash)
-            if getFeatures(fundType).supportsMargin {
-                dcaTipToggle("Margin enabled", tip: "Enable margin tracking for this fund", isOn: $marginEnabled)
-            }
-        }
-
-        fallbackSection
-
-        if needsPlatformCash && !platformCashExists && !platform.isEmpty {
-            Section {
-                dcaTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0")
-            } header: {
-                Text("Platform Cash")
-            } footer: {
-                Text("A cash fund will be created for \(platform) to track available cash.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var fallbackSection: some View {
-        Section {
-            dcaTipToggle("1x fallback", tip: DCAHelp.fallback, isOn: $fallbackEnabled)
-                .onChange(of: fallbackEnabled) { _, isOn in
-                    if isOn && fallbackTicker.isEmpty {
-                        fallbackTicker = LeveragedPairs.suggestedUnderlying(for: ticker) ?? ""
-                    }
+    private func platformCashSection(style: FundFormStyle) -> some View {
+        if showPlatformCashField {
+            switch style {
+            case .grouped:
+                Section {
+                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", style: .grouped)
+                } header: {
+                    Text("Platform Cash")
+                } footer: {
+                    Text("A cash fund will be created for \(platform) to track available cash.")
                 }
-            if fallbackEnabled {
-                dcaTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
-                dcaTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
-                dcaTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
+            case .macCard:
+                fundFormDivider
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Platform Cash").font(.caption).fontWeight(.semibold).foregroundColor(.textSecondary)
+                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", style: .macCard)
+                    Text("A cash fund will be created for \(platform) to track available cash.").font(.caption).foregroundColor(.textMuted)
+                }
             }
-        } header: {
-            Text("Leveraged-fund fallback")
-        } footer: {
-            Text("Off by default. For a 3x fund in a long bear, new buys can go to the 1x ticker after a deep drop or a broken trend, then back when it recovers. Shares already held stay put. Do not use margin.")
         }
+    }
+
+    @ViewBuilder
+    private func optionsContent(style: FundFormStyle) -> some View {
+        FundSellCashFormSection(fields: $fields, supportsMargin: getFeatures(fundType).supportsMargin, minProfitPlaceholder: "100", style: style)
+        if style == .macCard { fundFormDivider }
+        FundFallbackFormSection(fields: $fields, ticker: ticker, footer: Self.fallbackFooter, style: style)
+        platformCashSection(style: style)
     }
 
     @ViewBuilder
@@ -305,10 +343,10 @@ struct CreateFundView: View {
             selectedTab = tab
         }
 
-        switch selectedTab {
-        case 0: dcaSection
-        case 1: optionsSection
-        default: dcaSection
+        if selectedTab == 1 {
+            optionsContent(style: .grouped)
+        } else {
+            FundDCAFormSection(fields: $fields, useCreatePlaceholders: true, style: .grouped)
         }
     }
 
@@ -335,113 +373,16 @@ struct CreateFundView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     HStack(alignment: .top, spacing: 16) {
-                    macPanel("Fund Identity") {
-                        macTextField("Platform", placeholder: "robinhood", text: $platform, accessibilityHint: platformAccessibilityHint)
-                            .noAutoCapitalization()
-                            .autocorrectionDisabled()
-                            .onChange(of: platform) { _, _ in
-                                hasEditedIdentity = true
-                            }
-                        macDivider
-                        macTextField("Ticker", placeholder: "TQQQ", text: $ticker, accessibilityHint: tickerAccessibilityHint)
-                            .uppercaseCapitalization()
-                            .autocorrectionDisabled()
-                            .onChange(of: ticker) { _, newTicker in
-                                hasEditedIdentity = true
-                                category = autoCategory(for: newTicker)
-                            }
-                        if identityError != nil {
-                            identityErrorMessage
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 6)
-                        }
-                        if creationConflict != nil {
-                            conflictMessage
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 6)
-                        }
+                        macPanel("Fund Identity") { fundIdentityFields(style: .macCard) }
+                        macPanel("Type & Category") { typeCategoryFields(style: .macCard) }
                     }
 
-                    macPanel("Type & Category") {
-                        macPicker("Fund Type", selection: $fundType) {
-                            ForEach(FundType.creatableCases, id: \.self) { type in
-                                Text(getFeatures(type).label).tag(type)
-                            }
-                        }
-                        .onChange(of: fundType) { _, newType in
-                            applyDefaults(for: newType)
-                            selectedTab = 0
-                        }
-
-                        if fundType != .cash {
-                            macDivider
-                            macPicker("Category", selection: $category) {
-                                ForEach(FundCategory.allCases, id: \.self) { cat in
-                                    Text(categoryConfig[cat]?.label ?? cat.rawValue).tag(cat)
-                                }
-                            }
+                    if isTradingFund {
+                        HStack(alignment: .top, spacing: 16) {
+                            macPanel("DCA Strategy") { FundDCAFormSection(fields: $fields, useCreatePlaceholders: true, style: .macCard) }
+                            macPanel("Options") { optionsContent(style: .macCard) }
                         }
                     }
-                }
-
-                if isTradingFund {
-                    HStack(alignment: .top, spacing: 16) {
-                        macPanel("DCA Strategy") {
-                            macTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $targetApy, placeholder: "25")
-                            macDivider
-                            macTipField("Interval (days)", tip: DCAHelp.interval, text: $intervalDays, placeholder: "7", kind: .integer)
-                            macDivider
-                            macTipField("Min ($) - at/above target", tip: DCAHelp.minDCA, text: $inputMin, placeholder: "100")
-                            macDivider
-                            macTipField("Mid ($) - below target", tip: DCAHelp.midDCA, text: $inputMid, placeholder: "150")
-                            macDivider
-                            macTipField("Max ($) - significant loss", tip: DCAHelp.maxDCA, text: $inputMax, placeholder: "200")
-                            macDivider
-                            macTipField("Max threshold (% loss)", tip: DCAHelp.maxThreshold, text: $maxAtPct, placeholder: "25")
-                        }
-
-                        macPanel("Options") {
-                            macTipField("Min profit ($) to sell", tip: DCAHelp.minProfit, text: $minProfit, placeholder: "100")
-                            macDivider
-                            macTipToggle("Accumulate mode", tip: DCAHelp.accumulate, isOn: $accumulate)
-                            macDivider
-                            macTipToggle("Manage cash in fund", tip: DCAHelp.manageCash, isOn: $manageCash)
-                            if getFeatures(fundType).supportsMargin {
-                                macDivider
-                                macTipToggle("Margin enabled", tip: "Enable margin tracking for this fund", isOn: $marginEnabled)
-                            }
-                            macDivider
-                            macTipToggle("1x fallback", tip: DCAHelp.fallback, isOn: $fallbackEnabled)
-                                .onChange(of: fallbackEnabled) { _, isOn in
-                                    if isOn && fallbackTicker.isEmpty {
-                                        fallbackTicker = LeveragedPairs.suggestedUnderlying(for: ticker) ?? ""
-                                    }
-                                }
-                            if fallbackEnabled {
-                                macDivider
-                                macTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fallbackTicker, placeholder: "QQQ", kind: .text)
-                                macDivider
-                                macTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fallbackDrawdownPct, placeholder: "60")
-                                macDivider
-                                macTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fallbackMADays, placeholder: "200", kind: .integer)
-                            }
-
-                            if needsPlatformCash && !platformCashExists && !platform.isEmpty {
-                                macDivider
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("Platform Cash")
-                                        .font(.caption)
-                                        .fontWeight(.semibold)
-                                        .foregroundColor(.textSecondary)
-                                    macTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0")
-                                    Text("A cash fund will be created for \(platform) to track available cash.")
-                                        .font(.caption)
-                                        .foregroundColor(.textMuted)
-                                }
-                            }
-                        }
-                    }
-                }
                 }
                 .padding(20)
             }
@@ -467,10 +408,6 @@ struct CreateFundView: View {
         .background(Color.bg)
     }
 
-    private var macDivider: some View {
-        Divider().overlay(Color.bgInput)
-    }
-
     private func macPanel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
@@ -491,83 +428,13 @@ struct CreateFundView: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func macTextField(_ label: String, placeholder: String, text: Binding<String>, accessibilityHint: String = "") -> some View {
-        HStack(spacing: 12) {
-            Text(label)
-                .font(.callout)
-                .foregroundColor(.textSecondary)
-                .accessibilityHidden(true)
-            Spacer(minLength: 12)
-            TextField("", text: text, prompt: Text(placeholder))
-                .textFieldStyle(.plain)
-                .multilineTextAlignment(.trailing)
-                .foregroundColor(.textPrimary)
-                .accessibilityLabel(label)
-                .accessibilityHint(accessibilityHint)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 34)
-    }
-
-    private func macTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String, kind: NumericFieldKind = .decimal) -> some View {
-        let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
-        return VStack(alignment: .trailing, spacing: 2) {
-            HStack(spacing: 12) {
-                InfoTipLabel(label: label, tip: tip)
-                    .font(.callout)
-                    .foregroundColor(.textSecondary)
-                Spacer(minLength: 12)
-                TextField("", text: text, prompt: Text(placeholder))
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 92)
-                    .foregroundColor(.textPrimary)
-                    .accessibilityLabel(label)
-                    .accessibilityHint(errorText ?? "")
-            }
-            if let errorText {
-                Text(errorText).font(.caption).foregroundStyle(Color.red)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 44)
-        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
-    }
-
-    private func macTipToggle(_ label: String, tip: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            InfoTipLabel(label: label, tip: tip)
-                .font(.callout)
-                .foregroundColor(.textSecondary)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 44)
-    }
-
-    private func macPicker<SelectionValue: Hashable, Content: View>(_ label: String, selection: Binding<SelectionValue>, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 12) {
-            Text(label)
-                .font(.callout)
-                .foregroundColor(.textSecondary)
-                .accessibilityHidden(true)
-            Spacer(minLength: 12)
-            Picker("", selection: selection) {
-                content()
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .accessibilityLabel(label)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 34)
-    }
-
     // MARK: - iOS
 
     @ViewBuilder
     private var iosForm: some View {
         Form {
-            identitySection
+            Section("Fund Identity") { fundIdentityFields(style: .grouped) }
+            Section("Type & Category") { typeCategoryFields(style: .grouped) }
             if isTradingFund { tabbedDCAOptions }
         }
         .formStyle(.grouped)
@@ -583,20 +450,7 @@ struct CreateFundView: View {
         }
     }
 
-    // MARK: - Helpers
-
-    private func applyDefaults(for newType: FundType) {
-        guard let defaults = fundTypeDefaults[newType] else { return }
-        targetApy = String(Int((defaults.target_apy ?? 0) * 100))
-        inputMin = String(Int(defaults.input_min_usd ?? 0))
-        inputMid = String(Int(defaults.input_mid_usd ?? 0))
-        inputMax = String(Int(defaults.input_max_usd ?? 0))
-        intervalDays = String(defaults.interval_days ?? 7)
-        minProfit = String(Int(defaults.min_profit_usd ?? 0))
-        maxAtPct = maxThresholdDisplay(stored: defaults.max_at_pct)
-        accumulate = defaults.accumulate ?? true
-        manageCash = defaults.manage_cash ?? true
-    }
+    // MARK: - Save
 
     private func save() {
         guard canCreate, !isSaving else { return }
@@ -607,29 +461,20 @@ struct CreateFundView: View {
         config.status = .active
         config.category = fundType == .cash ? .liquidity : category
         // A blank field shows the fund type's default as its placeholder, so save that.
-        if let v = parseDecimalInput(targetApy) { config.target_apy = v / 100 }
-        if let v = parseDecimalInput(inputMin) { config.input_min_usd = v }
-        if let v = parseDecimalInput(inputMid) { config.input_mid_usd = v }
-        if let v = parseDecimalInput(inputMax) { config.input_max_usd = v }
-        if let v = parseIntegerInput(intervalDays) { config.interval_days = v }
-        if let v = parseDecimalInput(minProfit) { config.min_profit_usd = v }
-        if parseDecimalInput(maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: maxAtPct) }
-        config.accumulate = accumulate
-        config.manage_cash = manageCash
+        if let v = parseDecimalInput(fields.targetApy) { config.target_apy = v / 100 }
+        if let v = parseDecimalInput(fields.inputMin) { config.input_min_usd = v }
+        if let v = parseDecimalInput(fields.inputMid) { config.input_mid_usd = v }
+        if let v = parseDecimalInput(fields.inputMax) { config.input_max_usd = v }
+        if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = v }
+        if let v = parseDecimalInput(fields.minProfit) { config.min_profit_usd = v }
+        if parseDecimalInput(fields.maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct) }
+        config.accumulate = fields.accumulate
+        config.manage_cash = fields.manageCash
         if needsPlatformCash, let cashFundId = platformCashFundId {
             config.cash_fund = cashFundId
         }
-        config.margin_enabled = marginEnabled
-        if isTradingFund && fallbackEnabled {
-            config.fallback_enabled = true
-            let typed = fallbackTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let symbol = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            config.fallback_ticker = typed.isEmpty ? (LeveragedPairs.suggestedUnderlying(for: symbol) ?? "qqq") : typed
-            let drawdown = (parseDecimalInput(fallbackDrawdownPct) ?? 60) / 100
-            config.fallback_drawdown = drawdown > 0 ? drawdown : 0.60
-            let days = parseIntegerInput(fallbackMADays) ?? 200
-            config.fallback_ma_days = days > 0 ? days : 200
-        }
+        config.margin_enabled = fields.marginEnabled
+        fields.applyFallback(to: &config, ticker: ticker, mode: .create(isTradingFund: isTradingFund))
 
         let fund = FundData(
             platform: platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
@@ -646,12 +491,7 @@ struct CreateFundView: View {
             cashConfig.status = .active
             cashConfig.category = .liquidity
             let balance = parseDecimalInput(cashBalance) ?? 0
-            var cashFund = FundData(
-                platform: cashPlatform,
-                ticker: "cash",
-                config: cashConfig,
-                entries: []
-            )
+            var cashFund = FundData(platform: cashPlatform, ticker: "cash", config: cashConfig, entries: [])
             if balance > 0 {
                 cashFund.entries = [FundEntry(date: todayString(), value: balance, cash: balance, action: .DEPOSIT, amount: balance, fund_size: balance)]
             }
