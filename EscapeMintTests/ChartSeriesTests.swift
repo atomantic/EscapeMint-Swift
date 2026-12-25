@@ -59,10 +59,41 @@ final class ChartSeriesTests: XCTestCase {
         // liquidPL = captured 61 + unrealized 60 = 121.
         XCTAssertEqual(last.liquidPL, 121, accuracy: 0.01)
         // Leverage = currentNotional (6 × 60 = 360) / marginLocked (6 × 50 × 0.25 = 75) = 4.8.
+        XCTAssertEqual(last.currentNotional, 360, accuracy: 0.01)
         XCTAssertEqual(last.leverage, 4.8, accuracy: 0.001)
         XCTAssertEqual(last.marginLocked, 75, accuracy: 0.01)
         // avgEntry = avgCostPerContract / cm = 50 / 0.01 = 5000.
         XCTAssertEqual(last.avgEntry, 5000, accuracy: 0.01)
+    }
+
+    /// `currentNotional` must reflect mark/last-trade price × position rather than
+    /// duplicating `costBasis`, so `DerivativesValueChart` plots distinct Notional
+    /// and Cost Basis series when price moves away from average cost.
+    func testDerivativesChartDataDistinguishesNotionalFromCostBasis() throws {
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 1000, action: .BUY, amount: 500,
+                      price: 50, contracts: 10, fee: 0),
+            FundEntry(date: "2025-01-03", value: 1000, action: .BUY, amount: 800,
+                      price: 80, contracts: 10, fee: 0),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: derivativesConfig())
+        XCTAssertEqual(points.count, 3)
+
+        // Deposit only: no open position → both 0.
+        XCTAssertEqual(points[0].currentNotional, 0, accuracy: 0.01)
+        XCTAssertEqual(points[0].costBasis, 0, accuracy: 0.01)
+
+        // First buy: 10 contracts at $50 → avg cost == last price == $50 → both $500.
+        XCTAssertEqual(points[1].costBasis, 500, accuracy: 0.01)
+        XCTAssertEqual(points[1].currentNotional, 500, accuracy: 0.01)
+
+        // Second buy: 20 contracts total, costBasis = $1,300 (avg $65), mark price = $80
+        // → currentNotional = 20 × $80 = $1,600, distinct from costBasis ($1,300).
+        XCTAssertEqual(points[2].costBasis, 1300, accuracy: 0.01)
+        XCTAssertEqual(points[2].currentNotional, 1600, accuracy: 0.01)
+        XCTAssertNotEqual(points[2].currentNotional, points[2].costBasis)
     }
 
     /// The DEPOSIT-only first point must reflect just the deposit, with no realized P&L

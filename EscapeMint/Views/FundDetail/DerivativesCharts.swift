@@ -199,6 +199,17 @@ extension ClosedRange<Double> {
     }
 }
 
+private struct DerivativesChartEmptyState: View {
+    var message: String = "No chart data yet"
+
+    var body: some View {
+        Text(message)
+            .font(.caption).foregroundColor(.textMuted)
+            .frame(maxWidth: .infinity)
+            .frame(height: Layout.chartFrameHeight)
+    }
+}
+
 // MARK: - P&L Chart (Derivatives)
 
 struct DerivativesPLChart: View {
@@ -265,7 +276,7 @@ struct DerivativesPLChart: View {
                     ]
                 }
             } else {
-                EMChartLoadingPlaceholder()
+                DerivativesChartEmptyState()
             }
         }
     }
@@ -334,7 +345,7 @@ struct DerivativesAPYChart: View {
                     ]
                 }
             } else {
-                EMChartLoadingPlaceholder()
+                DerivativesChartEmptyState()
             }
         }
     }
@@ -349,7 +360,7 @@ struct DerivativesValueChart: View {
     private var chartDescriptor: AccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
         let dd = dollarDecimals
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.costBasis, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.currentNotional, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
         return AccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
             summary: summary,
@@ -359,7 +370,7 @@ struct DerivativesValueChart: View {
             yAxisTitle: "Value",
             yFormat: .currency(decimals: dd),
             series: [
-                AccessibleSeriesSpec(name: "Notional", value: \.costBasis),
+                AccessibleSeriesSpec(name: "Notional", value: \.currentNotional),
                 AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
                 AccessibleSeriesSpec(name: "Position Value", value: \.positionValue),
             ]
@@ -376,10 +387,10 @@ struct DerivativesValueChart: View {
                 Chart {
                     ForEach(points) { pt in
                         let d = pt.dateValue
-                        AreaMark(x: .value("Date", d), y: .value("Notional", pt.costBasis))
+                        AreaMark(x: .value("Date", d), y: .value("Notional", pt.currentNotional))
                             .foregroundStyle(Color.purple.opacity(0.15))
                             .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Notional", pt.costBasis))
+                        LineMark(x: .value("Date", d), y: .value("Notional", pt.currentNotional))
                             .foregroundStyle(by: .value("Series", "Notional"))
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
@@ -401,13 +412,13 @@ struct DerivativesValueChart: View {
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
-                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.costBasis, decimals: dd), color: .purple),
+                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.currentNotional, decimals: dd), color: .purple),
                         ChartReadoutLine(label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue),
                         ChartReadoutLine(label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint),
                     ]
                 }
             } else {
-                EMChartLoadingPlaceholder()
+                DerivativesChartEmptyState()
             }
         }
     }
@@ -641,7 +652,7 @@ struct DerivativesMarginChart: View {
                         ]
                     }
             } else {
-                EMChartLoadingPlaceholder()
+                DerivativesChartEmptyState()
             }
         }
         .onChange(of: points, initial: true) { _, newPoints in
@@ -733,7 +744,7 @@ struct DerivativesCapturedProfitChart: View {
                     ]
                 }
             } else {
-                EMChartLoadingPlaceholder()
+                DerivativesChartEmptyState()
             }
         }
     }

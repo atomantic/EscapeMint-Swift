@@ -143,6 +143,7 @@ struct DerivativesChartPoint: DateIdentifiable, Equatable {
     let parsedDate: Date
     var dateValue: Date { parsedDate }
     // Value & Allocation
+    let currentNotional: Double
     let costBasis: Double
     let positionValue: Double
     // Price & Liquidation
@@ -170,6 +171,7 @@ struct DerivativesChartPoint: DateIdentifiable, Equatable {
         id: String,
         date: String,
         parsedDate: Date? = nil,
+        currentNotional: Double = 0,
         costBasis: Double,
         positionValue: Double,
         avgEntry: Double,
@@ -191,6 +193,7 @@ struct DerivativesChartPoint: DateIdentifiable, Equatable {
         self.id = id
         self.date = date
         self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.currentNotional = currentNotional
         self.costBasis = costBasis
         self.positionValue = positionValue
         self.avgEntry = avgEntry
@@ -321,6 +324,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         return DerivativesChartPoint(
             id: entry.id,
             date: entry.date,
+            currentNotional: currentNotional,
             costBasis: costBasis,
             positionValue: positionValue,
             avgEntry: avgEntry,

@@ -13,6 +13,7 @@ struct FundDetailView: View {
     var autoShowAddEntry: Bool = false
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
+    @State private var activeFundId: String
     @State private var showAddEntry = false
     @State private var showEditFund = false
     @State private var wasDeleted = false
@@ -27,8 +28,14 @@ struct FundDetailView: View {
     @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
     @State private var viewModel = FundDetailViewModel()
 
-    private var fund: FundData? { store.fund(byId: fundId) }
-    private var summary: FundSummary? { store.summary(byId: fundId) }
+    init(fundId: String, autoShowAddEntry: Bool = false) {
+        self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+        _activeFundId = State(initialValue: fundId)
+    }
+
+    private var fund: FundData? { store.fund(byId: activeFundId) }
+    private var summary: FundSummary? { store.summary(byId: activeFundId) }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
     private var derivPoints: [DerivativesChartPoint]? {
         guard let fund else { return nil }
@@ -75,6 +82,9 @@ struct FundDetailView: View {
                 #endif
             }
         }
+        .onChange(of: fundId) { _, newId in
+            activeFundId = newId
+        }
         .onAppear {
             if autoShowAddEntry {
                 showAddEntry = true
@@ -91,7 +101,14 @@ struct FundDetailView: View {
         }
         .sheet(isPresented: $showEditFund) {
             if let fund {
-                EditFundView(fund: fund, onSaved: {}, onDeleted: {
+                EditFundView(fund: fund, onSaved: { newFundId in
+                    if newFundId != activeFundId {
+                        activeFundId = newFundId
+                        #if os(macOS)
+                        NotificationCenter.default.postSelectFund(id: newFundId)
+                        #endif
+                    }
+                }, onDeleted: {
                     wasDeleted = true
                     NotificationCenter.default.postSelectDashboard()
                     dismiss()
@@ -99,7 +116,7 @@ struct FundDetailView: View {
             }
         }
         .sheet(item: $editTarget) { target in
-            EditEntryView(entry: target.entry, entryIndex: target.index, fundId: fundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
+            EditEntryView(entry: target.entry, entryIndex: target.index, fundId: activeFundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
         }
         .banner($activeBanner)
     }
@@ -115,9 +132,19 @@ struct FundDetailView: View {
                 // Breadcrumb (macOS)
                 #if os(macOS)
                 HStack(spacing: 4) {
-                    Text("Dashboard").font(.caption).foregroundColor(.mint)
+                    Button {
+                        NotificationCenter.default.postSelectDashboard()
+                    } label: {
+                        Text("Dashboard").font(.caption).foregroundColor(.mint)
+                    }
+                    .buttonStyle(.plain)
                     Text("/").font(.caption).foregroundColor(.textMuted)
-                    Text(fund.platform.capitalized).font(.caption).foregroundColor(.mint)
+                    Button {
+                        NotificationCenter.default.postSelectPlatform(name: fund.platform)
+                    } label: {
+                        Text(fund.platform.capitalized).font(.caption).foregroundColor(.mint)
+                    }
+                    .buttonStyle(.plain)
                     Text("/").font(.caption).foregroundColor(.textMuted)
                     Text(fund.ticker.uppercased()).font(.caption).foregroundColor(.textPrimary).fontWeight(.medium)
                     Spacer()
@@ -470,52 +497,30 @@ struct FundDetailView: View {
     // MARK: - Entries Table
 
     private func availableColumns(for fundType: FundType?) -> [EntryTableColumn] {
-        let ft = fundType ?? .stock
-        return allEntryColumns
-            .filter { !$0.excludeFrom.contains(ft) }
+        EntryColumnPreferences.availableColumns(for: fundType)
             .map { EntryTableColumn(id: $0.id, label: $0.label) }
     }
 
     private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
-        let ft = fundType ?? .stock
-        var cols = Set(allEntryColumns
-            .filter { $0.defaultVisible && !$0.excludeFrom.contains(ft) }
-            .map(\.id))
-        if ft == .derivatives {
-            cols.formUnion(["contracts", "price", "fee", "position", "entry_price", "deriv_cash", "margin_locked", "liquidation_price", "deriv_equity", "unrealized_pnl"])
-        } else if ft == .cash {
-            cols.formUnion(["cash_interest", "sum_cash_int"])
-        }
-        return cols
-    }
-
-    /// Prefix for the per-fund column-visibility/order UserDefaults keys.
-    private static let columnPrefsPrefix = "columns_"
-
-    private func columnPrefsKey(_ suffix: String) -> String {
-        "\(Self.columnPrefsPrefix)\(fundId)_\(suffix)"
+        EntryColumnPreferences.defaultVisibleColumns(for: fundType)
     }
 
     private func saveColumnPrefs() {
-        let defaults = UserDefaults.standard
-        defaults.set(Array(visibleColumns), forKey: columnPrefsKey("visible"))
-        defaults.set(columnOrder, forKey: columnPrefsKey("order"))
+        EntryColumnPreferences.save(visible: visibleColumns, order: columnOrder, fundId: activeFundId)
     }
 
     private func initVisibleColumnsIfNeeded(for fund: FundData) {
         if visibleColumns.isEmpty {
-            let defaults = UserDefaults.standard
-            if let saved = defaults.stringArray(forKey: columnPrefsKey("visible")) {
-                visibleColumns = Set(saved)
-            } else {
-                visibleColumns = defaultVisibleColumns(for: fund.config.fund_type)
-            }
-            if let savedOrder = defaults.stringArray(forKey: columnPrefsKey("order")) {
-                columnOrder = savedOrder
-            } else {
-                columnOrder = availableColumns(for: fund.config.fund_type).map(\.id)
-            }
+            let loaded = EntryColumnPreferences.load(fundId: activeFundId, fundType: fund.config.fund_type)
+            visibleColumns = loaded.visible
+            columnOrder = loaded.order
         }
+    }
+
+    private func resetColumns(for fundType: FundType?) {
+        let defaults = EntryColumnPreferences.reset(fundId: activeFundId, fundType: fundType)
+        visibleColumns = defaults.visible
+        columnOrder = defaults.order
     }
 
     /// Columns in user-defined order, filtered to visible + available
@@ -574,17 +579,39 @@ struct FundDetailView: View {
                 #endif
             }
 
-            FundEntriesTableView(
-                fundId: fund.id,
-                entries: fund.entries,
-                contentVersion: store.contentVersion(for: fund.id),
-                dollarDecimals: fund.config.dollarDec,
-                columns: orderedVisibleColumns(for: fund.config.fund_type),
-                onEdit: { entry, index in
-                    editTarget = EditTarget(entry: entry, index: index)
+            if fund.entries.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.title2).foregroundColor(.mint)
+                        .accessibilityHidden(true)
+                    Text("No entries yet")
+                        .font(.callout).fontWeight(.semibold).foregroundColor(.textPrimary)
+                    Text("Add your first entry to start tracking this fund.")
+                        .font(.caption).foregroundColor(.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button { showAddEntry = true } label: {
+                        Label("Add Entry", systemImage: "plus.circle.fill")
+                            .font(.caption).fontWeight(.medium)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.accentFill)
+                    .foregroundStyle(Color.onAccentFill)
                 }
-            )
-            .equatable()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+            } else {
+                FundEntriesTableView(
+                    fundId: fund.id,
+                    entries: fund.entries,
+                    contentVersion: store.contentVersion(for: fund.id),
+                    dollarDecimals: fund.config.dollarDec,
+                    columns: orderedVisibleColumns(for: fund.config.fund_type),
+                    onEdit: { entry, index in
+                        editTarget = EditTarget(entry: entry, index: index)
+                    }
+                )
+                .equatable()
+            }
         }
         .padding(12)
         .background(Color.bgCard)
@@ -619,8 +646,9 @@ struct FundDetailView: View {
     }
 
     private func toggleColumn(_ id: String, on: Bool) {
-        if on { visibleColumns.insert(id) }
-        else { visibleColumns.remove(id) }
+        let updated = EntryColumnPreferences.toggling(id, on: on, in: visibleColumns)
+        guard updated != visibleColumns else { return }
+        visibleColumns = updated
         saveColumnPrefs()
     }
 
@@ -638,6 +666,7 @@ struct FundDetailView: View {
         totalCount: Int,
         fundType: FundType?
     ) -> some View {
+        let isLastVisible = !EntryColumnPreferences.canHide(col.id, in: visibleColumns)
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
                 .foregroundColor(.textMuted)
@@ -647,6 +676,7 @@ struct FundDetailView: View {
                 get: { visibleColumns.contains(col.id) },
                 set: { toggleColumn(col.id, on: $0) }
             ))
+            .disabled(isLastVisible)
             #if os(macOS)
             .toggleStyle(.checkbox)
             .font(.caption)
@@ -690,9 +720,18 @@ struct FundDetailView: View {
     private func columnConfigPopover(_ fund: FundData) -> some View {
         let columns = orderedAllColumns(for: fund.config.fund_type)
         VStack(alignment: .leading, spacing: 4) {
-            Text("Columns")
-                .font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
-                .padding(.bottom, 4)
+            HStack {
+                Text("Columns (drag to reorder)")
+                    .font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
+                Spacer()
+                Button("Reset Defaults") {
+                    resetColumns(for: fund.config.fund_type)
+                }
+                .font(.caption)
+                .foregroundColor(.mint)
+                .buttonStyle(.plain)
+            }
+            .padding(.bottom, 4)
             List {
                 ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
                     columnRow(col, index: index, totalCount: columns.count, fundType: fund.config.fund_type)
@@ -725,6 +764,11 @@ struct FundDetailView: View {
             #endif
             .navigationTitle("Columns")
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset Defaults") {
+                        resetColumns(for: fund.config.fund_type)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showColumnConfig = false }
                 }

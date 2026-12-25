@@ -713,7 +713,7 @@ struct MacContentView: View {
             // Active funds grouped by platform
             Section("Active Funds") {
                 ForEach(groupedActive, id: \.0) { platform, platformFunds in
-                    // Platform header — navigates AND toggles collapse
+                    // Platform header — chevron toggles collapse, row navigates to platform
                     sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: false)
 
                     // Individual funds (collapsible)
@@ -796,44 +796,56 @@ struct MacContentView: View {
     private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
         let isSelected = selectedNav == .platform(platform)
         let isCollapsed = isSidebarCollapsed(platform, closed: closed)
-        CollapsibleSectionHeader(isExpanded: !isCollapsed) {
-            selectedNav = .platform(platform)
-            toggleSidebarPlatform(platform, closed: closed)
-        } label: {
-            HStack(spacing: 6) {
+        HStack(spacing: 4) {
+            Button {
+                toggleSidebarPlatform(platform, closed: closed)
+            } label: {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.caption2).foregroundColor(.textMuted)
-                    .frame(width: 12)
-                    .accessibilityHidden(true)
-                Image(systemName: isSelected ? "building.2.fill" : "building.2")
-                    .font(.caption).foregroundColor(isSelected ? .mint : .textMuted)
-                    .accessibilityHidden(true)
-                Text(platform.capitalized)
-                    .font(.callout).fontWeight(isSelected ? .bold : .medium)
-                    .foregroundColor(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption2)
-                        .foregroundColor(.mint)
-                        .accessibilityHidden(true)
-                }
-                Spacer()
-                Text("\(count)")
-                    .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(isSelected ? Color.mint.opacity(0.12) : .clear)
-            .cornerRadius(6)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
-            )
+            .buttonStyle(.plain)
+            .accessibilityLabel(isCollapsed ? "Expand \(platform.capitalized)" : "Collapse \(platform.capitalized)")
+            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+
+            Button {
+                selectedNav = .platform(platform)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isSelected ? "building.2.fill" : "building.2")
+                        .font(.caption).foregroundColor(isSelected ? .mint : .textMuted)
+                        .accessibilityHidden(true)
+                    Text(platform.capitalized)
+                        .font(.callout).fontWeight(isSelected ? .bold : .medium)
+                        .foregroundColor(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundColor(.mint)
+                            .accessibilityHidden(true)
+                    }
+                    Spacer()
+                    Text("\(count)")
+                        .font(.caption2)
+                        .foregroundColor(.textMuted)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isSelected ? Color.mint.opacity(0.12) : .clear)
+                .cornerRadius(6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityHint("Shows \(platform.capitalized) platform overview")
         }
-        .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityHint("Selects \(platform.capitalized) and toggles fund list")
     }
 
     @ViewBuilder

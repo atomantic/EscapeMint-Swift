@@ -27,6 +27,8 @@ struct PlatformDetailView: View {
                     #else
                     iosFundsList
                     #endif
+                } else {
+                    emptyState
                 }
             }
             .padding()
@@ -55,7 +57,12 @@ struct PlatformDetailView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text("Dashboard").font(.caption).foregroundColor(.mint)
+                    Button {
+                        NotificationCenter.default.postSelectDashboard()
+                    } label: {
+                        Text("Dashboard").font(.caption).foregroundColor(.mint)
+                    }
+                    .buttonStyle(.plain)
                     Text("/").font(.caption).foregroundColor(.textMuted)
                     Text(platform.capitalized).font(.caption).foregroundColor(.textPrimary).fontWeight(.medium)
                 }
@@ -73,6 +80,31 @@ struct PlatformDetailView: View {
             .buttonStyle(.borderedProminent)
             .tint(.mint)
         }
+    }
+
+    // MARK: - Empty State
+
+    @ViewBuilder
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "building.2")
+                .font(.largeTitle).foregroundColor(.mint)
+                .accessibilityHidden(true)
+            Text("No funds on \(platform.capitalized)")
+                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+            Text("Add a fund to start tracking positions on this platform.")
+                .font(.subheadline).foregroundColor(.textSecondary)
+                .multilineTextAlignment(.center)
+            Button { showCreateFund = true } label: {
+                Label("Add Fund", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.mint)
+        }
+        .frame(maxWidth: .infinity, minHeight: 240)
+        .padding()
+        .background(Color.bgCard)
+        .cornerRadius(12)
     }
 
     // MARK: - P&L Summary

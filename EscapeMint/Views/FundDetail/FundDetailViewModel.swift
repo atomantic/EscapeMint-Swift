@@ -44,3 +44,95 @@ final class FundDetailViewModel {
         }
     }
 }
+
+/// Manages per-fund entry table column visibility and ordering preferences with
+/// a minimum-one-visible-column invariant, empty-preference fallback, and reset.
+enum EntryColumnPreferences {
+    static let prefsPrefix = "columns_"
+
+    static func prefsKey(fundId: String, suffix: String) -> String {
+        "\(prefsPrefix)\(fundId)_\(suffix)"
+    }
+
+    static func availableColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+        let ft = fundType ?? .stock
+        return allEntryColumns
+            .filter { !$0.excludeFrom.contains(ft) }
+            .map { (id: $0.id, label: $0.label) }
+    }
+
+    static func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
+        let ft = fundType ?? .stock
+        var cols = Set(allEntryColumns
+            .filter { $0.defaultVisible && !$0.excludeFrom.contains(ft) }
+            .map(\.id))
+        if ft == .derivatives {
+            cols.formUnion(["contracts", "price", "fee", "position", "entry_price", "deriv_cash", "margin_locked", "liquidation_price", "deriv_equity", "unrealized_pnl"])
+        } else if ft == .cash {
+            cols.formUnion(["cash_interest", "sum_cash_int"])
+        }
+        return cols
+    }
+
+    static func load(
+        fundId: String,
+        fundType: FundType?,
+        defaults: UserDefaults = .standard
+    ) -> (visible: Set<String>, order: [String]) {
+        let available = availableColumns(for: fundType)
+        let availableIds = Set(available.map(\.id))
+
+        let visible: Set<String>
+        if let saved = defaults.stringArray(forKey: prefsKey(fundId: fundId, suffix: "visible")) {
+            let validSaved = Set(saved).intersection(availableIds)
+            visible = validSaved.isEmpty ? defaultVisibleColumns(for: fundType) : validSaved
+        } else {
+            visible = defaultVisibleColumns(for: fundType)
+        }
+
+        let order: [String]
+        if let savedOrder = defaults.stringArray(forKey: prefsKey(fundId: fundId, suffix: "order")), !savedOrder.isEmpty {
+            order = savedOrder
+        } else {
+            order = available.map(\.id)
+        }
+
+        return (visible: visible, order: order)
+    }
+
+    static func save(
+        visible: Set<String>,
+        order: [String],
+        fundId: String,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(Array(visible), forKey: prefsKey(fundId: fundId, suffix: "visible"))
+        defaults.set(order, forKey: prefsKey(fundId: fundId, suffix: "order"))
+    }
+
+    /// Returns the updated visible set, refusing to hide the last remaining column.
+    static func toggling(_ id: String, on: Bool, in visibleColumns: Set<String>) -> Set<String> {
+        var updated = visibleColumns
+        if on {
+            updated.insert(id)
+        } else if updated.count > 1 {
+            updated.remove(id)
+        }
+        return updated
+    }
+
+    static func canHide(_ id: String, in visibleColumns: Set<String>) -> Bool {
+        !(visibleColumns.contains(id) && visibleColumns.count <= 1)
+    }
+
+    static func reset(
+        fundId: String,
+        fundType: FundType?,
+        defaults: UserDefaults = .standard
+    ) -> (visible: Set<String>, order: [String]) {
+        let visible = defaultVisibleColumns(for: fundType)
+        let order = availableColumns(for: fundType).map(\.id)
+        save(visible: visible, order: order, fundId: fundId, defaults: defaults)
+        return (visible: visible, order: order)
+    }
+}

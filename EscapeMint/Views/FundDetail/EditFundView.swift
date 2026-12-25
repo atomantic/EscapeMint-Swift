@@ -3,7 +3,7 @@ import SwiftUI
 struct EditFundView: View {
     @Environment(\.dismiss) private var dismiss
     let fund: FundData
-    let onSaved: () -> Void
+    let onSaved: (String) -> Void
     var onDeleted: (() -> Void)?
 
     @State private var platform: String
@@ -33,7 +33,7 @@ struct EditFundView: View {
     @State private var isSaving = false
     @State private var selectedTab = 0
 
-    init(fund: FundData, onSaved: @escaping () -> Void, onDeleted: (() -> Void)? = nil) {
+    init(fund: FundData, onSaved: @escaping (String) -> Void, onDeleted: (() -> Void)? = nil) {
         self.fund = fund
         self.onSaved = onSaved
         self.onDeleted = onDeleted
@@ -62,6 +62,10 @@ struct EditFundView: View {
         _fallbackTicker = State(initialValue: fund.config.fallback_ticker ?? LeveragedPairs.suggestedUnderlying(for: fund.ticker) ?? "")
         _fallbackDrawdownPct = State(initialValue: cleanNum((fund.config.fallback_drawdown ?? 0.60) * 100))
         _fallbackMADays = State(initialValue: String(fund.config.fallback_ma_days ?? 200))
+    }
+
+    init(fund: FundData, onSaved: @escaping () -> Void, onDeleted: (() -> Void)? = nil) {
+        self.init(fund: fund, onSaved: { _ in onSaved() }, onDeleted: onDeleted)
     }
 
     private var isTradingFund: Bool {
@@ -386,18 +390,31 @@ struct EditFundView: View {
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let platformChanged = cleanPlatform != fund.platform
         let tickerChanged = cleanTicker != fund.ticker
+        let oldId = fund.id
+        let normalizedOldId = "\(fund.platform.lowercased())-\(fund.ticker.lowercased())"
+        let normalizedNewId = "\(cleanPlatform)-\(cleanTicker)"
+        let identityChanged = (platformChanged || tickerChanged) && normalizedNewId != normalizedOldId
 
         dismiss()
 
         let store = FundDataStore.shared
         Task {
-            if platformChanged || tickerChanged {
+            let resultingId: String
+            if identityChanged {
                 // Metadata only: the store applies it to the live fund's current entries.
-                await store.renameFund(from: fund.id, platform: cleanPlatform, ticker: cleanTicker, config: config)
+                await store.renameFund(from: oldId, platform: cleanPlatform, ticker: cleanTicker, config: config)
+                if store.fund(byId: oldId) != nil {
+                    resultingId = oldId
+                } else if let renamed = store.funds.first(where: { $0.platform == cleanPlatform && $0.ticker == cleanTicker }) {
+                    resultingId = renamed.id
+                } else {
+                    resultingId = normalizedNewId
+                }
             } else {
-                await store.updateConfig(fundId: fund.id, config: config)
+                await store.updateConfig(fundId: oldId, config: config)
+                resultingId = oldId
             }
-            onSaved()
+            onSaved(resultingId)
         }
     }
 
@@ -405,7 +422,7 @@ struct EditFundView: View {
         Task {
             await FundDataStore.shared.deleteFund(id: fund.id)
             dismiss()
-            onDeleted?() ?? onSaved()
+            onDeleted?() ?? onSaved(fund.id)
         }
     }
 
