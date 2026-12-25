@@ -240,6 +240,11 @@ final class AuthManager {
                 if FundDataStore.shared.isLoaded {
                     SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: false)
                 }
+                notificationRescheduleTask?.cancel()
+                notificationRescheduleTask = Task {
+                    guard !Task.isCancelled else { return }
+                    await DCANotificationManager.shared.rescheduleAll(locked: false)
+                }
                 #if os(iOS)
                 WidgetDataProvider.shared.updateSnapshot()
                 #endif
