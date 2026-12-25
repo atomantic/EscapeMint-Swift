@@ -156,6 +156,7 @@ private extension View {
     }
 }
 
+@MainActor
 @ViewBuilder
 private func widgetFundRowLink<Content: View>(
     for fund: WidgetFundSnapshot,
