@@ -886,4 +886,266 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(decoded.topFunds[0].ticker, "BTC")
         XCTAssertEqual(decoded.topFunds[0].recommendedAction, "BUY")
     }
+
+    // MARK: - HistoricalDataLoader
+
+    private static func makeFallbackFund(
+        ticker: String,
+        fallbackEnabled: Bool = true,
+        fallbackTicker: String? = nil,
+        entries: [FundEntry] = []
+    ) -> FundData {
+        var config = FundConfig(
+            fund_type: .stock, status: .active,
+            target_apy: 0.10, interval_days: 7,
+            input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+            max_at_pct: -0.25, min_profit_usd: 100,
+            manage_cash: true, margin_enabled: false, accumulate: true
+        )
+        config.fallback_enabled = fallbackEnabled
+        config.fallback_ticker = fallbackTicker
+        return FundData(platform: "robinhood", ticker: ticker, config: config, entries: entries)
+    }
+
+    private static func makeFallbackState(gainPct: Double = -0.10, cash: Double = 5000) -> FundState {
+        let cost = 1000.0
+        let value = cost * (1 + gainPct)
+        return FundState(
+            cashAvailableUsd: cash,
+            expectedTargetUsd: 500,
+            actualValueUsd: value,
+            startInputUsd: cost,
+            gainUsd: value - cost,
+            gainPct: gainPct,
+            targetDiffUsd: value - 500,
+            cashInterestUsd: 0,
+            realizedGainsUsd: 0
+        )
+    }
+
+    /// Reference uncached implementation matching the original `loadHistoricalData()` +
+    /// `fallbackContext(for:state:)` behavior for parity and benchmark comparison.
+    private static func loadHistoricalDataUncached() -> [String: HistoricalData] {
+        let tickers = ["btc", "tqqq", "spxl", "vti", "brgnx", "gld", "slv", "qqq", "soxx", "soxl"]
+        var result: [String: HistoricalData] = [:]
+        for ticker in tickers {
+            guard let url = Bundle.main.url(forResource: "\(ticker)-weekly", withExtension: "json"),
+                  let hist = decodeJSONFile(url, as: HistoricalData.self) else {
+                continue
+            }
+            result[ticker.uppercased()] = hist
+        }
+        return result
+    }
+
+    private static func uncachedFallbackContext(for fund: FundData, state: FundState) -> FallbackContext? {
+        guard fund.config.fallbackEnabled else { return nil }
+        let typed = fund.config.fallback_ticker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let ticker = typed.isEmpty ? LeveragedPairs.suggestedUnderlying(for: fund.ticker) : typed
+        guard let ticker, !ticker.isEmpty else { return nil }
+        let history = loadHistoricalDataUncached()
+        let underlying = history[ticker.uppercased()]?.prices.map(\.value) ?? []
+        let bundledLeveraged = history[fund.ticker.uppercased()]?.prices.map(\.value) ?? []
+        let entryPrices = fund.entries.compactMap(\.price).filter { $0 > 0 }
+        let leveraged = bundledLeveraged.count >= 2 ? bundledLeveraged : (entryPrices.count >= 2 ? entryPrices : [])
+        let costDrawdown = state.startInputUsd > 0 && state.gainPct < 0 ? -state.gainPct : 0
+        return FallbackContext(
+            routeTicker: ticker.uppercased(),
+            leveragedPrices: leveraged,
+            underlyingCloses: underlying,
+            movingAverageBars: fallbackMovingAverageBars(days: fund.config.fallbackMADays, cadence: .weekly),
+            costBasisDrawdown: costDrawdown
+        )
+    }
+
+    func testHistoricalDataLoaderFallbackParityForLeveragedAndCustomFunds() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        // Ensure bundled JSON resources are present in the test host so parity checks are meaningful.
+        _ = try XCTUnwrap(Bundle.main.url(forResource: "tqqq-weekly", withExtension: "json"))
+
+        let state = Self.makeFallbackState(gainPct: -0.15)
+        let customEntries = [
+            FundEntry(date: "2025-01-01", value: 1000, price: 100),
+            FundEntry(date: "2025-01-08", value: 850, price: 85),
+        ]
+        let funds: [FundData] = [
+            Self.makeFallbackFund(ticker: "TQQQ"),
+            Self.makeFallbackFund(ticker: "SOXL"),
+            Self.makeFallbackFund(ticker: "SPXL"),
+            Self.makeFallbackFund(ticker: "TQQQ", fallbackTicker: " vti "),
+            Self.makeFallbackFund(ticker: "UPRO", fallbackTicker: "vti", entries: customEntries),
+            Self.makeFallbackFund(ticker: "CUSTOM3X", fallbackTicker: "CUSTOM1X", entries: customEntries),
+        ]
+
+        for fund in funds {
+            let expectedCtx = try XCTUnwrap(Self.uncachedFallbackContext(for: fund, state: state))
+            let actualCtx = try XCTUnwrap(fallbackContext(for: fund, state: state))
+
+            XCTAssertEqual(actualCtx.routeTicker, expectedCtx.routeTicker, "routeTicker mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.leveragedPrices, expectedCtx.leveragedPrices, "leveragedPrices mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.underlyingCloses, expectedCtx.underlyingCloses, "underlyingCloses mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.movingAverageBars, expectedCtx.movingAverageBars, "movingAverageBars mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.costBasisDrawdown, expectedCtx.costBasisDrawdown, "costBasisDrawdown mismatch for \(fund.ticker)")
+
+            let expectedRec = try XCTUnwrap(computeRecommendation(config: fund.config, state: state, fallback: expectedCtx))
+            let actualRec = try XCTUnwrap(FundSummary.recommendation(for: fund, state: state))
+
+            XCTAssertEqual(actualRec.action, expectedRec.action, "action mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.amount, expectedRec.amount, accuracy: 0.0001, "amount mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.routeTicker, expectedRec.routeTicker, "rec.routeTicker mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.reasoning, expectedRec.reasoning, "reasoning mismatch for \(fund.ticker)")
+        }
+    }
+
+    func testHistoricalDataLoaderDecodesOnlyRequestedTickersOnce() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let state = Self.makeFallbackState(gainPct: -0.10)
+        let tqqq = Self.makeFallbackFund(ticker: "TQQQ")
+
+        for _ in 0..<10 {
+            let ctx = try XCTUnwrap(fallbackContext(for: tqqq, state: state))
+            XCTAssertEqual(ctx.routeTicker, "QQQ")
+            XCTAssertFalse(ctx.leveragedPrices.isEmpty)
+            XCTAssertFalse(ctx.underlyingCloses.isEmpty)
+        }
+
+        // Only TQQQ and QQQ should be decoded, each exactly once — zero unrequested tickers.
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1])
+
+        // SPXL defaults its underlying to SPY (unbundled): only SPXL should be decoded once.
+        let spxl = Self.makeFallbackFund(ticker: "SPXL")
+        for _ in 0..<5 {
+            let ctx = try XCTUnwrap(fallbackContext(for: spxl, state: state))
+            XCTAssertEqual(ctx.routeTicker, "SPY")
+            XCTAssertFalse(ctx.leveragedPrices.isEmpty)
+            XCTAssertTrue(ctx.underlyingCloses.isEmpty)
+        }
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1, "SPXL": 1])
+
+        // loadHistoricalData() reuses cached tickers and decodes the remaining bundled tickers once.
+        let allFirst = loadHistoricalData()
+        let allSecond = loadHistoricalData()
+        XCTAssertEqual(allFirst.count, 10)
+        XCTAssertEqual(allSecond.count, 10)
+        let counts = historicalDataDecodeCountsForTesting()
+        XCTAssertEqual(counts.count, 10)
+        for (ticker, count) in counts {
+            XCTAssertEqual(count, 1, "Expected \(ticker) to be decoded once, got \(count)")
+        }
+    }
+
+    func testHistoricalDataLoaderReturnsNilGracefullyWhenResourceMissing() {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        // The test bundle does not include EscapeMint/Resources/*-weekly.json.
+        let testBundle = Bundle(for: ServicesTests.self)
+        XCTAssertNil(loadHistoricalData(for: "TQQQ", bundle: testBundle))
+        XCTAssertTrue(loadHistoricalCloses(for: "TQQQ", bundle: testBundle).isEmpty)
+        // Unknown ticker short-circuits without touching any bundle.
+        XCTAssertNil(loadHistoricalData(for: "SPY"))
+        XCTAssertTrue(loadHistoricalCloses(for: "SPY").isEmpty)
+        XCTAssertTrue(historicalDataDecodeCountsForTesting().isEmpty)
+    }
+
+    func testHistoricalDataLoaderIsRaceFreeUnderConcurrentTasks() async throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let expected = Self.loadHistoricalDataUncached()
+        let expectedTqqqCount = try XCTUnwrap(expected["TQQQ"]?.prices.count)
+        let expectedQqqCount = try XCTUnwrap(expected["QQQ"]?.prices.count)
+        let expectedSoxlCount = try XCTUnwrap(expected["SOXL"]?.prices.count)
+        let expectedSoxxCount = try XCTUnwrap(expected["SOXX"]?.prices.count)
+        let expectedSpxlCount = try XCTUnwrap(expected["SPXL"]?.prices.count)
+
+        let results = await withTaskGroup(of: (String, Int, Int).self, returning: [(String, Int, Int)].self) { group in
+            for i in 0..<40 {
+                group.addTask {
+                    let state = Self.makeFallbackState(gainPct: -0.20)
+                    switch i % 4 {
+                    case 0:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "TQQQ"), state: state)
+                        return ("TQQQ", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    case 1:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "SOXL"), state: state)
+                        return ("SOXL", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    case 2:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "SPXL"), state: state)
+                        return ("SPXL", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    default:
+                        let all = loadHistoricalData()
+                        return ("ALL", all.count, all["TQQQ"]?.prices.count ?? -1)
+                    }
+                }
+            }
+            var collected: [(String, Int, Int)] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+        }
+
+        XCTAssertEqual(results.count, 40)
+        for (kind, firstCount, secondCount) in results {
+            switch kind {
+            case "TQQQ":
+                XCTAssertEqual(firstCount, expectedTqqqCount)
+                XCTAssertEqual(secondCount, expectedQqqCount)
+            case "SOXL":
+                XCTAssertEqual(firstCount, expectedSoxlCount)
+                XCTAssertEqual(secondCount, expectedSoxxCount)
+            case "SPXL":
+                XCTAssertEqual(firstCount, expectedSpxlCount)
+                XCTAssertEqual(secondCount, 0)
+            case "ALL":
+                XCTAssertEqual(firstCount, 10)
+                XCTAssertEqual(secondCount, expectedTqqqCount)
+            default:
+                XCTFail("Unexpected task kind \(kind)")
+            }
+        }
+    }
+
+    func testHistoricalDataLoaderCachedRecommendationsAreFasterThanUncached() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let fund = Self.makeFallbackFund(ticker: "TQQQ")
+        let state = Self.makeFallbackState(gainPct: -0.20)
+        let iterations = 100
+        let clock = ContinuousClock()
+
+        var uncachedLast: Recommendation?
+        let uncachedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let ctx = Self.uncachedFallbackContext(for: fund, state: state)
+                uncachedLast = computeRecommendation(config: fund.config, state: state, fallback: ctx)
+            }
+        }
+
+        resetHistoricalDataCacheForTesting()
+        var cachedLast: Recommendation?
+        let cachedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                cachedLast = FundSummary.recommendation(for: fund, state: state)
+            }
+        }
+
+        let uncachedRec = try XCTUnwrap(uncachedLast)
+        let cachedRec = try XCTUnwrap(cachedLast)
+        XCTAssertEqual(cachedRec.action, uncachedRec.action)
+        XCTAssertEqual(cachedRec.amount, uncachedRec.amount, accuracy: 0.0001)
+        XCTAssertEqual(cachedRec.routeTicker, uncachedRec.routeTicker)
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1])
+        XCTAssertLessThan(
+            cachedElapsed,
+            uncachedElapsed,
+            "Cached 100-call recommendation runtime (\(cachedElapsed)) should be faster than uncached (\(uncachedElapsed))"
+        )
+    }
 }
