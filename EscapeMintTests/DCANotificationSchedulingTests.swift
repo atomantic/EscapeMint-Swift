@@ -358,12 +358,13 @@ final class DCANotificationSchedulingTests: XCTestCase {
         center.authorizationStatusValue = .authorized
         let vti = fund(platform: "vanguard", ticker: "vti", type: .stock, intervalDays: 14,
                        lastEntryDate: "2020-01-01")
-        var biometricLocked = false
+        final class LockBox { var isLocked = false }
+        let lockBox = LockBox()
         let manager = DCANotificationManager(
             center: center,
             isEnabled: true,
             fundsProvider: { [vti] },
-            isBiometricLockEnabled: { biometricLocked }
+            isBiometricLockEnabled: { lockBox.isLocked }
         )
 
         // Initially unlocked: full ticker and platform details appear.
@@ -375,7 +376,7 @@ final class DCANotificationSchedulingTests: XCTestCase {
                        "Unlocked reschedule does not clear delivered notifications")
 
         // Biometric lock turns on: delivered notifications cleared and copy redacted.
-        biometricLocked = true
+        lockBox.isLocked = true
         await manager.rescheduleAll()
         let lockedReq = try! XCTUnwrap(center.addedRequests.first)
         XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
@@ -384,7 +385,7 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertEqual(lockedReq.content.body, "You have a fund due for review")
 
         // Biometric lock turns off: full ticker and platform details restored.
-        biometricLocked = false
+        lockBox.isLocked = false
         await manager.rescheduleAll()
         let restoredReq = try! XCTUnwrap(center.addedRequests.first)
         XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
