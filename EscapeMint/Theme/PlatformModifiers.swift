@@ -340,14 +340,14 @@ private struct BannerCardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: 560, alignment: .leading)
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(severity.backgroundColor)
-        )
-        .overlay(
+        }
+        .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(Color.bannerBorder, lineWidth: 1)
-        )
+        }
         .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         .accessibilityElement(children: .contain)
         .onChange(of: message) { _, _ in

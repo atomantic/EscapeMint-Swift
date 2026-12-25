@@ -32,7 +32,7 @@ struct PlatformDetailView: View {
             }
             .padding()
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         .navigationTitle(platform.capitalized)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -103,7 +103,7 @@ struct PlatformDetailView: View {
         .frame(maxWidth: .infinity, minHeight: 240)
         .padding()
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     // MARK: - P&L Summary
@@ -136,7 +136,7 @@ struct PlatformDetailView: View {
         }
         .padding(12)
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     // MARK: - Breakdown
@@ -203,7 +203,7 @@ struct PlatformDetailView: View {
                                     if s.fund.config.status == .closed {
                                         Text("Closed").font(.caption2).foregroundColor(.textMuted)
                                             .padding(.horizontal, 4).padding(.vertical, 1)
-                                            .background(Color.bgInput).cornerRadius(3)
+                                            .background(Color.bgInput, in: .rect(cornerRadius: 3))
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,7 +259,7 @@ struct PlatformDetailView: View {
             }
             .frame(minWidth: 960, alignment: .leading)
             }
-            .cornerRadius(8)
+            .clipShape(.rect(cornerRadius: 8))
         }
     }
 
@@ -305,7 +305,7 @@ struct PlatformDetailView: View {
                             if s.fund.config.status == .closed {
                                 Text("Closed").font(.caption2)
                                     .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Color.bgInput).cornerRadius(3)
+                                    .background(Color.bgInput, in: .rect(cornerRadius: 3))
                                     .foregroundColor(.textMuted)
                             }
                             Spacer()
@@ -327,7 +327,7 @@ struct PlatformDetailView: View {
                     }
                     .padding(12)
                     .background(Color.bgCard)
-                    .cornerRadius(10)
+                    .clipShape(.rect(cornerRadius: 10))
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)

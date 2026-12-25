@@ -108,7 +108,7 @@ struct AuditTrailView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 200)
                     .background(Color.bgCard)
-                    .cornerRadius(8)
+                    .clipShape(.rect(cornerRadius: 8))
                 } else {
                     #if os(macOS)
                     macEntriesTable(report.entries)
@@ -314,7 +314,7 @@ struct AuditTrailView: View {
             }
         }
         .background(Color.bgCard)
-        .cornerRadius(8)
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     private func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
@@ -371,7 +371,7 @@ struct AuditTrailView: View {
                     }
                     .padding(10)
                     .background(Color.bgCard)
-                    .cornerRadius(8)
+                    .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)

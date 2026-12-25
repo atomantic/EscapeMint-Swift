@@ -181,7 +181,7 @@ struct ChartReadoutBanner: View {
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(Color.bgCard.opacity(0.8))
-                .cornerRadius(4)
+                .clipShape(.rect(cornerRadius: 4))
             }
             .buttonStyle(.plain)
             .focusable(false)
@@ -191,11 +191,11 @@ struct ChartReadoutBanner: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(Color.bgInput)
-        .cornerRadius(6)
-        .overlay(
+        .clipShape(.rect(cornerRadius: 6))
+        .overlay {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.cardBorder, lineWidth: 1)
-        )
+        }
         .accessibilityHidden(true)
     }
 }
@@ -235,11 +235,11 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                 .focusable()
                 .focused($isFocused)
                 .focusEffectDisabled()
-                .overlay(
+                .overlay {
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(isFocused ? Color.mint : Color.clear, lineWidth: 2)
                         .allowsHitTesting(false)
-                )
+                }
                 .onKeyPress(phases: [.down, .repeat]) { press in
                     handleKeyPress(press)
                 }

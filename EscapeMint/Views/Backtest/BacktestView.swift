@@ -74,7 +74,7 @@ struct BacktestView: View, SizeClassAware {
                 .frame(maxWidth: geo.size.width)
             }
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .navigationTitle("Backtest")
         .navigationBarTitleDisplayMode(.inline)
@@ -199,7 +199,7 @@ struct BacktestView: View, SizeClassAware {
                                 .font(.caption2.weight(.medium))
                                 .padding(.horizontal, 4).padding(.vertical, 2)
                                 .background(Color.bgInput)
-                                .cornerRadius(3)
+                                .clipShape(.rect(cornerRadius: 3))
                                 .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
@@ -302,11 +302,11 @@ struct BacktestView: View, SizeClassAware {
         }
         .padding(16)
         .background(Color.bgCard)
-        .overlay(
+        .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.mint.opacity(0.3), lineWidth: 1)
-        )
-        .cornerRadius(12)
+        }
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     private func introStep(_ number: Int, _ text: String) -> some View {
@@ -314,7 +314,7 @@ struct BacktestView: View, SizeClassAware {
             Text("\(number)")
                 .font(.caption).fontWeight(.bold).foregroundColor(.onAccentFill)
                 .frame(width: 20, height: 20)
-                .background(Color.accentFill).cornerRadius(10)
+                .background(Color.accentFill, in: .rect(cornerRadius: 10))
             Text(text)
                 .font(.caption).foregroundColor(.textSecondary)
         }

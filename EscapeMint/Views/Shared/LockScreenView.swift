@@ -33,13 +33,13 @@ struct LockScreenView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
                 .background(Color.accentFill)
-                .cornerRadius(12)
+                .clipShape(.rect(cornerRadius: 12))
             }
             .disabled(auth.isEvaluating)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         // .onAppear (not .task): `auth.authenticate()` is a synchronous call that
         // internally spawns its own unstructured `Task` stored as `authTask` and returns
         // immediately. A `.task` modifier would only cancel whatever runs inside its own

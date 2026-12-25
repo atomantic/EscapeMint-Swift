@@ -50,11 +50,11 @@ struct PortfolioActionCard: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(isPrimary ? Color.mint : Color.bgCard)
-            .cornerRadius(12)
-            .overlay(
+            .clipShape(.rect(cornerRadius: 12))
+            .overlay {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(isPrimary ? Color.clear : Color.cardBorder, lineWidth: 1)
-            )
+            }
             .shadow(
                 color: isPrimary ? Color.mint.opacity(0.22) : Color.clear,
                 radius: isPrimary ? 8 : 0,

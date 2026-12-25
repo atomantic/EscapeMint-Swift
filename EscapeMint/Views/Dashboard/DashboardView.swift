@@ -370,7 +370,7 @@ struct DashboardView: View, SizeClassAware {
             }
             .padding()
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
     }
 
     // MARK: - iOS Dashboard
@@ -431,7 +431,7 @@ struct DashboardView: View, SizeClassAware {
             .padding(.bottom, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .toolbarBackground(Color.bgCard, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
@@ -694,11 +694,11 @@ struct DashboardView: View, SizeClassAware {
         // every value; step the column count down so cards stay legible.
         let colCount = metricsGridWidth >= 900 ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2)
         metricsGridContent(descriptors: descriptors, colCount: colCount)
-            .background(
+            .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: MetricsGridWidthKey.self, value: geo.size.width)
                 }
-            )
+            }
             .onPreferenceChange(MetricsGridWidthKey.self) { metricsGridWidth = $0 }
     }
 
@@ -903,7 +903,7 @@ struct DashboardView: View, SizeClassAware {
                     Divider().background(Color.bgInput)
                 }
             }
-            .cornerRadius(8)
+            .clipShape(.rect(cornerRadius: 8))
         }
     }
 

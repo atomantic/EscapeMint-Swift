@@ -223,15 +223,15 @@ struct ShimmerModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .overlay(
+            .overlay {
                 LinearGradient(
                     colors: [.clear, Color.white.opacity(0.15), .clear],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
                 .offset(x: phase * 300)
-                .mask(content)
-            )
+                .mask { content }
+            }
             .onAppear {
                 guard !reduceMotion else { return }
                 withAnimation(.linear(duration: 1.5).repeatForever(autoreverses: false)) {

@@ -185,8 +185,8 @@ struct ActionableFundCard: View {
         .buttonStyle(.plain)
         .frame(minWidth: 160)
         .background(Color.bgCard)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(borderColor, lineWidth: 1))
-        .cornerRadius(8)
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(borderColor, lineWidth: 1) }
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     @ViewBuilder

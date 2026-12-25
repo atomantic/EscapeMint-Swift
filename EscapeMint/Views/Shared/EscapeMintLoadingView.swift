@@ -122,7 +122,7 @@ struct EscapeMintLoadingBanner: View {
             }
             .padding(10)
             .background(Color.bgCard)
-            .cornerRadius(8)
+            .clipShape(.rect(cornerRadius: 8))
         }
     }
 
@@ -184,11 +184,11 @@ private struct LoadingStatusPanel: View {
         }
         .padding(18)
         .background(Color.bgCard)
-        .cornerRadius(8)
-        .overlay(
+        .clipShape(.rect(cornerRadius: 8))
+        .overlay {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.cardBorder, lineWidth: 1)
-        )
+        }
     }
 
     @ViewBuilder
@@ -211,10 +211,10 @@ private struct MarketLoadingGraphic: View {
         ZStack {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.bgCard)
-                .overlay(
+                .overlay {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(Color.cardBorder, lineWidth: 1)
-                )
+                }
 
             GeometryReader { proxy in
                 let size = proxy.size

@@ -253,7 +253,7 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
                     .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(badge.isBuy ? Color.accentFill : Color.red)
-                    .cornerRadius(3)
+                    .clipShape(.rect(cornerRadius: 3))
                     .position(x: plotArea.origin.x + xPos,
                               y: plotArea.origin.y + yPos + (badge.isBuy ? 16 : -16))
                     .accessibilityHidden(true)

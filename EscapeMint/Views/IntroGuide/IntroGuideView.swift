@@ -136,7 +136,7 @@ struct IntroGuideView: View {
                         case .current:
                             Capsule()
                                 .fill(Color.mint)
-                                .overlay(Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1))
+                                .overlay { Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1) }
                                 .frame(width: 20, height: 8)
                         case .completed:
                             Image(systemName: "checkmark.circle.fill")
@@ -218,15 +218,15 @@ struct IntroGuideView: View {
                     .font(.callout).fontWeight(.bold).foregroundColor(.orange)
                     .frame(width: 20, height: 20)
                     .background(Color.orange.opacity(0.2))
-                    .cornerRadius(4)
+                    .clipShape(.rect(cornerRadius: 4))
                 Text(str)
                     .font(.callout).foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(12)
             .background(Color.orange.opacity(0.1))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-            .cornerRadius(8)
+            .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+            .clipShape(.rect(cornerRadius: 8))
 
         case .link(let text, let label):
             HStack(spacing: 4) {
@@ -286,8 +286,8 @@ struct IntroGuideView: View {
         }
         .padding(12)
         .background(Color.orange.opacity(0.1))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-        .cornerRadius(8)
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - Footer Navigation

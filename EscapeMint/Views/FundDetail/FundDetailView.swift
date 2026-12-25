@@ -61,7 +61,7 @@ struct FundDetailView: View {
                 EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(Color.bg.ignoresSafeArea())
+                    .background(Color.bg, ignoresSafeAreaEdges: .all)
             }
         }
         .navigationTitle(fund.map { "\($0.ticker.uppercased()) (\($0.platform))" } ?? "Fund")
@@ -195,7 +195,7 @@ struct FundDetailView: View {
             .padding(.bottom, 80)
             #endif
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .overlay(alignment: .bottom) {
             Button { showAddEntry = true } label: {
@@ -204,7 +204,7 @@ struct FundDetailView: View {
                     .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     .background(Color.accentFill)
-                    .cornerRadius(20)
+                    .clipShape(.rect(cornerRadius: 20))
             }
             .padding(.bottom, 16)
         }
@@ -256,7 +256,7 @@ struct FundDetailView: View {
         .foregroundColor(.textMuted)
         .padding(8)
         .background(Color.bgCard)
-        .cornerRadius(8)
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -322,13 +322,12 @@ struct FundDetailView: View {
         }
         .padding(12)
         .background(Color.bgCard)
-        .overlay(
+        .overlay(alignment: .leading) {
             Rectangle()
                 .fill(Color.forAction(rec.action))
-                .frame(width: 4),
-            alignment: .leading
-        )
-        .cornerRadius(12)
+                .frame(width: 4)
+        }
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     // MARK: - Stats Grid
@@ -609,7 +608,7 @@ struct FundDetailView: View {
         }
         .padding(12)
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
         .onAppear { initVisibleColumnsIfNeeded(for: fund) }
     }
 
@@ -952,7 +951,7 @@ private struct EntryRowView: View, Equatable {
             .foregroundColor(.textPrimary)
             .padding(.vertical, 3).padding(.horizontal, 4)
             .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-            .cornerRadius(4)
+            .clipShape(.rect(cornerRadius: 4))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -977,7 +976,7 @@ private struct EntryRowView: View, Equatable {
         .foregroundColor(.textPrimary)
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-        .cornerRadius(4)
+        .clipShape(.rect(cornerRadius: 4))
         #endif
     }
 

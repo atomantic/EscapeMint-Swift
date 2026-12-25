@@ -112,7 +112,7 @@ struct GuidedAddEntryContent: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(Color.bg.ignoresSafeArea(edges: .top))
+        .background(Color.bg, ignoresSafeAreaEdges: .top)
     }
     #endif
 
@@ -165,7 +165,7 @@ struct GuidedAddEntryContent: View {
         }
         .padding(.horizontal)
         .padding(.vertical, 10)
-        .background(Color.bg.ignoresSafeArea(edges: .bottom))
+        .background(Color.bg, ignoresSafeAreaEdges: .bottom)
     }
 }
 
@@ -240,7 +240,7 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(Color.mint.opacity(0.12))
-                    .cornerRadius(8)
+                    .clipShape(.rect(cornerRadius: 8))
                 Text(question)
                     .font(.title2).fontWeight(.semibold)
                     .multilineTextAlignment(.center)
@@ -306,14 +306,14 @@ private struct BigDollarInput: View {
             }
             .padding(.vertical, 12)
             .padding(.horizontal, 16)
-            .background(
+            .background {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color.bgCard)
-            )
-            .overlay(
+            }
+            .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(isValid ? Color.clear : Color.red.opacity(0.7), lineWidth: 1)
-            )
+            }
 
             if !isValid {
                 Text("Check number")
@@ -355,7 +355,7 @@ private struct GuidedStep1: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
     }
 
     @ViewBuilder
@@ -443,10 +443,10 @@ private struct DateFooter: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.bgCard.opacity(0.6))
-        )
+        }
     }
 }
 
@@ -541,7 +541,7 @@ private struct GuidedStep2: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
     }
 
     @ViewBuilder
@@ -559,10 +559,10 @@ private struct GuidedStep2: View {
         }
         .tint(.mint)
         .padding(12)
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.bgCard)
-        )
+        }
     }
 
     @ViewBuilder
@@ -593,14 +593,14 @@ private struct GuidedStep2: View {
             Spacer()
         }
         .padding(16)
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.bgCard)
-        )
-        .overlay(
+        }
+        .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(Color.forAction(recommendation?.action ?? .HOLD).opacity(0.4), lineWidth: 1)
-        )
+        }
     }
 }
 
@@ -718,7 +718,7 @@ private struct GuidedStep3: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
     }
 
     // MARK: Summary card (editable entry)
@@ -752,10 +752,10 @@ private struct GuidedStep3: View {
                 equityAfterRow
             }
         }
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.bgCard)
-        )
+        }
         .onChange(of: actualAmount) { _, _ in
             if focusedField == .amount { syncAfterFromAmountAndBefore() }
         }
@@ -848,10 +848,10 @@ private struct GuidedStep3: View {
                 .padding(.vertical, 8)
             }
         }
-        .background(
+        .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.bgCard)
-        )
+        }
     }
 
     // MARK: Notes
@@ -865,10 +865,10 @@ private struct GuidedStep3: View {
             TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundColor(.textMuted.opacity(0.5)))
                 .accessibilityLabel("Notes")
                 .padding(12)
-                .background(
+                .background {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.bgCard)
-                )
+                }
         }
     }
 

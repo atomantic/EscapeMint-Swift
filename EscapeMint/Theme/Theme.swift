@@ -192,11 +192,11 @@ struct CardStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(Color.bgCard)
-            .cornerRadius(cornerRadius)
-            .overlay(
+            .clipShape(.rect(cornerRadius: cornerRadius))
+            .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .stroke(borderColor, lineWidth: 1)
-            )
+            }
     }
 }
 
@@ -246,7 +246,7 @@ extension View {
         self
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(background)
-            .cornerRadius(4)
+            .clipShape(.rect(cornerRadius: 4))
     }
 
     /// Larger action chip (e.g. BUY/SELL/recalc buttons). Horizontal 8 /
@@ -258,7 +258,7 @@ extension View {
         let badge = self
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(background)
-            .cornerRadius(6)
+            .clipShape(.rect(cornerRadius: 6))
         if interactive {
             badge.minAccessibleTarget()
         } else {

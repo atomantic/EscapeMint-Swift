@@ -231,7 +231,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 }
             }
             .frame(height: 20)
-            .cornerRadius(4)
+            .clipShape(.rect(cornerRadius: 4))
 
             if !narrowSegments.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 6)], alignment: .leading, spacing: 3) {
@@ -239,7 +239,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         HStack(spacing: 3) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(segment.color)
-                                .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75))
+                                .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75) }
                                 .frame(width: 8, height: 8)
                             Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
@@ -377,11 +377,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .padding(.vertical, 5)
                     .background(draftConfig.accumulate ? Color.accentFill : Color.bgInput)
                     .foregroundColor(draftConfig.accumulate ? .onAccentFill : .textMuted)
-                    .cornerRadius(4)
-                    .overlay(
+                    .clipShape(.rect(cornerRadius: 4))
+                    .overlay {
                         RoundedRectangle(cornerRadius: 4)
                             .stroke(draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
-                    )
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Accumulate mode")
@@ -405,11 +405,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .padding(.vertical, 5)
                     .background(!draftConfig.accumulate ? Color.accentFill : Color.bgInput)
                     .foregroundColor(!draftConfig.accumulate ? .onAccentFill : .textMuted)
-                    .cornerRadius(4)
-                    .overlay(
+                    .clipShape(.rect(cornerRadius: 4))
+                    .overlay {
                         RoundedRectangle(cornerRadius: 4)
                             .stroke(!draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
-                    )
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Harvest mode")
@@ -489,11 +489,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         .padding(.horizontal, 2)
                         .background(isSelected ? Color.accentFill : Color.bgInput)
                         .foregroundColor(isSelected ? .onAccentFill : .textSecondary)
-                        .cornerRadius(4)
-                        .overlay(
+                        .clipShape(.rect(cornerRadius: 4))
+                        .overlay {
                             RoundedRectangle(cornerRadius: 4)
                                 .stroke(isSelected ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
-                        )
+                        }
                         .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
@@ -601,13 +601,13 @@ private struct CompactSlider: View {
         }
         .frame(height: 44)
         .contentShape(Rectangle())
-        .overlay(
+        .overlay {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(Color.accentColor, lineWidth: 2)
                 .padding(.vertical, 10)
                 .opacity(isFocused ? 1 : 0)
                 .allowsHitTesting(false)
-        )
+        }
         .focusable()
         .focused($isFocused)
         .focusEffectDisabled()

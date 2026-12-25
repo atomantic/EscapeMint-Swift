@@ -185,7 +185,7 @@ struct EscapeMintApp: App {
             } else {
                 #if os(macOS)
                 ContentView(newFundRequested: $newFundRequested)
-                    .background(PortfolioWindowRegistration())
+                    .background { PortfolioWindowRegistration() }
                 #else
                 ContentView()
                 #endif
@@ -796,7 +796,7 @@ struct MacContentView: View {
                         Text("\(store.actionableFunds.count)")
                             .font(.caption2).fontWeight(.bold).foregroundColor(.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.red).cornerRadius(8)
+                            .background(Color.red, in: .rect(cornerRadius: 8))
                     }
                 }
                 .tag(NavItem.dashboard)
@@ -869,7 +869,7 @@ struct MacContentView: View {
                                         .foregroundColor(isHold ? .textMuted : .onAccentFill)
                                         .padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Color.backgroundForAction(rec.action))
-                                        .cornerRadius(3)
+                                        .clipShape(.rect(cornerRadius: 3))
                                 }
                             }
                         }
@@ -925,11 +925,11 @@ struct MacContentView: View {
                 .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(isSelected ? Color.mint.opacity(0.12) : .clear)
-                .cornerRadius(6)
-                .overlay(
+                .clipShape(.rect(cornerRadius: 6))
+                .overlay {
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
-                )
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

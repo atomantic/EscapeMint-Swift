@@ -321,7 +321,7 @@ struct LargeWidgetView: View {
                                     .font(.subheadline).fontWeight(.medium)
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(WidgetPalette.dueBadge).cornerRadius(8)
+                                    .background(WidgetPalette.dueBadge, in: .rect(cornerRadius: 8))
                             }
                         }
 
@@ -368,7 +368,7 @@ struct LargeWidgetView: View {
                                         .foregroundColor(isNeutral ? .primary : .onAccentFill)
                                         .padding(.horizontal, 6).padding(.vertical, 3)
                                         .background(Color.backgroundForAction(action))
-                                        .cornerRadius(4)
+                                        .clipShape(.rect(cornerRadius: 4))
                                 }
                             }
                         }

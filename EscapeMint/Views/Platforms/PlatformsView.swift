@@ -72,7 +72,7 @@ struct PlatformsView: View {
             }
             .padding()
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .navigationTitle("Platforms")
         .navigationBarTitleDisplayMode(.inline)
@@ -174,7 +174,7 @@ struct PlatformsView: View {
             }
             .padding(14)
             .background(Color.bgCard)
-            .cornerRadius(12)
+            .clipShape(.rect(cornerRadius: 12))
         } else {
             #if os(macOS)
             Button {
@@ -241,7 +241,7 @@ struct PlatformsView: View {
         }
         .padding(14)
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     #if os(macOS)

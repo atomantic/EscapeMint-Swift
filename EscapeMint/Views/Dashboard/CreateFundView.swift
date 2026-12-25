@@ -492,10 +492,10 @@ struct CreateFundView: View {
             .padding(.vertical, 12)
             .background(Color.bgCard)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
+            .overlay {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(Color.controlBorder, lineWidth: 1)
-            )
+            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }

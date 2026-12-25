@@ -363,8 +363,8 @@ struct WelcomeFlowView: View {
         }
         .padding(12)
         .background(Color.orange.opacity(0.1))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-        .cornerRadius(8)
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - Footer

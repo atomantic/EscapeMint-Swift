@@ -66,8 +66,8 @@ struct ChartTooltipCard: View {
         }
         .padding(6)
         .background(Color.bgCard)
-        .cornerRadius(6)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.textMuted.opacity(0.3), lineWidth: 1))
+        .clipShape(.rect(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.textMuted.opacity(0.3), lineWidth: 1) }
         .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
     }
 }
@@ -134,11 +134,11 @@ struct ClampedChartTooltip: View {
 
         ChartTooltipCard(date: date, lines: lines)
             .frame(maxWidth: max(0, plotFrame.width - Self.edgePadding * 2))
-            .background(
+            .background {
                 GeometryReader { proxy in
                     Color.clear.preference(key: ChartTooltipSizeKey.self, value: proxy.size)
                 }
-            )
+            }
             .onPreferenceChange(ChartTooltipSizeKey.self) { size in
                 tooltipSize = size
             }
