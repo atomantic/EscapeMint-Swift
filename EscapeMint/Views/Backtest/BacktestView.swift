@@ -297,9 +297,9 @@ struct BacktestView: View, SizeClassAware {
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundColor(.white)
+                .font(.caption).fontWeight(.bold).foregroundColor(.onAccentFill)
                 .frame(width: 20, height: 20)
-                .background(Color.mint).cornerRadius(10)
+                .background(Color.accentFill).cornerRadius(10)
             Text(text)
                 .font(.caption).foregroundColor(.textSecondary)
         }

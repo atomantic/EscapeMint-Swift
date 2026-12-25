@@ -227,9 +227,9 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
                let yPos = proxy.position(forY: pt.price) {
                 Text(badge.isBuy ? "BUY" : "SELL")
                     .font(.system(size: 9, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(badge.isBuy ? Color.mint : Color.red)
+                    .background(badge.isBuy ? Color.accentFill : Color.red)
                     .cornerRadius(3)
                     .position(x: plotArea.origin.x + xPos,
                               y: plotArea.origin.y + yPos + (badge.isBuy ? 16 : -16))

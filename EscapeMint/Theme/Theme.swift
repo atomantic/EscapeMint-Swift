@@ -3,15 +3,40 @@ import SwiftUI
 // MARK: - Adaptive Colors (light + dark mode)
 
 extension Color {
-    init(light: Color, dark: Color) {
+    init(
+        light: Color,
+        dark: Color,
+        lightHighContrast: Color? = nil,
+        darkHighContrast: Color? = nil
+    ) {
         #if os(macOS)
         self.init(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            return isDark ? NSColor(dark) : NSColor(light)
+            let match = appearance.bestMatch(from: [
+                .aqua,
+                .darkAqua,
+                .accessibilityHighContrastAqua,
+                .accessibilityHighContrastDarkAqua
+            ])
+            switch match {
+            case .accessibilityHighContrastDarkAqua:
+                return NSColor(darkHighContrast ?? dark)
+            case .accessibilityHighContrastAqua:
+                return NSColor(lightHighContrast ?? light)
+            case .darkAqua:
+                return NSColor(dark)
+            default:
+                return NSColor(light)
+            }
         })
         #else
         self.init(uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light)
+            let isDark = traits.userInterfaceStyle == .dark
+            let isHighContrast = traits.accessibilityContrast == .high
+            if isDark {
+                return UIColor(isHighContrast ? (darkHighContrast ?? dark) : dark)
+            } else {
+                return UIColor(isHighContrast ? (lightHighContrast ?? light) : light)
+            }
         })
         #endif
     }
@@ -32,14 +57,41 @@ extension Color {
         dark: Color(red: 51/255, green: 65/255, blue: 85/255)       // slate-600
     )
 
-    // Brand
-    static let mint = Color(red: 16/255, green: 185/255, blue: 129/255)     // emerald-500
-    static let mintDark = Color(red: 5/255, green: 150/255, blue: 105/255)  // emerald-600
+    // Brand & Accent Surfaces
+    /// Adaptive foreground accent for text, icons, and positive metric values
+    /// (5.48:1 on light bgCard, 7.61:1 on dark bgCard).
+    static let mint = Color(
+        light: Color(red: 4/255, green: 120/255, blue: 87/255),     // #047857 (emerald-700)
+        dark: Color(red: 52/255, green: 211/255, blue: 153/255)     // #34D399 (emerald-400)
+    )
+    /// Solid accent surface for buttons, toasts, and action badges
+    /// (6.44:1 standard, 6.99:1 in Increase Contrast with `onAccentFill`).
+    static let accentFill = Color(
+        light: Color(red: 4/255, green: 108/255, blue: 78/255),     // #046C4E
+        dark: Color(red: 4/255, green: 108/255, blue: 78/255),      // #046C4E
+        lightHighContrast: Color(red: 3/255, green: 102/255, blue: 74/255), // #03664A
+        darkHighContrast: Color(red: 3/255, green: 102/255, blue: 74/255)   // #03664A
+    )
+    /// High-contrast foreground text/icon color on top of `accentFill`.
+    static let onAccentFill = Color(red: 1, green: 1, blue: 1)      // #FFFFFF
+    static let mintDark = Color.accentFill
 
-    // Card border — visible in light mode, subtle in dark
+    // Borders
+    private static let controlBorderLight = Color(red: 124/255, green: 139/255, blue: 158/255) // #7C8B9E
+    private static let controlBorderDark = Color(red: 110/255, green: 128/255, blue: 152/255)  // #6E8098
+
+    /// Interactive container/control border meeting WCAG 2.2 SC 1.4.11 (>= 3:1).
+    static let controlBorder = Color(
+        light: controlBorderLight,
+        dark: controlBorderDark
+    )
+
+    // Card border — subtle in standard mode, raised to controlBorder in Increase Contrast
     static let cardBorder = Color(
-        light: Color(red: 226/255, green: 232/255, blue: 240/255),  // slate-200
-        dark: Color(red: 51/255, green: 65/255, blue: 85/255).opacity(0.5) // slate-600 faint
+        light: Color(red: 226/255, green: 232/255, blue: 240/255),          // slate-200
+        dark: Color(red: 51/255, green: 65/255, blue: 85/255).opacity(0.5), // slate-600 faint
+        lightHighContrast: controlBorderLight,
+        darkHighContrast: controlBorderDark
     )
 
     // Text
@@ -48,18 +100,20 @@ extension Color {
         dark: .white
     )
     static let textSecondary = Color(
-        light: Color(red: 71/255, green: 85/255, blue: 105/255),    // slate-600
-        dark: Color(red: 148/255, green: 163/255, blue: 184/255)    // slate-400
+        light: Color(red: 71/255, green: 85/255, blue: 105/255),    // #475569 (slate-600)
+        dark: Color(red: 203/255, green: 213/255, blue: 225/255)    // #CBD5E1 (slate-300)
     )
     static let textMuted = Color(
-        light: Color(red: 148/255, green: 163/255, blue: 184/255),  // slate-400
-        dark: Color(red: 100/255, green: 116/255, blue: 139/255)    // slate-500
+        light: Color(red: 90/255, green: 103/255, blue: 122/255),   // #5A677A
+        dark: Color(red: 159/255, green: 176/255, blue: 196/255),   // #9FB0C4
+        lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255),   // #475569
+        darkHighContrast: Color(red: 203/255, green: 213/255, blue: 225/255)   // #CBD5E1
     )
 
     /// Adaptive "invested" purple used by the intro/backtest area fills.
     static let investedPurple = Color(
-        light: Color(red: 106/255, green: 58/255, blue: 210/255),
-        dark: Color(red: 120/255, green: 70/255, blue: 220/255)
+        light: Color(red: 106/255, green: 58/255, blue: 210/255),   // #6A3AD2
+        dark: Color(red: 167/255, green: 139/255, blue: 250/255)    // #A78BFA
     )
 }
 
@@ -161,7 +215,7 @@ extension Color {
 
     static func backgroundForAction(_ action: FundAction?) -> Color {
         switch action {
-        case .BUY, .DEPOSIT: return .mintDark
+        case .BUY, .DEPOSIT: return .accentFill
         case .SELL, .WITHDRAW: return .red
         default: return .bgInput
         }

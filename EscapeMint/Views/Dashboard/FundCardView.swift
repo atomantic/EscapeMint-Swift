@@ -35,7 +35,7 @@ struct FundCardView: View {
                     let isHold = rec.action == .HOLD
                     Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
                         .font(.caption2).fontWeight(.semibold)
-                        .foregroundColor(isHold ? .textMuted : .white)
+                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
                         .actionBadge(background: Color.backgroundForAction(rec.action))
                 }
             }

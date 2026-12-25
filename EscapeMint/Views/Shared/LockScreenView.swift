@@ -28,10 +28,10 @@ struct LockScreenView: View {
                     Text("Unlock with \(auth.biometryName)")
                 }
                 .font(.headline)
-                .foregroundColor(.white)
+                .foregroundColor(.onAccentFill)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .background(Color.mint)
+                .background(Color.accentFill)
                 .cornerRadius(12)
             }
             .disabled(auth.isEvaluating)

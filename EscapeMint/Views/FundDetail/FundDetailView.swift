@@ -183,9 +183,9 @@ struct FundDetailView: View {
             Button { showAddEntry = true } label: {
                 Label("Take Action", systemImage: "plus.circle.fill")
                     .font(.callout).fontWeight(.semibold)
-                    .foregroundColor(.white)
+                    .foregroundColor(.onAccentFill)
                     .padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color.mint)
+                    .background(Color.accentFill)
                     .cornerRadius(20)
             }
             .padding(.bottom, 16)

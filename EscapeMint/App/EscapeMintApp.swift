@@ -738,7 +738,7 @@ struct MacContentView: View {
                                     let isHold = rec.action == .HOLD
                                     Text(rec.action.rawValue)
                                         .font(.caption2).fontWeight(.semibold)
-                                        .foregroundColor(isHold ? .textMuted : .white)
+                                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
                                         .padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Color.backgroundForAction(rec.action))
                                         .cornerRadius(3)

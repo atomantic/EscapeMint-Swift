@@ -35,10 +35,10 @@ struct ToastModifier: ViewModifier {
                 if isPresented {
                     Text(message)
                         .font(.callout).fontWeight(.medium)
-                        .foregroundColor(.textPrimary)
+                        .foregroundColor(.onAccentFill)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(Color.mint.cornerRadius(10))
+                        .background(Color.accentFill.cornerRadius(10))
                         .shadow(radius: 4)
                         .padding(.bottom, 20)
                         .transition(.move(edge: .bottom).combined(with: .opacity))

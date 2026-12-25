@@ -382,7 +382,7 @@ struct CreateFundView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.cardBorder, lineWidth: 1)
+                    .stroke(Color.controlBorder, lineWidth: 1)
             )
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
