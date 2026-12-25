@@ -3,10 +3,61 @@ import CoreSpotlight
 import UserNotifications
 
 #if os(macOS)
+import AppKit
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var reopenWindow: (() -> Void)?
     static let portfolioWindows = NSHashTable<NSWindow>.weakObjects()
+    private var isObservingLifecycle = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests, !isObservingLifecycle else { return }
+        isObservingLifecycle = true
+
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+            NSWorkspace.willSleepNotification,
+        ] {
+            workspaceCenter.addObserver(
+                self,
+                selector: #selector(handleWorkspaceLockNotification(_:)),
+                name: name,
+                object: nil
+            )
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWindowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: nil
+        )
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        guard isObservingLifecycle else { return }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+        isObservingLifecycle = false
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AuthManager.shared.lock()
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        // Avoid locking during brief focus shifts caused by NSSavePanel / NSOpenPanel
+        // modals or sheets (e.g. backup export/import in SettingsView).
+        guard !Self.hasActiveFilePanel(in: NSApp.windows, modalWindow: NSApp.modalWindow) else { return }
+        // Presenting the system Touch ID modal while locked also resigns active;
+        // lockIfUnlocked() avoids cancelling an in-flight authentication prompt.
+        AuthManager.shared.lockIfUnlocked()
+    }
 
     nonisolated func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
@@ -27,11 +78,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let window = NSApp.orderedWindows.first(where: portfolioWindows.contains)
             ?? portfolioWindows.anyObject {
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         reopenWindow?()
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
+    }
+
+    @objc private func handleWorkspaceLockNotification(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AuthManager.shared.lock()
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        guard let closingWindow = notification.object as? NSWindow,
+              Self.isAppContentWindow(closingWindow) else { return }
+
+        let hasOtherVisibleWindow = NSApp.windows.contains { window in
+            window !== closingWindow && window.isVisible && Self.isAppContentWindow(window)
+        }
+        if !hasOtherVisibleWindow {
+            AuthManager.shared.lock()
+        }
+    }
+
+    private static func isAppContentWindow(_ window: NSWindow) -> Bool {
+        if portfolioWindows.contains(window) {
+            return true
+        }
+        return !(window is NSPanel) && window.sheetParent == nil && window.canBecomeMain
+    }
+
+    private static func hasActiveFilePanel(in windows: [NSWindow], modalWindow: NSWindow?) -> Bool {
+        if modalWindow is NSSavePanel {
+            return true
+        }
+        return windows.contains { window in
+            if window is NSSavePanel, window.isVisible {
+                return true
+            }
+            if window.attachedSheet is NSSavePanel {
+                return true
+            }
+            return window.sheets.contains { $0 is NSSavePanel }
+        }
     }
 }
 
@@ -94,7 +185,7 @@ struct EscapeMintApp: App {
             } else {
                 #if os(macOS)
                 ContentView(newFundRequested: $newFundRequested)
-                    .background(PortfolioWindowRegistration())
+                    .background { PortfolioWindowRegistration() }
                 #else
                 ContentView()
                 #endif
@@ -120,7 +211,7 @@ struct EscapeMintApp: App {
             CommandGroup(after: .toolbar) {
                 Button("Refresh") {
                     AppDelegate.showOrCreateMainWindow()
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
+                    Task { _ = await ICloudSyncMonitor.shared.syncNowWithStatus() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(RuntimeEnvironment.isRunningUnitTests || !AuthManager.shared.isUnlocked
@@ -134,7 +225,13 @@ struct EscapeMintApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             guard !RuntimeEnvironment.isRunningUnitTests else { return }
             if newPhase == .background { AuthManager.shared.lock() }
-            if newPhase == .active { Task { await FundDataStore.shared.refreshForNewDay() } }
+            if newPhase == .active {
+                AuthManager.shared.reconcileDeferredLockState()
+                Task {
+                    await FundDataStore.shared.refreshForNewDay()
+                    await DCANotificationManager.shared.checkAuthorization()
+                }
+            }
         }
         #if os(macOS)
         Settings {
@@ -158,13 +255,17 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appearsActive) private var appearsActive
     @Binding var newFundRequested: Bool
-    @State private var showNewFund = false
     #endif
+    @State private var showNewFund = false
     @State private var appearance = AppearanceManager.shared
     @State private var auth = AuthManager.shared
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @AppStorage(AppStorageKeys.showIntroOnLaunch) private var showIntroOnLaunch = false
     @State private var showIntroGuide = false
+    @State private var showStrategyGuide = false
+    @State private var pendingWelcomeAction: WelcomeAction?
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var welcomeToastMessage: String?
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -192,10 +293,12 @@ struct ContentView: View {
                         newFundRequested = false
                         showNewFund = true
                     }
-                    .sheet(isPresented: $showNewFund) { CreateFundView {} }
                 #else
                 tabContent
                 .tint(.mint)
+                .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
+                    selectedTab = 0
+                }
                 .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
                     selectedTab = 1
                 }
@@ -204,12 +307,30 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
-        .toast(
+        .banner(
             isPresented: Binding(
                 get: { store.lastDiskWriteError != nil },
-                set: { if !$0 { store.lastDiskWriteError = nil } }
+                set: {
+                    if !$0 {
+                        store.lastDiskWriteError = nil
+                        store.lastDiskWriteSeverity = .error
+                    }
+                }
             ),
-            message: store.lastDiskWriteError ?? ""
+            message: store.lastDiskWriteError ?? "",
+            severity: store.lastDiskWriteSeverity,
+            copyText: store.lastDiskWriteError,
+            copyLabel: "Copy Details"
+        )
+        .banner(
+            isPresented: Binding(
+                get: { ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
+                set: { if !$0 { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
+            ),
+            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
+            severity: store.readError != nil
+                ? .error
+                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
         )
         .alert(
             "Changed on Two Devices",
@@ -230,17 +351,32 @@ struct ContentView: View {
             guard let fundId = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
             PendingFundLink.open(id: fundId)
         }
-        .sheet(isPresented: $showIntroGuide) {
-            IntroGuideView(isPresented: $showIntroGuide)
+        .onOpenURL { url in
+            handleDeepLink(url)
         }
+        .sheet(isPresented: $showIntroGuide, onDismiss: handleWelcomeDismiss) {
+            WelcomeFlowView(isPresented: $showIntroGuide) { action in
+                pendingWelcomeAction = action
+            }
+        }
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
+        }
+        .sheet(isPresented: $showNewFund) {
+            CreateFundView {}
+        }
+        .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
+        .banner(
+            isPresented: Binding(
+                get: { welcomeToastMessage != nil || importCoordinator.statusMessage != nil },
+                set: { if !$0 { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
+            ),
+            message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
+            severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
         .task {
             // -loadTestData is handled in EscapeMintApp.init() before views load
-            let isFirstTime = !introCompleted || showIntroOnLaunch
-            // Start historical data loading immediately, boosted priority for first-time users
-            BacktestCache.shared.startLoading(prioritizeGuide: isFirstTime)
-            if isFirstTime {
-                ModeComparisonPreloader.shared.preload()
-            }
+            BacktestCache.shared.startLoading(prioritizeGuide: false)
             await store.loadIfNeeded()
             ICloudSyncMonitor.shared.startMonitoring()
             #if os(iOS)
@@ -269,6 +405,35 @@ struct ContentView: View {
         }
     }
 
+    private func handleWelcomeDismiss() {
+        introCompleted = true
+        guard let action = pendingWelcomeAction else { return }
+        pendingWelcomeAction = nil
+        switch action {
+        case .createFund:
+            showNewFund = true
+        case .importBackup:
+            importCoordinator.pickImport(mode: .backupOrFolder)
+        case .exploreSampleData:
+            loadSampleDataFromWelcome()
+        case .openStrategyGuide:
+            showStrategyGuide = true
+        }
+    }
+
+    private func loadSampleDataFromWelcome() {
+        Task {
+            do {
+                let count = try await store.loadTestData()
+                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+                NotificationCenter.default.postSelectDashboard()
+                welcomeToastMessage = "Loaded \(count) sample funds"
+            } catch {
+                welcomeToastMessage = "Failed to load sample data"
+            }
+        }
+    }
+
     @ViewBuilder
     private var loadingView: some View {
         EscapeMintLoadingView(
@@ -284,6 +449,24 @@ struct ContentView: View {
             recoveryAction: store.isStartupTakingLonger && store.startupUsesICloud
                 ? { store.retryStartupDownloads() } : nil
         )
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard let deepLink = EscapeMintDeepLink(url: url) else { return }
+        switch deepLink {
+        case .dashboard:
+            _ = PendingFundLink.take()
+            #if os(iOS)
+            selectedTab = 0
+            dashboardPath = NavigationPath()
+            #else
+            NotificationCenter.default.postSelectDashboard()
+            #endif
+        case .fund(let fundId):
+            // Queues through PendingFundLink so biometric lock stays enforced
+            // and navigation runs only after the user unlocks.
+            PendingFundLink.open(id: fundId)
+        }
     }
 
     /// Resolves a launch argument (`flag value`) falling back to an environment variable.
@@ -551,33 +734,58 @@ struct MacContentView: View {
             // Logo + name + sync
             HStack(spacing: 8) {
                 Image(systemName: "leaf.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .font(.title2)
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 if store.isICloud {
                     Button {
-                        Task { await ICloudSyncMonitor.shared.syncNow() }
+                        Task { _ = await ICloudSyncMonitor.shared.syncNowWithStatus() }
                     } label: {
-                        if ICloudSyncMonitor.shared.isSyncing {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                                .foregroundColor(.textMuted)
-                                .font(.callout)
+                        Group {
+                            if ICloudSyncMonitor.shared.isSyncing {
+                                ProgressView().controlSize(.small)
+                            } else if ICloudSyncMonitor.shared.monitoringError != nil {
+                                Image(systemName: "exclamationmark.icloud")
+                                    .foregroundStyle(.orange)
+                                    .font(.callout)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath.icloud")
+                                    .foregroundStyle(.textMuted)
+                                    .font(.callout)
+                            }
                         }
+                        .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
                     .accessibilityLabel("Sync with iCloud")
-                    .help("Sync with iCloud")
+                    .help(ICloudSyncMonitor.shared.monitoringError ?? "Sync with iCloud")
                 }
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .padding(.vertical, 4)
+
+            if store.isICloud, let monitoringError = ICloudSyncMonitor.shared.monitoringError {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(monitoringError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Retry Live Sync") {
+                        ICloudSyncMonitor.shared.retryMonitoring()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption2)
+                }
+                .padding(.vertical, 2)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            }
 
             // Navigation
             Section("Navigation") {
@@ -586,9 +794,9 @@ struct MacContentView: View {
                     if store.actionableFunds.count > 0 {
                         Spacer()
                         Text("\(store.actionableFunds.count)")
-                            .font(.caption2).fontWeight(.bold).foregroundColor(.white)
+                            .font(.caption2).fontWeight(.bold).foregroundStyle(.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.red).cornerRadius(8)
+                            .background(Color.red, in: .rect(cornerRadius: 8))
                     }
                 }
                 .tag(NavItem.dashboard)
@@ -605,101 +813,10 @@ struct MacContentView: View {
             }
 
             // Active funds grouped by platform
-            Section("Active Funds") {
-                ForEach(groupedActive, id: \.0) { platform, platformFunds in
-                    // Platform header — tap navigates AND toggles collapse
-                    HStack {
-                        Image(systemName: isSidebarCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Image(systemName: "building.2")
-                            .font(.caption).foregroundColor(.textMuted)
-                        Text(platform.capitalized)
-                            .font(.callout).fontWeight(.medium)
-                            .foregroundColor(selectedNav == .platform(platform) ? .mint : .textPrimary)
-                        Spacer()
-                        Text("\(platformFunds.count)")
-                            .font(.caption2)
-                            .foregroundColor(.textMuted)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        selectedNav = .platform(platform)
-                        toggleSidebarPlatform(platform, closed: false)
-                    }
-
-                    // Individual funds (collapsible)
-                    if !isSidebarCollapsed(platform, closed: false) {
-                        ForEach(platformFunds) { fund in
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(Color.forCategory(fund.config.category))
-                                    .frame(width: 6, height: 6)
-                                Text(fund.ticker.uppercased())
-                                    .font(.callout)
-                                Spacer()
-                                if let summary = store.summaryMap[fund.id],
-                                   summary.isDueForAction,
-                                   let rec = summary.recommendation {
-                                    let isHold = rec.action == .HOLD
-                                    Text(rec.action.rawValue)
-                                        .font(.caption2).fontWeight(.semibold)
-                                        .foregroundColor(isHold ? .textMuted : .white)
-                                        .padding(.horizontal, 4).padding(.vertical, 1)
-                                        .background(Color.backgroundForAction(rec.action))
-                                        .cornerRadius(3)
-                                }
-                            }
-                            .padding(.leading, 20)
-                            .padding(.vertical, 1)
-                            .tag(NavItem.fund(fund.id))
-                        }
-                        .listRowBackground(Color.white.opacity(0.03))
-                    }
-                }
-            }
+            sidebarFundSection("Active Funds", grouped: groupedActive, closed: false)
 
             if !closedFunds.isEmpty {
-                Section("Closed Funds") {
-                    ForEach(groupedClosed, id: \.0) { platform, platformFunds in
-                        HStack {
-                            Image(systemName: isSidebarCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                            Image(systemName: "building.2")
-                                .font(.caption).foregroundColor(.textMuted)
-                            Text(platform.capitalized)
-                                .font(.callout).fontWeight(.medium)
-                                .foregroundColor(selectedNav == .platform(platform) ? .mint : .textMuted)
-                            Spacer()
-                            Text("\(platformFunds.count)")
-                                .font(.caption2)
-                                .foregroundColor(.textMuted)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            selectedNav = .platform(platform)
-                            toggleSidebarPlatform(platform, closed: true)
-                        }
-
-                        if !isSidebarCollapsed(platform, closed: true) {
-                            ForEach(platformFunds) { fund in
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(Color.forCategory(fund.config.category))
-                                        .frame(width: 6, height: 6)
-                                    Text(fund.ticker.uppercased())
-                                        .font(.callout)
-                                        .foregroundColor(.textMuted)
-                                }
-                                .padding(.leading, 20)
-                                .padding(.vertical, 1)
-                                .tag(NavItem.fund(fund.id))
-                            }
-                            .listRowBackground(Color.white.opacity(0.03))
-                        }
-                    }
-                }
+                sidebarFundSection("Closed Funds", grouped: groupedClosed, closed: true)
             }
 
             // Bottom section
@@ -713,7 +830,7 @@ struct MacContentView: View {
                 Spacer()
                 Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                 Spacer()
             }
             .listRowBackground(Color.clear)
@@ -724,6 +841,102 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
+    }
+
+    @ViewBuilder
+    private func sidebarFundSection(_ title: String, grouped: [(String, [FundData])], closed: Bool) -> some View {
+        Section(title) {
+            ForEach(grouped, id: \.0) { platform, platformFunds in
+                let collapsed = isSidebarCollapsed(platform, closed: closed)
+                sidebarPlatformHeader(platform: platform, count: platformFunds.count, closed: closed)
+
+                // Individual funds (collapsible)
+                if !collapsed {
+                    ForEach(platformFunds) { fund in
+                        HStack(spacing: 6) {
+                            CategoryBadge(category: fund.config.category, size: 9)
+                            Text(fund.ticker.uppercased())
+                                .font(.callout)
+                                .foregroundStyle(closed ? Color.textMuted : Color.primary)
+                            if !closed {
+                                Spacer()
+                                if let summary = store.summaryMap[fund.id],
+                                   summary.isDueForAction,
+                                   let rec = summary.recommendation {
+                                    let isHold = rec.action == .HOLD
+                                    Text(rec.action.rawValue)
+                                        .font(.caption2).fontWeight(.semibold)
+                                        .foregroundStyle(isHold ? .textMuted : .onAccentFill)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Color.backgroundForAction(rec.action))
+                                        .clipShape(.rect(cornerRadius: 3))
+                                }
+                            }
+                        }
+                        .padding(.leading, 20)
+                        .padding(.vertical, 1)
+                        .tag(NavItem.fund(fund.id))
+                    }
+                    .listRowBackground(Color.white.opacity(0.03))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
+        let isSelected = selectedNav == .platform(platform)
+        let isCollapsed = isSidebarCollapsed(platform, closed: closed)
+        HStack(spacing: 4) {
+            Button {
+                toggleSidebarPlatform(platform, closed: closed)
+            } label: {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption2).foregroundStyle(.textMuted)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isCollapsed ? "Expand \(platform.capitalized)" : "Collapse \(platform.capitalized)")
+            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+
+            Button {
+                selectedNav = .platform(platform)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isSelected ? "building.2.fill" : "building.2")
+                        .font(.caption).foregroundStyle(isSelected ? .mint : .textMuted)
+                        .accessibilityHidden(true)
+                    Text(platform.capitalized)
+                        .font(.callout).fontWeight(isSelected ? .bold : .medium)
+                        .foregroundStyle(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.mint)
+                            .accessibilityHidden(true)
+                    }
+                    Spacer()
+                    Text("\(count)")
+                        .font(.caption2)
+                        .foregroundStyle(.textMuted)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isSelected ? Color.mint.opacity(0.12) : .clear)
+                .clipShape(.rect(cornerRadius: 6))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityHint("Shows \(platform.capitalized) platform overview")
+        }
     }
 
     @ViewBuilder

@@ -123,6 +123,65 @@ final class FundDetailViewModelTests: XCTestCase {
                           "recomputed rows must show the edited value")
     }
 
+    // MARK: - Entry Column Preferences
+
+    func testToggleColumnEnforcesMinimumOneVisibleColumn() {
+        var visible: Set<String> = ["date", "value"]
+
+        XCTAssertTrue(EntryColumnPreferences.canHide("date", in: visible))
+        visible = EntryColumnPreferences.toggling("date", on: false, in: visible)
+        XCTAssertEqual(visible, ["value"])
+
+        // Last remaining visible column cannot be hidden.
+        XCTAssertFalse(EntryColumnPreferences.canHide("value", in: visible))
+        visible = EntryColumnPreferences.toggling("value", on: false, in: visible)
+        XCTAssertEqual(visible, ["value"], "Must keep at least one visible column")
+
+        // Turning another column back on re-enables hiding the original one.
+        visible = EntryColumnPreferences.toggling("action", on: true, in: visible)
+        XCTAssertEqual(visible, ["value", "action"])
+        XCTAssertTrue(EntryColumnPreferences.canHide("value", in: visible))
+    }
+
+    func testEmptySavedColumnPreferencesFallBackToDefaults() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-btc"
+        defaults.set([String](), forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "visible"))
+        defaults.set([String](), forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "order"))
+
+        let loaded = EntryColumnPreferences.load(fundId: fundId, fundType: .stock, defaults: defaults)
+        XCTAssertEqual(loaded.visible, EntryColumnPreferences.defaultVisibleColumns(for: .stock))
+        XCTAssertFalse(loaded.visible.isEmpty)
+        XCTAssertEqual(loaded.order, EntryColumnPreferences.availableColumns(for: .stock).map(\.id))
+    }
+
+    func testResetColumnsRestoresDefaultsAndPersists() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-eth-perp"
+        EntryColumnPreferences.save(visible: ["date"], order: ["notes", "date"], fundId: fundId, defaults: defaults)
+
+        let beforeReset = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(beforeReset.visible, ["date"])
+        XCTAssertEqual(beforeReset.order, ["notes", "date"])
+
+        let resetResult = EntryColumnPreferences.reset(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        let expectedVisible = EntryColumnPreferences.defaultVisibleColumns(for: .derivatives)
+        let expectedOrder = EntryColumnPreferences.availableColumns(for: .derivatives).map(\.id)
+
+        XCTAssertEqual(resetResult.visible, expectedVisible)
+        XCTAssertEqual(resetResult.order, expectedOrder)
+
+        let reloaded = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(reloaded.visible, expectedVisible)
+        XCTAssertEqual(reloaded.order, expectedOrder)
+    }
+
     // MARK: - Helpers
 
     private func stockEntries() -> [FundEntry] {

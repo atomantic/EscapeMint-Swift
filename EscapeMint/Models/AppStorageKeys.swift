@@ -14,7 +14,11 @@ enum AppStorageKeys {
     static let appearanceMode = "appearanceMode"
     static let sidebarCollapsed = "escapemint-sidebar-collapsed"
     static let dashboardCollapsed = "escapemint-dashboard-collapsed"
+    static let dashboardSegment = "escapemint-dashboard-segment"
+    static let dashboardShowCharts = "escapemint-dashboard-show-charts"
+    static let dismissedAlerts = "escapemint-dismissed-alerts"
     static let advancedEntryMode = "escapemint-advanced-entry-mode"
+    static let sampleDataBannerDismissed = "escapemint-sample-data-banner-dismissed"
 
     /// Per-fund toggle for showing the optional fields section in Add Entry.
     static func addEntryShowOptional(fundId: String) -> String {

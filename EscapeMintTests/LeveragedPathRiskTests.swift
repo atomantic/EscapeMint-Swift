@@ -4,10 +4,10 @@ import XCTest
 final class LeveragedPathRiskTests: XCTestCase {
 
     private func resourceURL(_ name: String) -> URL {
-        URL(fileURLWithPath: #filePath)
+        URL(filePath: #filePath, directoryHint: .notDirectory)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("EscapeMint/Resources/\(name)")
+            .appending(path: "EscapeMint/Resources/\(name)", directoryHint: .notDirectory)
     }
 
     private func loadWeekly(_ name: String) throws -> HistoricalData {
@@ -299,6 +299,54 @@ final class LeveragedPathRiskTests: XCTestCase {
 
         assertScenario("Nasdaq-100 1999-2012", nasdaqResult, finalMultiple: 1.0, troughMultiple: 2.0, benchmarkBeatsFallback: false)
         assertScenario("Semiconductors 1999-2012", semiResult, finalMultiple: 1.5, troughMultiple: 2.0, benchmarkBeatsFallback: true)
+    }
+
+    func testBenchmarkUsesUnderlyingRoutingAndSkipsZeroPriceBars() throws {
+        let assumptions = PathRiskAssumptions(
+            initialCash: 1_000,
+            weeklyDeposit: 0,
+            buyEveryTradingDays: 1,
+            minBuy: 200,
+            midBuy: 300,
+            maxBuy: 400,
+            maxAtLoss: -0.25,
+            leverage: 3,
+            annualExpense: 0,
+            tradingDaysPerYear: 252,
+            drawdownThreshold: 0.60,
+            movingAverageBars: 200
+        )
+
+        let positiveBars = [
+            PathRiskBar(date: "2024-01-01", underlying: 100, oneX: 100, benchmark: 100),
+            PathRiskBar(date: "2024-01-02", underlying: 100, oneX: 100, benchmark: 100),
+            PathRiskBar(date: "2024-01-03", underlying: 100, oneX: 100, benchmark: 200),
+        ]
+        let positive = try XCTUnwrap(compareLeveragedPath(bars: positiveBars, assumptions: assumptions))
+        XCTAssertEqual(positive.leveragedOnly.leveragedBuys, 3)
+        XCTAssertEqual(positive.benchmark.leveragedBuys, 0)
+        XCTAssertEqual(positive.benchmark.underlyingBuys, 3)
+        XCTAssertEqual(positive.benchmark.totalBought, 600, accuracy: 0.01)
+        XCTAssertEqual(positive.benchmark.minimumCash, 400, accuracy: 0.01)
+        XCTAssertEqual(positive.benchmark.finalValue, 1_400, accuracy: 0.01)
+
+        let barsWithZeroPrice = [
+            PathRiskBar(date: "2024-01-01", underlying: 100, oneX: 100, benchmark: 100),
+            PathRiskBar(date: "2024-01-02", underlying: 100, oneX: 100, benchmark: 0),
+            PathRiskBar(date: "2024-01-03", underlying: 100, oneX: 100, benchmark: 200),
+            PathRiskBar(date: "2024-01-04", underlying: 100, oneX: 100, benchmark: 200),
+        ]
+        let withZero = try XCTUnwrap(compareLeveragedPath(bars: barsWithZeroPrice, assumptions: assumptions))
+        XCTAssertEqual(withZero.leveragedOnly.leveragedBuys, 4)
+        XCTAssertEqual(withZero.benchmark.leveragedBuys, 0)
+        XCTAssertEqual(withZero.benchmark.underlyingBuys, 3)
+        XCTAssertEqual(withZero.benchmark.totalBought, 600, accuracy: 0.01)
+        XCTAssertEqual(withZero.benchmark.minimumCash, 400, accuracy: 0.01)
+        XCTAssertEqual(withZero.benchmark.minimumValue, 800, accuracy: 0.01)
+        XCTAssertEqual(withZero.benchmark.finalValue, 1_200, accuracy: 0.01)
+        XCTAssertEqual(withZero.benchmark.maxDrawdown, 0.20, accuracy: 0.0001)
+        XCTAssertEqual(withZero.benchmark.points.count, 4)
+        XCTAssertTrue(withZero.benchmark.points.allSatisfy { $0.value.isFinite })
     }
 
     func testIntroExplainsWipeoutRiskAndTheFallback() {

@@ -1,0 +1,282 @@
+import XCTest
+@testable import EscapeMint
+
+@MainActor
+final class EntryFormModelTests: XCTestCase {
+
+    // MARK: - Fixtures
+
+    private func stockFund(
+        entries: [FundEntry]? = nil,
+        accumulate: Bool = true,
+        manageCash: Bool = true,
+        equityInput: EquityInputMethod = .direct
+    ) -> FundData {
+        let config = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.10,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            cash_apy: 0,
+            manage_cash: manageCash,
+            accumulate: accumulate,
+            equity_input: equityInput
+        )
+        let defaultEntries = [
+            FundEntry(date: "2026-01-01", value: 0, action: .DEPOSIT, amount: 1500, fund_size: 1500),
+            FundEntry(date: "2026-01-02", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100, fund_size: 1500)
+        ]
+        return FundData(platform: "robinhood", ticker: "tqqq", config: config, entries: entries ?? defaultEntries)
+    }
+
+    private func cashFund(balance: Double = 500) -> FundData {
+        let config = FundConfig(fund_type: .cash, status: .active)
+        let entries = [
+            FundEntry(date: "2026-01-01", value: balance, cash: balance, action: .DEPOSIT, amount: balance, fund_size: balance)
+        ]
+        return FundData(platform: "robinhood", ticker: "cash", config: config, entries: entries)
+    }
+
+    // MARK: - Unified Layout Switching
+
+    func testSwitchingBetweenGuidedAndQuickPreservesTradingFields() {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        let customDate = parseISODate("2026-02-15")
+
+        model.date = customDate
+        model.equity = "1125.50"
+        model.markEquityEdited()
+        model.action = .SELL
+        model.amount = "250.25"
+        model.shares = "2.5"
+        model.price = "100.10"
+        model.setExitedPosition(true)
+        model.deposit = "300"
+        model.withdrawal = "50"
+        model.dividend = "12.34"
+        model.fee = "1.25"
+        model.marginAvailable = "400"
+        model.marginBorrowed = "25"
+        model.notes = "Rebalance note"
+
+        model.switchLayout(toQuick: true)
+        XCTAssertEqual(model.layout, .quick)
+        XCTAssertEqual(model.date, customDate)
+        XCTAssertEqual(model.equity, "1125.50")
+        XCTAssertEqual(model.action, .SELL)
+        XCTAssertEqual(model.amount, "250.25")
+        XCTAssertEqual(model.shares, "2.5")
+        XCTAssertEqual(model.price, "100.10")
+        XCTAssertTrue(model.exitedPosition)
+        XCTAssertEqual(model.deposit, "300")
+        XCTAssertEqual(model.withdrawal, "50")
+        XCTAssertEqual(model.dividend, "12.34")
+        XCTAssertEqual(model.fee, "1.25")
+        XCTAssertEqual(model.marginAvailable, "400")
+        XCTAssertEqual(model.marginBorrowed, "25")
+        XCTAssertEqual(model.notes, "Rebalance note")
+
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .guided)
+        XCTAssertEqual(model.date, customDate)
+        XCTAssertEqual(model.equity, "1125.50")
+        XCTAssertEqual(model.action, .SELL)
+        XCTAssertEqual(model.amount, "250.25")
+        XCTAssertEqual(model.deposit, "300")
+        XCTAssertEqual(model.withdrawal, "50")
+        XCTAssertEqual(model.fee, "1.25")
+        XCTAssertEqual(model.notes, "Rebalance note")
+        XCTAssertTrue(model.exitedPosition)
+    }
+
+    func testSwitchingBetweenGuidedAndQuickPreservesCashSignedSemantics() {
+        let fund = cashFund(balance: 500)
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+
+        model.action = .WITHDRAW
+        model.amount = "75.50"
+        model.cashInterest = "4.20"
+        model.fee = "1.00"
+        model.notes = "ATM"
+        XCTAssertEqual(model.cashChange, -75.50, accuracy: 0.001)
+
+        model.switchLayout(toQuick: true)
+        XCTAssertEqual(model.layout, .quick)
+        XCTAssertEqual(model.amount, "-75.50")
+        XCTAssertEqual(model.cashChange, -75.50, accuracy: 0.001)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 424.50, accuracy: 0.001)
+        XCTAssertEqual(model.cashInterest, "4.20")
+        XCTAssertEqual(model.fee, "1.00")
+        XCTAssertEqual(model.notes, "ATM")
+
+        model.amount = "+120"
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .guided)
+        XCTAssertEqual(model.action, .DEPOSIT)
+        XCTAssertEqual(model.amount, "120")
+        XCTAssertEqual(model.cashChange, 120, accuracy: 0.001)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 620, accuracy: 0.001)
+    }
+
+    // MARK: - Live Recommendations
+
+    func testQuickLayoutComputesLiveRecommendationRegardlessOfDueState() throws {
+        // Latest entry is dated today, so the fund is NOT due for action on a 7-day interval.
+        let today = todayString()
+        let fund = stockFund(entries: [
+            FundEntry(date: today, value: 0, action: .DEPOSIT, amount: 1500, fund_size: 1500),
+            FundEntry(date: today, value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100, fund_size: 1500)
+        ])
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        let rec = try XCTUnwrap(model.liveRecommendation)
+        XCTAssertEqual(rec.action, .BUY)
+        XCTAssertGreaterThan(rec.amount, 0)
+
+        // Updating equity recomputes live recommendation in Quick mode.
+        model.equity = "1400"
+        model.markEquityEdited()
+        let updatedRec = try XCTUnwrap(model.liveRecommendation)
+        XCTAssertEqual(updatedRec.action, .SELL)
+
+        model.applyLiveRecommendation()
+        XCTAssertEqual(model.action, .SELL)
+        XCTAssertEqual(parseFormulaValue(model.amount), updatedRec.amount, accuracy: 0.01)
+    }
+
+    func testCashFundHasNoLiveRecommendation() {
+        let fund = cashFund(balance: 1000)
+        let quick = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        XCTAssertNil(quick.liveRecommendation)
+
+        let guided = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        guided.advanceGuidedStep()
+        XCTAssertNil(guided.liveRecommendation)
+    }
+
+    // MARK: - Full Position Exits
+
+    func testFullExitInQuickAndGuidedLayoutsMatchesLiquidationRules() throws {
+        let fund = stockFund(accumulate: false)
+
+        for startQuick in [false, true] {
+            let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: startQuick)
+            model.date = parseISODate("2026-03-01")
+            model.equity = "1500.00"
+            model.markEquityEdited()
+            model.action = .SELL
+            model.amount = "1495.50"
+            model.setExitedPosition(true)
+
+            XCTAssertTrue(model.isFullExit)
+            let entry = try XCTUnwrap(model.buildNewEntry())
+            XCTAssertEqual(entry.action, .SELL)
+            XCTAssertEqual(entry.value, 1495.50, accuracy: 0.001, "Full exit aligns pre-action equity to sold amount")
+            XCTAssertEqual(entry.amount ?? 0, 1495.50, accuracy: 0.001)
+            XCTAssertEqual(entry.shares ?? 0, 10, accuracy: 0.001, "Full exit closes all held shares")
+            XCTAssertEqual(entry.notes, "Exited position")
+            XCTAssertEqual(entry.fund_size ?? -1, 0, accuracy: 0.001)
+        }
+    }
+
+    // MARK: - Trading Cash Movements
+
+    func testTradingDepositAndWithdrawalAppendCashMovementNotesInBothLayouts() throws {
+        let fund = stockFund(entries: [
+            FundEntry(date: "2026-01-01", value: 5000, action: .HOLD, fund_size: 5000)
+        ])
+
+        for startQuick in [false, true] {
+            let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: startQuick)
+            model.date = parseISODate("2026-01-02")
+            model.action = .HOLD
+            model.equity = "5000"
+            model.deposit = "1000"
+            model.withdrawal = "250.50"
+            model.fee = "3.25"
+            model.notes = "Monthly transfer"
+
+            let entry = try XCTUnwrap(model.buildNewEntry())
+            XCTAssertEqual(entry.notes, "Monthly transfer | Deposit: $1000.00 | Withdrawal: $250.50")
+            XCTAssertEqual(model.notes, "Monthly transfer", "buildNewEntry must not mutate model.notes")
+            XCTAssertEqual(entry.expense ?? 0, 3.25, accuracy: 0.001)
+            XCTAssertEqual(entry.fund_size ?? 0, 5746.25, accuracy: 0.01)
+        }
+    }
+
+    // MARK: - Cash Overdraw Validation (Create & Edit)
+
+    func testCashOverdrawBlockedInGuidedAndQuickCreate() throws {
+        let fund = cashFund(balance: 100)
+
+        let quick = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        quick.amount = "-150"
+        XCTAssertTrue(quick.withdrawalIsTooLarge)
+        XCTAssertFalse(quick.canSave)
+        XCTAssertNil(quick.projectedCashBalanceAfter)
+        XCTAssertNil(quick.buildNewEntry())
+
+        quick.amount = "-100"
+        XCTAssertFalse(quick.withdrawalIsTooLarge)
+        XCTAssertTrue(quick.canSave)
+        let exact = try XCTUnwrap(quick.buildNewEntry())
+        XCTAssertEqual(exact.value, 0)
+        XCTAssertEqual(exact.cash, 0)
+        XCTAssertEqual(exact.action, .WITHDRAW)
+        XCTAssertEqual(exact.amount, 100)
+
+        let guided = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        guided.action = .WITHDRAW
+        guided.amount = "100.01"
+        XCTAssertTrue(guided.withdrawalIsTooLarge)
+        XCTAssertFalse(guided.canSave)
+        XCTAssertNil(guided.buildNewEntry())
+    }
+
+    func testCashEditSeedsPreActionBalanceAndBlocksOverdraw() throws {
+        // Post-action balance 100 after withdrawing 25.75 => pre-action balance was 125.75.
+        let original = FundEntry(date: "2026-01-10", value: 100, cash: 100, action: .WITHDRAW, amount: 25.75, expense: 1.50)
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: FundConfig(fund_type: .cash)
+        )
+
+        XCTAssertEqual(parseFormulaValue(model.equity), 125.75, accuracy: 0.001)
+        XCTAssertEqual(model.amount, "-25.75")
+        XCTAssertEqual(model.fee, "1.50")
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 100, accuracy: 0.001)
+
+        // Round-trip preserves original values.
+        let roundTrip = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(roundTrip.value, 100, accuracy: 0.001)
+        XCTAssertEqual(roundTrip.cash ?? -1, 100, accuracy: 0.001)
+        XCTAssertEqual(roundTrip.action, .WITHDRAW)
+        XCTAssertEqual(roundTrip.amount ?? 0, 25.75, accuracy: 0.001)
+        XCTAssertEqual(roundTrip.expense ?? 0, 1.50, accuracy: 0.001)
+
+        // Overdrawing pre-action balance (125.75) is blocked.
+        model.amount = "-150"
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.projectedCashBalanceAfter)
+        XCTAssertNil(model.buildEditedEntry())
+
+        // EditEntryView exposes the same overdraw check.
+        let editView = EditEntryView(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: FundConfig(fund_type: .cash)
+        ) {}
+        XCTAssertNil(editView.validatedUpdatedEntry(amount: "-150", notes: ""))
+    }
+}

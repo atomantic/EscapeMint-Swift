@@ -8,7 +8,7 @@ import Foundation
 // JSON wire format: default synthesized CodingKeys (camelCase field names).
 // Do NOT rename fields without migrating stored snapshots in the App Group container.
 
-struct WidgetSnapshot: Codable {
+struct WidgetSnapshot: Codable, Sendable {
     let totalValue: Double
     let totalGainUsd: Double
     /// Whole percent: 15 means 15%.
@@ -17,9 +17,21 @@ struct WidgetSnapshot: Codable {
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
     let updatedAt: Date
+
+    /// Compares all payload fields except `updatedAt` so unchanged snapshots skip disk I/O.
+    func hasSameContent(as other: WidgetSnapshot) -> Bool {
+        totalValue == other.totalValue
+            && totalGainUsd == other.totalGainUsd
+            && totalGainPct == other.totalGainPct
+            && activeFunds == other.activeFunds
+            && actionableCount == other.actionableCount
+            && topFunds == other.topFunds
+    }
 }
 
-struct WidgetFundSnapshot: Codable {
+struct WidgetFundSnapshot: Codable, Equatable, Sendable {
+    /// Optional for backward compatibility with App Group snapshots written before deep linking.
+    let fundId: String?
     let ticker: String
     let platform: String
     let value: Double
@@ -28,6 +40,69 @@ struct WidgetFundSnapshot: Codable {
     let isDueForAction: Bool
     let recommendedAction: String?
     let recommendedAmount: Double?
+
+    init(
+        fundId: String? = nil,
+        ticker: String,
+        platform: String,
+        value: Double,
+        gainPct: Double,
+        isDueForAction: Bool,
+        recommendedAction: String?,
+        recommendedAmount: Double?
+    ) {
+        self.fundId = fundId
+        self.ticker = ticker
+        self.platform = platform
+        self.value = value
+        self.gainPct = gainPct
+        self.isDueForAction = isDueForAction
+        self.recommendedAction = recommendedAction
+        self.recommendedAmount = recommendedAmount
+    }
+}
+
+// MARK: - Widget & App Deep Links
+
+/// Shared custom-URL routing between the widget extension and main app.
+enum EscapeMintDeepLink: Equatable, Sendable {
+    static let scheme = "escapemint"
+
+    case dashboard
+    case fund(id: String)
+
+    var url: URL {
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        switch self {
+        case .dashboard:
+            components.host = "dashboard"
+        case .fund(let id):
+            components.host = "fund"
+            components.path = "/\(id)"
+        }
+        return components.url ?? URL(string: "\(Self.scheme)://dashboard")!
+    }
+
+    static var dashboardURL: URL { EscapeMintDeepLink.dashboard.url }
+
+    static func fundURL(id: String) -> URL {
+        EscapeMintDeepLink.fund(id: id).url
+    }
+
+    init?(url: URL) {
+        guard url.scheme?.lowercased() == Self.scheme else { return nil }
+        switch url.host?.lowercased() {
+        case "dashboard", nil, "":
+            self = .dashboard
+        case "fund":
+            let rawId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !rawId.isEmpty else { return nil }
+            self = .fund(id: rawId)
+        default:
+            return nil
+        }
+    }
 }
 
 // MARK: - Widget Currency Formatter
@@ -62,4 +137,41 @@ private let _widgetCurrencyFormatterCompact: NumberFormatter = {
 func formatWidgetCurrency(_ value: Double) -> String {
     let formatter = value >= 1000 ? _widgetCurrencyFormatterCompact : _widgetCurrencyFormatterFull
     return currencyString(value, using: formatter)
+}
+
+// MARK: - Widget Accessibility & Signed Value Formatters
+
+/// Format a percentage gain/loss with an explicit leading `+` or `-` sign
+/// (e.g. `"+15.2%"`, `"-2.1%"`, `"+0.0%"`) so direction is conveyed without relying
+/// solely on color or decorative arrows.
+func formatWidgetGainPct(_ pct: Double) -> String {
+    let normalized = abs(pct) < 0.05 ? 0.0 : pct
+    return String(format: "%+.1f%%", normalized)
+}
+
+/// Format a currency delta with an explicit leading `+` or `-` sign using compact
+/// widget currency formatting for the magnitude (e.g. `"+$1,235"`, `"-$800"`, `"+$42.50"`).
+func formatWidgetSignedCurrency(_ value: Double) -> String {
+    let magnitude = formatWidgetCurrency(abs(value))
+    if value < 0 && abs(value) >= 0.005 {
+        return "-\(magnitude)"
+    }
+    return "+\(magnitude)"
+}
+
+/// Build a concise VoiceOver label for a widget fund row covering ticker,
+/// platform (when present), value, signed gain percentage, and due action.
+func widgetFundAccessibilityLabel(_ fund: WidgetFundSnapshot) -> String {
+    var parts: [String] = [fund.ticker]
+    let platform = fund.platform.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !platform.isEmpty {
+        parts.append(platform)
+    }
+    parts.append(formatWidgetCurrency(fund.value))
+    parts.append(formatWidgetGainPct(fund.gainPct))
+    if fund.isDueForAction {
+        let action = fund.recommendedAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        parts.append(action.isEmpty ? "action due" : "\(action) due")
+    }
+    return parts.joined(separator: ", ")
 }

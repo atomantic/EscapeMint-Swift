@@ -209,4 +209,56 @@ final class FormulaParserTests: XCTestCase {
         XCTAssertEqual(maxThresholdDisplay(stored: -0.30), "30")
         XCTAssertEqual(maxThresholdStored(entered: maxThresholdDisplay(stored: -0.30)), -0.30, accuracy: 0.0001)
     }
+
+    // MARK: - Fund identity validation & toast persistence
+
+    func testFundIdentityValidationErrorMatchesIsValidFundIdentity() {
+        XCTAssertNil(fundIdentityValidationError(platform: "robinhood", ticker: "tqqq"))
+        XCTAssertTrue(isValidFundIdentity(platform: "robinhood", ticker: "tqqq"))
+
+        XCTAssertNotNil(fundIdentityValidationError(platform: "", ticker: ""))
+        XCTAssertFalse(isValidFundIdentity(platform: "", ticker: ""))
+
+        XCTAssertEqual(fundIdentityValidationError(platform: "  ", ticker: "tqqq"), "Platform is required.")
+        XCTAssertFalse(isValidFundIdentity(platform: "  ", ticker: "tqqq"))
+
+        XCTAssertEqual(fundIdentityValidationError(platform: "robinhood", ticker: " "), "Ticker is required.")
+        XCTAssertFalse(isValidFundIdentity(platform: "robinhood", ticker: " "))
+
+        XCTAssertNotNil(fundIdentityValidationError(platform: "robin/hood", ticker: "tqqq"))
+        XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "tqqq"))
+
+        XCTAssertNotNil(fundIdentityValidationError(platform: "robinhood", ticker: "tq\\qq"))
+        XCTAssertFalse(isValidFundIdentity(platform: "robinhood", ticker: "tq\\qq"))
+    }
+
+    func testToastAutoDismissRules() {
+        // Info toasts auto-dismiss when not persistent, not hovered, not focused, and VoiceOver is off
+        XCTAssertTrue(ToastModifier.shouldAutoDismiss(
+            severity: .info, persistent: nil, voiceOverEnabled: false, isHovered: false, isFocused: false
+        ))
+
+        // Error toasts stay open until manually dismissed
+        XCTAssertFalse(ToastModifier.shouldAutoDismiss(
+            severity: .error, persistent: nil, voiceOverEnabled: false, isHovered: false, isFocused: false
+        ))
+
+        // Explicitly persistent info toasts stay open
+        XCTAssertFalse(ToastModifier.shouldAutoDismiss(
+            severity: .info, persistent: true, voiceOverEnabled: false, isHovered: false, isFocused: false
+        ))
+
+        // VoiceOver-active toasts stay open
+        XCTAssertFalse(ToastModifier.shouldAutoDismiss(
+            severity: .info, persistent: nil, voiceOverEnabled: true, isHovered: false, isFocused: false
+        ))
+
+        // Hover and accessibility focus pause auto-dismiss for info toasts
+        XCTAssertFalse(ToastModifier.shouldAutoDismiss(
+            severity: .info, persistent: nil, voiceOverEnabled: false, isHovered: true, isFocused: false
+        ))
+        XCTAssertFalse(ToastModifier.shouldAutoDismiss(
+            severity: .info, persistent: nil, voiceOverEnabled: false, isHovered: false, isFocused: true
+        ))
+    }
 }

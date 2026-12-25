@@ -1,6 +1,8 @@
 import XCTest
 import CoreSpotlight
 import LocalAuthentication
+import Security
+import os
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -8,18 +10,27 @@ import LocalAuthentication
 final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
     private let lock = NSLock()
     private var _indexedItems: [CSSearchableItem] = []
+    private var _indexCallCount = 0
     private var _deletedDomains: [String] = []
     private var _deletedIdentifiers: [String] = []
     private var failNextDelete = false
+    private var onIndexCall: (@Sendable ([CSSearchableItem]) -> Void)?
 
     func failNextIdentifierDeletion() { lock.withLock { failNextDelete = true } }
+    func setOnIndexCall(_ hook: (@Sendable ([CSSearchableItem]) -> Void)?) { lock.withLock { onIndexCall = hook } }
 
     var indexedItems: [CSSearchableItem] { lock.withLock { _indexedItems } }
+    var indexCallCount: Int { lock.withLock { _indexCallCount } }
     var deletedDomains: [String] { lock.withLock { _deletedDomains } }
     var deletedIdentifiers: [String] { lock.withLock { _deletedIdentifiers } }
 
     func indexSearchableItems(_ items: [CSSearchableItem], completionHandler: (@Sendable (Error?) -> Void)?) {
-        lock.withLock { _indexedItems.append(contentsOf: items) }
+        let hook = lock.withLock {
+            _indexCallCount += 1
+            _indexedItems.append(contentsOf: items)
+            return onIndexCall
+        }
+        hook?(items)
         completionHandler?(nil)
     }
 
@@ -225,6 +236,263 @@ final class ServicesTests: XCTestCase {
         XCTAssertNil(auth.settingError)
     }
 
+    @MainActor
+    func testAuthManagerCachesIsEnabledAcrossRepeatedReads() {
+        var readCount = 0
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return true
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertEqual(readCount, 1, "Initial load should read the Keychain backing store once")
+        for _ in 0..<1_000 {
+            XCTAssertTrue(auth.isEnabled)
+        }
+        XCTAssertEqual(readCount, 1, "Repeated isEnabled reads must stay in memory without re-reading Keychain")
+    }
+
+    @MainActor
+    func testAuthManagerSetEnabledUpdatesCacheWithoutRereadingKeychain() {
+        var readCount = 0
+        var shouldFailWrite = true
+        var persistedValues: [Bool] = []
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return true
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            persistEnabled: { value in
+                if shouldFailWrite {
+                    throw NSError(domain: "AuthPersistenceTests", code: 2)
+                }
+                persistedValues.append(value)
+            },
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertFalse(auth.setEnabled(false))
+        XCTAssertTrue(auth.isEnabled, "Failed write must leave cached isEnabled unchanged")
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(readCount, 1)
+
+        shouldFailWrite = false
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.isEnabled, "Successful write must update cached isEnabled")
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertEqual(persistedValues, [false])
+        XCTAssertEqual(readCount, 1, "Updating isEnabled must not re-read Keychain")
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(persistedValues, [false, true])
+        XCTAssertEqual(readCount, 1)
+    }
+
+    @MainActor
+    func testAuthManagerMigratesLegacyUserDefaultsOnceOnInit() {
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: AppStorageKeys.biometricAuth)
+        var readCount = 0
+        var migratedValues: [Bool] = []
+
+        let auth = AuthManager(
+            readEnabled: {
+                readCount += 1
+                return nil
+            },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            persistEnabled: { migratedValues.append($0) },
+            defaults: defaults
+        )
+
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(migratedValues, [true], "Legacy UserDefaults value must migrate to Keychain once on init")
+        XCTAssertNil(defaults.object(forKey: AppStorageKeys.biometricAuth), "Legacy key must be removed after migration")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertEqual(readCount, 1)
+    }
+
+    @MainActor
+    func testKeychainReadErrorFailsClosedAndUnlocksOnlyWhenConfirmedDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.biometricAuth)
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: defaults
+        )
+
+        XCTAssertTrue(auth.isEnabled, "Unreadable Keychain must fail closed as enabled")
+        XCTAssertFalse(auth.isUnlocked, "Unreadable Keychain must not unlock the app")
+        XCTAssertEqual(externalLockChanges, [true], "Unreadable Keychain must lock external portfolio access")
+
+        // Still unreadable on active phase — must remain locked.
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        // Recovery confirming disabled unlocks automatically and restores external access.
+        readResult = .success(false)
+        auth.reconcileDeferredLockState()
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "Confirming disabled after Keychain recovery must unlock")
+        XCTAssertEqual(externalLockChanges, [true, false])
+    }
+
+    @MainActor
+    func testKeychainRecoveryConfirmingEnabledRemainsLocked() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        readResult = .success(true)
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked, "Confirming enabled after Keychain recovery must keep app locked")
+        XCTAssertEqual(externalLockChanges, [true], "External portfolio access must remain locked")
+    }
+
+    @MainActor
+    func testAuthenticateReconcilesDeferredLockStateWithoutPromptWhenDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: factory,
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertFalse(auth.isUnlocked)
+        readResult = .success(false)
+        auth.authenticate()
+
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "authenticate() must unlock without prompting when Keychain confirms disabled")
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertEqual(factory.context.evaluationCount, 0, "Should not prompt biometrics when lock is disabled")
+        XCTAssertEqual(externalLockChanges, [true, false])
+    }
+
+    @MainActor
+    func testAuthManagerLockIfUnlockedLocksWhenUnlocked() async {
+        var externalLockChanges: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+
+        auth.lockIfUnlocked()
+
+        XCTAssertFalse(auth.isUnlocked, "lockIfUnlocked must re-lock an unlocked manager")
+        XCTAssertEqual(externalLockChanges, [true])
+    }
+
+    @MainActor
+    func testAuthManagerLockIfUnlockedPreservesInFlightEvaluationWhenLocked() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { _ in }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        XCTAssertTrue(auth.isEvaluating)
+        XCTAssertFalse(auth.isUnlocked)
+
+        // Simulates macOS applicationDidResignActive firing while the system Touch ID modal is shown.
+        auth.lockIfUnlocked()
+
+        XCTAssertFalse(factory.context.wasInvalidated, "lockIfUnlocked must not invalidate an active prompt when already locked")
+        XCTAssertTrue(auth.isEvaluating, "lockIfUnlocked must leave an active evaluation intact")
+        XCTAssertFalse(auth.isUnlocked)
+
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked, "Completing the preserved prompt should unlock the manager")
+        XCTAssertFalse(auth.isEvaluating)
+    }
+
+    @MainActor
+    func testAuthManagerLockIfUnlockedIsNoOpWhenDisabled() {
+        let auth = makeAuth(isEnabled: false)
+        XCTAssertTrue(auth.isUnlocked)
+
+        auth.lockIfUnlocked()
+
+        XCTAssertTrue(auth.isUnlocked, "lockIfUnlocked must not lock when biometric auth is disabled")
+    }
+
+    @MainActor
+    func testAuthManagerExplicitLockCancelsInFlightEvaluationAfterLockIfUnlocked() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { _ in }
+        )
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+
+        // Resign-active preserves the prompt, then hide/screen-lock explicitly cancels it.
+        auth.lockIfUnlocked()
+        XCTAssertFalse(factory.context.wasInvalidated)
+        XCTAssertTrue(auth.isEvaluating)
+
+        auth.lock()
+        XCTAssertTrue(factory.context.wasInvalidated, "Explicit lock must still invalidate an in-flight prompt on hide or screen lock")
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertFalse(auth.isUnlocked)
+
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertFalse(auth.isUnlocked, "A late success after explicit lock must not unlock")
+    }
+
     // MARK: - DCANotificationManager
 
     /// A future-dated last entry (today + interval ahead of `now`) means the next DCA
@@ -386,7 +654,7 @@ final class ServicesTests: XCTestCase {
     /// With the injectable `SearchableIndexing` seam (#63) we can now assert the
     /// items handed to Spotlight directly rather than only proving the call path
     /// doesn't trap. The per-fund `uniqueIdentifier` must be exactly `FundData.id`
-    /// ("platform-ticker") — if that drifts, deindexFund(id:) targets the wrong item.
+    /// ("platform-ticker") — if that drifts, Spotlight reconciliation targets the wrong item.
     func testSpotlightIndexerIndexesItemsWithFundIdAndDomain() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
@@ -419,17 +687,14 @@ final class ServicesTests: XCTestCase {
                        "Spotlight description must not leak monetary values (PII)")
     }
 
-    /// deindexFund(id:) and deindexAll() route to the right delete API with the
-    /// expected identifiers — now observable through the injected index.
+    /// deindexAll() routes to the right delete API with the expected domain
+    /// identifier — now observable through the injected index.
     func testSpotlightIndexerDeindexRoutesToCorrectIdentifiers() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
 
-        indexer.deindexFund(id: "coinbase-BTC")
         indexer.deindexAll()
 
-        XCTAssertEqual(spy.deletedIdentifiers, ["coinbase-BTC"],
-                       "deindexFund deletes by the fund's unique identifier")
         XCTAssertEqual(spy.deletedDomains, ["net.shadowpuppet.EscapeMint.funds"],
                        "deindexAll deletes the whole funds domain")
     }
@@ -494,9 +759,81 @@ final class ServicesTests: XCTestCase {
     func testSpotlightIndexerEmptyFundsIndexesNothing() {
         let spy = SpySearchableIndex()
         let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
-        // Empty array is a valid no-op — it still calls the index with zero items.
+        // Empty array is a valid no-op — nothing is submitted to Spotlight.
         indexer.indexFunds([])
         XCTAssertTrue(spy.indexedItems.isEmpty)
+        XCTAssertEqual(spy.indexCallCount, 0)
+    }
+
+    func testSpotlightIndexerSkipsUnchangedMetadataOnEntryOnlyEdit() {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let btc = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, category: .sov),
+            entries: [FundEntry(date: "2026-01-01", value: 50000)]
+        )
+        let tqqq = FundData(
+            platform: "robinhood", ticker: "TQQQ",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility),
+            entries: [FundEntry(date: "2026-01-01", value: 10000)]
+        )
+
+        indexer.indexFunds([btc, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 1)
+        XCTAssertEqual(spy.indexedItems.count, 2)
+
+        // Adding new transaction entries does not change Spotlight metadata.
+        var btcEdited = btc
+        btcEdited.entries.append(FundEntry(date: "2026-02-01", value: 55000, action: .BUY, amount: 500))
+        indexer.indexFunds([btcEdited, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 1, "Entry-only edits must trigger zero second indexSearchableItems calls")
+        XCTAssertEqual(spy.indexedItems.count, 2)
+
+        // Changing a single fund's status re-indexes only that modified fund.
+        var btcClosed = btcEdited
+        btcClosed.config.status = .closed
+        indexer.indexFunds([btcClosed, tqqq])
+        XCTAssertEqual(spy.indexCallCount, 2)
+        XCTAssertEqual(spy.indexedItems.count, 3)
+        XCTAssertEqual(spy.indexedItems.last?.uniqueIdentifier, btcClosed.id)
+        XCTAssertEqual(spy.indexedItems.last?.attributeSet.contentDescription, "Closed Crypto on Coinbase")
+    }
+
+    func testSpotlightIndexerReleasesLockBeforeIndexingDispatch() {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let lockWasAvailableFromOtherThread = OSAllocatedUnfairLock(initialState: false)
+
+        spy.setOnIndexCall { _ in
+            let available = DispatchQueue.global().sync {
+                indexer.tryAcquireLock()
+            }
+            lockWasAvailableFromOtherThread.withLock { $0 = available }
+        }
+
+        indexer.indexFunds([spotlightFund("coinbase", "BTC")])
+
+        let result = lockWasAvailableFromOtherThread.withLock { $0 }
+        XCTAssertTrue(result, "SpotlightIndexer must release NSRecursiveLock before invoking indexSearchableItems")
+    }
+
+    @MainActor
+    func testSpotlightIndexerReconcileAsyncRunsOffMainActor() async {
+        let spy = SpySearchableIndex()
+        let indexer = SpotlightIndexer(index: spy, defaults: makeIsolatedDefaults())
+        let calledOnMainThread = OSAllocatedUnfairLock(initialState: true)
+
+        spy.setOnIndexCall { _ in
+            let isMain = Thread.isMainThread
+            calledOnMainThread.withLock { $0 = isMain }
+        }
+
+        await indexer.reconcileAsync(funds: [spotlightFund("coinbase", "BTC")], locked: false)
+
+        let isMain = calledOnMainThread.withLock { $0 }
+        XCTAssertFalse(isMain, "Spotlight item construction and indexing dispatch must run off MainActor")
+        XCTAssertEqual(spy.indexedItems.count, 1)
     }
 
     // MARK: - WidgetSnapshot
@@ -674,26 +1011,26 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testLockedSnapshotPublicationRedactsSavedFileEvenBeforeLoading() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-redaction-\(UUID().uuidString)")
+            .appending(path: "widget-redaction-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try Data("previous sensitive snapshot".utf8).write(to: fileURL)
 
         WidgetDataProvider.shared.updateSnapshot(
             store: FundDataStore(store: makeIsolatedFundStore()), containerURL: dir, externalAccessIsLocked: true
         )
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
     }
 
     @MainActor
-    func testSnapshotPublicationPreservesExistingFileUntilPortfolioIsReady() throws {
+    func testSnapshotPublicationPreservesExistingFileUntilPortfolioIsReady() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-startup-\(UUID().uuidString)")
+            .appending(path: "widget-startup-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         let saved = WidgetSnapshot(
             totalValue: 4242.42, totalGainUsd: 424.24, totalGainPct: 11.1,
             activeFunds: 2, actionableCount: 1, topFunds: [], updatedAt: Date()
@@ -703,19 +1040,21 @@ final class ServicesTests: XCTestCase {
         let store = FundDataStore(store: makeIsolatedFundStore())
 
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
         XCTAssertEqual(try Data(contentsOf: fileURL), originalData, "Startup must preserve the complete saved snapshot")
 
         store.seedForPreview([], asOfDate: "2026-10-24")
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
         let current = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertEqual(current.activeFunds, 0, "A fully loaded empty portfolio must replace stale saved values")
         XCTAssertEqual(current.totalValue, 0)
     }
 
     @MainActor
-    func testSnapshotGainsAreWholePercents() throws {
+    func testSnapshotGainsAreWholePercents() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-percent-\(UUID().uuidString)")
+            .appending(path: "widget-percent-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = FundDataStore(store: makeIsolatedFundStore())
@@ -730,11 +1069,320 @@ final class ServicesTests: XCTestCase {
         store.seedForPreview([fund], asOfDate: "2026-02-01")
 
         WidgetDataProvider.shared.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await WidgetDataProvider.shared.flush()
 
         let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertEqual(snapshot.totalGainPct, 15, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).gainPct, 15, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(snapshot.topFunds.first).fundId, "broker-vti")
         XCTAssertTrue(PortfolioVoiceSummary.topPerformer(snapshot).contains("+15.0%"))
+    }
+
+    @MainActor
+    func testSnapshotSortsDueFundsFirstBeforeSlicingTopSeven() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-due-first-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let today = todayString()
+        // 8 non-due funds (last entry today, 30-day interval) + 2 due funds (old entry, 7-day interval).
+        var funds: [FundData] = (1...8).map { i in
+            FundData(
+                platform: "broker", ticker: "ND\(i)",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 30, accumulate: true),
+                entries: [FundEntry(date: today, value: 1000, action: .BUY, amount: 1000)]
+            )
+        }
+        funds.append(FundData(
+            platform: "coinbase", ticker: "DUE1",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [FundEntry(date: "2020-01-01", value: 500, action: .BUY, amount: 500)]
+        ))
+        funds.append(FundData(
+            platform: "coinbase", ticker: "DUE2",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [FundEntry(date: "2020-01-01", value: 600, action: .BUY, amount: 600)]
+        ))
+
+        store.seedForPreview(funds, asOfDate: today)
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snapshot.actionableCount, 2)
+        XCTAssertEqual(snapshot.topFunds.count, 7)
+        XCTAssertTrue(snapshot.topFunds[0].isDueForAction, "First widget row must be a due fund")
+        XCTAssertTrue(snapshot.topFunds[1].isDueForAction, "Second widget row must be a due fund")
+        XCTAssertEqual(Set(snapshot.topFunds.prefix(2).compactMap(\.fundId)), ["coinbase-DUE1", "coinbase-DUE2"])
+        XCTAssertFalse(snapshot.topFunds[2].isDueForAction)
+    }
+
+    func testWidgetFundSnapshotBackwardCompatibleFundIdDecoding() throws {
+        // Legacy JSON without `fundId` must still decode cleanly.
+        let legacyJSON = """
+        {
+          "ticker": "BTC",
+          "platform": "Coinbase",
+          "value": 5000,
+          "gainPct": 12.5,
+          "isDueForAction": true,
+          "recommendedAction": "BUY",
+          "recommendedAmount": 100
+        }
+        """
+        let legacy = try JSONDecoder().decode(WidgetFundSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.fundId)
+        XCTAssertEqual(legacy.ticker, "BTC")
+
+        // New payload with `fundId` round-trips cleanly.
+        let modern = WidgetFundSnapshot(
+            fundId: "coinbase-btc",
+            ticker: "BTC",
+            platform: "Coinbase",
+            value: 5000,
+            gainPct: 12.5,
+            isDueForAction: true,
+            recommendedAction: "BUY",
+            recommendedAmount: 100
+        )
+        let data = try JSONEncoder().encode(modern)
+        let decoded = try JSONDecoder().decode(WidgetFundSnapshot.self, from: data)
+        XCTAssertEqual(decoded.fundId, "coinbase-btc")
+    }
+
+    func testEscapeMintDeepLinkRoundTripAndValidation() throws {
+        XCTAssertEqual(EscapeMintDeepLink(url: EscapeMintDeepLink.dashboardURL), .dashboard)
+        XCTAssertEqual(
+            EscapeMintDeepLink(url: EscapeMintDeepLink.fundURL(id: "coinbase-btc")),
+            .fund(id: "coinbase-btc")
+        )
+        XCTAssertEqual(
+            EscapeMintDeepLink(url: EscapeMintDeepLink.fundURL(id: "my broker-vti")),
+            .fund(id: "my broker-vti")
+        )
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "https://example.com/fund/btc"))))
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "escapemint://fund/"))))
+        XCTAssertNil(EscapeMintDeepLink(url: try XCTUnwrap(URL(string: "escapemint://unknown/path"))))
+    }
+
+    func testSettingsFileImporterCancellationDetection() {
+        XCTAssertTrue(SettingsView.isUserCancellation(CancellationError()))
+        XCTAssertTrue(SettingsView.isUserCancellation(
+            NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+        ))
+        XCTAssertFalse(SettingsView.isUserCancellation(
+            NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
+        ))
+    }
+
+    func testAtomicBackupWritePreservesExistingFileOnFailure() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("atomic-backup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dest = dir.appendingPathComponent("backup.json")
+        let original = Data("{\"version\":1,\"funds\":[\"original\"]}".utf8)
+        try original.write(to: dest)
+
+        // Missing source must fail without destroying the existing destination file.
+        let missingSource = dir.appendingPathComponent("does-not-exist.json")
+        XCTAssertThrowsError(try SettingsView.writeBackupAtomically(from: missingSource, to: dest))
+        XCTAssertEqual(try Data(contentsOf: dest), original, "Original backup must stay intact on failure")
+
+        // Valid source atomically replaces the destination contents.
+        let validSource = dir.appendingPathComponent("new-backup.json")
+        let updated = Data("{\"version\":1,\"funds\":[\"updated\"]}".utf8)
+        try updated.write(to: validSource)
+        try SettingsView.writeBackupAtomically(from: validSource, to: dest)
+        XCTAssertEqual(try Data(contentsOf: dest), updated)
+    }
+
+    @MainActor
+    func testWidgetDataProviderWritesOffMainActorAndSkipsUnchangedSnapshot() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-off-main-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let workerRanOnMainThread = OSAllocatedUnfairLock(initialState: true)
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let provider = WidgetDataProvider(
+            onWorkerStart: {
+                let isMain = Thread.isMainThread
+                workerRanOnMainThread.withLock { $0 = isMain }
+            },
+            onDiskWrite: {
+                diskWriteCount.withLock { $0 += 1 }
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        XCTAssertFalse(workerRanOnMainThread.withLock { $0 },
+                       "Widget JSON encoding and disk write must run off MainActor")
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        XCTAssertNotNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+
+        // Second call with identical values (different updatedAt) must skip disk I/O.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "Unchanged widget snapshot content must skip disk I/O")
+    }
+
+    @MainActor
+    func testWidgetDataProviderLockRedactionCannotBeOverwrittenByPendingWrite() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-lock-race-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+        try Data("stale sensitive snapshot".utf8).write(to: fileURL)
+
+        let workerEntered = DispatchSemaphore(value: 0)
+        let allowWorkerToFinish = DispatchSemaphore(value: 0)
+
+        let provider = WidgetDataProvider(onWorkerStart: {
+            workerEntered.signal()
+            allowWorkerToFinish.wait()
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 50000, action: .BUY, amount: 50000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Queue a snapshot write and wait until the background worker has started it.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let waitResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: workerEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(waitResult, .success)
+
+        // Lock while the earlier write is still in flight.
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: makeScratchDefaults())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+                       "Locking must immediately redact the saved widget snapshot")
+
+        // Release the older background write and verify it cannot restore the file.
+        allowWorkerToFinish.signal()
+        await provider.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+                       "An earlier pending write must never overwrite a lock redaction")
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
+    func testPostRecomputeEntryOnlyEditBenchmark50Funds() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-bench-50-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cal = Calendar.current
+        let futureDate = cal.date(byAdding: .day, value: 30, to: Date())!
+        let futureDateStr = isoDateFormatter.string(from: futureDate)
+
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let box = FundsBox((0..<50).map { i in
+            FundData(
+                platform: "coinbase",
+                ticker: "FUND\(i)",
+                config: FundConfig(
+                    fund_type: .crypto,
+                    status: .active,
+                    category: .sov,
+                    interval_days: 7,
+                    accumulate: true
+                ),
+                entries: [
+                    FundEntry(date: futureDateStr, value: Double(1000 + i * 100), action: .BUY, amount: 500)
+                ]
+            )
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        store.seedForPreview(box.funds, asOfDate: futureDateStr)
+
+        let notificationCenter = FakeNotificationCenter()
+        notificationCenter.authorizationStatusValue = .authorized
+        let dcaManager = DCANotificationManager(
+            center: notificationCenter,
+            isEnabled: true,
+            fundsProvider: { box.funds },
+            defaults: makeScratchDefaults()
+        )
+        let spotlightSpy = SpySearchableIndex()
+        let spotlightIndexer = SpotlightIndexer(index: spotlightSpy, defaults: makeIsolatedDefaults())
+
+        let widgetDiskWrites = OSAllocatedUnfairLock(initialState: 0)
+        let widgetRanOnMain = OSAllocatedUnfairLock(initialState: true)
+        let widgetProvider = WidgetDataProvider(
+            onWorkerStart: {
+                let isMain = Thread.isMainThread
+                widgetRanOnMain.withLock { $0 = isMain }
+            },
+            onDiskWrite: {
+                widgetDiskWrites.withLock { $0 += 1 }
+            }
+        )
+
+        // Initial baseline reconciliation across all 50 funds.
+        await dcaManager.reconcile()
+        await spotlightIndexer.reconcileAsync(funds: box.funds, locked: false)
+        widgetProvider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await widgetProvider.flush()
+
+        XCTAssertEqual(notificationCenter.removeAllCallCount, 1)
+        XCTAssertEqual(notificationCenter.addCallCount, 50)
+        XCTAssertEqual(spotlightSpy.indexCallCount, 1)
+        XCTAssertEqual(spotlightSpy.indexedItems.count, 50)
+        XCTAssertEqual(widgetDiskWrites.withLock { $0 }, 1)
+        XCTAssertFalse(widgetRanOnMain.withLock { $0 })
+
+        // Routine entry-only edit on a single fund (value changes, date & metadata unchanged).
+        box.funds[0].entries[0].value = 1234.56
+        store.seedForPreview(box.funds, asOfDate: futureDateStr)
+
+        let start = ContinuousClock.now
+        await dcaManager.reconcile()
+        await spotlightIndexer.reconcileAsync(funds: box.funds, locked: false)
+        widgetProvider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let elapsed = ContinuousClock.now - start
+        await widgetProvider.flush()
+
+        // Entry-only edit must trigger zero Spotlight and zero notification IPC calls.
+        XCTAssertEqual(notificationCenter.removeAllCallCount, 1, "Zero removeAll IPC on entry-only edit")
+        XCTAssertEqual(notificationCenter.addCallCount, 50, "Zero notification add IPC on entry-only edit")
+        XCTAssertTrue(notificationCenter.removedIdentifiers.isEmpty, "Zero targeted notification removals")
+        XCTAssertEqual(spotlightSpy.indexCallCount, 1, "Zero Spotlight indexSearchableItems IPC on entry-only edit")
+        XCTAssertEqual(widgetDiskWrites.withLock { $0 }, 2, "Updated portfolio value writes new widget snapshot off MainActor")
+        XCTAssertFalse(widgetRanOnMain.withLock { $0 })
+        // Sanity check that the 50-fund diff + handoff stays fast (well under 100ms even on loaded CI).
+        XCTAssertLessThan(elapsed, .milliseconds(100))
     }
 
     /// `readSnapshot()` must NEVER crash — the widget extension calls this on every
@@ -766,7 +1414,7 @@ final class ServicesTests: XCTestCase {
     /// without depending on app-only services.
     func testReadSnapshotFromDirectoryDecodesSeededSnapshot() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-\(UUID().uuidString)")
+            .appending(path: "widget-seam-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -783,7 +1431,7 @@ final class ServicesTests: XCTestCase {
             ],
             updatedAt: Date(timeIntervalSince1970: 762_048_000)
         )
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try JSONEncoder().encode(seeded).write(to: fileURL)
 
         let read = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false),
@@ -799,7 +1447,7 @@ final class ServicesTests: XCTestCase {
     /// first-launch widget read before any snapshot has been written.
     func testReadSnapshotFromDirectoryReturnsNilWhenFileMissing() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-empty-\(UUID().uuidString)")
+            .appending(path: "widget-seam-empty-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -811,11 +1459,11 @@ final class ServicesTests: XCTestCase {
     /// swallows decode failures) rather than crashing the widget timeline refresh.
     func testReadSnapshotFromDirectoryReturnsNilForGarbage() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-garbage-\(UUID().uuidString)")
+            .appending(path: "widget-seam-garbage-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try Data("{\"not\":\"a snapshot\"}".utf8).write(to: fileURL)
 
         XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false),
@@ -824,7 +1472,7 @@ final class ServicesTests: XCTestCase {
 
     func testReadSnapshotFromDirectoryRejectsSensitiveDataWhenExternalAccessLocked() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-seam-locked-\(UUID().uuidString)")
+            .appending(path: "widget-seam-locked-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -832,7 +1480,7 @@ final class ServicesTests: XCTestCase {
             totalValue: 4242.42, totalGainUsd: 424.24, totalGainPct: 11.1,
             activeFunds: 2, actionableCount: 1, topFunds: [], updatedAt: Date()
         )
-        let fileURL = dir.appendingPathComponent(WidgetSnapshotTransport.fileName)
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
         try JSONEncoder().encode(seeded).write(to: fileURL)
 
         XCTAssertNil(
@@ -885,5 +1533,267 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(decoded.topFunds.count, 1)
         XCTAssertEqual(decoded.topFunds[0].ticker, "BTC")
         XCTAssertEqual(decoded.topFunds[0].recommendedAction, "BUY")
+    }
+
+    // MARK: - HistoricalDataLoader
+
+    private static func makeFallbackFund(
+        ticker: String,
+        fallbackEnabled: Bool = true,
+        fallbackTicker: String? = nil,
+        entries: [FundEntry] = []
+    ) -> FundData {
+        var config = FundConfig(
+            fund_type: .stock, status: .active,
+            target_apy: 0.10, interval_days: 7,
+            input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+            max_at_pct: -0.25, min_profit_usd: 100,
+            manage_cash: true, margin_enabled: false, accumulate: true
+        )
+        config.fallback_enabled = fallbackEnabled
+        config.fallback_ticker = fallbackTicker
+        return FundData(platform: "robinhood", ticker: ticker, config: config, entries: entries)
+    }
+
+    private static func makeFallbackState(gainPct: Double = -0.10, cash: Double = 5000) -> FundState {
+        let cost = 1000.0
+        let value = cost * (1 + gainPct)
+        return FundState(
+            cashAvailableUsd: cash,
+            expectedTargetUsd: 500,
+            actualValueUsd: value,
+            startInputUsd: cost,
+            gainUsd: value - cost,
+            gainPct: gainPct,
+            targetDiffUsd: value - 500,
+            cashInterestUsd: 0,
+            realizedGainsUsd: 0
+        )
+    }
+
+    /// Reference uncached implementation matching the original `loadHistoricalData()` +
+    /// `fallbackContext(for:state:)` behavior for parity and benchmark comparison.
+    private static func loadHistoricalDataUncached() -> [String: HistoricalData] {
+        let tickers = ["btc", "tqqq", "spxl", "vti", "brgnx", "gld", "slv", "qqq", "soxx", "soxl"]
+        var result: [String: HistoricalData] = [:]
+        for ticker in tickers {
+            guard let url = Bundle.main.url(forResource: "\(ticker)-weekly", withExtension: "json"),
+                  let hist = decodeJSONFile(url, as: HistoricalData.self) else {
+                continue
+            }
+            result[ticker.uppercased()] = hist
+        }
+        return result
+    }
+
+    private static func uncachedFallbackContext(for fund: FundData, state: FundState) -> FallbackContext? {
+        guard fund.config.fallbackEnabled else { return nil }
+        let typed = fund.config.fallback_ticker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let ticker = typed.isEmpty ? LeveragedPairs.suggestedUnderlying(for: fund.ticker) : typed
+        guard let ticker, !ticker.isEmpty else { return nil }
+        let history = loadHistoricalDataUncached()
+        let underlying = history[ticker.uppercased()]?.prices.map(\.value) ?? []
+        let bundledLeveraged = history[fund.ticker.uppercased()]?.prices.map(\.value) ?? []
+        let entryPrices = fund.entries.compactMap(\.price).filter { $0 > 0 }
+        let leveraged = bundledLeveraged.count >= 2 ? bundledLeveraged : (entryPrices.count >= 2 ? entryPrices : [])
+        let costDrawdown = state.startInputUsd > 0 && state.gainPct < 0 ? -state.gainPct : 0
+        return FallbackContext(
+            routeTicker: ticker.uppercased(),
+            leveragedPrices: leveraged,
+            underlyingCloses: underlying,
+            movingAverageBars: fallbackMovingAverageBars(days: fund.config.fallbackMADays, cadence: .weekly),
+            costBasisDrawdown: costDrawdown
+        )
+    }
+
+    func testHistoricalDataLoaderFallbackParityForLeveragedAndCustomFunds() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        // Ensure bundled JSON resources are present in the test host so parity checks are meaningful.
+        _ = try XCTUnwrap(Bundle.main.url(forResource: "tqqq-weekly", withExtension: "json"))
+
+        let state = Self.makeFallbackState(gainPct: -0.15)
+        let customEntries = [
+            FundEntry(date: "2025-01-01", value: 1000, price: 100),
+            FundEntry(date: "2025-01-08", value: 850, price: 85),
+        ]
+        let funds: [FundData] = [
+            Self.makeFallbackFund(ticker: "TQQQ"),
+            Self.makeFallbackFund(ticker: "SOXL"),
+            Self.makeFallbackFund(ticker: "SPXL"),
+            Self.makeFallbackFund(ticker: "TQQQ", fallbackTicker: " vti "),
+            Self.makeFallbackFund(ticker: "UPRO", fallbackTicker: "vti", entries: customEntries),
+            Self.makeFallbackFund(ticker: "CUSTOM3X", fallbackTicker: "CUSTOM1X", entries: customEntries),
+        ]
+
+        for fund in funds {
+            let expectedCtx = try XCTUnwrap(Self.uncachedFallbackContext(for: fund, state: state))
+            let actualCtx = try XCTUnwrap(fallbackContext(for: fund, state: state))
+
+            XCTAssertEqual(actualCtx.routeTicker, expectedCtx.routeTicker, "routeTicker mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.leveragedPrices, expectedCtx.leveragedPrices, "leveragedPrices mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.underlyingCloses, expectedCtx.underlyingCloses, "underlyingCloses mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.movingAverageBars, expectedCtx.movingAverageBars, "movingAverageBars mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualCtx.costBasisDrawdown, expectedCtx.costBasisDrawdown, "costBasisDrawdown mismatch for \(fund.ticker)")
+
+            let expectedRec = try XCTUnwrap(computeRecommendation(config: fund.config, state: state, fallback: expectedCtx))
+            let actualRec = try XCTUnwrap(FundSummary.recommendation(for: fund, state: state))
+
+            XCTAssertEqual(actualRec.action, expectedRec.action, "action mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.amount, expectedRec.amount, accuracy: 0.0001, "amount mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.routeTicker, expectedRec.routeTicker, "rec.routeTicker mismatch for \(fund.ticker)")
+            XCTAssertEqual(actualRec.reasoning, expectedRec.reasoning, "reasoning mismatch for \(fund.ticker)")
+        }
+    }
+
+    func testHistoricalDataLoaderDecodesOnlyRequestedTickersOnce() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let state = Self.makeFallbackState(gainPct: -0.10)
+        let tqqq = Self.makeFallbackFund(ticker: "TQQQ")
+
+        for _ in 0..<10 {
+            let ctx = try XCTUnwrap(fallbackContext(for: tqqq, state: state))
+            XCTAssertEqual(ctx.routeTicker, "QQQ")
+            XCTAssertFalse(ctx.leveragedPrices.isEmpty)
+            XCTAssertFalse(ctx.underlyingCloses.isEmpty)
+        }
+
+        // Only TQQQ and QQQ should be decoded, each exactly once — zero unrequested tickers.
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1])
+
+        // SPXL defaults its underlying to SPY (unbundled): only SPXL should be decoded once.
+        let spxl = Self.makeFallbackFund(ticker: "SPXL")
+        for _ in 0..<5 {
+            let ctx = try XCTUnwrap(fallbackContext(for: spxl, state: state))
+            XCTAssertEqual(ctx.routeTicker, "SPY")
+            XCTAssertFalse(ctx.leveragedPrices.isEmpty)
+            XCTAssertTrue(ctx.underlyingCloses.isEmpty)
+        }
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1, "SPXL": 1])
+
+        // loadHistoricalData() reuses cached tickers and decodes the remaining bundled tickers once.
+        let allFirst = loadHistoricalData()
+        let allSecond = loadHistoricalData()
+        XCTAssertEqual(allFirst.count, 10)
+        XCTAssertEqual(allSecond.count, 10)
+        let counts = historicalDataDecodeCountsForTesting()
+        XCTAssertEqual(counts.count, 10)
+        for (ticker, count) in counts {
+            XCTAssertEqual(count, 1, "Expected \(ticker) to be decoded once, got \(count)")
+        }
+    }
+
+    func testHistoricalDataLoaderReturnsNilGracefullyWhenResourceMissing() {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        // The test bundle does not include EscapeMint/Resources/*-weekly.json.
+        let testBundle = Bundle(for: ServicesTests.self)
+        XCTAssertNil(loadHistoricalData(for: "TQQQ", bundle: testBundle))
+        XCTAssertTrue(loadHistoricalCloses(for: "TQQQ", bundle: testBundle).isEmpty)
+        // Unknown ticker short-circuits without touching any bundle.
+        XCTAssertNil(loadHistoricalData(for: "SPY"))
+        XCTAssertTrue(loadHistoricalCloses(for: "SPY").isEmpty)
+        XCTAssertTrue(historicalDataDecodeCountsForTesting().isEmpty)
+    }
+
+    func testHistoricalDataLoaderIsRaceFreeUnderConcurrentTasks() async throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let expected = Self.loadHistoricalDataUncached()
+        let expectedTqqqCount = try XCTUnwrap(expected["TQQQ"]?.prices.count)
+        let expectedQqqCount = try XCTUnwrap(expected["QQQ"]?.prices.count)
+        let expectedSoxlCount = try XCTUnwrap(expected["SOXL"]?.prices.count)
+        let expectedSoxxCount = try XCTUnwrap(expected["SOXX"]?.prices.count)
+        let expectedSpxlCount = try XCTUnwrap(expected["SPXL"]?.prices.count)
+
+        let results = await withTaskGroup(of: (String, Int, Int).self, returning: [(String, Int, Int)].self) { group in
+            for i in 0..<40 {
+                group.addTask {
+                    let state = Self.makeFallbackState(gainPct: -0.20)
+                    switch i % 4 {
+                    case 0:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "TQQQ"), state: state)
+                        return ("TQQQ", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    case 1:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "SOXL"), state: state)
+                        return ("SOXL", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    case 2:
+                        let ctx = fallbackContext(for: Self.makeFallbackFund(ticker: "SPXL"), state: state)
+                        return ("SPXL", ctx?.leveragedPrices.count ?? -1, ctx?.underlyingCloses.count ?? -1)
+                    default:
+                        let all = loadHistoricalData()
+                        return ("ALL", all.count, all["TQQQ"]?.prices.count ?? -1)
+                    }
+                }
+            }
+            var collected: [(String, Int, Int)] = []
+            for await item in group {
+                collected.append(item)
+            }
+            return collected
+        }
+
+        XCTAssertEqual(results.count, 40)
+        for (kind, firstCount, secondCount) in results {
+            switch kind {
+            case "TQQQ":
+                XCTAssertEqual(firstCount, expectedTqqqCount)
+                XCTAssertEqual(secondCount, expectedQqqCount)
+            case "SOXL":
+                XCTAssertEqual(firstCount, expectedSoxlCount)
+                XCTAssertEqual(secondCount, expectedSoxxCount)
+            case "SPXL":
+                XCTAssertEqual(firstCount, expectedSpxlCount)
+                XCTAssertEqual(secondCount, 0)
+            case "ALL":
+                XCTAssertEqual(firstCount, 10)
+                XCTAssertEqual(secondCount, expectedTqqqCount)
+            default:
+                XCTFail("Unexpected task kind \(kind)")
+            }
+        }
+    }
+
+    func testHistoricalDataLoaderCachedRecommendationsAreFasterThanUncached() throws {
+        resetHistoricalDataCacheForTesting()
+        defer { resetHistoricalDataCacheForTesting() }
+
+        let fund = Self.makeFallbackFund(ticker: "TQQQ")
+        let state = Self.makeFallbackState(gainPct: -0.20)
+        let iterations = 100
+        let clock = ContinuousClock()
+
+        var uncachedLast: Recommendation?
+        let uncachedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let ctx = Self.uncachedFallbackContext(for: fund, state: state)
+                uncachedLast = computeRecommendation(config: fund.config, state: state, fallback: ctx)
+            }
+        }
+
+        resetHistoricalDataCacheForTesting()
+        var cachedLast: Recommendation?
+        let cachedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                cachedLast = FundSummary.recommendation(for: fund, state: state)
+            }
+        }
+
+        let uncachedRec = try XCTUnwrap(uncachedLast)
+        let cachedRec = try XCTUnwrap(cachedLast)
+        XCTAssertEqual(cachedRec.action, uncachedRec.action)
+        XCTAssertEqual(cachedRec.amount, uncachedRec.amount, accuracy: 0.0001)
+        XCTAssertEqual(cachedRec.routeTicker, uncachedRec.routeTicker)
+        XCTAssertEqual(historicalDataDecodeCountsForTesting(), ["TQQQ": 1, "QQQ": 1])
+        XCTAssertLessThan(
+            cachedElapsed,
+            uncachedElapsed,
+            "Cached 100-call recommendation runtime (\(cachedElapsed)) should be faster than uncached (\(uncachedElapsed))"
+        )
     }
 }

@@ -34,7 +34,7 @@ enum WidgetSnapshotTransport {
         externalAccessIsLocked: Bool = externalPortfolioAccessIsLocked
     ) -> WidgetSnapshot? {
         guard !externalAccessIsLocked else { return nil }
-        let fileURL = containerURL.appendingPathComponent(fileName)
+        let fileURL = containerURL.appending(path: fileName, directoryHint: .notDirectory)
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
     }

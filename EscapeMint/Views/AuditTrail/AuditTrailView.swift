@@ -66,9 +66,10 @@ struct AuditTrailView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Audit Trail")
-                            .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                            .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
+                            .sectionHeading()
                         Text("\(allEntries.count) total entries")
-                            .font(.subheadline).foregroundColor(.textSecondary)
+                            .font(.subheadline).foregroundStyle(.textSecondary)
                     }
                     Spacer()
                 }
@@ -96,17 +97,18 @@ struct AuditTrailView: View {
                 if report.entries.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "list.clipboard")
-                            .font(.largeTitle).foregroundColor(.mint)
+                            .font(.largeTitle).foregroundStyle(.mint)
                             .accessibilityHidden(true)
                         Text("No entries found")
-                            .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                            .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                            .sectionHeading()
                         Text("Adjust your filters or add entries to your funds.")
-                            .font(.subheadline).foregroundColor(.textSecondary)
+                            .font(.subheadline).foregroundStyle(.textSecondary)
                             .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 200)
                     .background(Color.bgCard)
-                    .cornerRadius(8)
+                    .clipShape(.rect(cornerRadius: 8))
                 } else {
                     #if os(macOS)
                     macEntriesTable(report.entries)
@@ -131,11 +133,12 @@ struct AuditTrailView: View {
 
     @ViewBuilder
     private func statsCards(_ s: Report) -> some View {
+        let netFlow = s.buys - s.sells
         MetricCard(label: "Entries", value: "\(s.entries.count)")
-        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red)
-        MetricCard(label: "Net Flow", value: formatCurrency(s.buys - s.sells), color: Color.gain(s.buys - s.sells))
-        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint)
+        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
+        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+        MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
+        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
     }
 
     // MARK: - macOS Filters
@@ -177,7 +180,9 @@ struct AuditTrailView: View {
                 Button {
                     clearFilters()
                 } label: {
-                    Text("Clear").font(.caption).foregroundColor(.mint)
+                    Text("Clear")
+                        .font(.caption).foregroundStyle(.mint)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
             }
@@ -216,7 +221,9 @@ struct AuditTrailView: View {
 
                 if hasActiveFilters {
                     Button { clearFilters() } label: {
-                        Text("Clear").font(.caption).foregroundColor(.mint)
+                        Text("Clear")
+                            .font(.caption).foregroundStyle(.mint)
+                            .minAccessibleTarget()
                     }
                 }
             }
@@ -239,14 +246,16 @@ struct AuditTrailView: View {
     @ViewBuilder
     private func dateFilter(_ label: String, selection: Binding<Date?>) -> some View {
         if let date = selection.wrappedValue {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 DatePicker(label, selection: Binding(
                     get: { selection.wrappedValue ?? date },
                     set: { selection.wrappedValue = $0 }
                 ), displayedComponents: .date)
                 .fixedSize()
                 Button { selection.wrappedValue = nil } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(.textSecondary)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.textSecondary)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear \(label.lowercased()) date")
@@ -276,6 +285,7 @@ struct AuditTrailView: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 12)
             .background(Color.bgCard.opacity(0.8))
+            .accessibilityHidden(true)
 
             Divider()
 
@@ -298,12 +308,29 @@ struct AuditTrailView: View {
                     .background(Color.bgCard)
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
 
                 Divider().opacity(0.5)
             }
         }
         .background(Color.bgCard)
-        .cornerRadius(8)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+
+    private func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
+        var columns: [AccessibleTableColumn] = [
+            AccessibleTableColumn("Date", value: entry.date),
+            AccessibleTableColumn("Fund", value: entry.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: entry.platform),
+            AccessibleTableColumn("Value", value: formatCurrency(entry.value)),
+            AccessibleTableColumn("Action", value: entry.action?.rawValue),
+            AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
+            AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) })
+        ]
+        if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            columns.append(AccessibleTableColumn("Notes", value: notes))
+        }
+        return columns
     }
 
     // MARK: - iOS Entries List
@@ -316,37 +343,38 @@ struct AuditTrailView: View {
                     VStack(spacing: 4) {
                         HStack {
                             Text(entry.ticker.uppercased())
-                                .font(.callout).fontWeight(.semibold).foregroundColor(.mint)
+                                .font(.callout).fontWeight(.semibold).foregroundStyle(.mint)
                             Text(entry.platform.capitalized)
-                                .font(.caption).foregroundColor(.textSecondary)
+                                .font(.caption).foregroundStyle(.textSecondary)
                             Spacer()
                             Text(entry.date)
-                                .font(.caption).foregroundColor(.textMuted)
+                                .font(.caption).foregroundStyle(.textMuted)
                         }
                         HStack {
                             if let action = entry.action {
                                 Text(action.rawValue)
                                     .font(.caption).fontWeight(.medium)
-                                    .foregroundColor(Color.forAction(action))
+                                    .foregroundStyle(Color.forAction(action))
                             }
                             Text(formatCurrency(entry.value))
-                                .font(.caption).foregroundColor(.textPrimary)
+                                .font(.caption).foregroundStyle(.textPrimary)
                             Spacer()
                             if let amt = entry.amount {
                                 Text(formatCurrency(amt))
-                                    .font(.caption).foregroundColor(.textSecondary)
+                                    .font(.caption).foregroundStyle(.textSecondary)
                             }
                             if let div = entry.dividend, div > 0 {
                                 Text("+\(formatCurrency(div))")
-                                    .font(.caption).foregroundColor(.mint)
+                                    .font(.caption).foregroundStyle(.mint)
                             }
                         }
                     }
                     .padding(10)
                     .background(Color.bgCard)
-                    .cornerRadius(8)
+                    .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
             }
         }
     }
@@ -356,7 +384,7 @@ struct AuditTrailView: View {
     private func headerCell(_ title: String, width: CGFloat?, alignment: Alignment = .leading) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundColor(.textMuted)
+            .foregroundStyle(.textMuted)
             .frame(width: width, alignment: alignment)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
     }
@@ -364,7 +392,7 @@ struct AuditTrailView: View {
     private func textCell(_ text: String, width: CGFloat?, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
         Text(text)
             .font(.system(.caption, design: .monospaced))
-            .foregroundColor(color)
+            .foregroundStyle(color)
             .lineLimit(1)
             .frame(width: width, alignment: alignment)
             .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
@@ -373,7 +401,7 @@ struct AuditTrailView: View {
     private func tickerCell(_ ticker: String, width: CGFloat) -> some View {
         Text(ticker)
             .font(.caption.weight(.semibold))
-            .foregroundColor(.mint)
+            .foregroundStyle(.mint)
             .lineLimit(1)
             .frame(width: width, alignment: .leading)
     }
@@ -382,7 +410,7 @@ struct AuditTrailView: View {
         let label = action?.rawValue ?? "-"
         return Text(label)
             .font(.caption.weight(.medium))
-            .foregroundColor(Color.forAction(action))
+            .foregroundStyle(Color.forAction(action))
             .frame(width: width, alignment: .leading)
     }
 

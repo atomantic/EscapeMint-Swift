@@ -1,5 +1,4 @@
 #if DEBUG
-import SwiftUI
 
 /// Sample fixtures used exclusively by `#Preview` macros. Compiled only in DEBUG
 /// builds so none of this ships in Release. Mirrors the shapes the real engine

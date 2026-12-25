@@ -46,10 +46,12 @@ final class BacktestCache {
     private var lastBacktestConfig: BacktestConfig?
     private var lastBacktestDateRange: BacktestDateRange?
     private(set) var backtestResult: BacktestResult?
+    private(set) var backtestPreparedData: BacktestPreparedData?
+    private(set) var backtestError: BacktestError?
     private(set) var backtestDateRange: BacktestDateRange?
     private(set) var backtestAvailableRange: BacktestDateRange?
     private(set) var backtestConfig = BacktestConfig()
-    private(set) var backtestPreset: BacktestPreset = .blend
+    private(set) var backtestPreset: BacktestPreset? = .blend
     private(set) var backtestSortOrder: BacktestSortOrder = .asc
     private(set) var isRunningBacktest = false
     private var backtestTask: Task<Void, Never>?
@@ -63,7 +65,7 @@ final class BacktestCache {
         backtestConfig = config
     }
 
-    func updateBacktestPreset(_ preset: BacktestPreset) {
+    func updateBacktestPreset(_ preset: BacktestPreset?) {
         backtestPreset = preset
     }
 
@@ -81,8 +83,21 @@ final class BacktestCache {
             historicalData: historicalData,
             allocations: backtestConfig.allocations
         )
-        if backtestDateRange == nil {
-            backtestDateRange = backtestAvailableRange
+        guard let available = backtestAvailableRange else { return }
+        if let current = backtestDateRange {
+            if current.start > current.end {
+                backtestDateRange = available
+            } else {
+                let clampedStart = min(max(current.start, available.start), available.end)
+                let clampedEnd = max(min(current.end, available.end), available.start)
+                if clampedStart <= clampedEnd {
+                    backtestDateRange = BacktestDateRange(start: clampedStart, end: clampedEnd)
+                } else {
+                    backtestDateRange = available
+                }
+            }
+        } else {
+            backtestDateRange = available
         }
     }
 
@@ -91,7 +106,7 @@ final class BacktestCache {
         let config = backtestConfig
         let dr = backtestDateRange
         // Skip if already computed for identical inputs
-        if config == lastBacktestConfig && dr == lastBacktestDateRange && backtestResult != nil { return }
+        if config == lastBacktestConfig && dr == lastBacktestDateRange && (backtestResult != nil || backtestError != nil) { return }
         guard isHistoricalDataLoaded else { return }
 
         backtestTask?.cancel()
@@ -112,11 +127,41 @@ final class BacktestCache {
                     self.activeBacktestRequest = nil
                 }
             }
-            let r = await Task.detached(priority: .userInitiated) {
-                runBacktest(config: config, historicalData: hist, dateRange: dr)
+            let outcome: Result<(BacktestResult, BacktestPreparedData), BacktestError> = await Task.detached(priority: .userInitiated) {
+                switch runBacktestResult(config: config, historicalData: hist, dateRange: dr) {
+                case .success(let result):
+                    let data = BacktestPreparedData(entries: result.entries, initialCash: config.initialCash)
+                    return .success((result, data))
+                case .failure(let error):
+                    return .failure(error)
+                }
             }.value
             guard !Task.isCancelled, let self, self.activeBacktestRequest == request else { return }
-            self.backtestResult = r
+            switch outcome {
+            case .success(let (result, prepared)):
+                self.backtestResult = result
+                self.backtestPreparedData = prepared
+                self.backtestError = nil
+            case .failure(let error):
+                self.backtestResult = nil
+                self.backtestPreparedData = nil
+                self.backtestError = error
+            }
         }
     }
+
+    #if DEBUG
+    static func makeForTesting() -> BacktestCache {
+        BacktestCache()
+    }
+
+    func setHistoricalDataForTesting(_ data: [String: HistoricalData]) {
+        _historicalData = data
+        _loadingStarted = true
+    }
+
+    func waitForBacktestForTesting() async {
+        await backtestTask?.value
+    }
+    #endif
 }

@@ -129,9 +129,9 @@ final class ChartCacheTests: XCTestCase {
         let valuePoints = [makeValuePoint(date: "2025-01-01", value: 1000)]
         let plPoints = [makePLPoint(date: "2025-01-01", liquid: 100)]
 
-        cache.cacheChartPoints(valuePoints, type: ValuePoint.self,
+        cache.cacheChartPoints(valuePoints,
                                fundId: "coinbase-btc", version: 3)
-        cache.cacheChartPoints(plPoints, type: PLPoint.self,
+        cache.cacheChartPoints(plPoints,
                                fundId: "coinbase-btc", version: 3)
 
         let v = cache.cachedChartPoints(type: ValuePoint.self,
@@ -151,7 +151,7 @@ final class ChartCacheTests: XCTestCase {
     func testChartPointsTypeNamespaceIsolation() {
         let cache = ChartCache.shared
         let value = [makeValuePoint(date: "2025-01-01", value: 1)]
-        cache.cacheChartPoints(value, type: ValuePoint.self,
+        cache.cacheChartPoints(value,
                                fundId: "coinbase-btc", version: 7)
         // Reading as a different type returns nil, never a misinterpreted blob.
         let cross = cache.cachedChartPoints(type: PLPoint.self,
@@ -167,9 +167,9 @@ final class ChartCacheTests: XCTestCase {
         // Prime three caches for fund A
         cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               type: ValuePoint.self, fundId: "fund-a", version: 3)
+                               fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makePLPoint(date: "2025-01-01", liquid: 1)],
-                               type: PLPoint.self, fundId: "fund-a", version: 3)
+                               fundId: "fund-a", version: 3)
         // And one for fund B
         cache.cacheRows([makeRow()], fundId: "fund-b", version: 4)
 
@@ -193,7 +193,7 @@ final class ChartCacheTests: XCTestCase {
         let cache = ChartCache.shared
         cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
         cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               type: ValuePoint.self, fundId: "fund-a", version: 3)
+                               fundId: "fund-a", version: 3)
         cache.cacheDerivPoints([], fundId: "fund-a", version: 3)
 
         cache.clearNonEssentialCaches()

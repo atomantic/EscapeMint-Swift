@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 private struct BacktestMetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
@@ -11,14 +10,10 @@ private struct BacktestMetricsGridWidthKey: PreferenceKey {
 struct BacktestView: View, SizeClassAware {
     private var cache: BacktestCache { .shared }
     @State private var config: BacktestConfig
-    @State private var selectedPreset: BacktestPreset
+    @State private var selectedPreset: BacktestPreset?
     @State private var showIntroGuide = false
     @State private var dateRange: BacktestDateRange?
     @State private var sortOrder: SortOrder
-    @State private var hoverVA: Int?
-    @State private var hoverCP: Int?
-    @State private var hoverGB: Int?
-    @State private var hoverAPY: Int?
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -28,6 +23,8 @@ struct BacktestView: View, SizeClassAware {
 
     // Read expensive results from persistent cache
     private var result: BacktestResult? { cache.backtestResult }
+    private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
+    private var backtestError: BacktestError? { cache.backtestError }
     private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
@@ -65,15 +62,19 @@ struct BacktestView: View, SizeClassAware {
                         selectedPreset: $selectedPreset,
                         onConfigChanged: runBacktestAsync
                     )
-                    metricsGrid
-                    chartsGrid
-                    entriesTable
+                    if result == nil, !isRunning, let error = backtestError {
+                        backtestEmptyStateCard(for: error)
+                    } else {
+                        metricsGrid
+                        chartsGrid
+                        entriesTable
+                    }
                 }
                 .padding()
                 .frame(maxWidth: geo.size.width)
             }
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .navigationTitle("Backtest")
         .navigationBarTitleDisplayMode(.inline)
@@ -100,9 +101,9 @@ struct BacktestView: View, SizeClassAware {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Backtest")
-                    .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                 Text("Bet long on the future to build a money tree")
-                    .font(.subheadline).foregroundColor(.textSecondary)
+                    .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
             dateRangePicker
@@ -118,7 +119,7 @@ struct BacktestView: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Bet long on the future to build a money tree")
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                     .lineLimit(1)
                 Spacer()
                 Button {
@@ -144,40 +145,52 @@ struct BacktestView: View, SizeClassAware {
         if let avail = availableRange {
             // Bounds of the selectable range, derived from the available data.
             let lowerBound = parseISODate(avail.start, fallback: .distantPast)
-            let upperBound = parseISODate(avail.end, fallback: .distantFuture)
+            let upperBound = max(lowerBound, parseISODate(avail.end, fallback: .distantFuture))
+            let rawStart = parseISODate(dateRange?.start ?? avail.start, fallback: lowerBound)
+            let rawEnd = parseISODate(dateRange?.end ?? avail.end, fallback: upperBound)
+            let currentStart = min(max(rawStart, lowerBound), upperBound)
+            let currentEnd = max(min(rawEnd, upperBound), currentStart)
 
             HStack(spacing: 8) {
                 let startBinding = Binding<Date>(
-                    get: { parseISODate(dateRange?.start ?? avail.start, fallback: lowerBound) },
+                    get: { currentStart },
                     set: { newDate in
+                        let clamped = min(max(newDate, lowerBound), currentEnd)
                         dateRange = BacktestDateRange(
-                            start: isoDateFormatter.string(from: newDate),
-                            end: dateRange?.end ?? avail.end
+                            start: isoDateFormatter.string(from: clamped),
+                            end: isoDateFormatter.string(from: currentEnd)
                         )
                         runBacktestAsync()
                     }
                 )
                 let endBinding = Binding<Date>(
-                    get: { parseISODate(dateRange?.end ?? avail.end, fallback: upperBound) },
+                    get: { currentEnd },
                     set: { newDate in
+                        let clamped = max(min(newDate, upperBound), currentStart)
                         dateRange = BacktestDateRange(
-                            start: dateRange?.start ?? avail.start,
-                            end: isoDateFormatter.string(from: newDate)
+                            start: isoDateFormatter.string(from: currentStart),
+                            end: isoDateFormatter.string(from: clamped)
                         )
                         runBacktestAsync()
                     }
                 )
 
-                dateInput(selection: startBinding, in: lowerBound...upperBound)
-                Text("to").font(.caption).foregroundColor(.textMuted)
-                dateInput(selection: endBinding, in: lowerBound...upperBound)
+                dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
+                    .accessibilityIdentifier("picker-backtest-start-date")
+                Text("to").font(.caption).foregroundStyle(.textMuted)
+                dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
+                    .accessibilityIdentifier("picker-backtest-end-date")
 
                 if let dr = dateRange ?? availableRange {
-                    Text("\(dr.daysElapsed)d (\(String(format: "%.1f", dr.yearsElapsed))y)")
-                        .font(.caption2).foregroundColor(.textMuted)
+                    let safeDays = max(0, dr.daysElapsed)
+                    let safeYears = max(0.0, dr.yearsElapsed)
+                    Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
+                        .accessibilityIdentifier("backtest-elapsed-duration")
                 }
 
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     ForEach(["YTD", "1Y", "2Y", "3Y", "4Y", "ALL"], id: \.self) { preset in
                         Button {
                             applyDatePreset(preset, available: avail)
@@ -186,7 +199,8 @@ struct BacktestView: View, SizeClassAware {
                                 .font(.caption2.weight(.medium))
                                 .padding(.horizontal, 4).padding(.vertical, 2)
                                 .background(Color.bgInput)
-                                .cornerRadius(3)
+                                .clipShape(.rect(cornerRadius: 3))
+                                .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
                     }
@@ -195,11 +209,12 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
-    private func dateInput(selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
+    private func dateInput(label: String, selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
         DatePicker("", selection: selection, in: range, displayedComponents: .date)
             .labelsHidden()
+            .accessibilityLabel(label)
             .font(.caption)
-            .foregroundColor(.textPrimary)
+            .foregroundStyle(.textPrimary)
             #if os(macOS)
             .datePickerStyle(.field)
             #else
@@ -247,13 +262,13 @@ struct BacktestView: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "sparkles")
-                    .font(.title2).foregroundColor(.mint)
+                    .font(.title2).foregroundStyle(.mint)
                 Text("Welcome to EscapeMint")
-                    .font(.title2).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.title2).fontWeight(.bold).foregroundStyle(.textPrimary)
             }
 
             Text("EscapeMint helps you build a Dollar Cost Averaging (DCA) strategy for long-term wealth building. Before you start tracking real funds, try backtesting a strategy against historical data to see how it would have performed.")
-                .font(.subheadline).foregroundColor(.textSecondary)
+                .font(.subheadline).foregroundStyle(.textSecondary)
 
             VStack(alignment: .leading, spacing: 8) {
                 introStep(1, "Choose a preset or customize your asset allocation below")
@@ -287,21 +302,21 @@ struct BacktestView: View, SizeClassAware {
         }
         .padding(16)
         .background(Color.bgCard)
-        .overlay(
+        .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.mint.opacity(0.3), lineWidth: 1)
-        )
-        .cornerRadius(12)
+        }
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundColor(.white)
+                .font(.caption).fontWeight(.bold).foregroundStyle(.onAccentFill)
                 .frame(width: 20, height: 20)
-                .background(Color.mint).cornerRadius(10)
+                .background(Color.accentFill, in: .rect(cornerRadius: 10))
             Text(text)
-                .font(.caption).foregroundColor(.textSecondary)
+                .font(.caption).foregroundStyle(.textSecondary)
         }
     }
 
@@ -315,27 +330,33 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Final Value",
                            value: formatCurrency(result.finalValue),
                            sub: formatPercentSigned(result.liquidGain / max(1, config.initialCash)),
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Liquid APY",
-                           value: formatPercent(result.liquidAPY),
+                           value: formatPercentSigned(result.liquidAPY),
                            sub: "annualized",
-                           color: Color.gain(result.liquidAPY))
+                           color: Color.gain(result.liquidAPY),
+                           trend: MetricTrend.forValue(result.liquidAPY))
                 MetricCard(label: "Realized APY",
-                           value: formatPercent(result.realizedAPY),
+                           value: formatPercentSigned(result.realizedAPY),
                            sub: "from extractions",
-                           color: Color.gain(result.realizedAPY))
+                           color: Color.gain(result.realizedAPY),
+                           trend: MetricTrend.forValue(result.realizedAPY))
                 MetricCard(label: "Unrealized Gain",
-                           value: formatCurrency(result.unrealizedGain),
+                           value: formatCurrencySigned(result.unrealizedGain),
                            sub: "paper gains",
-                           color: Color.gain(result.unrealizedGain))
+                           color: Color.gain(result.unrealizedGain),
+                           trend: MetricTrend.forValue(result.unrealizedGain))
                 MetricCard(label: "Realized Gain",
-                           value: formatCurrency(result.realizedGain),
+                           value: formatCurrencySigned(result.realizedGain),
                            sub: "extracted profits",
-                           color: Color.gain(result.realizedGain))
+                           color: Color.gain(result.realizedGain),
+                           trend: MetricTrend.forValue(result.realizedGain))
                 MetricCard(label: "Liquid P&L",
-                           value: formatCurrency(result.liquidGain),
+                           value: formatCurrencySigned(result.liquidGain),
                            sub: "total gain/loss",
-                           color: Color.gain(result.liquidGain))
+                           color: Color.gain(result.liquidGain),
+                           trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Total Invested",
                            value: formatCurrency(result.totalInvested),
                            sub: "\(result.totalBuys) buys",
@@ -343,7 +364,8 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Total Extracted",
                            value: formatCurrency(result.totalExtracted),
                            sub: "\(result.totalSells) sells",
-                           color: .mint)
+                           color: .mint,
+                           trend: result.totalExtracted > 0 ? .inflow : .neutral)
             }
             .background(metricsGridWidthReader)
         } else if isRunning {
@@ -376,15 +398,8 @@ struct BacktestView: View, SizeClassAware {
 
     @ViewBuilder
     private var chartsGrid: some View {
-        if let result, result.entries.count > 1 {
-            BacktestChartsGrid(
-                result: result,
-                initialCash: config.initialCash,
-                hoverVA: $hoverVA,
-                hoverCP: $hoverCP,
-                hoverGB: $hoverGB,
-                hoverAPY: $hoverAPY
-            )
+        if let result, let prepared = preparedData, result.entries.count > 1 {
+            BacktestChartsGrid(prepared: prepared)
         } else if isRunning {
             BacktestChartsPlaceholder()
         }
@@ -396,12 +411,137 @@ struct BacktestView: View, SizeClassAware {
     private var entriesTable: some View {
         if result == nil, isRunning {
             BacktestTablePlaceholder()
-        } else if let result, !result.entries.isEmpty {
-            BacktestTransactions(result: result, sortOrder: $sortOrder)
+        } else if let result, let prepared = preparedData, !result.entries.isEmpty {
+            BacktestTransactions(
+                entries: result.entries,
+                reversedEntries: prepared.reversedEntries,
+                sortOrder: $sortOrder
+            )
+        }
+    }
+
+    // MARK: - Empty / Error State Card
+
+    @ViewBuilder
+    private func backtestEmptyStateCard(for error: BacktestError) -> some View {
+        let presentation = emptyStatePresentation(for: error)
+
+        VStack(spacing: 12) {
+            Image(systemName: presentation.icon)
+                .font(.title2)
+                .foregroundStyle(presentation.tint)
+                .accessibilityHidden(true)
+
+            Text(presentation.title)
+                .font(.headline)
+                .foregroundStyle(.textPrimary)
+                .multilineTextAlignment(.center)
+
+            Text(presentation.message)
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 460)
+
+            HStack(spacing: 10) {
+                if presentation.showUseFullDateRange, availableRange != nil {
+                    Button {
+                        useFullDateRange()
+                    } label: {
+                        Label("Use Full Date Range", systemImage: "calendar")
+                            .font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mint)
+                    .accessibilityLabel("Use Full Date Range")
+                    .accessibilityIdentifier("btn-use-full-date-range")
+                }
+
+                if presentation.showResetToBlend || availableRange == nil {
+                    Button {
+                        resetToBlend()
+                    } label: {
+                        Label("Reset to Blend", systemImage: "arrow.counterclockwise")
+                            .font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mint)
+                    .accessibilityLabel("Reset to Blend preset")
+                    .accessibilityIdentifier("btn-reset-to-blend")
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .cardStyle(cornerRadius: 12, borderColor: presentation.tint.opacity(0.35))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("backtest-empty-state-card")
+    }
+
+    private func emptyStatePresentation(for error: BacktestError) -> (
+        icon: String,
+        tint: Color,
+        title: String,
+        message: String,
+        showResetToBlend: Bool,
+        showUseFullDateRange: Bool
+    ) {
+        switch error {
+        case .noAllocation:
+            return (
+                icon: "slider.horizontal.3",
+                tint: .red,
+                title: "No Assets Allocated",
+                message: "All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation.",
+                showResetToBlend: true,
+                showUseFullDateRange: false
+            )
+        case .invalidDateRange:
+            return (
+                icon: "calendar.badge.exclamationmark",
+                tint: .orange,
+                title: "Invalid Date Range",
+                message: "The start date must be on or before the end date. Reset to the full available historical range to run the simulation.",
+                showResetToBlend: false,
+                showUseFullDateRange: true
+            )
+        case .insufficientDateOverlap:
+            return (
+                icon: "calendar.badge.minus",
+                tint: .orange,
+                title: "Not Enough Overlapping History",
+                message: "Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap.",
+                showResetToBlend: availableRange == nil || dateRange == availableRange,
+                showUseFullDateRange: availableRange != nil && dateRange != availableRange
+            )
+        case .missingHistoricalData:
+            return (
+                icon: "exclamationmark.triangle.fill",
+                tint: .red,
+                title: "Historical Data Unavailable",
+                message: "Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue.",
+                showResetToBlend: true,
+                showUseFullDateRange: false
+            )
         }
     }
 
     // MARK: - Actions
+
+    private func resetToBlend() {
+        let preset: BacktestPreset = .blend
+        selectedPreset = preset
+        var presetConfig = preset.config(accumulate: config.accumulate)
+        presetConfig.reinvest = config.reinvest
+        config = presetConfig
+        runBacktestAsync()
+    }
+
+    private func useFullDateRange() {
+        dateRange = availableRange
+        runBacktestAsync()
+    }
 
     private func initAndRun() {
         cache.updateAvailableRange()
@@ -419,6 +559,7 @@ struct BacktestView: View, SizeClassAware {
         cache.updateBacktestPreset(selectedPreset)
         cache.updateBacktestSortOrder(sortOrder == .asc ? .asc : .desc)
         cache.runBacktestIfNeeded()
+        dateRange = cache.backtestDateRange
     }
 }
 

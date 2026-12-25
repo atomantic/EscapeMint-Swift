@@ -12,14 +12,15 @@ struct LockScreenView: View {
             Spacer()
             Image(systemName: "lock.fill")
                 .font(.system(size: lockIconSize))
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
                 .accessibilityHidden(true)
             Text("EscapeMint is Locked")
                 .font(.title2).fontWeight(.semibold)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
+                .sectionHeading()
             Text("Authenticate to view your portfolio")
                 .font(.subheadline)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
             Button {
                 auth.authenticate()
             } label: {
@@ -28,17 +29,17 @@ struct LockScreenView: View {
                     Text("Unlock with \(auth.biometryName)")
                 }
                 .font(.headline)
-                .foregroundColor(.white)
+                .foregroundStyle(.onAccentFill)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .background(Color.mint)
-                .cornerRadius(12)
+                .background(Color.accentFill)
+                .clipShape(.rect(cornerRadius: 12))
             }
             .disabled(auth.isEvaluating)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         // .onAppear (not .task): `auth.authenticate()` is a synchronous call that
         // internally spawns its own unstructured `Task` stored as `authTask` and returns
         // immediately. A `.task` modifier would only cancel whatever runs inside its own

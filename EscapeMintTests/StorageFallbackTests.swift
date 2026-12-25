@@ -14,7 +14,7 @@ final class StorageFallbackTests: XCTestCase {
     override func setUp() {
         super.setUp()
         tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EscapeMintFallbackTests-\(UUID().uuidString)")
+            .appending(path: "EscapeMintFallbackTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     }
 
@@ -23,13 +23,13 @@ final class StorageFallbackTests: XCTestCase {
         super.tearDown()
     }
 
-    /// Compare two file URLs ignoring a trailing slash (an existing-directory URL gains a
-    /// trailing `/` once the directory is created, the resolver's appendingPathComponent
-    /// result does not).
+    /// Compare two file URLs ignoring a trailing slash.
     private func assertSamePath(_ a: URL, _ b: URL, _ message: String = "",
                                 file: StaticString = #filePath, line: UInt = #line) {
-        let pa = a.path.hasSuffix("/") ? String(a.path.dropLast()) : a.path
-        let pb = b.path.hasSuffix("/") ? String(b.path.dropLast()) : b.path
+        let rawA = a.path(percentEncoded: false)
+        let rawB = b.path(percentEncoded: false)
+        let pa = rawA.hasSuffix("/") ? String(rawA.dropLast()) : rawA
+        let pb = rawB.hasSuffix("/") ? String(rawB.dropLast()) : rawB
         XCTAssertEqual(pa, pb, message, file: file, line: line)
     }
 
@@ -38,7 +38,7 @@ final class StorageFallbackTests: XCTestCase {
     /// iCloud URL non-nil AND the container directory is creatable + listable →
     /// resolves to the iCloud `Documents/funds` directory with `isICloud == true`.
     func testICloudAvailableUsesICloudDirectory() {
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: iCloudRoot, withIntermediateDirectories: true)
 
         let state = FundStore.resolveDirectoryState(
@@ -48,8 +48,8 @@ final class StorageFallbackTests: XCTestCase {
         )
 
         XCTAssertTrue(state.isICloud)
-        assertSamePath(state.fundsDirectory, iCloudRoot.appendingPathComponent("Documents/funds"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: state.fundsDirectory.path),
+        assertSamePath(state.fundsDirectory, iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: state.fundsDirectory.path(percentEncoded: false)),
                       "iCloud funds directory should have been created")
     }
 
@@ -60,10 +60,10 @@ final class StorageFallbackTests: XCTestCase {
     /// and `isICloud == false`. This is the branch that, if it regressed to temp, would
     /// silently strand user data.
     func testICloudInaccessibleFallsBackToLocalNotTemp() {
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
-        let inaccessibleFunds = iCloudRoot.appendingPathComponent("Documents/funds")
-        let fm = InaccessibleICloudFileManager(failingPath: inaccessibleFunds.path,
-                                               localDocuments: tempDir.appendingPathComponent("Documents"))
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let inaccessibleFunds = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        let fm = InaccessibleICloudFileManager(failingPath: inaccessibleFunds.path(percentEncoded: false),
+                                               localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
 
         let state = FundStore.resolveDirectoryState(
             fm: fm,
@@ -73,9 +73,9 @@ final class StorageFallbackTests: XCTestCase {
 
         XCTAssertFalse(state.isICloud, "should not report iCloud when container is inaccessible")
         assertSamePath(state.fundsDirectory,
-                       tempDir.appendingPathComponent("Documents/funds"),
+                       tempDir.appending(path: "Documents/funds", directoryHint: .isDirectory),
                        "should fall back to local Documents/funds, NOT the bare temp directory")
-        XCTAssertTrue(state.fundsDirectory.path.contains("/Documents/funds"),
+        XCTAssertTrue(state.fundsDirectory.path(percentEncoded: false).contains("/Documents/funds"),
                       "fallback must resolve under Documents, not a bare temp/funds path")
     }
 
@@ -84,7 +84,7 @@ final class StorageFallbackTests: XCTestCase {
     /// iCloud URL is nil (e.g. signed out / not yet provisioned) → falls back to local
     /// Documents, `isICloud == false`.
     func testICloudURLNilFallsBackToLocal() {
-        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
 
         let state = FundStore.resolveDirectoryState(
             fm: fm,
@@ -93,8 +93,8 @@ final class StorageFallbackTests: XCTestCase {
         )
 
         XCTAssertFalse(state.isICloud)
-        assertSamePath(state.fundsDirectory, tempDir.appendingPathComponent("Documents/funds"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: state.fundsDirectory.path))
+        assertSamePath(state.fundsDirectory, tempDir.appending(path: "Documents/funds", directoryHint: .isDirectory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: state.fundsDirectory.path(percentEncoded: false)))
     }
 
     // MARK: - iCloud skipped
@@ -102,7 +102,7 @@ final class StorageFallbackTests: XCTestCase {
     /// `skipICloud == true` (e.g. simulator / -skipICloud launch arg) → never consults the
     /// ubiquity provider, resolves to local Documents.
     func testSkipICloudUsesLocalAndIgnoresProvider() {
-        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
         var providerCalled = false
 
         let state = FundStore.resolveDirectoryState(
@@ -113,7 +113,7 @@ final class StorageFallbackTests: XCTestCase {
 
         XCTAssertFalse(providerCalled, "skipICloud must short-circuit before touching iCloud")
         XCTAssertFalse(state.isICloud)
-        assertSamePath(state.fundsDirectory, tempDir.appendingPathComponent("Documents/funds"))
+        assertSamePath(state.fundsDirectory, tempDir.appending(path: "Documents/funds", directoryHint: .isDirectory))
     }
 }
 
@@ -125,10 +125,10 @@ extension StorageFallbackTests {
     /// `resolveStorageLocation()` runs on the actor — off the main thread.
     @MainActor
     func testInitTouchesNothingAndResolutionRunsOffMainThread() async {
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
-        let localFunds = tempDir.appendingPathComponent("Documents/funds")
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let localFunds = tempDir.appending(path: "Documents/funds", directoryHint: .isDirectory)
         let counts = DirectoryCallCounts()
-        let fm = CountingFileManager(localDocuments: tempDir.appendingPathComponent("Documents"), counts: counts)
+        let fm = CountingFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory), counts: counts)
         let probe = UbiquityProbe()
 
         let store = FundStore(fileManager: fm, skipICloud: false) {
@@ -140,14 +140,14 @@ extension StorageFallbackTests {
         XCTAssertEqual(counts.list, 0, "init must not list directories")
         XCTAssertFalse(store.isICloud, "unresolved store reports local storage")
         assertSamePath(store.fundsDirectory, localFunds)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: localFunds.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: localFunds.path(percentEncoded: false)))
 
         await store.resolveStorageLocation()
 
         XCTAssertEqual(probe.callCount, 1)
         XCTAssertEqual(probe.mainThreadCallCount, 0, "the ubiquity lookup must not run on the main thread")
         XCTAssertTrue(store.isICloud)
-        assertSamePath(store.fundsDirectory, iCloudRoot.appendingPathComponent("Documents/funds"))
+        assertSamePath(store.fundsDirectory, iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory))
 
         await store.resolveStorageLocation()
         XCTAssertEqual(probe.callCount, 1, "resolution runs once")
@@ -155,40 +155,40 @@ extension StorageFallbackTests {
 
     /// A store that skips iCloud resolves to local Documents without consulting the provider.
     func testDeferredResolutionSkippingICloudNeverCallsProvider() async {
-        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
         let probe = UbiquityProbe()
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
         let store = FundStore(fileManager: fm, skipICloud: true) { probe.lookup(returning: iCloudRoot) }
 
         await store.resolveStorageLocation()
 
         XCTAssertEqual(probe.callCount, 0)
         XCTAssertFalse(store.isICloud)
-        assertSamePath(store.fundsDirectory, tempDir.appendingPathComponent("Documents/funds"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fundsDirectory.path))
+        assertSamePath(store.fundsDirectory, tempDir.appending(path: "Documents/funds", directoryHint: .isDirectory))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fundsDirectory.path(percentEncoded: false)))
     }
 
     /// Actor-isolated reads and writes resolve storage first, so nothing lands in the
     /// unresolved fallback when iCloud turns out to be available.
     func testWritesBeforeExplicitResolutionLandInResolvedDirectory() async throws {
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
-        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
         let store = FundStore(fileManager: fm, skipICloud: false) { iCloudRoot }
 
         try await store.writeFund(recoveryFund("broker-asset", value: 42))
 
-        let cloudFunds = iCloudRoot.appendingPathComponent("Documents/funds")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: cloudFunds.appendingPathComponent("broker-asset.tsv").path))
+        let cloudFunds = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cloudFunds.appending(path: "broker-asset.tsv", directoryHint: .notDirectory).path(percentEncoded: false)))
         XCTAssertFalse(FileManager.default.fileExists(
-            atPath: tempDir.appendingPathComponent("Documents/funds/broker-asset.tsv").path))
+            atPath: tempDir.appending(path: "Documents/funds/broker-asset.tsv", directoryHint: .notDirectory).path(percentEncoded: false)))
     }
 
     /// When the ubiquity lookup stalls, the main actor keeps running: the loading screen
     /// shows the iCloud phase and the "taking longer" notice appears while it waits.
     @MainActor
     func testSlowUbiquityLookupDoesNotBlockMainActor() async throws {
-        let iCloudRoot = tempDir.appendingPathComponent("iCloudContainer")
-        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appendingPathComponent("Documents"))
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let fm = LocalDocumentsFileManager(localDocuments: tempDir.appending(path: "Documents", directoryHint: .isDirectory))
         let probe = UbiquityProbe()
         let release = DispatchSemaphore(value: 0)
         let store = FundStore(fileManager: fm, skipICloud: false) {
@@ -318,14 +318,14 @@ private final class InaccessibleICloudFileManager: LocalDocumentsFileManager {
                                   attributes: [FileAttributeKey: Any]? = nil) throws {
         // Pretend the iCloud directory create succeeds (matches the real gotcha-#4
         // scenario where create appears fine but the dir isn't actually usable).
-        if url.path == failingPath { return }
+        if url.path(percentEncoded: false) == failingPath { return }
         try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
     }
 
     override func contentsOfDirectory(at url: URL,
                                       includingPropertiesForKeys keys: [URLResourceKey]?,
                                       options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
-        if url.path == failingPath {
+        if url.path(percentEncoded: false) == failingPath {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError,
                           userInfo: [NSLocalizedDescriptionKey: "simulated iCloud permission denied"])
         }
@@ -338,13 +338,13 @@ private final class InaccessibleICloudFileManager: LocalDocumentsFileManager {
 extension StorageFallbackTests {
     private func recoveryStore(failLocalInstall: Bool = false, failCloudRestore: Bool = false) throws
         -> (store: FundStore, cloud: URL, local: URL) {
-        let cloud = tempDir.appendingPathComponent("Cloud/funds")
-        let localDocuments = tempDir.appendingPathComponent("Local")
-        let local = localDocuments.appendingPathComponent("funds")
+        let cloud = tempDir.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = tempDir.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
         let fm = RecoveryFileManager(
             localDocuments: localDocuments,
-            failedInstall: failLocalInstall ? local.path : nil,
-            failedRestore: failCloudRestore ? cloud.path : nil
+            failedInstall: failLocalInstall ? local.path(percentEncoded: false) : nil,
+            failedRestore: failCloudRestore ? cloud.path(percentEncoded: false) : nil
         )
         for directory in [cloud, local] {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -361,7 +361,7 @@ extension StorageFallbackTests {
         let document = BackupDocument(funds: funds.map {
             BackupFund(id: $0.id, platform: $0.platform, ticker: $0.ticker, config: $0.config, entries: $0.entries)
         }, backupDate: "2025-01-01")
-        let url = tempDir.appendingPathComponent("backup.json")
+        let url = tempDir.appending(path: "backup.json", directoryHint: .notDirectory)
         try JSONEncoder().encode(document).write(to: url)
         return url
     }
@@ -383,8 +383,8 @@ extension StorageFallbackTests {
         var diskConfig = fund.config
         diskConfig.platform = fund.platform
         diskConfig.ticker = fund.ticker
-        try JSONEncoder().encode(diskConfig).write(to: cloud.appendingPathComponent("\(id).json"))
-        try buildTSV(fund.entries).write(to: cloud.appendingPathComponent("\(id).tsv"), atomically: true, encoding: .utf8)
+        try JSONEncoder().encode(diskConfig).write(to: cloud.appending(path: "\(id).json", directoryHint: .notDirectory))
+        try buildTSV(fund.entries).write(to: cloud.appending(path: "\(id).tsv", directoryHint: .notDirectory), atomically: true, encoding: .utf8)
 
         let loaded = try await store.readAllFunds()
         XCTAssertEqual(loaded.map(\.id), [id])
@@ -405,8 +405,8 @@ extension StorageFallbackTests {
             let id = "evicted-\(ext)"
             try await localStore.writeFund(recoveryFund(id, value: 10))
             try await store.writeFund(recoveryFund(id, value: 900))
-            let member = cloud.appendingPathComponent("\(id).\(ext)")
-            let stub = cloud.appendingPathComponent(".\(id).\(ext).icloud")
+            let member = cloud.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+            let stub = cloud.appending(path: ".\(id).\(ext).icloud", directoryHint: .notDirectory)
             try FileManager.default.moveItem(at: member, to: stub)
             XCTAssertEqual(FundStore.fundFileURL(for: stub), member)
         }
@@ -438,9 +438,9 @@ extension StorageFallbackTests {
         let localStore = FundStore(fundsDirectory: local)
         try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
         try await store.writeFund(recoveryFund("broker-asset", value: 900))
-        let tsv = cloud.appendingPathComponent("broker-asset.tsv")
+        let tsv = cloud.appending(path: "broker-asset.tsv", directoryHint: .notDirectory)
         let original = try Data(contentsOf: tsv)
-        try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.json"))
+        try FileManager.default.removeItem(at: cloud.appending(path: "broker-asset.json", directoryHint: .notDirectory))
 
         try await store.migrateToICloudIfNeeded()
 
@@ -456,9 +456,9 @@ extension StorageFallbackTests {
         var newer = recoveryFund("broker-asset", value: 900)
         newer.config.target_apy = 0.37
         try await store.writeFund(newer)
-        let config = cloud.appendingPathComponent("broker-asset.json")
+        let config = cloud.appending(path: "broker-asset.json", directoryHint: .notDirectory)
         let original = try Data(contentsOf: config)
-        try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.tsv"))
+        try FileManager.default.removeItem(at: cloud.appending(path: "broker-asset.tsv", directoryHint: .notDirectory))
 
         try await store.migrateToICloudIfNeeded()
 
@@ -483,7 +483,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(try directoryBytes(cloud), original, "A fund that never reached iCloud is copied")
 
         for ext in ["json", "tsv"] {
-            try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.\(ext)"))
+            try FileManager.default.removeItem(at: cloud.appending(path: "broker-asset.\(ext)", directoryHint: .notDirectory))
         }
         try await store.migrateToICloudIfNeeded()
 
@@ -526,7 +526,7 @@ extension StorageFallbackTests {
         try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
         try await store.migrateToICloudIfNeeded()
         for ext in ["json", "tsv"] {
-            try FileManager.default.removeItem(at: cloud.appendingPathComponent("broker-asset.\(ext)"))
+            try FileManager.default.removeItem(at: cloud.appending(path: "broker-asset.\(ext)", directoryHint: .notDirectory))
         }
         try await localStore.appendEntry(fundId: "broker-asset", entry: entry("2025-02-01", 10))
 
@@ -551,7 +551,7 @@ extension StorageFallbackTests {
         let (store, cloud, _) = try recoveryStore()
         _ = try await store.replaceAllFundsFromBackupJSON(recoveryBackup([recoveryFund("new-asset", value: 300)]))
         for ext in ["json", "tsv"] {
-            try FileManager.default.removeItem(at: cloud.appendingPathComponent("new-asset.\(ext)"))
+            try FileManager.default.removeItem(at: cloud.appending(path: "new-asset.\(ext)", directoryHint: .notDirectory))
         }
         try await store.migrateToICloudIfNeeded()
         XCTAssertTrue(try directoryBytes(cloud).isEmpty)
@@ -597,8 +597,8 @@ extension StorageFallbackTests {
         let folders = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
         var saved: FundData?
         if let folder = folders.first(where: { $0.lastPathComponent.hasPrefix("conflict-") }) {
-            XCTAssertEqual(try directoryBytes(folder.appendingPathComponent("icloud")), before)
-            saved = await FundStore(fundsDirectory: folder.appendingPathComponent("this-device")).readFundById(base.id)
+            XCTAssertEqual(try directoryBytes(folder.appending(path: "icloud", directoryHint: .isDirectory)), before)
+            saved = await FundStore(fundsDirectory: folder.appending(path: "this-device", directoryHint: .isDirectory)).readFundById(base.id)
         }
         return (conflicts, try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
     }
@@ -689,7 +689,7 @@ extension StorageFallbackTests {
         #if os(iOS) && !targetEnvironment(simulator)
         for root in [cloud, local] {
             for ext in ["json", "tsv"] {
-                let attributes = try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent("new-asset.\(ext)").path)
+                let attributes = try FileManager.default.attributesOfItem(atPath: root.appending(path: "new-asset.\(ext)", directoryHint: .notDirectory).path(percentEncoded: false))
                 XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
             }
         }
@@ -741,7 +741,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(recovery.count, 1)
         let recoveryURL = try XCTUnwrap(recovery.first)
         // Directory enumeration may resolve /var to /private/var; the error uses the original root.
-        let recoveryPath = cloud.deletingLastPathComponent().appendingPathComponent(recoveryURL.lastPathComponent).path
+        let recoveryPath = cloud.deletingLastPathComponent().appending(path: recoveryURL.lastPathComponent, directoryHint: .isDirectory).path(percentEncoded: false)
         XCTAssertTrue(failureMessage.contains(recoveryPath), failureMessage)
         XCTAssertEqual(try directoryBytes(recoveryURL), originalCloud)
         XCTAssertEqual(try directoryBytes(local), originalLocal, "other roots must still be restored")
@@ -752,10 +752,10 @@ extension StorageFallbackTests {
         let (store, cloud, _) = try recoveryStore()
         try await store.writeFund(recoveryFund("first-asset", value: 10))
         try await store.writeFund(recoveryFund("second-asset", value: 20))
-        let blockedConfig = cloud.appendingPathComponent("second-asset.json")
+        let blockedConfig = cloud.appending(path: "second-asset.json", directoryHint: .notDirectory)
         try FileManager.default.removeItem(at: blockedConfig)
         try FileManager.default.createDirectory(at: blockedConfig, withIntermediateDirectories: true)
-        let originalSecondTSV = try Data(contentsOf: cloud.appendingPathComponent("second-asset.tsv"))
+        let originalSecondTSV = try Data(contentsOf: cloud.appending(path: "second-asset.tsv", directoryHint: .notDirectory))
         let backup = try recoveryBackup([
             recoveryFund("first-asset", value: 100), recoveryFund("second-asset", value: 200)
         ])
@@ -767,7 +767,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(facade.fund(byId: "first-asset")?.entries.first?.value, 100)
         let persisted = await store.readFundById("first-asset")
         XCTAssertEqual(persisted?.entries.first?.value, 100)
-        XCTAssertEqual(try Data(contentsOf: cloud.appendingPathComponent("second-asset.tsv")), originalSecondTSV)
+        XCTAssertEqual(try Data(contentsOf: cloud.appending(path: "second-asset.tsv", directoryHint: .notDirectory)), originalSecondTSV)
     }
 }
 
@@ -782,11 +782,11 @@ private final class RecoveryFileManager: LocalDocumentsFileManager {
     }
 
     override func moveItem(at srcURL: URL, to dstURL: URL) throws {
-        if dstURL.path == failedInstall, srcURL.lastPathComponent.hasPrefix(".fund-import-") {
+        if dstURL.path(percentEncoded: false) == failedInstall, srcURL.lastPathComponent.hasPrefix(".fund-import-") {
             throw NSError(domain: "RecoveryTest", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "simulated install failure"])
         }
-        if dstURL.path == failedRestore, srcURL.lastPathComponent.hasPrefix(".fund-rollback-") {
+        if dstURL.path(percentEncoded: false) == failedRestore, srcURL.lastPathComponent.hasPrefix(".fund-rollback-") {
             throw NSError(domain: "RecoveryTest", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "simulated restore failure"])
         }
