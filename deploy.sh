@@ -3,18 +3,21 @@ set -euo pipefail
 
 # EscapeMint Swift - TestFlight Deploy (run locally on the maintainer's Mac)
 #
-# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--ios] [--macos] [--all]
+# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--allow-dirty] [--ios] [--macos] [--all] [-h|--help]
 #
 #   Default (no platform flag): every platform the project has a scheme for
 #     (keeps build numbers in lockstep so App Store Connect shows the same
 #     build number on every deliverable).
-#   --ios      : iOS only
-#   --macos    : macOS only
-#   --all      : iOS + macOS (equivalent to no flag)
-#   --no-bump  : do NOT auto-increment CURRENT_PROJECT_VERSION, and do NOT
-#                create the final "build: bump to build N" commit. Use when
-#                the checked-out ref already carries the final build number
-#                (e.g. re-uploading a build that failed after the bump).
+#   --ios         : iOS only (runs EscapeMint_iOS tests)
+#   --macos       : macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
+#   --all         : iOS + macOS (equivalent to no flag)
+#   --skip-tests  : skip pre-deploy unit/UI test suites
+#   --no-bump     : do NOT auto-increment CURRENT_PROJECT_VERSION, and do NOT
+#                   create the final "build: bump to build N" commit. Use when
+#                   the checked-out ref already carries the final build number
+#                   (e.g. re-uploading a build that failed after the bump).
+#   --allow-dirty : allow deploying with uncommitted git changes
+#   -h, --help    : print this usage message and exit
 #
 # Uploads are serial with a 60s gap between each to avoid Apple's CDN
 # rejecting concurrent uploads from the same API key ("another build is
@@ -23,20 +26,104 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if [ -f .env ]; then
-    set -a
-    source .env
-    set +a
-else
-    echo "❌ .env file not found. Copy .env.example to .env and fill in values."
+print_usage() {
+    cat <<'EOF'
+Usage: ./deploy.sh [OPTIONS]
+
+Build, test, archive, and upload EscapeMint to TestFlight locally.
+
+Options:
+  --ios           Deploy iOS only (runs EscapeMint_iOS tests)
+  --macos         Deploy macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
+  --all           Deploy iOS and macOS (default when no platform flag is given)
+  --skip-tests    Skip pre-deploy test execution
+  --no-bump       Do not increment CURRENT_PROJECT_VERSION or commit a bump
+  --allow-dirty   Allow deploying with uncommitted changes in the git working tree
+  -h, --help      Show this help message and exit
+EOF
+}
+
+# Parse flags first so --help and unknown flags fail/exit immediately without
+# touching .env, git, or Xcode.
+SKIP_TESTS=false
+NO_BUMP=false
+ALLOW_DIRTY=false
+BUILD_IOS=false
+BUILD_MACOS=false
+EXPLICIT_IOS=false
+EXPLICIT_MACOS=false
+FAN_OUT=false
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        --skip-tests)  SKIP_TESTS=true ;;
+        --no-bump)     NO_BUMP=true ;;
+        --allow-dirty) ALLOW_DIRTY=true ;;
+        --ios)         EXPLICIT_IOS=true ;;
+        --macos)       EXPLICIT_MACOS=true ;;
+        --all)         FAN_OUT=true ;;
+        *)
+            echo "❌ Unknown argument: $arg" >&2
+            echo "Run ./deploy.sh --help for usage." >&2
+            exit 1
+            ;;
+    esac
+done
+
+# Pre-flight check 1: Require a clean git working tree unless --allow-dirty is set.
+if ! $ALLOW_DIRTY && [ -n "$(git status --porcelain)" ]; then
+    echo "❌ Working tree has uncommitted changes. Commit/stash them first or pass --allow-dirty to override." >&2
+    git status --short >&2
     exit 1
 fi
 
-KEY_PATH="$APPSTORE_API_PRIVATE_KEY_PATH"
-if [ ! -f "$KEY_PATH" ]; then
-    echo "❌ API key not found at: $KEY_PATH"
+# Pre-flight check 2: Load .env and validate required credentials are set and non-placeholder.
+if [ -f .env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source .env
+    set +a
+else
+    echo "❌ .env file not found. Copy .env.example to .env and fill in values." >&2
     exit 1
 fi
+
+require_env_var() {
+    local var_name="$1"
+    local val="${!var_name:-}"
+    if [ -z "$val" ]; then
+        echo "❌ Required .env variable '$var_name' is missing or empty." >&2
+        exit 1
+    fi
+    case "$val" in
+        YOUR_*|REPLACE_*|*XXXXXXXXXX*|changeme|CHANGEME|placeholder|PLACEHOLDER)
+            echo "❌ Required .env variable '$var_name' still contains a placeholder value: $val" >&2
+            exit 1
+            ;;
+    esac
+}
+
+require_env_var TEAM_ID
+require_env_var APPSTORE_API_KEY_ID
+require_env_var APPSTORE_ISSUER_ID
+require_env_var APPSTORE_API_PRIVATE_KEY_PATH
+
+KEY_PATH="${APPSTORE_API_PRIVATE_KEY_PATH/#\~/$HOME}"
+if [ ! -f "$KEY_PATH" ]; then
+    echo "❌ API key not found at: $KEY_PATH" >&2
+    exit 1
+fi
+
+# Pre-flight check 3: Verify required CLI tools are on PATH.
+for required_tool in xcodegen xcodebuild xcrun shasum; do
+    if ! command -v "$required_tool" >/dev/null 2>&1; then
+        echo "❌ Required tool '$required_tool' not found on PATH." >&2
+        exit 1
+    fi
+done
 
 # altool only looks in a short list of directories for the API key (it ignores
 # --authenticationKeyPath style args). Symlink into ~/.private_keys/ so it can
@@ -50,12 +137,19 @@ fi
 
 PROJECT="EscapeMint.xcodeproj"
 BUILD_DIR="$SCRIPT_DIR/build"
+CHECKSUM_LOG="$SCRIPT_DIR/.release-checksums.log"
 
-# Scheme names (kept at the top so cross-porting this script is a 3-line edit)
+# Scheme names (kept at the top so cross-porting this script is a 2-line edit)
 SCHEME_IOS="EscapeMint_iOS"
 SCHEME_MACOS="EscapeMint_macOS"
-SCHEME_TEST="$SCHEME_IOS"
 APP_NAME="EscapeMint"                     # IPA / binary name
+
+# Read MARKETING_VERSION from project.yml for release tagging and provenance logs.
+MARKETING_VERSION=$(grep -E '^[[:space:]]*MARKETING_VERSION:' project.yml | head -1 | awk '{print $2}' | tr -d '"' | tr -d "'")
+if [ -z "$MARKETING_VERSION" ]; then
+    echo "❌ Could not read MARKETING_VERSION from project.yml" >&2
+    exit 1
+fi
 
 # Detect which schemes actually exist in the project. This lets us:
 #   - silently skip missing platforms when --all or the default is used
@@ -66,27 +160,6 @@ has_scheme() { echo "$AVAILABLE_SCHEMES" | grep -qxE "[[:space:]]*$1"; }
 
 HAS_IOS=false;   has_scheme "$SCHEME_IOS"   && HAS_IOS=true
 HAS_MACOS=false; has_scheme "$SCHEME_MACOS" && HAS_MACOS=true
-
-# Parse flags. Explicit per-platform flags (--ios/--macos) are tracked
-# separately from the --all / default fan-out, so we can hard-error on an
-# explicit flag referencing a missing scheme but silently skip missing schemes
-# under --all.
-SKIP_TESTS=false
-NO_BUMP=false
-BUILD_IOS=false
-BUILD_MACOS=false
-EXPLICIT_IOS=false
-EXPLICIT_MACOS=false
-FAN_OUT=false
-for arg in "$@"; do
-    case "$arg" in
-        --skip-tests) SKIP_TESTS=true ;;
-        --no-bump)    NO_BUMP=true ;;
-        --ios)   EXPLICIT_IOS=true ;;
-        --macos) EXPLICIT_MACOS=true ;;
-        --all)   FAN_OUT=true ;;
-    esac
-done
 
 # No per-platform flag and no --all: fan out to every available platform.
 if ! $EXPLICIT_IOS && ! $EXPLICIT_MACOS && ! $FAN_OUT; then
@@ -157,12 +230,44 @@ fi
 echo "⚙️  Regenerating Xcode project..."
 xcodegen generate
 
+snapshot_funds_dir() {
+    local funds_dir="$HOME/Documents/funds"
+    if [ ! -e "$funds_dir" ]; then
+        echo "ABSENT"
+        return 0
+    fi
+    python3 - "$funds_dir" <<'PY'
+import os, sys
+
+root = sys.argv[1]
+if not os.path.isdir(root):
+    st = os.lstat(root)
+    print(f"OTHER\t{st.st_size}\t{st.st_mtime_ns}")
+    sys.exit(0)
+
+entries = []
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    filenames.sort()
+    rel_dir = os.path.relpath(dirpath, root)
+    st = os.lstat(dirpath)
+    entries.append(f"D\t{rel_dir}\t{st.st_mtime_ns}")
+    for name in filenames:
+        full = os.path.join(dirpath, name)
+        rel = os.path.relpath(full, root)
+        st = os.lstat(full)
+        entries.append(f"F\t{rel}\t{st.st_size}\t{st.st_mtime_ns}")
+print("\n".join(entries))
+PY
+}
+
 if ! $SKIP_TESTS; then
-    echo "🧪 Running tests..."
-    # Find a suitable iPhone simulator by UDID. Using an explicit UDID avoids the
-    # "platform=iOS Simulator,name=iPhone 16,OS=latest" mismatch where xcodebuild
-    # resolves 'latest' to a runtime the device isn't registered against.
-    DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "
+    if $BUILD_IOS; then
+        echo "🧪 Running iOS tests..."
+        # Find a suitable iPhone simulator by UDID. Using an explicit UDID avoids the
+        # "platform=iOS Simulator,name=iPhone 16,OS=latest" mismatch where xcodebuild
+        # resolves 'latest' to a runtime the device isn't registered against.
+        DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 preferred = ['iPhone 17 Pro', 'iPhone 17', 'iPhone 16 Pro', 'iPhone 16', 'iPhone 15']
@@ -177,20 +282,44 @@ for runtime, devices in data.get('devices', {}).items():
         if 'iPhone' in d['name'] and d.get('isAvailable', False):
             print(d['udid']); sys.exit(0)
 " 2>/dev/null)
-    if [ -z "$DEVICE_ID" ]; then
-        echo "❌ No available iPhone simulator found for tests"
-        exit 1
+        if [ -z "$DEVICE_ID" ]; then
+            echo "❌ No available iPhone simulator found for tests" >&2
+            exit 1
+        fi
+        DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
+        echo "📱 Test destination: $DESTINATION"
+        xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME_IOS" \
+            -destination "$DESTINATION" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet
+        echo "✅ iOS tests passed"
     fi
-    DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
-    echo "📱 Test destination: $DESTINATION"
-    xcodebuild test \
-        -project "$PROJECT" \
-        -scheme "$SCHEME_TEST" \
-        -destination "$DESTINATION" \
-        -configuration Debug \
-        CODE_SIGNING_ALLOWED=NO \
-        -quiet
-    echo "✅ Tests passed"
+
+    if $BUILD_MACOS; then
+        echo "🧪 Running macOS tests..."
+        # Unsigned macOS runs fall back to ~/Documents/funds. Snapshot its state
+        # before and after EscapeMintTests_macOS so a test touching production
+        # storage aborts the deploy immediately.
+        FUNDS_BEFORE=$(snapshot_funds_dir)
+        xcodebuild test \
+            -project "$PROJECT" \
+            -scheme "$SCHEME_MACOS" \
+            -only-testing:EscapeMintTests_macOS \
+            -destination 'platform=macOS' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -quiet
+        FUNDS_AFTER=$(snapshot_funds_dir)
+        if [ "$FUNDS_BEFORE" != "$FUNDS_AFTER" ]; then
+            echo "❌ macOS tests created or modified files in ~/Documents/funds — aborting deploy!" >&2
+            exit 1
+        fi
+        echo "✅ macOS tests passed (~/Documents/funds untouched)"
+    fi
 fi
 
 rm -rf "$BUILD_DIR"
@@ -359,6 +488,24 @@ fi
 
 echo "✅ Build $NEW_BUILD submitted to TestFlight."
 
+# Compute SHA-256 digests of exported artifacts before cleaning $BUILD_DIR.
+CHECKSUMS_TEXT=""
+PLATFORMS_DEPLOYED=""
+if $BUILD_IOS && [ -n "${IPA_PATH:-}" ] && [ -f "$IPA_PATH" ]; then
+    IOS_SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+    CHECKSUMS_TEXT="${CHECKSUMS_TEXT}iOS:   ${IOS_SHA256}  $(basename "$IPA_PATH")"$'\n'
+    PLATFORMS_DEPLOYED="iOS"
+fi
+if $BUILD_MACOS && [ -n "${PKG_PATH:-}" ] && [ -f "$PKG_PATH" ]; then
+    MACOS_SHA256=$(shasum -a 256 "$PKG_PATH" | awk '{print $1}')
+    CHECKSUMS_TEXT="${CHECKSUMS_TEXT}macOS: ${MACOS_SHA256}  $(basename "$PKG_PATH")"$'\n'
+    if [ -n "$PLATFORMS_DEPLOYED" ]; then
+        PLATFORMS_DEPLOYED="${PLATFORMS_DEPLOYED}, macOS"
+    else
+        PLATFORMS_DEPLOYED="macOS"
+    fi
+fi
+
 # Commit the build number bump only after all uploads succeed, so a failed deploy
 # doesn't leave a permanently-consumed build number committed to main. DEPLOY_SUCCESS
 # is flipped AFTER `git commit` succeeds — if the commit itself fails (hooks, config
@@ -373,5 +520,29 @@ if ! $NO_BUMP; then
     echo "📝 Committed build number bump"
 fi
 
+# Record release provenance (date, commit SHA, build number, SHA-256 checksums)
+# in the gitignored local log file before removing $BUILD_DIR.
+RELEASE_TAG="v${MARKETING_VERSION}-b${NEW_BUILD}"
+RELEASE_COMMIT=$(git rev-parse HEAD)
+RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+{
+    echo "=== $RELEASE_TAG | $RELEASE_DATE | $RELEASE_COMMIT | build $NEW_BUILD | $PLATFORMS_DEPLOYED ==="
+    printf "%s" "$CHECKSUMS_TEXT"
+    echo ""
+} >> "$CHECKSUM_LOG"
+echo "🔐 Recorded SHA-256 checksums in $(basename "$CHECKSUM_LOG")"
+
+# Create an annotated git tag on the release commit (or on HEAD when --no-bump
+# is used) if the tag does not already exist.
+if git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+    echo "🏷️  Tag $RELEASE_TAG already exists; skipping tag creation"
+else
+    TAG_MESSAGE=$(printf "Release %s (build %s)\n\nPlatforms: %s\n\nSHA-256 Checksums:\n%s" \
+        "$RELEASE_TAG" "$NEW_BUILD" "$PLATFORMS_DEPLOYED" "$CHECKSUMS_TEXT")
+    git tag -a "$RELEASE_TAG" -m "$TAG_MESSAGE"
+    echo "🏷️  Created annotated tag $RELEASE_TAG"
+fi
+
 rm -rf "$BUILD_DIR"
 echo "🧹 Cleaned build artifacts"
+echo "📌 Push commit and tag with: git push --follow-tags"
