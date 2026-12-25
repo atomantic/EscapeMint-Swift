@@ -1,7 +1,6 @@
 #if os(macOS)
 import AppKit
 import UniformTypeIdentifiers
-import SwiftUI
 
 @MainActor
 func showOpenPanel(

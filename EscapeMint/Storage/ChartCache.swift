@@ -28,7 +28,6 @@ struct DashboardScope: Hashable, Sendable {
 /// escapes the main actor, the stored value types need no `Sendable` conformance.
 @MainActor @Observable
 final class ChartCache {
-    static let maxCachedFunds = 10
     static let shared: ChartCache = {
         let cache = ChartCache()
         #if os(iOS)
@@ -148,7 +147,7 @@ final class ChartCache {
         chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"]?.unwrap(as: T.self)
     }
 
-    func cacheChartPoints<T>(_ points: [T], type: T.Type, fundId: String, version: Int) {
+    func cacheChartPoints<T>(_ points: [T], fundId: String, version: Int) {
         guard let entry = CachedChartPoints.wrap(points) else { return }
         chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"] = entry
     }

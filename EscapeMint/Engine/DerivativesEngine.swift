@@ -202,7 +202,7 @@ func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metri
 
 // MARK: - Derivatives Per-Entry Computed Data
 
-func computeDerivativesEntryRows(entries: [FundEntry], config: FundConfig) -> [ComputedEntryRow] {
+func computeDerivativesEntryRows(entries: [FundEntry]) -> [ComputedEntryRow] {
     let startDate = entries.first?.date ?? ""
     var acc = DerivativesAccumulator()
 

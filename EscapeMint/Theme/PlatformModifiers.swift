@@ -523,15 +523,6 @@ extension View {
     }
 
     @ViewBuilder
-    func numberKeyboard() -> some View {
-        #if os(iOS)
-        self.keyboardType(.numberPad)
-        #else
-        self
-        #endif
-    }
-
-    @ViewBuilder
     func noAutoCapitalization() -> some View {
         #if os(iOS)
         self.textInputAutocapitalization(.never)

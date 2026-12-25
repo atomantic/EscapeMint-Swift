@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 private struct EditTarget: Identifiable {
     let id = UUID()
@@ -175,7 +174,7 @@ struct FundDetailView: View {
                         #else
                         stateCard(summary: summary)
                         if fund.entries.count >= 3 || summary.closedMetrics != nil {
-                            chartsStackIOS(fund: fund, summary: summary)
+                            chartsStackIOS(fund: fund)
                         }
                         #endif
                     }
@@ -413,7 +412,7 @@ struct FundDetailView: View {
     // MARK: - Charts (iOS - stacked)
 
     @ViewBuilder
-    private func chartsStackIOS(fund: FundData, summary: FundSummary) -> some View {
+    private func chartsStackIOS(fund: FundData) -> some View {
         if fund.config.fund_type == .derivatives {
             derivativesChartContent()
         } else {

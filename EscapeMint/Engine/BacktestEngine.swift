@@ -168,7 +168,6 @@ struct BacktestResult {
     let sumCashInterest: Double
 
     // Legacy convenience
-    var totalGain: Double { liquidGain }
     var gainPct: Double { totalInvested > 0 ? liquidGain / totalInvested : 0 }
     var apy: Double { liquidAPY }
 

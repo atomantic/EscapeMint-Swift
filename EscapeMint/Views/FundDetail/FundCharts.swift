@@ -36,7 +36,7 @@ extension View {
                 } else {
                     let computed = await Task.detached(priority: priority, operation: compute).value
                     guard !Task.isCancelled else { return }
-                    ChartCache.shared.cacheChartPoints(computed, type: T.self, fundId: fundId, version: version)
+                    ChartCache.shared.cacheChartPoints(computed, fundId: fundId, version: version)
                     points.wrappedValue = computed
                 }
             }

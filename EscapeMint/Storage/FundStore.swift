@@ -657,7 +657,7 @@ actor FundStore {
         if !hasTSV && !hasConfig {
             if hasSyncedCopies, try !hasOfflineChanges(id: id, local: local, synced: synced) {
                 Self.logger.info("☁️ fund deleted on another device, moving local copy to backups: \(id, privacy: .private)")
-                try archiveDeletedFund(id: id, local: local, synced: synced)
+                try archiveDeletedFund(id: id, local: local)
                 return
             }
             try replaceFundPair(id: id, configData: Data(contentsOf: local.config), tsvData: Data(contentsOf: local.tsv))
@@ -792,7 +792,7 @@ actor FundStore {
         try? fileManager.removeItem(at: copy.tsv)
     }
 
-    private func archiveDeletedFund(id: String, local: FundFiles, synced: URL) throws {
+    private func archiveDeletedFund(id: String, local: FundFiles) throws {
         let stamp = Self.backupDateFormatter.string(from: Date())
         let archive = backupsDirectory.appending(path: "deleted-elsewhere-\(stamp)", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: archive, withIntermediateDirectories: true)

@@ -72,8 +72,6 @@ private struct PriceTargetPoint: Identifiable {
     let x: Double
     let price: Double
     let target: Double
-    var buyZoneBottom: Double { min(price, target) }
-    var sellZoneTop: Double { max(price, target) }
 }
 
 private struct BuySellBadge: Identifiable {

@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 struct PlatformDetailView: View {
     let platform: String

@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 private struct BacktestMetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900

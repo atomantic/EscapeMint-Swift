@@ -644,7 +644,7 @@ struct ComputedEntryRow: Equatable {
 func computeEntryRows(entries: [FundEntry], config: FundConfig) -> [ComputedEntryRow] {
     // Derivatives funds use chart data for per-entry metrics
     if config.fund_type == .derivatives {
-        return computeDerivativesEntryRows(entries: entries, config: config)
+        return computeDerivativesEntryRows(entries: entries)
     }
 
     let isCash = isCashFund(config.fund_type)

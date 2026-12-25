@@ -2,8 +2,6 @@ import Foundation
 import os
 #if os(iOS)
 import UIKit
-#else
-import AppKit
 #endif
 
 /// Monitors the iCloud ubiquity container for file changes from other devices
