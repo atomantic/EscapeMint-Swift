@@ -27,6 +27,7 @@ struct GuidedAddEntryView: View {
     private var fund: FundData? { FundDataStore.shared.fund(byId: fundId) }
 
     @State private var step: Int = 1
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @State private var date = Date()
 
     // Step 1 — direct mode
@@ -202,6 +203,11 @@ struct GuidedAddEntryView: View {
             .safeAreaInset(edge: .top) { topBar }
             .safeAreaInset(edge: .bottom) { bottomBar }
             .onAppear(perform: seedIfNeeded)
+            .onChange(of: step) { _, _ in
+                Task { @MainActor in
+                    isStepTitleFocused = true
+                }
+            }
         }
     }
 
@@ -213,6 +219,8 @@ struct GuidedAddEntryView: View {
             Spacer()
             Text(stepTitle)
                 .font(.headline)
+                .sectionHeading()
+                .accessibilityFocused($isStepTitleFocused)
             Spacer()
             // Spacer balance so title stays centered
             Text("Cancel").opacity(0).accessibilityHidden(true)
@@ -474,6 +482,7 @@ struct GuidedAddEntryView: View {
 private struct GuidedStepIndicator: View {
     let step: Int
     let total: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 6) {
@@ -481,9 +490,11 @@ private struct GuidedStepIndicator: View {
                 Capsule()
                     .fill(i <= step ? Color.mint : Color.textMuted.opacity(0.25))
                     .frame(width: i == step ? 22 : 7, height: 6)
-                    .animation(.easeInOut(duration: 0.2), value: step)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: step)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(step) of \(total)")
     }
 }
 
@@ -588,9 +599,6 @@ private struct BigDollarInput: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.bgCard)
         )
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { focused = true }
-        }
         #if os(iOS)
         .onChange(of: focused) { _, isFocused in
             if isFocused {

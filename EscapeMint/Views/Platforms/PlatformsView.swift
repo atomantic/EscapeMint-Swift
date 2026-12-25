@@ -104,6 +104,7 @@ struct PlatformsView: View {
                 Text("Platforms")
                     .font(.largeTitle).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 Text("\(count) platform\(count == 1 ? "" : "s")")
                     .font(.subheadline).foregroundColor(.textSecondary)
             }
@@ -176,6 +177,7 @@ struct PlatformsView: View {
                     Text(info.name.capitalized)
                         .font(.headline).fontWeight(.semibold)
                         .foregroundColor(.textPrimary)
+                        .sectionHeading()
                     Text("\(info.activeFundCount) active / \(info.fundCount) total fund\(info.fundCount == 1 ? "" : "s")")
                         .font(.caption).foregroundColor(.textSecondary)
                 }
@@ -247,8 +249,10 @@ struct PlatformsView: View {
         VStack(spacing: 12) {
             Image(systemName: "building.2")
                 .font(.largeTitle).foregroundColor(.mint)
+                .accessibilityHidden(true)
             Text("No platforms yet")
                 .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                .sectionHeading()
             Text("Platforms are created automatically when you add a fund. Head to the Dashboard to get started.")
                 .font(.subheadline).foregroundColor(.textSecondary)
                 .multilineTextAlignment(.center)

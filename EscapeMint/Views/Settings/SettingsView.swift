@@ -45,6 +45,7 @@ struct SettingsView: View {
     @State private var showLoadingPreview = false
     #endif
     #if os(iOS)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: SettingsTab = .general
     #endif
 
@@ -161,7 +162,7 @@ struct SettingsView: View {
         VStack(spacing: 0) {
             Picker("Settings Tab", selection: Binding(
                 get: { selectedTab },
-                set: { newVal in withAnimation(.easeInOut(duration: 0.15)) { selectedTab = newVal } }
+                set: { newVal in withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { selectedTab = newVal } }
             )) {
                 ForEach(SettingsTab.allCases, id: \.self) { tab in
                     Text(tab.rawValue).tag(tab)
@@ -181,7 +182,7 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .animation(.easeInOut(duration: 0.15), value: selectedTab)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selectedTab)
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)

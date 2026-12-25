@@ -17,6 +17,7 @@ struct FundCardView: View {
                 Circle()
                     .fill(Color.forCategory(fund.config.category))
                     .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
                 Text(fund.ticker.uppercased())
                     .font(.headline).foregroundColor(.textPrimary)
                 Text(features.label)
@@ -73,6 +74,7 @@ struct FundCardView: View {
         }
         .padding(12)
         .cardStyle()
+        .accessibilityElement(children: .combine)
     }
 }
 

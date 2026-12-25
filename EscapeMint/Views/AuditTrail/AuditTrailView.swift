@@ -67,6 +67,7 @@ struct AuditTrailView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Audit Trail")
                             .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                            .sectionHeading()
                         Text("\(allEntries.count) total entries")
                             .font(.subheadline).foregroundColor(.textSecondary)
                     }
@@ -100,6 +101,7 @@ struct AuditTrailView: View {
                             .accessibilityHidden(true)
                         Text("No entries found")
                             .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                            .sectionHeading()
                         Text("Adjust your filters or add entries to your funds.")
                             .font(.subheadline).foregroundColor(.textSecondary)
                             .multilineTextAlignment(.center)
@@ -282,6 +284,7 @@ struct AuditTrailView: View {
             .padding(.vertical, 8)
             .padding(.horizontal, 12)
             .background(Color.bgCard.opacity(0.8))
+            .accessibilityHidden(true)
 
             Divider()
 
@@ -304,12 +307,29 @@ struct AuditTrailView: View {
                     .background(Color.bgCard)
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
 
                 Divider().opacity(0.5)
             }
         }
         .background(Color.bgCard)
         .cornerRadius(8)
+    }
+
+    private func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
+        var columns: [AccessibleTableColumn] = [
+            AccessibleTableColumn("Date", value: entry.date),
+            AccessibleTableColumn("Fund", value: entry.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: entry.platform),
+            AccessibleTableColumn("Value", value: formatCurrency(entry.value)),
+            AccessibleTableColumn("Action", value: entry.action?.rawValue),
+            AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
+            AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) })
+        ]
+        if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+            columns.append(AccessibleTableColumn("Notes", value: notes))
+        }
+        return columns
     }
 
     // MARK: - iOS Entries List
@@ -353,6 +373,7 @@ struct AuditTrailView: View {
                     .cornerRadius(8)
                 }
                 .buttonStyle(.plain)
+                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
             }
         }
     }

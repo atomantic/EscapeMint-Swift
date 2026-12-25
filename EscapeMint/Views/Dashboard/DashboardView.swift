@@ -35,6 +35,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -376,6 +377,7 @@ struct DashboardView: View, SizeClassAware {
                 Text("Dashboard")
                     .font(.largeTitle).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 if store.isLoaded && !store.funds.isEmpty {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
                         .font(.subheadline).foregroundColor(.textSecondary)
@@ -589,6 +591,7 @@ struct DashboardView: View, SizeClassAware {
                                 .font(.caption2).foregroundColor(.textMuted)
                         }
                     }
+                    .sectionHeading()
                     .padding(.top, 8)
                 }
             }
@@ -652,6 +655,7 @@ struct DashboardView: View, SizeClassAware {
                                     .font(.caption2).foregroundColor(.textMuted)
                             }
                         }
+                        .sectionHeading()
                         .padding(.top, 8)
                     }
                 }
@@ -677,6 +681,7 @@ struct DashboardView: View, SizeClassAware {
                 .foregroundColor(.textMuted)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.bgInput.opacity(0.5))
+                .accessibilityHidden(true)
 
                 ForEach(activeSummaries, id: \.fund.id) { s in
                     Button {
@@ -699,19 +704,15 @@ struct DashboardView: View, SizeClassAware {
                                 Text(formatCurrency(s.metrics.realizedGains))
                                     .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                    .accessibilityLabel("Realized \(gainLossWord(s.metrics.realizedGains)) \(formatCurrency(s.metrics.realizedGains))")
                                 Text(formatPercent(s.realizedAPY))
                                     .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                    .accessibilityLabel("Realized APY \(gainLossWord(s.realizedAPY)) \(formatPercent(s.realizedAPY))")
                                 Text(formatCurrency(s.liquidGain))
                                     .foregroundColor(Color.gain(s.liquidGain))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                    .accessibilityLabel("Liquid \(gainLossWord(s.liquidGain)) \(formatCurrency(s.liquidGain))")
                                 Text(formatPercent(s.liquidAPY))
                                     .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                    .accessibilityLabel("Liquid APY \(gainLossWord(s.liquidAPY)) \(formatPercent(s.liquidAPY))")
                                 Text("\(s.fund.entries.count)")
                                     .foregroundColor(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -725,6 +726,7 @@ struct DashboardView: View, SizeClassAware {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                     Divider().background(Color.bgInput)
                 }
@@ -733,9 +735,19 @@ struct DashboardView: View, SizeClassAware {
         }
     }
 
-    // Conveys the color-coded gain/loss state to VoiceOver, which can't perceive the tint.
-    private func gainLossWord(_ value: Double) -> String {
-        value >= 0 ? "gain" : "loss"
+    private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+        [
+            AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: s.fund.platform),
+            AccessibleTableColumn("Type", value: s.features.label),
+            AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
+            AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
+            .signed("Realized", formattedValue: formatCurrency(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
+            .signed("Realized APY", formattedValue: formatPercent(s.realizedAPY), numericValue: s.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrency(s.liquidGain), numericValue: s.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercent(s.liquidAPY), numericValue: s.liquidAPY),
+            AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
+        ]
     }
 
     private var tableColumns: [(label: String, alignment: Alignment)] {
@@ -755,6 +767,7 @@ struct DashboardView: View, SizeClassAware {
                 .accessibilityHidden(true)
             Text("No funds yet")
                 .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                .sectionHeading()
             Text("Create a fund or import a folder of fund files. To restore a JSON backup, open Settings.")
                 .font(.subheadline).foregroundColor(.textSecondary)
                 .multilineTextAlignment(.center)
@@ -789,7 +802,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func toggleDashPlatform(_ platform: String, closed: Bool) {
         let key = dashPlatformKey(platform, closed: closed)
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             if collapsedDashPlatforms.contains(key) {
                 collapsedDashPlatforms.remove(key)
             } else {

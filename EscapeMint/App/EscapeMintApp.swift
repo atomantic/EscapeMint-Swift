@@ -650,6 +650,7 @@ struct MacContentView: View {
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
                     .foregroundColor(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 if store.isICloud {
                     Button {

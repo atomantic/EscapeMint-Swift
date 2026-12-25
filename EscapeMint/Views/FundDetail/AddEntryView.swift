@@ -9,10 +9,8 @@ struct NumericFieldRow: View {
     @Binding var text: String
     var hint: String? = nil
     var sign: String? = nil
-    var autoFocus: Bool = false
 
     @FocusState private var isFocused: Bool
-    @State private var hasAutoFocused = false
 
     private var formulaHint: String? {
         guard isFormula(text) else { return nil }
@@ -65,13 +63,6 @@ struct NumericFieldRow: View {
                     .font(.caption)
                     .foregroundColor(.textMuted)
                     .frame(minWidth: 50, alignment: .trailing)
-            }
-        }
-        .onAppear {
-            guard autoFocus, !hasAutoFocused else { return }
-            hasAutoFocused = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                isFocused = true
             }
         }
         #if os(iOS)
@@ -228,7 +219,7 @@ struct AddEntryView: View {
     private var cashForm: some View {
         Section {
             DatePicker("Date", selection: $date, displayedComponents: .date)
-            NumericFieldRow(label: "Cash Balance ($)", text: $value, autoFocus: true)
+            NumericFieldRow(label: "Cash Balance ($)", text: $value)
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $amount)
         } footer: {
             if cashEntry == nil {
@@ -265,7 +256,7 @@ struct AddEntryView: View {
 
         Section {
             NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $value)
-            NumericFieldRow(label: "Amount ($)", placeholder: action == .HOLD ? "N/A" : "Buy/sell amount", text: $amount, autoFocus: true)
+            NumericFieldRow(label: "Amount ($)", placeholder: action == .HOLD ? "N/A" : "Buy/sell amount", text: $amount)
                 .disabled(action == .HOLD)
                 .opacity(action == .HOLD ? 0.5 : 1)
         } header: {

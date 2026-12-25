@@ -12,7 +12,7 @@ struct EscapeMintLoadingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
             let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
             VStack(spacing: 28) {
                 VStack(spacing: 10) {
@@ -24,6 +24,7 @@ struct EscapeMintLoadingView: View {
                     Text("EscapeMint")
                         .font(.system(.largeTitle, design: .rounded, weight: .bold))
                         .foregroundStyle(Color.textPrimary)
+                        .sectionHeading()
                 }
 
                 VStack(spacing: 16) {
@@ -68,10 +69,13 @@ struct EscapeMintLoadingBanner: View {
     var totalCount: Int = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isMotionPaused = false
+
+    private var motionPaused: Bool { reduceMotion || isMotionPaused }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
-            let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: motionPaused)) { timeline in
+            let time = motionPaused ? 0 : timeline.date.timeIntervalSinceReferenceDate
             HStack(spacing: 12) {
                 MiniMarketPulse(time: time)
                     .frame(width: 64, height: 36)
@@ -94,6 +98,19 @@ struct EscapeMintLoadingBanner: View {
                 }
 
                 Spacer()
+                if !reduceMotion {
+                    Button {
+                        isMotionPaused.toggle()
+                    } label: {
+                        Image(systemName: isMotionPaused ? "play.circle" : "pause.circle")
+                            .font(.callout)
+                            .foregroundColor(.textSecondary)
+                            .minAccessibleTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
+                    .help(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
+                }
                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                     .font(.callout)
                     .foregroundColor(.mint)

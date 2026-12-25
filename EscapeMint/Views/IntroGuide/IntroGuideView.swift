@@ -3,6 +3,7 @@ import SwiftUI
 struct IntroGuideView: View {
     @Binding var isPresented: Bool
     @State private var currentStep = 1
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var modePreloader: ModeComparisonPreloader { .shared }
@@ -32,6 +33,8 @@ struct IntroGuideView: View {
 
                     Text(stepData.title)
                         .font(.title2).fontWeight(.bold).foregroundColor(.textPrimary)
+                        .sectionHeading()
+                        .accessibilityFocused($isStepTitleFocused)
 
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(stepData.content.enumerated()), id: \.offset) { _, item in
@@ -55,6 +58,11 @@ struct IntroGuideView: View {
         .frame(minWidth: 700, idealWidth: 900, minHeight: 500, idealHeight: 700)
         #endif
         .task { ModeComparisonPreloader.shared.preload() }
+        .onChange(of: currentStep) { _, _ in
+            Task { @MainActor in
+                isStepTitleFocused = true
+            }
+        }
     }
 
     // MARK: - Header
