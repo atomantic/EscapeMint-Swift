@@ -134,7 +134,10 @@ struct EscapeMintApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             guard !RuntimeEnvironment.isRunningUnitTests else { return }
             if newPhase == .background { AuthManager.shared.lock() }
-            if newPhase == .active { Task { await FundDataStore.shared.refreshForNewDay() } }
+            if newPhase == .active {
+                AuthManager.shared.reconcileDeferredLockState()
+                Task { await FundDataStore.shared.refreshForNewDay() }
+            }
         }
         #if os(macOS)
         Settings {

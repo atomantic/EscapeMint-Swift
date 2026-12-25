@@ -310,38 +310,88 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
-    func testAuthManagerFallsBackToUserDefaultsOnInitialReadError() {
-        let defaultsWithLegacy = makeScratchDefaults()
-        defaultsWithLegacy.set(true, forKey: AppStorageKeys.biometricAuth)
-        var readCount = 0
+    func testKeychainReadErrorFailsClosedAndUnlocksOnlyWhenConfirmedDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.biometricAuth)
 
-        let authWithLegacy = AuthManager(
-            readEnabled: {
-                readCount += 1
-                throw KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
-            },
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
             contextFactory: DeferredAuthenticationContextFactory(),
-            defaults: defaultsWithLegacy
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: defaults
         )
 
-        XCTAssertTrue(authWithLegacy.isEnabled, "Keychain read error should fall back to legacy UserDefaults value")
-        XCTAssertFalse(authWithLegacy.isUnlocked)
-        XCTAssertTrue(authWithLegacy.isEnabled)
-        XCTAssertEqual(readCount, 1)
+        XCTAssertTrue(auth.isEnabled, "Unreadable Keychain must fail closed as enabled")
+        XCTAssertFalse(auth.isUnlocked, "Unreadable Keychain must not unlock the app")
+        XCTAssertEqual(externalLockChanges, [true], "Unreadable Keychain must lock external portfolio access")
 
-        let emptyDefaults = makeScratchDefaults()
-        let authWithoutLegacy = AuthManager(
-            readEnabled: {
-                readCount += 1
-                throw KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
-            },
+        // Still unreadable on active phase — must remain locked.
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        // Recovery confirming disabled unlocks automatically and restores external access.
+        readResult = .success(false)
+        auth.reconcileDeferredLockState()
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "Confirming disabled after Keychain recovery must unlock")
+        XCTAssertEqual(externalLockChanges, [true, false])
+    }
+
+    @MainActor
+    func testKeychainRecoveryConfirmingEnabledRemainsLocked() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
             contextFactory: DeferredAuthenticationContextFactory(),
-            defaults: emptyDefaults
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: makeScratchDefaults()
         )
 
-        XCTAssertFalse(authWithoutLegacy.isEnabled, "Keychain read error without legacy key should default to disabled")
-        XCTAssertTrue(authWithoutLegacy.isUnlocked)
-        XCTAssertEqual(readCount, 2)
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(externalLockChanges, [true])
+
+        readResult = .success(true)
+        auth.reconcileDeferredLockState()
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked, "Confirming enabled after Keychain recovery must keep app locked")
+        XCTAssertEqual(externalLockChanges, [true], "External portfolio access must remain locked")
+    }
+
+    @MainActor
+    func testAuthenticateReconcilesDeferredLockStateWithoutPromptWhenDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var externalLockChanges: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: factory,
+            externalAccessChanged: { externalLockChanges.append($0) },
+            defaults: makeScratchDefaults()
+        )
+
+        XCTAssertFalse(auth.isUnlocked)
+        readResult = .success(false)
+        auth.authenticate()
+
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked, "authenticate() must unlock without prompting when Keychain confirms disabled")
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertEqual(factory.context.evaluationCount, 0, "Should not prompt biometrics when lock is disabled")
+        XCTAssertEqual(externalLockChanges, [true, false])
     }
 
     // MARK: - DCANotificationManager
