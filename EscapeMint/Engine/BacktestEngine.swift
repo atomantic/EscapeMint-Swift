@@ -76,6 +76,10 @@ struct BacktestConfig: Equatable {
     // Optional
     var cashAPY: Double = 0.04
 
+    var totalAllocation: Double {
+        spxlPct + vtiPct + brgnxPct + tqqqPct + btcPct + gldPct + slvPct + qqqPct + soxxPct + soxlPct
+    }
+
     var allocations: [(ticker: String, pct: Double)] {
         [
             ("SPXL", spxlPct), ("VTI", vtiPct), ("BRGNX", brgnxPct),
@@ -83,6 +87,66 @@ struct BacktestConfig: Equatable {
             ("QQQ", qqqPct), ("SOXX", soxxPct), ("SOXL", soxlPct)
         ].filter { $0.pct > 0 }
     }
+
+    /// Scales active allocation weights proportionally to sum to 1.0 in 5% steps,
+    /// assigning any rounding remainder to the largest active asset.
+    mutating func normalizeAllocations() {
+        let total = totalAllocation
+        guard total > 0 else { return }
+
+        let keyPaths: [WritableKeyPath<BacktestConfig, Double>] = [
+            \.spxlPct, \.vtiPct, \.brgnxPct, \.tqqqPct, \.btcPct,
+            \.gldPct, \.slvPct, \.qqqPct, \.soxxPct, \.soxlPct
+        ]
+
+        let totalSteps = 20 // 20 * 5% = 100%
+        var steps = [Int](repeating: 0, count: keyPaths.count)
+        var largestIndex: Int?
+        var largestRawValue = 0.0
+
+        for (index, keyPath) in keyPaths.enumerated() {
+            let raw = self[keyPath: keyPath]
+            guard raw > 0 else { continue }
+            if largestIndex == nil || raw > largestRawValue {
+                largestIndex = index
+                largestRawValue = raw
+            }
+            steps[index] = Int(((raw / total) * Double(totalSteps)).rounded())
+        }
+
+        var remainder = totalSteps - steps.reduce(0, +)
+        if let largestIndex, remainder != 0 {
+            let adjusted = steps[largestIndex] + remainder
+            if adjusted >= 0 {
+                steps[largestIndex] = adjusted
+                remainder = 0
+            } else {
+                remainder += steps[largestIndex]
+                steps[largestIndex] = 0
+            }
+        }
+
+        // Defensive fallback if a negative remainder exceeds the largest single bucket.
+        if remainder < 0 {
+            let descending = steps.indices.sorted { steps[$0] > steps[$1] }
+            for index in descending where remainder < 0 && steps[index] > 0 {
+                let take = min(steps[index], -remainder)
+                steps[index] -= take
+                remainder += take
+            }
+        }
+
+        for (index, keyPath) in keyPaths.enumerated() {
+            self[keyPath: keyPath] = Double(steps[index]) * 0.05
+        }
+    }
+}
+
+enum BacktestError: Error, Equatable, Sendable {
+    case noAllocation
+    case invalidDateRange
+    case insufficientDateOverlap
+    case missingHistoricalData
 }
 
 struct BacktestResult {
@@ -312,13 +376,26 @@ func computeAvailableDateRange(historicalData: [String: HistoricalData], allocat
 // MARK: - Backtest Runner
 
 func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData], dateRange: BacktestDateRange? = nil) -> BacktestResult? {
+    try? runBacktestResult(config: config, historicalData: historicalData, dateRange: dateRange).get()
+}
+
+func runBacktestResult(config: BacktestConfig, historicalData: [String: HistoricalData], dateRange: BacktestDateRange? = nil) -> Result<BacktestResult, BacktestError> {
     let allocations = config.allocations
-    guard !allocations.isEmpty else { return nil }
+    let totalWeight = config.totalAllocation
+    guard !allocations.isEmpty, totalWeight > 0 else { return .failure(.noAllocation) }
+
+    if let range = dateRange, range.start > range.end {
+        return .failure(.invalidDateRange)
+    }
+
+    let normalizedAllocations = allocations.map { (ticker: $0.ticker, weight: $0.pct / totalWeight) }
 
     // Find common date range
     var commonDates: [String]?
-    for (ticker, pct) in allocations where pct > 0 {
-        guard let hist = historicalData[ticker] else { return nil }
+    for (ticker, _) in normalizedAllocations {
+        guard let hist = historicalData[ticker], !hist.prices.isEmpty else {
+            return .failure(.missingHistoricalData)
+        }
         let dates = hist.prices.map(\.date)
         if let existing = commonDates {
             let dateSet = Set(dates)
@@ -327,43 +404,47 @@ func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData
             commonDates = dates
         }
     }
-    guard var dates = commonDates?.sorted(), dates.count >= 2 else { return nil }
+    guard var dates = commonDates?.sorted(), dates.count >= 2 else {
+        return .failure(.insufficientDateOverlap)
+    }
 
     // Apply date range filter
     if let range = dateRange {
         dates = dates.filter { $0 >= range.start && $0 <= range.end }
-        guard dates.count >= 2 else { return nil }
+        guard dates.count >= 2 else { return .failure(.insufficientDateOverlap) }
     }
 
     // Build price lookup dictionaries for O(1) access
     var priceLookups: [String: [String: Double]] = [:]
-    for (ticker, _) in allocations {
-        guard let hist = historicalData[ticker] else { return nil }
+    for (ticker, _) in normalizedAllocations {
+        guard let hist = historicalData[ticker] else { return .failure(.missingHistoricalData) }
         priceLookups[ticker] = Dictionary(uniqueKeysWithValues: hist.prices.map { ($0.date, $0.value) })
     }
 
     // Build dividend lookup
     var dividendLookups: [String: [HistoricalData.DividendPoint]] = [:]
-    for (ticker, _) in allocations {
+    for (ticker, _) in normalizedAllocations {
         guard let hist = historicalData[ticker] else { continue }
         dividendLookups[ticker] = hist.dividends ?? []
     }
 
     // Build blended price series (normalized to 100 at start)
     var basePrices: [String: Double] = [:]
-    for (ticker, _) in allocations {
-        guard let firstPrice = priceLookups[ticker]?[dates[0]] else { return nil }
+    for (ticker, _) in normalizedAllocations {
+        guard let firstPrice = priceLookups[ticker]?[dates[0]], firstPrice > 0 else {
+            return .failure(.missingHistoricalData)
+        }
         basePrices[ticker] = firstPrice
     }
 
     var blendedPrices: [(date: String, price: Double)] = []
     for date in dates {
         var blended = 0.0
-        for (ticker, pct) in allocations {
+        for (ticker, weight) in normalizedAllocations {
             guard let base = basePrices[ticker],
                   let priceValue = priceLookups[ticker]?[date] else { continue }
             let normalized = (priceValue / base) * 100.0
-            blended += normalized * pct
+            blended += normalized * weight
         }
         blendedPrices.append((date, blended))
     }
@@ -472,9 +553,9 @@ func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData
                 costBasis += buyAmount
 
                 // Track equivalent shares per asset for dividends
-                for (ticker, pct) in allocations {
+                for (ticker, weight) in normalizedAllocations {
                     guard let basePrice = basePrices[ticker], basePrice > 0 else { continue }
-                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyAmount * pct) / basePrice
+                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyAmount * weight) / basePrice
                 }
 
                 // Add this buy to the discount-factor accumulator
@@ -580,7 +661,7 @@ func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData
         }
     }
 
-    return BacktestResult(
+    return .success(BacktestResult(
         entries: entries, trades: trades,
         finalValue: finalValue,
         totalInvested: totalInvested,
@@ -596,5 +677,5 @@ func runBacktest(config: BacktestConfig, historicalData: [String: HistoricalData
         daysElapsed: daysElapsed,
         sumDividends: sumDividends,
         sumCashInterest: sumCashInterest
-    )
+    ))
 }

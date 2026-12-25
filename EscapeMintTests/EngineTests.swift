@@ -1021,6 +1021,187 @@ final class EngineTests: XCTestCase {
         XCTAssertNil(result)
     }
 
+    func testRunBacktestNormalizesOver100AndUnder100WeightsIdentically() {
+        let spxlPrices = (0..<52).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 + Double(i) * 1.2
+            )
+        }
+        let btcPrices = (0..<52).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 50000.0 + Double(i) * 800.0
+            )
+        }
+        let spxlDividends = [
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(12, from: "2024-01-01"), amount: 0.75),
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(26, from: "2024-01-01"), amount: 0.80),
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(40, from: "2024-01-01"), amount: 0.85),
+        ]
+
+        let spxl = HistoricalData(
+            ticker: "SPXL", name: "SPXL", type: "stock",
+            startDate: spxlPrices.first!.date, endDate: spxlPrices.last!.date,
+            dataPoints: spxlPrices.count, prices: spxlPrices, dividends: spxlDividends
+        )
+        let btc = HistoricalData(
+            ticker: "BTC", name: "Bitcoin", type: "crypto",
+            startDate: btcPrices.first!.date, endDate: btcPrices.last!.date,
+            dataPoints: btcPrices.count, prices: btcPrices, dividends: nil
+        )
+        let historicalData = ["SPXL": spxl, "BTC": btc]
+
+        func makeConfig(spxlPct: Double, btcPct: Double) -> BacktestConfig {
+            var config = BacktestConfig()
+            config.spxlPct = spxlPct
+            config.vtiPct = 0
+            config.brgnxPct = 0
+            config.tqqqPct = 0
+            config.btcPct = btcPct
+            config.gldPct = 0
+            config.slvPct = 0
+            config.qqqPct = 0
+            config.soxxPct = 0
+            config.soxlPct = 0
+            config.initialCash = 10000
+            config.targetAPY = 0.20
+            return config
+        }
+
+        let baseline = runBacktest(config: makeConfig(spxlPct: 0.50, btcPct: 0.50), historicalData: historicalData)
+        let over100 = runBacktest(config: makeConfig(spxlPct: 0.80, btcPct: 0.80), historicalData: historicalData)
+        let under100 = runBacktest(config: makeConfig(spxlPct: 0.25, btcPct: 0.25), historicalData: historicalData)
+
+        XCTAssertNotNil(baseline)
+        XCTAssertNotNil(over100)
+        XCTAssertNotNil(under100)
+
+        guard let baseline, let over100, let under100 else { return }
+        XCTAssertGreaterThan(baseline.sumDividends, 0)
+
+        for variant in [over100, under100] {
+            XCTAssertEqual(variant.entries.count, baseline.entries.count)
+            XCTAssertEqual(variant.finalValue, baseline.finalValue, accuracy: 1e-6)
+            XCTAssertEqual(variant.liquidAPY, baseline.liquidAPY, accuracy: 1e-9)
+            XCTAssertEqual(variant.realizedAPY, baseline.realizedAPY, accuracy: 1e-9)
+            XCTAssertEqual(variant.totalInvested, baseline.totalInvested, accuracy: 1e-6)
+            XCTAssertEqual(variant.totalExtracted, baseline.totalExtracted, accuracy: 1e-6)
+            XCTAssertEqual(variant.sumDividends, baseline.sumDividends, accuracy: 1e-6)
+            XCTAssertEqual(variant.sumCashInterest, baseline.sumCashInterest, accuracy: 1e-6)
+            XCTAssertEqual(variant.entries.last?.equity ?? -1, baseline.entries.last?.equity ?? -2, accuracy: 1e-6)
+        }
+    }
+
+    func testBacktestConfigNormalizeAllocations() {
+        // 80% SPXL + 80% BTC -> 50% SPXL + 50% BTC
+        var equalOver = BacktestConfig()
+        equalOver.spxlPct = 0.80
+        equalOver.vtiPct = 0; equalOver.brgnxPct = 0; equalOver.tqqqPct = 0
+        equalOver.btcPct = 0.80
+        equalOver.gldPct = 0; equalOver.slvPct = 0
+        equalOver.qqqPct = 0; equalOver.soxxPct = 0; equalOver.soxlPct = 0
+
+        equalOver.normalizeAllocations()
+        XCTAssertEqual(equalOver.spxlPct, 0.50, accuracy: 1e-9)
+        XCTAssertEqual(equalOver.btcPct, 0.50, accuracy: 1e-9)
+        XCTAssertEqual(equalOver.totalAllocation, 1.0, accuracy: 1e-9)
+
+        // Rounding remainder assigned to largest active asset (60/20/5/5 = 90% -> 70/20/5/5)
+        var remainderCase = BacktestConfig()
+        remainderCase.spxlPct = 0; remainderCase.brgnxPct = 0; remainderCase.slvPct = 0
+        remainderCase.qqqPct = 0; remainderCase.soxxPct = 0; remainderCase.soxlPct = 0
+        remainderCase.btcPct = 0.60
+        remainderCase.tqqqPct = 0.20
+        remainderCase.vtiPct = 0.05
+        remainderCase.gldPct = 0.05
+
+        remainderCase.normalizeAllocations()
+        XCTAssertEqual(remainderCase.btcPct, 0.70, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.tqqqPct, 0.20, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.vtiPct, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.gldPct, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.totalAllocation, 1.0, accuracy: 1e-9)
+
+        // Three-way tie (40/40/40 = 120%) sums to 100% in 5% steps
+        var tieCase = BacktestConfig()
+        tieCase.spxlPct = 0.40; tieCase.tqqqPct = 0.40; tieCase.btcPct = 0.40
+        tieCase.vtiPct = 0; tieCase.brgnxPct = 0; tieCase.gldPct = 0; tieCase.slvPct = 0
+        tieCase.qqqPct = 0; tieCase.soxxPct = 0; tieCase.soxlPct = 0
+
+        tieCase.normalizeAllocations()
+        XCTAssertEqual(tieCase.totalAllocation, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.spxlPct, 0.30, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.tqqqPct, 0.35, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.btcPct, 0.35, accuracy: 1e-9)
+
+        // Zero allocation stays zero
+        var zeroCase = BacktestConfig()
+        zeroCase.spxlPct = 0; zeroCase.vtiPct = 0; zeroCase.brgnxPct = 0
+        zeroCase.tqqqPct = 0; zeroCase.btcPct = 0; zeroCase.gldPct = 0; zeroCase.slvPct = 0
+        zeroCase.qqqPct = 0; zeroCase.soxxPct = 0; zeroCase.soxlPct = 0
+
+        zeroCase.normalizeAllocations()
+        XCTAssertEqual(zeroCase.totalAllocation, 0.0, accuracy: 1e-9)
+    }
+
+    func testRunBacktestResultTypedErrors() {
+        let btcPrices = (0..<10).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 + Double(i) * 5.0
+            )
+        }
+        let btcHist = HistoricalData(
+            ticker: "BTC", name: "Bitcoin", type: "crypto",
+            startDate: btcPrices.first!.date, endDate: btcPrices.last!.date,
+            dataPoints: btcPrices.count, prices: btcPrices, dividends: nil
+        )
+
+        // 1. noAllocation
+        var zeroConfig = BacktestConfig()
+        zeroConfig.spxlPct = 0; zeroConfig.vtiPct = 0; zeroConfig.brgnxPct = 0
+        zeroConfig.tqqqPct = 0; zeroConfig.btcPct = 0; zeroConfig.gldPct = 0; zeroConfig.slvPct = 0
+        zeroConfig.qqqPct = 0; zeroConfig.soxxPct = 0; zeroConfig.soxlPct = 0
+        if case .failure(let error) = runBacktestResult(config: zeroConfig, historicalData: ["BTC": btcHist]) {
+            XCTAssertEqual(error, .noAllocation)
+        } else {
+            XCTFail("Expected .noAllocation failure")
+        }
+
+        // 2. invalidDateRange
+        var btcConfig = zeroConfig
+        btcConfig.btcPct = 1.0
+        let invertedRange = BacktestDateRange(start: "2024-03-01", end: "2024-01-01")
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist], dateRange: invertedRange) {
+            XCTAssertEqual(error, .invalidDateRange)
+        } else {
+            XCTFail("Expected .invalidDateRange failure")
+        }
+
+        // 3. missingHistoricalData
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: [:]) {
+            XCTAssertEqual(error, .missingHistoricalData)
+        } else {
+            XCTFail("Expected .missingHistoricalData failure")
+        }
+
+        // 4. insufficientDateOverlap (narrow date window with < 2 points)
+        let narrowRange = BacktestDateRange(start: "2024-01-01", end: "2024-01-03")
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist], dateRange: narrowRange) {
+            XCTAssertEqual(error, .insufficientDateOverlap)
+        } else {
+            XCTFail("Expected .insufficientDateOverlap failure")
+        }
+
+        // 5. valid input succeeds
+        if case .success(let result) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist]) {
+            XCTAssertEqual(result.entries.count, 10)
+        } else {
+            XCTFail("Expected .success for valid backtest input")
+        }
+    }
+
     // MARK: - computeAvailableDateRange
 
     func testComputeAvailableDateRange() {

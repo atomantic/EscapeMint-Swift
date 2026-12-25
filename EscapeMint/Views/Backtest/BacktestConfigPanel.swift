@@ -2,14 +2,14 @@ import SwiftUI
 
 struct BacktestConfigPanel: View, SizeClassAware {
     @Binding var config: BacktestConfig
-    @Binding var selectedPreset: BacktestPreset
+    @Binding var selectedPreset: BacktestPreset?
     let onConfigChanged: () -> Void
     @State private var draftConfig: BacktestConfig
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
 
     init(
         config: Binding<BacktestConfig>,
-        selectedPreset: Binding<BacktestPreset>,
+        selectedPreset: Binding<BacktestPreset?>,
         onConfigChanged: @escaping () -> Void
     ) {
         self._config = config
@@ -78,15 +78,90 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     // MARK: - Allocation Column
 
+    private var totalAllocationPercent: Int {
+        Int((draftConfig.totalAllocation * 100).rounded())
+    }
+
+    private var allocationTotalColor: Color {
+        if totalAllocationPercent == 100 {
+            return .green
+        } else if totalAllocationPercent == 0 {
+            return .red
+        } else {
+            return .orange
+        }
+    }
+
+    private var showNormalizeButton: Bool {
+        totalAllocationPercent > 0 && totalAllocationPercent != 100
+    }
+
+    private var allocationTotalAccessibilityLabel: String {
+        if totalAllocationPercent == 100 {
+            return "Total allocation 100 percent"
+        } else if totalAllocationPercent == 0 {
+            return "Total allocation 0 percent, no assets selected"
+        } else {
+            return "Total allocation \(totalAllocationPercent) percent, simulation will normalize to 100 percent"
+        }
+    }
+
     @ViewBuilder
     private var allocationColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Allocation").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            HStack(spacing: 6) {
+                Text("Allocation")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundColor(.textMuted)
+
+                Text("\(totalAllocationPercent)%")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundColor(allocationTotalColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tagBadge(background: allocationTotalColor.opacity(0.16))
+                    .accessibilityLabel(allocationTotalAccessibilityLabel)
+                    .accessibilityIdentifier("allocation-total-badge")
+
+                Spacer(minLength: 4)
+
+                if showNormalizeButton {
+                    Button {
+                        draftConfig.normalizeAllocations()
+                        selectedPreset = nil
+                        commitDraft()
+                    } label: {
+                        Text("Normalize to 100%")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(.orange)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .tagBadge(background: Color.orange.opacity(0.16))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Normalize allocation to 100 percent")
+                    .accessibilityIdentifier("btn-normalize-allocation")
+                }
+            }
+
+            if showNormalizeButton {
+                Text("Weights are automatically normalized to 100% in simulation.")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("allocation-normalize-note")
+            }
 
             // Allocation bar
             allocationBar
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int($0.pct * 100))%" }.joined(separator: ", "))")
+                .accessibilityLabel(
+                    allocationBarSegments.isEmpty
+                        ? "Asset allocation bar, empty, 0 percent allocated"
+                        : "Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int(($0.pct * 100).rounded()))%" }.joined(separator: ", "))"
+                )
+                .accessibilityIdentifier("allocation-bar")
 
             // Sliders
             allocationSlider("SPXL", value: $draftConfig.spxlPct, color: .assetSPXL)
@@ -115,36 +190,42 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var allocationBar: some View {
         let segments = allocationBarSegments
-        let narrowSegments = segments.filter { $0.pct < 0.15 }
+        let scale = max(1.0, draftConfig.totalAllocation)
+        let narrowSegments = segments.filter { ($0.pct / scale) < 0.15 }
 
         VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
-                HStack(spacing: 0) {
-                    ForEach(segments, id: \.label) { segment in
-                        let width = geo.size.width * segment.pct
-                        if width > 0 {
-                            ZStack {
-                                Rectangle().fill(segment.color)
-                                Rectangle().stroke(Color.bgCard.opacity(0.6), lineWidth: 0.75)
-                                // The bar is a fixed 20pt tall, so its labels can't scale with
-                                // Dynamic Type. Show text inline on wide slices and list narrow
-                                // slices (< 15%) in the compact legend below so no slice relies
-                                // on color alone.
-                                if segment.pct >= 0.20 {
-                                    Text("\(segment.label) \(Int(segment.pct * 100))%")
-                                        .font(.caption2.weight(.bold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                        .foregroundColor(.white)
-                                } else if segment.pct >= 0.15 {
-                                    Text("\(Int(segment.pct * 100))%")
-                                        .font(.caption2.weight(.bold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                        .foregroundColor(.white)
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.bgInput)
+
+                    HStack(spacing: 0) {
+                        ForEach(segments, id: \.label) { segment in
+                            let fraction = segment.pct / scale
+                            let width = geo.size.width * fraction
+                            if width > 0 {
+                                ZStack {
+                                    Rectangle().fill(segment.color)
+                                    Rectangle().stroke(Color.bgCard.opacity(0.6), lineWidth: 0.75)
+                                    // The bar is a fixed 20pt tall, so its labels can't scale with
+                                    // Dynamic Type. Show text inline on wide slices and list narrow
+                                    // slices (< 15%) in the compact legend below so no slice relies
+                                    // on color alone.
+                                    if fraction >= 0.20 {
+                                        Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
+                                            .font(.caption2.weight(.bold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .foregroundColor(.white)
+                                    } else if fraction >= 0.15 {
+                                        Text("\(Int((segment.pct * 100).rounded()))%")
+                                            .font(.caption2.weight(.bold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .foregroundColor(.white)
+                                    }
                                 }
+                                .frame(width: width)
                             }
-                            .frame(width: width)
                         }
                     }
                 }
@@ -160,7 +241,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                                 .fill(segment.color)
                                 .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75))
                                 .frame(width: 8, height: 8)
-                            Text("\(segment.label) \(Int(segment.pct * 100))%")
+                            Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
                                 .foregroundColor(.textSecondary)
                                 .lineLimit(1)
@@ -186,20 +267,33 @@ struct BacktestConfigPanel: View, SizeClassAware {
         ].filter { $0.pct > 0 }
     }
 
+    private func manualEditBinding(_ binding: Binding<Double>) -> Binding<Double> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { newValue in
+                if newValue != binding.wrappedValue {
+                    binding.wrappedValue = newValue
+                    selectedPreset = nil
+                }
+            }
+        )
+    }
+
     private func allocationSlider(_ label: String, value: Binding<Double>, color: Color) -> some View {
-        HStack(spacing: 4) {
+        let pctValue = Int((value.wrappedValue * 100).rounded())
+        return HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(label)
                 .font(.caption).foregroundColor(.textSecondary)
                 .frame(width: 42, alignment: .leading)
-            CompactSlider(value: value, range: 0...1, step: 0.05, tint: color) {
+            CompactSlider(value: manualEditBinding(value), range: 0...1, step: 0.05, tint: color) {
                 commitDraft()
             }
             .accessibilityLabel("\(label) allocation")
-            .accessibilityValue("\(Int(value.wrappedValue * 100)) percent")
+            .accessibilityValue("\(pctValue) percent")
             .accessibilityIdentifier("slider-\(label.lowercased())")
-            Text("\(Int(value.wrappedValue * 100))%")
+            Text("\(pctValue)%")
                 .font(.caption.monospaced()).foregroundColor(.textMuted)
                 .frame(width: 28, alignment: .trailing)
                 .accessibilityHidden(true)
@@ -355,7 +449,18 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
 
             // Presets
-            Text("Presets").font(.caption2).foregroundColor(.textMuted)
+            HStack(spacing: 6) {
+                Text("Presets").font(.caption2).foregroundColor(.textMuted)
+                if selectedPreset == nil {
+                    Text("Custom")
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.textSecondary)
+                        .tagBadge(background: Color.bgInput)
+                        .accessibilityLabel("Custom configuration active")
+                        .accessibilityIdentifier("preset-custom-badge")
+                }
+                Spacer()
+            }
 
             let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
             LazyVGrid(columns: columns, spacing: 4) {
@@ -419,7 +524,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .frame(width: 70, alignment: .leading)
                 #endif
                 .lineLimit(1)
-            CompactSlider(value: value, range: range, step: step, tint: .blue) {
+            CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .blue) {
                 commitDraft()
             }
             .accessibilityLabel(label)

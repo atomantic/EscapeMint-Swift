@@ -11,7 +11,7 @@ private struct BacktestMetricsGridWidthKey: PreferenceKey {
 struct BacktestView: View, SizeClassAware {
     private var cache: BacktestCache { .shared }
     @State private var config: BacktestConfig
-    @State private var selectedPreset: BacktestPreset
+    @State private var selectedPreset: BacktestPreset?
     @State private var showIntroGuide = false
     @State private var dateRange: BacktestDateRange?
     @State private var sortOrder: SortOrder
@@ -25,6 +25,7 @@ struct BacktestView: View, SizeClassAware {
     // Read expensive results from persistent cache
     private var result: BacktestResult? { cache.backtestResult }
     private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
+    private var backtestError: BacktestError? { cache.backtestError }
     private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
@@ -62,9 +63,13 @@ struct BacktestView: View, SizeClassAware {
                         selectedPreset: $selectedPreset,
                         onConfigChanged: runBacktestAsync
                     )
-                    metricsGrid
-                    chartsGrid
-                    entriesTable
+                    if result == nil, !isRunning, let error = backtestError {
+                        backtestEmptyStateCard(for: error)
+                    } else {
+                        metricsGrid
+                        chartsGrid
+                        entriesTable
+                    }
                 }
                 .padding()
                 .frame(maxWidth: geo.size.width)
@@ -141,37 +146,49 @@ struct BacktestView: View, SizeClassAware {
         if let avail = availableRange {
             // Bounds of the selectable range, derived from the available data.
             let lowerBound = parseISODate(avail.start, fallback: .distantPast)
-            let upperBound = parseISODate(avail.end, fallback: .distantFuture)
+            let upperBound = max(lowerBound, parseISODate(avail.end, fallback: .distantFuture))
+            let rawStart = parseISODate(dateRange?.start ?? avail.start, fallback: lowerBound)
+            let rawEnd = parseISODate(dateRange?.end ?? avail.end, fallback: upperBound)
+            let currentStart = min(max(rawStart, lowerBound), upperBound)
+            let currentEnd = max(min(rawEnd, upperBound), currentStart)
 
             HStack(spacing: 8) {
                 let startBinding = Binding<Date>(
-                    get: { parseISODate(dateRange?.start ?? avail.start, fallback: lowerBound) },
+                    get: { currentStart },
                     set: { newDate in
+                        let clamped = min(max(newDate, lowerBound), currentEnd)
                         dateRange = BacktestDateRange(
-                            start: isoDateFormatter.string(from: newDate),
-                            end: dateRange?.end ?? avail.end
+                            start: isoDateFormatter.string(from: clamped),
+                            end: isoDateFormatter.string(from: currentEnd)
                         )
                         runBacktestAsync()
                     }
                 )
                 let endBinding = Binding<Date>(
-                    get: { parseISODate(dateRange?.end ?? avail.end, fallback: upperBound) },
+                    get: { currentEnd },
                     set: { newDate in
+                        let clamped = max(min(newDate, upperBound), currentStart)
                         dateRange = BacktestDateRange(
-                            start: dateRange?.start ?? avail.start,
-                            end: isoDateFormatter.string(from: newDate)
+                            start: isoDateFormatter.string(from: currentStart),
+                            end: isoDateFormatter.string(from: clamped)
                         )
                         runBacktestAsync()
                     }
                 )
 
-                dateInput(label: "Start Date", selection: startBinding, in: lowerBound...upperBound)
+                dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
+                    .accessibilityIdentifier("picker-backtest-start-date")
                 Text("to").font(.caption).foregroundColor(.textMuted)
-                dateInput(label: "End Date", selection: endBinding, in: lowerBound...upperBound)
+                dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
+                    .accessibilityIdentifier("picker-backtest-end-date")
 
                 if let dr = dateRange ?? availableRange {
-                    Text("\(dr.daysElapsed)d (\(String(format: "%.1f", dr.yearsElapsed))y)")
+                    let safeDays = max(0, dr.daysElapsed)
+                    let safeYears = max(0.0, dr.yearsElapsed)
+                    Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
                         .font(.caption2).foregroundColor(.textMuted)
+                        .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
+                        .accessibilityIdentifier("backtest-elapsed-duration")
                 }
 
                 HStack(spacing: 4) {
@@ -404,7 +421,128 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
+    // MARK: - Empty / Error State Card
+
+    @ViewBuilder
+    private func backtestEmptyStateCard(for error: BacktestError) -> some View {
+        let presentation = emptyStatePresentation(for: error)
+
+        VStack(spacing: 12) {
+            Image(systemName: presentation.icon)
+                .font(.title2)
+                .foregroundColor(presentation.tint)
+                .accessibilityHidden(true)
+
+            Text(presentation.title)
+                .font(.headline)
+                .foregroundColor(.textPrimary)
+                .multilineTextAlignment(.center)
+
+            Text(presentation.message)
+                .font(.subheadline)
+                .foregroundColor(.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 460)
+
+            HStack(spacing: 10) {
+                if presentation.showUseFullDateRange, availableRange != nil {
+                    Button {
+                        useFullDateRange()
+                    } label: {
+                        Label("Use Full Date Range", systemImage: "calendar")
+                            .font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mint)
+                    .accessibilityLabel("Use Full Date Range")
+                    .accessibilityIdentifier("btn-use-full-date-range")
+                }
+
+                if presentation.showResetToBlend || availableRange == nil {
+                    Button {
+                        resetToBlend()
+                    } label: {
+                        Label("Reset to Blend", systemImage: "arrow.counterclockwise")
+                            .font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.mint)
+                    .accessibilityLabel("Reset to Blend preset")
+                    .accessibilityIdentifier("btn-reset-to-blend")
+                }
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .cardStyle(cornerRadius: 12, borderColor: presentation.tint.opacity(0.35))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("backtest-empty-state-card")
+    }
+
+    private func emptyStatePresentation(for error: BacktestError) -> (
+        icon: String,
+        tint: Color,
+        title: String,
+        message: String,
+        showResetToBlend: Bool,
+        showUseFullDateRange: Bool
+    ) {
+        switch error {
+        case .noAllocation:
+            return (
+                icon: "slider.horizontal.3",
+                tint: .red,
+                title: "No Assets Allocated",
+                message: "All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation.",
+                showResetToBlend: true,
+                showUseFullDateRange: false
+            )
+        case .invalidDateRange:
+            return (
+                icon: "calendar.badge.exclamationmark",
+                tint: .orange,
+                title: "Invalid Date Range",
+                message: "The start date must be on or before the end date. Reset to the full available historical range to run the simulation.",
+                showResetToBlend: false,
+                showUseFullDateRange: true
+            )
+        case .insufficientDateOverlap:
+            return (
+                icon: "calendar.badge.minus",
+                tint: .orange,
+                title: "Not Enough Overlapping History",
+                message: "Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap.",
+                showResetToBlend: availableRange == nil || dateRange == availableRange,
+                showUseFullDateRange: availableRange != nil && dateRange != availableRange
+            )
+        case .missingHistoricalData:
+            return (
+                icon: "exclamationmark.triangle.fill",
+                tint: .red,
+                title: "Historical Data Unavailable",
+                message: "Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue.",
+                showResetToBlend: true,
+                showUseFullDateRange: false
+            )
+        }
+    }
+
     // MARK: - Actions
+
+    private func resetToBlend() {
+        let preset: BacktestPreset = .blend
+        selectedPreset = preset
+        var presetConfig = preset.config(accumulate: config.accumulate)
+        presetConfig.reinvest = config.reinvest
+        config = presetConfig
+        runBacktestAsync()
+    }
+
+    private func useFullDateRange() {
+        dateRange = availableRange
+        runBacktestAsync()
+    }
 
     private func initAndRun() {
         cache.updateAvailableRange()
@@ -422,6 +560,7 @@ struct BacktestView: View, SizeClassAware {
         cache.updateBacktestPreset(selectedPreset)
         cache.updateBacktestSortOrder(sortOrder == .asc ? .asc : .desc)
         cache.runBacktestIfNeeded()
+        dateRange = cache.backtestDateRange
     }
 }
 
