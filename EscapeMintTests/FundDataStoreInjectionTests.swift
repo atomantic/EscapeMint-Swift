@@ -99,6 +99,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var appendCount = 0
             var singleAppendCallCount = 0
             var batchAppendCallCount = 0
+            var singleReplaceCallCount = 0
+            var batchReplaceCallCount = 0
             var deleteCount = 0
             var backupCount = 0
             var batchInFlight = false
@@ -139,6 +141,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var appendCount: Int { lock.withLock { $0.appendCount } }
         var singleAppendCallCount: Int { lock.withLock { $0.singleAppendCallCount } }
         var batchAppendCallCount: Int { lock.withLock { $0.batchAppendCallCount } }
+        var singleReplaceCallCount: Int { lock.withLock { $0.singleReplaceCallCount } }
+        var batchReplaceCallCount: Int { lock.withLock { $0.batchReplaceCallCount } }
         var deleteCount: Int { lock.withLock { $0.deleteCount } }
         var backupCount: Int { lock.withLock { $0.backupCount } }
         var downloadRequests: Int { lock.withLock { $0.downloadRequests } }
@@ -248,6 +252,15 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws {
             record("replaceEntries")
+            lock.withLock { $0.singleReplaceCallCount += 1 }
+            try await applyReplaceEntries([(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)])
+        }
+        func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws {
+            record("replaceEntriesBatch")
+            lock.withLock { $0.batchReplaceCallCount += 1 }
+            try await applyReplaceEntries(writes)
+        }
+        private func applyReplaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws {
             var waitedForBatch = false
             if let batchPersistenceGate {
                 let mustWait = lock.withLock { $0.batchInFlight }
@@ -266,7 +279,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 }
             }
             lock.withLock { state in
-                state.funds[fundId]?.entries = entries
+                for write in writes {
+                    state.funds[write.fundId]?.entries = write.entries
+                }
             }
             if let batchPersistenceGate, !waitedForBatch {
                 await batchPersistenceGate.noteReplacementAttempted()
@@ -410,6 +425,65 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertTrue(deleted)
         XCTAssertEqual(store.fund(byId: cash.id)?.entries.map(\.cashFundBalance), [1000])
         XCTAssertEqual(fake.storedFund(cash.id)?.entries.count, 1)
+    }
+
+    func testReplacingCashSyncedTradeBatchesBothFundsIntoOneWriteAndRecompute() async throws {
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        let updated = FundEntry(date: "2025-02-01", value: 600, action: .BUY, amount: 400)
+        let trading = FundData(platform: "fakestore", ticker: "vti",
+                               config: FundConfig(fund_type: .stock, manage_cash: false), entries: [buy])
+        let cash = FundData(platform: "fakestore", ticker: "cash", config: FundConfig(fund_type: .cash), entries: [
+            FundEntry(date: "2025-01-01", value: 1000, cash: 1000),
+            FundEntry(date: "2025-02-01", value: 700, cash: 700, action: .WITHDRAW, amount: 300, notes: "Auto: BUY VTI $300"),
+        ])
+        let fake = FakeFundStore(seed: [trading, cash])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let revisionBefore = store.revision
+        var recomputeCount = 0
+        store.addRecomputeObserver { _ in recomputeCount += 1 }
+
+        let replaced = await store.replaceEntry(fundId: trading.id, original: buy, index: 0, with: updated)
+
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(fake.batchReplaceCallCount, 1)
+        XCTAssertEqual(fake.singleReplaceCallCount, 0)
+        XCTAssertEqual(store.revision, revisionBefore + 1)
+        XCTAssertEqual(recomputeCount, 1)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [updated])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [updated])
+        XCTAssertEqual(store.fund(byId: cash.id)?.entries.map(\.cashFundBalance), [1000, 600])
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries.map(\.cashFundBalance), [1000, 600])
+    }
+
+    func testDeletingCashSyncedTradeBatchesBothFundsIntoOneWriteAndRecompute() async throws {
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        let trading = FundData(platform: "fakestore", ticker: "vti",
+                               config: FundConfig(fund_type: .stock, manage_cash: false), entries: [buy])
+        let cash = FundData(platform: "fakestore", ticker: "cash", config: FundConfig(fund_type: .cash), entries: [
+            FundEntry(date: "2025-01-01", value: 1000, cash: 1000),
+            FundEntry(date: "2025-02-01", value: 700, cash: 700, action: .WITHDRAW, amount: 300, notes: "Auto: BUY VTI $300"),
+        ])
+        let fake = FakeFundStore(seed: [trading, cash])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let revisionBefore = store.revision
+        var recomputeCount = 0
+        store.addRecomputeObserver { _ in recomputeCount += 1 }
+
+        let deleted = await store.deleteEntry(fundId: trading.id, original: buy, index: 0)
+
+        XCTAssertTrue(deleted)
+        XCTAssertEqual(fake.batchReplaceCallCount, 1)
+        XCTAssertEqual(fake.singleReplaceCallCount, 0)
+        XCTAssertEqual(store.revision, revisionBefore + 1)
+        XCTAssertEqual(recomputeCount, 1)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [])
+        XCTAssertEqual(store.fund(byId: cash.id)?.entries.map(\.cashFundBalance), [1000])
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries.map(\.cashFundBalance), [1000])
     }
 
     func testDeletingImportedTwinLeavesCashAndAsksForReview() async throws {

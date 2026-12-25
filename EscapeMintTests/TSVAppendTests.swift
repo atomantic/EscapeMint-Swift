@@ -138,6 +138,43 @@ final class TSVAppendTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
     }
 
+    func testReplaceEntriesValidatesAllDestinationsBeforeWriting() async throws {
+        let original = buildTSV([FundEntry(date: "2025-01-01", value: 1000)])
+        let protectedOriginal = buildTSV([FundEntry(date: "2025-01-01", value: 2000)])
+        try write("present", original)
+        try write("protected", protectedOriginal)
+        let updated = FundEntry(date: "2025-01-08", value: 1500)
+        // Dispatch through the protocol, as FundDataStore does: on the concrete type
+        // the protocol-extension default shadows the actor's batch override.
+        let proto: FundStoreProtocol = store
+
+        do {
+            try await proto.replaceEntries([
+                (fundId: "present", entries: [updated], allowClearingEntries: false),
+                (fundId: "ghost", entries: [updated], allowClearingEntries: false),
+            ])
+            XCTFail("replaceEntries should throw when any destination is missing")
+        } catch {}
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
+
+        do {
+            try await proto.replaceEntries([
+                (fundId: "present", entries: [updated], allowClearingEntries: false),
+                (fundId: "protected", entries: [], allowClearingEntries: false),
+            ])
+            XCTFail("replaceEntries should throw when any destination refuses an implicit clear")
+        } catch {}
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
+        XCTAssertEqual(try String(contentsOf: tsvURL("protected"), encoding: .utf8), protectedOriginal)
+
+        try await proto.replaceEntries([
+            (fundId: "present", entries: [updated], allowClearingEntries: false),
+            (fundId: "protected", entries: [], allowClearingEntries: true),
+        ])
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), buildTSV([updated]))
+        XCTAssertEqual(try String(contentsOf: tsvURL("protected"), encoding: .utf8), buildTSV([]))
+    }
+
     @MainActor
     func testFundDataStoreAppendOnMissingTSVRecordsDiskError() async {
         let facade = FundDataStore(store: store)
