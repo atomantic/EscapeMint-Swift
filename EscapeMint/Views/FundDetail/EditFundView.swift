@@ -169,7 +169,7 @@ struct EditFundView: View {
                         .disabled(isSaving || !canSave)
                 }
             }
-            .confirmationDialog("Delete \(fund.id)?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            .confirmationDialog("Delete \(fund.ticker.uppercased())?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { deleteFund() }
             } message: {
                 Text("This will permanently delete all entries and configuration.")

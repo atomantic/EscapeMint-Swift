@@ -1,6 +1,100 @@
 import SwiftUI
 import Charts
 
+struct DashboardMetricDescriptor: Identifiable {
+    let label: String
+    let value: String
+    var sub: String? = nil
+    var color: Color? = nil
+    let tooltip: String
+    var trend: MetricTrend = .neutral
+
+    var id: String { label }
+}
+
+func dashboardMetricDescriptors(
+    for portfolio: PortfolioMetrics,
+    cashFundCount: Int
+) -> [DashboardMetricDescriptor] {
+    let fundCount = portfolio.funds.count
+    let avgDays = fundCount > 0 ? portfolio.totalDaysActive / fundCount : 0
+    let unrealizedPct = portfolio.totalStartInput > 0 ? portfolio.totalUnrealizedGains / portfolio.totalStartInput : 0
+    let liquidPct = portfolio.totalStartInput > 0 ? portfolio.totalGainUsd / portfolio.totalStartInput : 0
+    var items: [DashboardMetricDescriptor] = [
+        DashboardMetricDescriptor(
+            label: "Total Fund Size",
+            value: formatCurrency(portfolio.totalFundSize),
+            sub: "\(fundCount) funds",
+            tooltip: "Total capital allocated across all funds"
+        ),
+        DashboardMetricDescriptor(
+            label: "Current Value",
+            value: formatCurrency(portfolio.totalValue),
+            sub: "\(portfolio.activeFunds) active",
+            tooltip: "Current market value of all positions"
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized Gain",
+            value: formatCurrencySigned(portfolio.totalRealizedGains),
+            sub: "Divs + Interest + Sells",
+            color: Color.gain(portfolio.totalRealizedGains, includingZero: false),
+            tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses",
+            trend: MetricTrend.forValue(portfolio.totalRealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized APY",
+            value: formatPercentSigned(portfolio.realizedAPY),
+            sub: "\(avgDays) avg days",
+            color: Color.gain(portfolio.realizedAPY, includingZero: false),
+            tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(portfolio.totalTimeWeightedFundSize))",
+            trend: MetricTrend.forValue(portfolio.realizedAPY)
+        ),
+        DashboardMetricDescriptor(
+            label: "Unrealized Gain",
+            value: formatCurrencySigned(portfolio.totalUnrealizedGains),
+            sub: formatPercentSigned(unrealizedPct),
+            color: Color.gain(portfolio.totalUnrealizedGains),
+            tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)",
+            trend: MetricTrend.forValue(portfolio.totalUnrealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid Gain",
+            value: formatCurrencySigned(portfolio.totalGainUsd),
+            sub: formatPercentSigned(liquidPct),
+            color: Color.gain(portfolio.totalGainUsd),
+            tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)",
+            trend: MetricTrend.forValue(portfolio.totalGainUsd)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid APY",
+            value: formatPercentSigned(portfolio.liquidAPY),
+            sub: "If liquidated now",
+            color: Color.gain(portfolio.liquidAPY, includingZero: false),
+            tooltip: "Annualized return based on total liquid gain",
+            trend: MetricTrend.forValue(portfolio.liquidAPY)
+        ),
+        DashboardMetricDescriptor(
+            label: "Projected Annual",
+            value: formatCurrencySigned(portfolio.projectedAnnualReturn),
+            sub: "Based on realized APY",
+            color: Color.gain(portfolio.projectedAnnualReturn, includingZero: false),
+            tooltip: "Expected annual return if current realized APY continues",
+            trend: MetricTrend.forValue(portfolio.projectedAnnualReturn)
+        ),
+    ]
+    if portfolio.cashBalance > 0.01 {
+        items.append(
+            DashboardMetricDescriptor(
+                label: "Cash Balance",
+                value: formatCurrency(portfolio.cashBalance),
+                sub: "Interest: \(formatCurrency(portfolio.totalInterest))",
+                tooltip: "Total cash across \(cashFundCount) platform cash funds"
+            )
+        )
+    }
+    return items
+}
+
 private struct MetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -436,20 +530,20 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var iosMetricsGrid: some View {
-        let p = filteredPortfolio
+        let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
         let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds", tooltip: "Total capital allocated across all funds")
-            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active", tooltip: "Current market value of all positions")
-            MetricCard(label: "Realized", value: formatCurrencySigned(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses", trend: MetricTrend.forValue(p.totalRealizedGains))
-            MetricCard(label: "R.APY", value: formatPercentSigned(p.realizedAPY), color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))", trend: MetricTrend.forValue(p.realizedAPY))
-            MetricCard(label: "Unrealized", value: formatCurrencySigned(p.totalUnrealizedGains), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)", trend: MetricTrend.forValue(p.totalUnrealizedGains))
-            MetricCard(label: "Liquid", value: formatCurrencySigned(p.totalGainUsd), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)", trend: MetricTrend.forValue(p.totalGainUsd))
-            MetricCard(label: "L.APY", value: formatPercentSigned(p.liquidAPY), color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain", trend: MetricTrend.forValue(p.liquidAPY))
-            MetricCard(label: "Projected", value: formatCurrencySigned(p.projectedAnnualReturn), color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues", trend: MetricTrend.forValue(p.projectedAnnualReturn))
-            MetricCard(label: "Cash", value: formatCurrency(p.cashBalance), sub: "\(cashFundCount) cash funds", tooltip: "Total cash across \(cashFundCount) platform cash funds")
-            MetricCard(label: "Interest", value: formatCurrency(p.totalInterest), sub: "Earned to date", trend: p.totalInterest > 0 ? .inflow : .neutral)
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
+            }
         }
         .padding(.horizontal)
     }
@@ -595,17 +689,12 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var metricsGrid: some View {
-        let p = filteredPortfolio
-        let fundCount = p.funds.count
-        let avgDays = fundCount > 0 ? p.totalDaysActive / fundCount : 0
-        let unrealizedPct = p.totalStartInput > 0 ? p.totalUnrealizedGains / p.totalStartInput : 0
-        let liquidPct = p.totalStartInput > 0 ? p.totalGainUsd / p.totalStartInput : 0
-        let hasCash = p.cashBalance > 0.01
-        let fullColCount = hasCash ? 9 : 8
+        let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
+        let fullColCount = descriptors.count
         // Narrow detail panes (e.g. Stage Manager) squeeze ~62pt cards that truncate
         // every value; step the column count down so cards stay legible.
         let colCount = metricsGridWidth >= 900 ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2)
-        metricsGridContent(p: p, fundCount: fundCount, avgDays: avgDays, unrealizedPct: unrealizedPct, liquidPct: liquidPct, hasCash: hasCash, colCount: colCount)
+        metricsGridContent(descriptors: descriptors, colCount: colCount)
             .background(
                 GeometryReader { geo in
                     Color.clear.preference(key: MetricsGridWidthKey.self, value: geo.size.width)
@@ -615,18 +704,17 @@ struct DashboardView: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func metricsGridContent(p: PortfolioMetrics, fundCount: Int, avgDays: Int, unrealizedPct: Double, liquidPct: Double, hasCash: Bool, colCount: Int) -> some View {
+    private func metricsGridContent(descriptors: [DashboardMetricDescriptor], colCount: Int) -> some View {
         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 10), count: colCount), spacing: 10) {
-            MetricCard(label: "Total Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(fundCount) funds", tooltip: "Total capital allocated across all funds")
-            MetricCard(label: "Current Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active", tooltip: "Current market value of all positions")
-            MetricCard(label: "Realized Gain", value: formatCurrencySigned(p.totalRealizedGains), sub: "Divs + Interest + Sells", color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses", trend: MetricTrend.forValue(p.totalRealizedGains))
-            MetricCard(label: "Realized APY", value: formatPercentSigned(p.realizedAPY), sub: "\(avgDays) avg days", color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))", trend: MetricTrend.forValue(p.realizedAPY))
-            MetricCard(label: "Unrealized Gain", value: formatCurrencySigned(p.totalUnrealizedGains), sub: formatPercentSigned(unrealizedPct), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)", trend: MetricTrend.forValue(p.totalUnrealizedGains))
-            MetricCard(label: "Liquid Gain", value: formatCurrencySigned(p.totalGainUsd), sub: formatPercentSigned(liquidPct), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)", trend: MetricTrend.forValue(p.totalGainUsd))
-            MetricCard(label: "Liquid APY", value: formatPercentSigned(p.liquidAPY), sub: "If liquidated now", color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain", trend: MetricTrend.forValue(p.liquidAPY))
-            MetricCard(label: "Projected Annual", value: formatCurrencySigned(p.projectedAnnualReturn), sub: "Based on realized APY", color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues", trend: MetricTrend.forValue(p.projectedAnnualReturn))
-            if hasCash {
-                MetricCard(label: "Cash Balance", value: formatCurrency(p.cashBalance), sub: "Interest: \(formatCurrency(p.totalInterest))", tooltip: "Total cash across \(cashFundCount) platform cash funds")
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
             }
         }
     }

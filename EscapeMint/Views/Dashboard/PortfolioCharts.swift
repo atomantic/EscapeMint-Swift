@@ -299,8 +299,8 @@ struct DashboardAPYChart: View {
 
         EMChartCard(title: "APY") {
             if let last = data.last {
-                LegendLine(color: .mint, style: .solid, label: "R: \(formatPercent(last.realizedAPY))")
-                LegendLine(color: .blue, style: .dashed, label: "L: \(formatPercent(last.liquidAPY))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatPercent(last.realizedAPY))")
+                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatPercent(last.liquidAPY))")
             }
         } chart: {
             if data.count >= 2 {
@@ -367,9 +367,9 @@ struct DashboardGainChart: View {
 
         EMChartCard(title: "Gain ($)") {
             if let last = data.last {
-                LegendLine(color: .mint, style: .solid, label: "R: \(formatCurrency(last.realized))")
-                LegendLine(color: .orange, style: .dashed, label: "U: \(formatCurrency(last.unrealized))")
-                LegendLine(color: .blue, style: .dotted, label: "L: \(formatCurrency(last.liquid))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatCurrency(last.realized))")
+                LegendLine(color: .orange, style: .dashed, label: "Unrealized \(formatCurrency(last.unrealized))")
+                LegendLine(color: .blue, style: .dotted, label: "Liquid \(formatCurrency(last.liquid))")
             }
         } chart: {
             if data.count >= 2 {
@@ -439,8 +439,8 @@ struct DashboardValueChart: View {
 
         EMChartCard(title: "Value & Allocation") {
             if let last = data.last {
-                LegendLine(color: .orange, style: .solid, label: "V: \(formatCurrency(last.totalValue))")
-                LegendLine(color: .purple, style: .dashed, label: "I: \(formatCurrency(last.totalInvested))")
+                LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
+                LegendLine(color: .purple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
             }
         } chart: {
             if data.count >= 2 {
@@ -819,11 +819,11 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
-                HStack {
+                HStack(alignment: .center, spacing: 8) {
                     Text(title)
                         .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
                         .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
                     HStack(spacing: 6) { legend() }
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -853,7 +853,9 @@ struct LegendDot: View {
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(label).font(.caption2).foregroundColor(.textSecondary)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -899,6 +901,7 @@ struct LegendLine: View {
             Text(label).font(.caption2).foregroundColor(.textSecondary)
                 .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

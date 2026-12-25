@@ -334,8 +334,8 @@ struct PLChartView: View {
         EMChartCard(title: "P&L Over Time") {
             if let last = points?.last {
                 let d = config.dollarDec
-                LegendLine(color: .mint, style: .solid, label: "R: \(formatCurrency(last.realized, decimals: d))")
-                LegendLine(color: .blue, style: .dashed, label: "L: \(formatCurrency(last.liquid, decimals: d))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatCurrency(last.realized, decimals: d))")
+                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatCurrency(last.liquid, decimals: d))")
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds)
         } chart: {
@@ -432,8 +432,8 @@ struct APYChartView: View {
     var body: some View {
         EMChartCard(title: "APY Over Time") {
             if let last = points?.last {
-                LegendLine(color: .mint, style: .solid, label: "R: \(formatPercent(last.realizedAPY))")
-                LegendLine(color: .blue, style: .dashed, label: "L: \(formatPercent(last.liquidAPY))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatPercent(last.realizedAPY))")
+                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatPercent(last.liquidAPY))")
             }
             ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds)
         } chart: {

@@ -54,9 +54,9 @@ struct FundCardView: View {
                 } else {
                     StatBox(label: "Size", value: formatCurrency(summary.metrics.fundSize), showCard: false)
                     StatBox(label: "Value", value: formatCurrency(value), showCard: false)
-                    StatBox(label: "Realized", value: formatPercentSigned(realizedAPY),
+                    StatBox(label: "Realized %", value: formatPercentSigned(realizedAPY),
                             color: Color.gain(realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(realizedAPY))
-                    StatBox(label: "Liquid", value: formatPercentSigned(liquidAPY),
+                    StatBox(label: "Liquid %", value: formatPercentSigned(liquidAPY),
                             color: Color.gain(liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(liquidAPY))
                 }
             }

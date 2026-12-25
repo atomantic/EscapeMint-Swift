@@ -36,10 +36,7 @@ struct StatBox: View {
                 Text(value).font(.callout).fontWeight(.semibold).foregroundColor(color)
             }
         }
-        .frame(maxWidth: showCard ? .infinity : nil, alignment: .leading)
-        .padding(showCard ? 10 : 0)
-        .background(showCard ? Color.bgCard : .clear)
-        .cornerRadius(showCard ? 8 : 0)
+        .metricCardSurface(showCard: showCard, padding: 10)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(accessibilityValueText)

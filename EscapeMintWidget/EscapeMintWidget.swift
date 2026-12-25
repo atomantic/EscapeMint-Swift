@@ -1,10 +1,5 @@
 import WidgetKit
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 // MARK: - Timeline Provider
 
@@ -92,52 +87,17 @@ struct PortfolioEntry: TimelineEntry {
 
 // WidgetSnapshot and WidgetFundSnapshot are defined in Shared/WidgetSnapshotModels.swift
 
-// MARK: - Adaptive AA Color Palette
+// MARK: - Widget Due Indicator Palette
+// Brand (.mint, .mintDark), gain/loss (Color.gain), and action badge colors
+// (Color.backgroundForAction) are shared from Shared/DesignTokens.swift.
 
 private enum WidgetPalette {
-    private static func adaptive(
-        light: (r: CGFloat, g: CGFloat, b: CGFloat),
-        dark: (r: CGFloat, g: CGFloat, b: CGFloat)
-    ) -> Color {
-        #if canImport(UIKit)
-        Color(uiColor: UIColor { traits in
-            let c = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1)
-        })
-        #elseif canImport(AppKit)
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let c = isDark ? dark : light
-            return NSColor(srgbRed: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1)
-        })
-        #else
-        Color(red: light.r / 255, green: light.g / 255, blue: light.b / 255)
-        #endif
-    }
-
-    // Foreground colors meeting WCAG 2.2 AA (>= 4.5:1) on light (#F2F2F7, #FFFFFF)
-    // and dark (#2C2C2E, #1C1C1E) widget surfaces.
-    static let positive = adaptive(light: (4, 120, 87), dark: (74, 222, 128))
-    static let negative = adaptive(light: (185, 28, 28), dark: (248, 113, 113))
-    static let due = adaptive(light: (194, 65, 12), dark: (251, 191, 36))
-
-    // High-contrast badge fills behind `.white` text (>= 4.5:1).
+    // High-contrast "due" warning foreground and badge fill for widget surfaces.
+    static let due = Color(
+        light: Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255),
+        dark: Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)
+    )
     static let dueBadge = Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255)
-    static let buyBadge = Color(red: 4 / 255, green: 120 / 255, blue: 87 / 255)
-    static let sellBadge = Color(red: 185 / 255, green: 28 / 255, blue: 28 / 255)
-    static let neutralBadge = Color(red: 75 / 255, green: 85 / 255, blue: 99 / 255)
-
-    static func gain(_ value: Double) -> Color {
-        value >= 0 ? positive : negative
-    }
-
-    static func actionBadge(for action: String) -> Color {
-        switch action {
-        case "BUY": return buyBadge
-        case "SELL": return sellBadge
-        default: return neutralBadge
-        }
-    }
 }
 
 private extension View {
@@ -229,7 +189,7 @@ private struct GainChangeView: View {
             Text(formatWidgetGainPct(pct))
                 .font(font).fontWeight(.medium)
         }
-        .foregroundColor(WidgetPalette.gain(pct))
+        .foregroundColor(Color.gain(pct))
     }
 }
 
@@ -273,7 +233,7 @@ struct SmallWidgetView: View {
                         Text(formatWidgetGainPct(entry.totalGainPct))
                             .font(.subheadline).fontWeight(.medium)
                     }
-                    .foregroundColor(WidgetPalette.gain(entry.totalGainPct))
+                    .foregroundColor(Color.gain(entry.totalGainPct))
                     Spacer(minLength: 0)
                     Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
                         .font(.caption2)
@@ -325,7 +285,7 @@ struct MediumWidgetView: View {
                                         .font(.caption)
                                     Text(formatWidgetGainPct(fund.gainPct))
                                         .font(.caption)
-                                        .foregroundColor(WidgetPalette.gain(fund.gainPct))
+                                        .foregroundColor(Color.gain(fund.gainPct))
                                 }
                             }
                         }
@@ -378,7 +338,7 @@ struct LargeWidgetView: View {
                             Text("(\(formatWidgetGainPct(entry.totalGainPct)))")
                                 .font(.title3)
                         }
-                        .foregroundColor(WidgetPalette.gain(entry.totalGainPct))
+                        .foregroundColor(Color.gain(entry.totalGainPct))
                     }
                     .accessibilityElement(children: .combine)
 
@@ -399,14 +359,15 @@ struct LargeWidgetView: View {
                                         .font(.body)
                                     Text(formatWidgetGainPct(fund.gainPct))
                                         .font(.caption)
-                                        .foregroundColor(WidgetPalette.gain(fund.gainPct))
+                                        .foregroundColor(Color.gain(fund.gainPct))
                                 }
                                 if fund.isDueForAction, let action = fund.recommendedAction {
+                                    let isNeutral = !["BUY", "DEPOSIT", "SELL", "WITHDRAW"].contains(action.uppercased())
                                     Text(action)
                                         .font(.caption).fontWeight(.bold)
-                                        .foregroundColor(.white)
+                                        .foregroundColor(isNeutral ? .primary : .onAccentFill)
                                         .padding(.horizontal, 6).padding(.vertical, 3)
-                                        .background(WidgetPalette.actionBadge(for: action))
+                                        .background(Color.backgroundForAction(action))
                                         .cornerRadius(4)
                                 }
                             }

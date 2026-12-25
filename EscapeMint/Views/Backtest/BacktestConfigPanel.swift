@@ -68,7 +68,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
             #endif
         }
-        .cardStyle(cornerRadius: 12, borderColor: .textMuted.opacity(0.2))
+        .cardStyle()
         .onChange(of: config) { _, newConfig in
             if draftConfig != newConfig {
                 draftConfig = newConfig
@@ -375,8 +375,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(draftConfig.accumulate ? Color.blue : Color.bgInput)
-                    .foregroundColor(draftConfig.accumulate ? .white : .textMuted)
+                    .background(draftConfig.accumulate ? Color.accentFill : Color.bgInput)
+                    .foregroundColor(draftConfig.accumulate ? .onAccentFill : .textMuted)
                     .cornerRadius(4)
                     .overlay(
                         RoundedRectangle(cornerRadius: 4)
@@ -403,8 +403,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(!draftConfig.accumulate ? Color.orange : Color.bgInput)
-                    .foregroundColor(!draftConfig.accumulate ? .white : .textMuted)
+                    .background(!draftConfig.accumulate ? Color.accentFill : Color.bgInput)
+                    .foregroundColor(!draftConfig.accumulate ? .onAccentFill : .textMuted)
                     .cornerRadius(4)
                     .overlay(
                         RoundedRectangle(cornerRadius: 4)
@@ -433,7 +433,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     HStack(spacing: 3) {
                         Image(systemName: draftConfig.reinvest ? "checkmark.square.fill" : "square")
                             .font(.caption)
-                            .foregroundColor(draftConfig.reinvest ? .blue : .textMuted)
+                            .foregroundColor(draftConfig.reinvest ? .mint : .textMuted)
                             .accessibilityHidden(true)
                         Text("Re-invest proceeds")
                             .font(.caption2)
@@ -487,10 +487,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
                         .padding(.horizontal, 2)
-                        .background(isSelected
-                                    ? (draftConfig.accumulate ? Color.blue : Color.orange)
-                                    : Color.bgInput)
-                        .foregroundColor(isSelected ? .white : .textSecondary)
+                        .background(isSelected ? Color.accentFill : Color.bgInput)
+                        .foregroundColor(isSelected ? .onAccentFill : .textSecondary)
                         .cornerRadius(4)
                         .overlay(
                             RoundedRectangle(cornerRadius: 4)
@@ -524,7 +522,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .frame(width: 70, alignment: .leading)
                 #endif
                 .lineLimit(1)
-            CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .blue) {
+            CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
                 commitDraft()
             }
             .accessibilityLabel(label)

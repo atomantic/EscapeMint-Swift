@@ -105,7 +105,7 @@ struct BacktestTransactions: View {
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Color.bg.opacity(0.5))
         }
-        .cardStyle(cornerRadius: 10, borderColor: .textMuted.opacity(0.2))
+        .cardStyle()
     }
 
     // MARK: - Entry Row
@@ -114,8 +114,8 @@ struct BacktestTransactions: View {
     private func entryRow(_ entry: BacktestResult.BacktestEntry) -> some View {
         let bgColor: Color = {
             switch entry.action {
-            case .BUY: return Color.green.opacity(0.05)
-            case .SELL: return Color.red.opacity(0.05)
+            case .BUY: return Color.forAction(.BUY).opacity(0.05)
+            case .SELL: return Color.forAction(.SELL).opacity(0.05)
             default: return Color.clear
             }
         }()
@@ -124,22 +124,22 @@ struct BacktestTransactions: View {
             cell(entry.date, width: columns[0].width, alignment: .leading, color: .textPrimary)
             cell(formatCurrency(entry.fundSize), width: columns[1].width, color: .textSecondary)
             cell(formatCurrency(entry.equity), width: columns[2].width, color: .mint)
-            cell(formatCurrency(entry.cash), width: columns[3].width, color: .green)
+            cell(formatCurrency(entry.cash), width: columns[3].width, color: .mint)
             cell(entry.cashInterest > 0.01 ? formatCurrency(entry.cashInterest) : "-", width: columns[4].width, color: .cyan)
             cell(formatCurrency(entry.sumCashInterest), width: columns[5].width, color: .cyan.opacity(0.7))
             cell(entry.dividend > 0.01 ? formatCurrency(entry.dividend) : "-", width: columns[6].width, color: .mint)
             cell(formatCurrency(entry.sumDividends), width: columns[7].width, color: .mint.opacity(0.7))
-            cell(entry.action?.rawValue ?? "HOLD", width: columns[8].width, color: actionColor(entry.action))
+            cell(entry.action?.rawValue ?? "HOLD", width: columns[8].width, color: Color.forAction(entry.action ?? .HOLD))
             cell(
                 signedActionAmount(entry),
                 width: columns[9].width,
-                color: entry.amount > 0 ? (entry.action == .BUY ? .green : .red) : .textMuted,
+                color: entry.amount > 0 ? Color.forAction(entry.action ?? .HOLD) : .textMuted,
                 trend: entry.amount > 0 ? (entry.action == .BUY ? .inflow : .outflow) : .neutral
             )
-            cell(formatCurrency(max(0, entry.invested)), width: columns[10].width, color: .blue)
-            cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: entry.unrealized >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.unrealized))
-            cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: entry.realized >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.realized))
-            cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: entry.liquidPnL >= 0 ? .green : .red, trend: MetricTrend.forValue(entry.liquidPnL))
+            cell(formatCurrency(max(0, entry.invested)), width: columns[10].width, color: .investedPurple)
+            cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: Color.gain(entry.unrealized), trend: MetricTrend.forValue(entry.unrealized))
+            cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: Color.gain(entry.realized), trend: MetricTrend.forValue(entry.realized))
+            cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: Color.gain(entry.liquidPnL), trend: MetricTrend.forValue(entry.liquidPnL))
             cell(formatCurrency(entry.expectedTarget), width: columns[14].width, color: .cyan)
         }
         .font(.caption2.monospaced())
@@ -162,14 +162,6 @@ struct BacktestTransactions: View {
             .frame(width: width, alignment: alignment)
             .foregroundColor(color)
             .accessibilityLabel("\(text)\(suffix)")
-    }
-
-    private func actionColor(_ action: FundAction?) -> Color {
-        switch action {
-        case .BUY: return .green
-        case .SELL: return .orange
-        default: return .textMuted
-        }
     }
 }
 
@@ -219,7 +211,7 @@ struct BacktestTablePlaceholder: View {
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Color.bg.opacity(0.5))
         }
-        .cardStyle(cornerRadius: 10, borderColor: .textMuted.opacity(0.2))
+        .cardStyle()
     }
 }
 

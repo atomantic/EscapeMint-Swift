@@ -1,5 +1,46 @@
 import SwiftUI
 
+// MARK: - Shared Metric Accessibility & Surface Helpers
+
+enum MetricAccessibility {
+    /// VoiceOver announces gain/loss direction so it isn't conveyed by color alone.
+    /// When the value is colored `.mint` (gain) or `.red` (loss), append a spoken
+    /// direction derived from the leading `"-"` in the value string. Callers that
+    /// want explicit wording can pass `explicitDirection`.
+    static func directionSuffix(
+        value: String,
+        color: Color?,
+        explicitDirection: String? = nil
+    ) -> String {
+        if let explicitDirection { return ", \(explicitDirection)" }
+        guard color == .mint || color == .red else { return "" }
+        return value.trimmingCharacters(in: .whitespaces).hasPrefix("-") ? ", loss" : ", gain"
+    }
+
+    static func identifier(for label: String) -> String {
+        "metric-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"
+    }
+}
+
+extension View {
+    /// Shared card chrome for metric/stat components (`MetricCard` and `StatBox`).
+    /// Uses default `.cardStyle()` (12pt radius, `.cardBorder`) when `showCard` is
+    /// true and preserves a borderless inline layout when `showCard` is false.
+    @ViewBuilder
+    func metricCardSurface(showCard: Bool = true, padding: CGFloat = 10) -> some View {
+        if showCard {
+            self
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(padding)
+                .cardStyle()
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Metric Card
+
 struct MetricCard: View {
     let label: String
     let value: String
@@ -7,6 +48,7 @@ struct MetricCard: View {
     var color: Color? = nil
     var tooltip: String? = nil
     var trend: MetricTrend = .neutral
+    var accessibilityDirection: String? = nil
     @State private var showTooltip = false
 
     private var hasTooltip: Bool {
@@ -15,7 +57,14 @@ struct MetricCard: View {
     }
 
     var accessibilityLabelText: String {
-        let trendSuffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        let trendSuffix: String
+        if let accessibilityDirection {
+            trendSuffix = ", \(accessibilityDirection)"
+        } else if let word = trend.accessibilityWord {
+            trendSuffix = ", \(word)"
+        } else {
+            trendSuffix = ""
+        }
         let subSuffix = sub.map { ", \($0)" } ?? ""
         return "\(label): \(value)\(trendSuffix)\(subSuffix)"
     }
@@ -25,7 +74,7 @@ struct MetricCard: View {
     }
 
     private var identifier: String {
-        "metric-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))"
+        MetricAccessibility.identifier(for: label)
     }
 
     @ViewBuilder
@@ -34,6 +83,7 @@ struct MetricCard: View {
             HStack(spacing: 4) {
                 Text(label).font(.caption2).foregroundColor(.textSecondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 if hasTooltip {
                     Spacer(minLength: 2)
                     Image(systemName: "info.circle")
@@ -54,11 +104,13 @@ struct MetricCard: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
             }
-            if let sub { Text(sub).font(.caption2).foregroundColor(.textSecondary) }
+            if let sub {
+                Text(sub).font(.caption2).foregroundColor(.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardStyle()
+        .metricCardSurface(showCard: true, padding: 8)
     }
 
     var body: some View {
@@ -80,12 +132,18 @@ struct MetricCard: View {
             }
             #else
             .popover(isPresented: $showTooltip) {
-                Text(tooltip)
-                    .font(.callout)
-                    .foregroundColor(.textPrimary)
-                    .padding()
-                    .frame(maxWidth: 300)
-                    .presentationCompactAdaptation(.popover)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(label)
+                        .font(.subheadline).fontWeight(.semibold)
+                        .foregroundColor(.textPrimary)
+                    Text(tooltip)
+                        .font(.callout)
+                        .foregroundColor(.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+                .frame(minWidth: 220, idealWidth: 260, maxWidth: 300, alignment: .leading)
+                .presentationCompactAdaptation(.popover)
             }
             #endif
             .accessibilityElement(children: .ignore)

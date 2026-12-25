@@ -481,7 +481,7 @@ private struct ChartCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(10)
-            .cardStyle(cornerRadius: 10, borderColor: .textMuted.opacity(0.2))
+            .cardStyle()
     }
 }
 
