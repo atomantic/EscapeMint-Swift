@@ -104,6 +104,7 @@
 		55587AFF22810DD9D1BB3D76 /* slv-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 8BE8950DBDF58E24133D5122 /* slv-weekly.json */; };
 		555BAE320CB3E158A9071351 /* FundDataStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E03E7F1021F4212250A332DB /* FundDataStoreTests.swift */; };
 		5653E180C5C5F8DE88179A6B /* DerivativesCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 206783117061273B786BA40A /* DerivativesCharts.swift */; };
+		58D0ACE6FA058E1D07070BAB /* AccessibleTargetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 531EA8DEEA0D4D677850D04E /* AccessibleTargetTests.swift */; };
 		58D0B9DE1C246402ADD32CF6 /* AppearanceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0653A0CB7C81F563F38D00C1 /* AppearanceManager.swift */; };
 		597A39332A4B8855CA429765 /* FundStoreConcurrencyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 534DF85FB1030ADC4B28C0D3 /* FundStoreConcurrencyTests.swift */; };
 		59C7ACF796B9A37DB6B2F832 /* Converters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15B673A9482FD463F5027CA9 /* Converters.swift */; };
@@ -183,6 +184,7 @@
 		A1B268951A0C5D4BE33B80E0 /* GuidedAddEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B0F9CBFA841C5EAF45B1A2F /* GuidedAddEntryView.swift */; };
 		A34E8D427EA9871652A76332 /* LeveragedFallback.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAC61456E1A7E3DE73BBF177 /* LeveragedFallback.swift */; };
 		A645AABE86D56C0FFC60E382 /* BacktestCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCE916C651961957595DB46B /* BacktestCache.swift */; };
+		A78372DF12E831CCD4660255 /* AccessibleTargetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 531EA8DEEA0D4D677850D04E /* AccessibleTargetTests.swift */; };
 		A795E282C3CCB5CE7DB24527 /* brgnx-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 7DD4A3D62A314EF39C7556F6 /* brgnx-weekly.json */; };
 		A8962E758080AB26AF506BD0 /* FormulaParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCB0FDCE94E2404ABEFEA3C /* FormulaParserTests.swift */; };
 		A9903C8077DF9DBC6FC8DA28 /* PortfolioTimeSeries.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1AB06925B2363B15915944E /* PortfolioTimeSeries.swift */; };
@@ -354,6 +356,7 @@
 		50BB80B0D333342E7009BBD6 /* EscapeMint-macOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "EscapeMint-macOS.entitlements"; sourceTree = "<group>"; };
 		5178FBFF2608094D106457C0 /* EditFundView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditFundView.swift; sourceTree = "<group>"; };
 		524A60C790216C69F3B6D153 /* LockScreenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LockScreenView.swift; sourceTree = "<group>"; };
+		531EA8DEEA0D4D677850D04E /* AccessibleTargetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibleTargetTests.swift; sourceTree = "<group>"; };
 		534DF85FB1030ADC4B28C0D3 /* FundStoreConcurrencyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FundStoreConcurrencyTests.swift; sourceTree = "<group>"; };
 		5439BBC1177FF1E1731CC88A /* DerivativesEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DerivativesEngine.swift; sourceTree = "<group>"; };
 		5439E3A322BB84FE60191A58 /* IntroGuideView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IntroGuideView.swift; sourceTree = "<group>"; };
@@ -663,6 +666,7 @@
 		CD7B787A97EDE3519CB9E3B3 /* EscapeMintTests */ = {
 			isa = PBXGroup;
 			children = (
+				531EA8DEEA0D4D677850D04E /* AccessibleTargetTests.swift */,
 				43EA0A1D7008E27E20D07B13 /* AdvancedToolsTests.swift */,
 				8F291ED879F79ED3CD9C9D9C /* AppIntentsTests.swift */,
 				5A2E8A4F7DABE6C2EB156898 /* BacktestCacheTests.swift */,
@@ -1196,6 +1200,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				58D0ACE6FA058E1D07070BAB /* AccessibleTargetTests.swift in Sources */,
 				B69B8BE99B11E76130C914D5 /* AdvancedToolsTests.swift in Sources */,
 				D9F8E0607688300EB4B98165 /* AppIntentsTests.swift in Sources */,
 				6615D1B5094E367699F4232A /* BacktestCacheTests.swift in Sources */,
@@ -1233,6 +1238,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A78372DF12E831CCD4660255 /* AccessibleTargetTests.swift in Sources */,
 				D8472A006B773BB05E6364FA /* AdvancedToolsTests.swift in Sources */,
 				9A3BAF8EBE611AAE1975EF61 /* AppIntentsTests.swift in Sources */,
 				872AA4E637BC9E32AE775706 /* BacktestCacheTests.swift in Sources */,
