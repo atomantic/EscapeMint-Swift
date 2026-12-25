@@ -12,15 +12,15 @@ struct LockScreenView: View {
             Spacer()
             Image(systemName: "lock.fill")
                 .font(.system(size: lockIconSize))
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
                 .accessibilityHidden(true)
             Text("EscapeMint is Locked")
                 .font(.title2).fontWeight(.semibold)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
                 .sectionHeading()
             Text("Authenticate to view your portfolio")
                 .font(.subheadline)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
             Button {
                 auth.authenticate()
             } label: {
@@ -29,7 +29,7 @@ struct LockScreenView: View {
                     Text("Unlock with \(auth.biometryName)")
                 }
                 .font(.headline)
-                .foregroundColor(.onAccentFill)
+                .foregroundStyle(.onAccentFill)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
                 .background(Color.accentFill)

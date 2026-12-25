@@ -68,21 +68,21 @@ struct WelcomeFlowView: View {
         HStack {
             HStack(spacing: 8) {
                 Image(systemName: "leaf.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("EscapeMint")
                         .font(.headline).fontWeight(.bold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                     Text("Welcome")
                         .font(.caption)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                 }
             }
             Spacer()
             Text("Step \(currentStep.rawValue) of \(totalSteps)")
                 .font(.caption)
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -131,17 +131,17 @@ struct WelcomeFlowView: View {
                         .frame(width: 52, height: 52)
                     Image(systemName: "leaf.fill")
                         .font(.title2.weight(.semibold))
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                 }
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Rules-based DCA, in both directions")
                         .font(.title3).fontWeight(.bold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                     Text("Remove emotion from buying dips and taking profits.")
                         .font(.subheadline)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                 }
             }
 
@@ -180,10 +180,10 @@ struct WelcomeFlowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Check on your schedule")
                     .font(.title3).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                 Text("Set a daily, weekly, or monthly interval for each fund. Enter your current equity and EscapeMint calculates a clear BUY, SELL, or HOLD recommendation.")
                     .font(.subheadline)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -210,14 +210,14 @@ struct WelcomeFlowView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "book")
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                     Text("Want the deep dive? Read the 14-step Strategy Guide")
                         .font(.subheadline).fontWeight(.medium)
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(.mintDark.opacity(0.8))
+                        .foregroundStyle(.mintDark.opacity(0.8))
                 }
                 .padding(12)
                 .cardStyle(borderColor: Color.mint.opacity(0.3))
@@ -238,18 +238,18 @@ struct WelcomeFlowView: View {
                         .frame(width: 60, height: 60)
                     Image(systemName: "leaf.fill")
                         .font(.system(size: 26, weight: .semibold))
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                 }
                 .accessibilityHidden(true)
 
                 Text("Start your portfolio")
                     .font(.title2).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
             }
@@ -286,7 +286,7 @@ struct WelcomeFlowView: View {
             } label: {
                 Label("Read the 14-step Strategy Guide", systemImage: "book")
                     .font(.subheadline).fontWeight(.semibold)
-                    .foregroundColor(.mintDark)
+                    .foregroundStyle(.mintDark)
                     .padding(.vertical, 6)
             }
             .buttonStyle(.plain)
@@ -300,16 +300,16 @@ struct WelcomeFlowView: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
                 .font(.title3)
-                .foregroundColor(color)
+                .foregroundStyle(color)
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.subheadline).fontWeight(.semibold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                 Text(detail)
                     .font(.caption)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -320,19 +320,19 @@ struct WelcomeFlowView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .foregroundColor(color)
+                    .foregroundStyle(color)
                     .accessibilityHidden(true)
                 Text(badge)
                     .font(.subheadline).fontWeight(.bold)
-                    .foregroundColor(color)
+                    .foregroundStyle(color)
                 Spacer()
                 Text(summary)
                     .font(.caption)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
             }
             Text(detail)
                 .font(.caption)
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
@@ -345,19 +345,19 @@ struct WelcomeFlowView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.callout)
-                .foregroundColor(.orange)
+                .foregroundStyle(.orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Financial Disclaimer")
                     .font(.callout).fontWeight(.semibold)
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
                 Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
                     .font(.caption)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
                     .font(.caption).fontWeight(.medium)
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -379,7 +379,7 @@ struct WelcomeFlowView: View {
                     } label: {
                         Text("\u{2190} Back")
                             .font(.callout)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -391,7 +391,7 @@ struct WelcomeFlowView: View {
                 } label: {
                     Text(currentStep == .getStarted ? "Close" : "Skip")
                         .font(.callout)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 12)
@@ -421,7 +421,7 @@ struct WelcomeFlowView: View {
 
             Text("Not financial advice. Use at your own risk.")
                 .font(.caption2)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.bottom, 8)
         }
         .background(Color.bgCard.opacity(0.5))

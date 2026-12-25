@@ -226,7 +226,7 @@ struct DashboardView: View, SizeClassAware {
             .toolbar {
                 Button { showCreateFund = true } label: {
                     Image(systemName: "plus.circle.fill")
-                        .foregroundColor(.mint)
+                        .foregroundStyle(.mint)
                         .accessibilityLabel("Add Fund")
                 }
             }
@@ -278,7 +278,7 @@ struct DashboardView: View, SizeClassAware {
     private var chartLoadingIndicator: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("Computing charts\u{2026}").font(.caption).foregroundColor(.textSecondary)
+            Text("Computing charts\u{2026}").font(.caption).foregroundStyle(.textSecondary)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 40)
     }
@@ -419,7 +419,7 @@ struct DashboardView: View, SizeClassAware {
                         } else if !hasEntryData {
                             Text("Add entries to view analytics")
                                 .font(.subheadline)
-                                .foregroundColor(.textSecondary)
+                                .foregroundStyle(.textSecondary)
                                 .padding(.vertical, 32)
                         }
                     }
@@ -459,13 +459,13 @@ struct DashboardView: View, SizeClassAware {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                        .font(.caption).foregroundColor(.textSecondary)
+                        .font(.caption).foregroundStyle(.textSecondary)
                     iosSegmentPicker
                 }
             } else {
                 HStack {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                        .font(.caption).foregroundColor(.textSecondary)
+                        .font(.caption).foregroundStyle(.textSecondary)
                     Spacer()
                     iosSegmentPicker
                 }
@@ -499,7 +499,7 @@ struct DashboardView: View, SizeClassAware {
                             systemImage: "bell.badge"
                         )
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundStyle(.orange)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
@@ -598,11 +598,11 @@ struct DashboardView: View, SizeClassAware {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Dashboard")
                     .font(.largeTitle).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .sectionHeading()
                 if store.isLoaded && !store.funds.isEmpty {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                        .font(.subheadline).foregroundColor(.textSecondary)
+                        .font(.subheadline).foregroundStyle(.textSecondary)
                 }
             }
 
@@ -645,7 +645,7 @@ struct DashboardView: View, SizeClassAware {
                 Toggle(isOn: $showCharts) {
                     if !compact {
                         Text("Charts")
-                            .font(.callout).foregroundColor(.textSecondary)
+                            .font(.callout).foregroundStyle(.textSecondary)
                     }
                 }
                 .toggleStyle(.switch)
@@ -817,15 +817,15 @@ struct DashboardView: View, SizeClassAware {
                     } label: {
                         HStack {
                             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                                 .frame(width: 12)
                                 .accessibilityHidden(true)
                             Text(closed ? "\(platform.capitalized) (Closed)" : platform.capitalized)
                                 .font(.caption).fontWeight(.semibold)
-                                .foregroundColor(closed ? .textMuted : .textSecondary)
+                                .foregroundStyle(closed ? .textMuted : .textSecondary)
                             Spacer()
                             Text("\(platformFunds.count) funds")
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                         }
                     }
                     .sectionHeading()
@@ -850,7 +850,7 @@ struct DashboardView: View, SizeClassAware {
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.bgInput.opacity(0.5))
                 .accessibilityHidden(true)
@@ -864,34 +864,34 @@ struct DashboardView: View, SizeClassAware {
                                 Text(s.fund.ticker.uppercased()).fontWeight(.medium)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(s.fund.platform)
-                                    .foregroundColor(.textSecondary)
+                                    .foregroundStyle(.textSecondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(s.features.label)
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(formatCurrency(s.metrics.fundSize))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.currentValue))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.metrics.realizedGains))
-                                    .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
+                                    .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatPercent(s.realizedAPY))
-                                    .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
+                                    .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.liquidGain))
-                                    .foregroundColor(Color.gain(s.liquidGain))
+                                    .foregroundStyle(Color.gain(s.liquidGain))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatPercent(s.liquidAPY))
-                                    .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
+                                    .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text("\(s.fund.entries.count)")
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
                         }
                         .font(.caption)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.bgCard)

@@ -39,7 +39,7 @@ struct PlatformDetailView: View {
         .toolbar {
             Button { showCreateFund = true } label: {
                 Image(systemName: "plus.circle.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
             }
             .accessibilityLabel("Add Fund")
         }
@@ -59,17 +59,17 @@ struct PlatformDetailView: View {
                     Button {
                         NotificationCenter.default.postSelectDashboard()
                     } label: {
-                        Text("Dashboard").font(.caption).foregroundColor(.mint)
+                        Text("Dashboard").font(.caption).foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
-                    Text("/").font(.caption).foregroundColor(.textMuted)
-                    Text(platform.capitalized).font(.caption).foregroundColor(.textPrimary).fontWeight(.medium)
+                    Text("/").font(.caption).foregroundStyle(.textMuted)
+                    Text(platform.capitalized).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                 }
                 Text(platform.capitalized)
-                    .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Text("\(activeSummaries.count) active \u{2022} \(closedSummaries.count) closed")
-                    .font(.subheadline).foregroundColor(.textSecondary)
+                    .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
             Button { showCreateFund = true } label: {
@@ -87,12 +87,12 @@ struct PlatformDetailView: View {
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "building.2")
-                .font(.largeTitle).foregroundColor(.mint)
+                .font(.largeTitle).foregroundStyle(.mint)
                 .accessibilityHidden(true)
             Text("No funds on \(platform.capitalized)")
-                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
+                .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
             Text("Add a fund to start tracking positions on this platform.")
-                .font(.subheadline).foregroundColor(.textSecondary)
+                .font(.subheadline).foregroundStyle(.textSecondary)
                 .multilineTextAlignment(.center)
             Button { showCreateFund = true } label: {
                 Label("Add Fund", systemImage: "plus.circle.fill")
@@ -122,7 +122,7 @@ struct PlatformDetailView: View {
         let cols = platformAdaptiveColumns()
         VStack(alignment: .leading, spacing: 8) {
             Text("P&L Summary")
-                .font(.headline).foregroundColor(.textPrimary)
+                .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
             LazyVGrid(columns: cols, spacing: 10) {
@@ -166,7 +166,7 @@ struct PlatformDetailView: View {
     private var fundsTable: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
-                .font(.headline).foregroundColor(.textPrimary)
+                .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
             ScrollView(.horizontal, showsIndicators: true) {
@@ -186,7 +186,7 @@ struct PlatformDetailView: View {
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.bgInput.opacity(0.5))
                 .accessibilityHidden(true)
@@ -201,13 +201,13 @@ struct PlatformDetailView: View {
                                     CategoryBadge(category: s.fund.config.category, size: 9)
                                     Text(s.fund.ticker.uppercased()).fontWeight(.medium)
                                     if s.fund.config.status == .closed {
-                                        Text("Closed").font(.caption2).foregroundColor(.textMuted)
+                                        Text("Closed").font(.caption2).foregroundStyle(.textMuted)
                                             .padding(.horizontal, 4).padding(.vertical, 1)
                                             .background(Color.bgInput, in: .rect(cornerRadius: 3))
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.features.label).foregroundColor(.textMuted)
+                                Text(s.features.label).foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Text(formatCurrency(s.metrics.fundSize))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -235,12 +235,12 @@ struct PlatformDetailView: View {
                                     color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveLiquidAPY)
                                 )
-                                Text("\(s.fund.entries.count)").foregroundColor(.textMuted)
+                                Text("\(s.fund.entries.count)").foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                             }
                         }
                         .font(.caption)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.bgCard)
@@ -290,7 +290,7 @@ struct PlatformDetailView: View {
     private var iosFundsList: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
-                .font(.headline).foregroundColor(.textPrimary)
+                .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
             ForEach(activeSummaries + closedSummaries, id: \.fund.id) { s in
@@ -299,18 +299,18 @@ struct PlatformDetailView: View {
                         HStack {
                             CategoryBadge(category: s.fund.config.category, size: 10)
                             Text(s.fund.ticker.uppercased())
-                                .font(.callout).fontWeight(.semibold).foregroundColor(.textPrimary)
+                                .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
                             Text(s.features.label)
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                             if s.fund.config.status == .closed {
                                 Text("Closed").font(.caption2)
                                     .padding(.horizontal, 4).padding(.vertical, 1)
                                     .background(Color.bgInput, in: .rect(cornerRadius: 3))
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                                 .accessibilityHidden(true)
                         }
 
@@ -346,7 +346,7 @@ struct PlatformDetailView: View {
             }
             Text(value)
         }
-        .foregroundColor(color)
+        .foregroundStyle(color)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(value)\(suffix)")
@@ -356,15 +356,15 @@ struct PlatformDetailView: View {
     private func fundMiniStat(_ label: String, _ value: String, color: Color = .textPrimary, trend: MetricTrend = .neutral, accessibilityLabel: String? = nil) -> some View {
         let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
         VStack(spacing: 1) {
-            Text(label).font(.caption2).foregroundColor(.textMuted)
+            Text(label).font(.caption2).foregroundStyle(.textMuted)
             HStack(spacing: 2) {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)
                         .font(.caption2.weight(.semibold))
-                        .foregroundColor(color)
+                        .foregroundStyle(color)
                         .accessibilityHidden(true)
                 }
-                Text(value).font(.caption).fontWeight(.medium).foregroundColor(color)
+                Text(value).font(.caption).fontWeight(.medium).foregroundStyle(color)
             }
         }
         .accessibilityElement(children: .ignore)

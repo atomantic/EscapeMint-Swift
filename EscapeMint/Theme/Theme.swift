@@ -73,6 +73,36 @@ extension Color {
     static let bannerBorder = Color.white.opacity(0.18)
 }
 
+// MARK: - ShapeStyle Theme Accessors
+
+/// Forward app `Color` palette tokens onto `ShapeStyle` so callers can use
+/// concise dot-syntax in `ShapeStyle`-based modifiers (e.g. `.foregroundStyle(.textPrimary)`).
+/// Shared tokens (`mint`, `brandMint`, `accentFill`, `onAccentFill`, `mintDark`,
+/// `bgInput`, `textSecondary`) are forwarded in `Shared/DesignTokens.swift`.
+extension ShapeStyle where Self == Color {
+    // Backgrounds
+    static var bg: Color { Color.bg }
+    static var bgCard: Color { Color.bgCard }
+
+    // Borders
+    static var controlBorder: Color { Color.controlBorder }
+    static var cardBorder: Color { Color.cardBorder }
+
+    // Text
+    static var textPrimary: Color { Color.textPrimary }
+    static var textMuted: Color { Color.textMuted }
+
+    // Charts
+    static var investedPurple: Color { Color.investedPurple }
+
+    // Semantic banners
+    static var bannerSuccess: Color { Color.bannerSuccess }
+    static var bannerInfo: Color { Color.bannerInfo }
+    static var bannerWarning: Color { Color.bannerWarning }
+    static var bannerError: Color { Color.bannerError }
+    static var bannerBorder: Color { Color.bannerBorder }
+}
+
 // MARK: - Chart Color Palettes
 
 extension Color {

@@ -93,7 +93,7 @@ struct PortfolioAllocationChart: View {
         let margin = marginStats
         VStack(alignment: .leading, spacing: 8) {
             Text("Portfolio Allocation")
-                .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
             ForEach(categories.indices, id: \.self) { i in
                 let cat = categories[i]
@@ -103,14 +103,14 @@ struct PortfolioAllocationChart: View {
                         HStack(spacing: 4) {
                             CategoryBadge(category: cat.category, size: 9)
                             Text(cat.label)
-                                .font(.caption).foregroundColor(.textSecondary)
+                                .font(.caption).foregroundStyle(.textSecondary)
                                 .fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 8)
                             Text(formatCurrency(cat.value))
-                                .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                                 .fixedSize(horizontal: true, vertical: false)
                             Text(formatPercent(pct))
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                                 .monospacedDigit()
                                 .fixedSize(horizontal: true, vertical: false)
                                 .frame(minWidth: 44, alignment: .trailing)
@@ -120,13 +120,13 @@ struct PortfolioAllocationChart: View {
                             HStack(spacing: 4) {
                                 CategoryBadge(category: cat.category, size: 9)
                                 Text(cat.label)
-                                    .font(.caption).foregroundColor(.textSecondary)
+                                    .font(.caption).foregroundStyle(.textSecondary)
                             }
                             HStack(spacing: 8) {
                                 Text(formatCurrency(cat.value))
-                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                                 Text(formatPercent(pct))
-                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .font(.caption2).foregroundStyle(.textMuted)
                                     .monospacedDigit()
                             }
                         }
@@ -147,28 +147,28 @@ struct PortfolioAllocationChart: View {
                     ViewThatFits(in: .horizontal) {
                         HStack {
                             Text("Margin Capacity")
-                                .font(.caption).foregroundColor(.textSecondary)
+                                .font(.caption).foregroundStyle(.textSecondary)
                                 .fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 8)
                             Text(formatCurrency(margin.available))
-                                .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                                 .fixedSize(horizontal: true, vertical: false)
                             if margin.borrowed > 0 {
                                 Text("(\(formatCurrency(margin.borrowed)) used)")
-                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .font(.caption2).foregroundStyle(.textMuted)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Margin Capacity")
-                                .font(.caption).foregroundColor(.textSecondary)
+                                .font(.caption).foregroundStyle(.textSecondary)
                             FlowLayout(spacing: 6, lineSpacing: 2, alignment: .leading) {
                                 Text(formatCurrency(margin.available))
-                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                                 if margin.borrowed > 0 {
                                     Text("(\(formatCurrency(margin.borrowed)) used)")
-                                        .font(.caption2).foregroundColor(.textMuted)
+                                        .font(.caption2).foregroundStyle(.textMuted)
                                 }
                             }
                         }
@@ -190,7 +190,7 @@ struct PortfolioAllocationChart: View {
                     }
                     .frame(height: 6)
                     Text("Borrowing capacity from holdings (not an allocation)")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                 }
             }
         }
@@ -219,7 +219,7 @@ private struct AllocationPieChart: View {
         let descriptor = chartDescriptor
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
             HStack(spacing: 12) {
                 Chart(slices.indices, id: \.self) { i in
@@ -244,11 +244,11 @@ private struct AllocationPieChart: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
                                 Text(slice.label)
-                                    .font(.caption).foregroundColor(.textSecondary)
+                                    .font(.caption).foregroundStyle(.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(formatCurrency(slice.value))
-                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                             }
                             GeometryReader { geo in
                                 RoundedRectangle(cornerRadius: 2)
@@ -260,7 +260,7 @@ private struct AllocationPieChart: View {
                     }
                     if slices.count > 6 {
                         Text("+ \(slices.count - 6) more")
-                            .font(.caption2).foregroundColor(.textMuted)
+                            .font(.caption2).foregroundStyle(.textMuted)
                     }
                 }
             }
@@ -804,7 +804,7 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 8) {
                     Text(title)
-                        .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 4)
                     HStack(spacing: 6) { legend() }
@@ -813,7 +813,7 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
                     FlowLayout(spacing: 6, lineSpacing: 4, alignment: .leading) {
                         legend()
                     }
@@ -835,7 +835,7 @@ struct LegendDot: View {
     var body: some View {
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(label).font(.caption2).foregroundColor(.textSecondary)
+            Text(label).font(.caption2).foregroundStyle(.textSecondary)
                 .lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -876,12 +876,12 @@ struct LegendLine: View {
                 if let symbolName {
                     Image(systemName: symbolName)
                         .font(.system(size: 6, weight: .bold))
-                        .foregroundColor(color)
+                        .foregroundStyle(color)
                 }
             }
             .frame(width: 14, height: 8)
             .accessibilityHidden(true)
-            Text(label).font(.caption2).foregroundColor(.textSecondary)
+            Text(label).font(.caption2).foregroundStyle(.textSecondary)
                 .lineLimit(1)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -890,7 +890,7 @@ struct LegendLine: View {
 
 private var emChartPlaceholder: some View {
     Text("Not enough data for chart")
-        .font(.caption).foregroundColor(.textMuted)
+        .font(.caption).foregroundStyle(.textMuted)
         .frame(maxWidth: .infinity)
         .frame(height: Layout.dashboardChartHeight)
 }

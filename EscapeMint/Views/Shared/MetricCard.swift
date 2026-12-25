@@ -81,14 +81,14 @@ struct MetricCard: View {
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Text(label).font(.caption2).foregroundColor(.textSecondary)
+                Text(label).font(.caption2).foregroundStyle(.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 if hasTooltip {
                     Spacer(minLength: 2)
                     Image(systemName: "info.circle")
                         .font(.caption2)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
                 }
             }
@@ -96,16 +96,16 @@ struct MetricCard: View {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)
                         .font(.caption2.weight(.semibold))
-                        .foregroundColor(color ?? .textPrimary)
+                        .foregroundStyle(color ?? .textPrimary)
                         .accessibilityHidden(true)
                 }
-                Text(value).font(.callout).fontWeight(.bold).foregroundColor(color ?? .textPrimary)
+                Text(value).font(.callout).fontWeight(.bold).foregroundStyle(color ?? .textPrimary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.65)
             }
             if let sub {
-                Text(sub).font(.caption2).foregroundColor(.textSecondary)
+                Text(sub).font(.caption2).foregroundStyle(.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
@@ -126,7 +126,7 @@ struct MetricCard: View {
             .popover(isPresented: $showTooltip) {
                 Text(tooltip)
                     .font(.callout)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .padding()
                     .frame(maxWidth: 300)
             }
@@ -135,10 +135,10 @@ struct MetricCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(label)
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                     Text(tooltip)
                         .font(.callout)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(14)

@@ -103,17 +103,17 @@ struct ActionableFundsBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "bell.badge.fill")
-                        .foregroundColor(.orange)
+                        .foregroundStyle(.orange)
                         .accessibilityHidden(true)
                     Text(Self.headerTitle(count: headerCount))
-                        .font(.headline).foregroundColor(.textPrimary)
+                        .font(.headline).foregroundStyle(.textPrimary)
                     Spacer()
                     if dismissedCount > 0 {
                         Button {
                             showDismissed.toggle()
                         } label: {
                             Text(showDismissed ? "Hide dismissed" : "Show \(dismissedCount) dismissed")
-                                .font(.caption2).foregroundColor(.textSecondary)
+                                .font(.caption2).foregroundStyle(.textSecondary)
                                 .minAccessibleTarget()
                         }
                         .buttonStyle(.plain)
@@ -177,7 +177,7 @@ struct ActionableFundCard: View {
             // Keep dismissal outside the link so it never opens the entry form.
             Button(action: onDismiss) {
                 Image(systemName: isDismissed ? "arrow.uturn.backward" : "xmark")
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                     .minAccessibleTarget()
             }
             .accessibilityLabel("\(isDismissed ? "Restore" : "Dismiss") \(actionableFund.fund.ticker.uppercased()) reminder")
@@ -194,15 +194,15 @@ struct ActionableFundCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(actionableFund.fund.ticker.uppercased())
-                    .font(.callout).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.callout).fontWeight(.bold).foregroundStyle(.textPrimary)
                 Text(actionableFund.fund.platform.capitalized)
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
             }
             Text(statusText)
-                .font(.caption).foregroundColor(actionableFund.needsCashDeposit ? .orange : .textSecondary)
+                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .orange : .textSecondary)
             if !actionableFund.needsCashDeposit {
                 Text("\(actionableFund.intervalDays)d interval")
-                    .font(.caption2).foregroundColor(.textSecondary)
+                    .font(.caption2).foregroundStyle(.textSecondary)
             }
         }
         .padding([.leading, .vertical], 10)

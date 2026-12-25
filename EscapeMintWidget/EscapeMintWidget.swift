@@ -126,7 +126,7 @@ private func widgetFundRowLink<Content: View>(
     if !isPlaceholder, let fundId = fund.fundId, !fundId.isEmpty {
         Link(destination: EscapeMintDeepLink.fundURL(id: fundId)) {
             content()
-                .foregroundColor(.primary)
+                .foregroundStyle(.primary)
         }
         .widgetFundAccessibility(fund: fund, isPlaceholder: false)
     } else {
@@ -145,15 +145,15 @@ private struct WidgetEmptyState: View {
         VStack(spacing: family == .systemSmall ? 8 : 12) {
             Image(systemName: "leaf.fill")
                 .font(family == .systemSmall ? .title3 : .title2)
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
                 .accessibilityHidden(true)
             Text("EscapeMint")
                 .font(family == .systemSmall ? .caption : .callout)
                 .fontWeight(.semibold)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
             Text(message)
                 .font(family == .systemSmall ? .caption2 : .caption)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .accessibilityElement(children: .combine)
@@ -168,12 +168,12 @@ private struct WidgetBranding: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "leaf.fill")
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
                 .font(.subheadline)
                 .accessibilityHidden(true)
             Text("EscapeMint")
                 .font(font).fontWeight(.semibold)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -189,7 +189,7 @@ private struct GainChangeView: View {
             Text(formatWidgetGainPct(pct))
                 .font(font).fontWeight(.medium)
         }
-        .foregroundColor(Color.gain(pct))
+        .foregroundStyle(Color.gain(pct))
     }
 }
 
@@ -211,14 +211,14 @@ struct SmallWidgetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Image(systemName: "leaf.fill")
-                            .foregroundColor(.mint)
+                            .foregroundStyle(.mint)
                             .font(.caption2)
                             .accessibilityHidden(true)
                         if entry.actionableCount > 0 {
                             Spacer()
                             Text("\(entry.actionableCount) due")
                                 .font(.caption2).fontWeight(.semibold)
-                                .foregroundColor(WidgetPalette.due)
+                                .foregroundStyle(WidgetPalette.due)
                         }
                     }
                     Spacer(minLength: 0)
@@ -233,11 +233,11 @@ struct SmallWidgetView: View {
                         Text(formatWidgetGainPct(entry.totalGainPct))
                             .font(.subheadline).fontWeight(.medium)
                     }
-                    .foregroundColor(Color.gain(entry.totalGainPct))
+                    .foregroundStyle(Color.gain(entry.totalGainPct))
                     Spacer(minLength: 0)
                     Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
                         .font(.caption2)
-                        .foregroundColor(.secondary)
+                        .foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 .redacted(reason: entry.state == .placeholder ? .placeholder : [])
@@ -266,7 +266,7 @@ struct MediumWidgetView: View {
                         if entry.actionableCount > 0 {
                             Text("\(entry.actionableCount) action\(entry.actionableCount == 1 ? "" : "s") due")
                                 .font(.caption)
-                                .foregroundColor(WidgetPalette.due)
+                                .foregroundStyle(WidgetPalette.due)
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -285,14 +285,14 @@ struct MediumWidgetView: View {
                                         .font(.caption)
                                     Text(formatWidgetGainPct(fund.gainPct))
                                         .font(.caption)
-                                        .foregroundColor(Color.gain(fund.gainPct))
+                                        .foregroundStyle(Color.gain(fund.gainPct))
                                 }
                             }
                         }
                         if entry.topFunds.isEmpty {
                             Text("No funds yet")
                                 .font(.subheadline)
-                                .foregroundColor(.secondary)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,7 +319,7 @@ struct LargeWidgetView: View {
                             if entry.actionableCount > 0 {
                                 Text("\(entry.actionableCount) due")
                                     .font(.subheadline).fontWeight(.medium)
-                                    .foregroundColor(.white)
+                                    .foregroundStyle(.white)
                                     .padding(.horizontal, 8).padding(.vertical, 3)
                                     .background(WidgetPalette.dueBadge, in: .rect(cornerRadius: 8))
                             }
@@ -338,7 +338,7 @@ struct LargeWidgetView: View {
                             Text("(\(formatWidgetGainPct(entry.totalGainPct)))")
                                 .font(.title3)
                         }
-                        .foregroundColor(Color.gain(entry.totalGainPct))
+                        .foregroundStyle(Color.gain(entry.totalGainPct))
                     }
                     .accessibilityElement(children: .combine)
 
@@ -351,7 +351,7 @@ struct LargeWidgetView: View {
                                     Text(fund.ticker)
                                         .font(.body).fontWeight(.semibold)
                                     Text(fund.platform)
-                                        .font(.caption).foregroundColor(.secondary)
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 1) {
@@ -359,13 +359,13 @@ struct LargeWidgetView: View {
                                         .font(.body)
                                     Text(formatWidgetGainPct(fund.gainPct))
                                         .font(.caption)
-                                        .foregroundColor(Color.gain(fund.gainPct))
+                                        .foregroundStyle(Color.gain(fund.gainPct))
                                 }
                                 if fund.isDueForAction, let action = fund.recommendedAction {
                                     let isNeutral = !["BUY", "DEPOSIT", "SELL", "WITHDRAW"].contains(action.uppercased())
                                     Text(action)
                                         .font(.caption).fontWeight(.bold)
-                                        .foregroundColor(isNeutral ? .primary : .onAccentFill)
+                                        .foregroundStyle(isNeutral ? Color.primary : Color.onAccentFill)
                                         .padding(.horizontal, 6).padding(.vertical, 3)
                                         .background(Color.backgroundForAction(action))
                                         .clipShape(.rect(cornerRadius: 4))
@@ -377,17 +377,17 @@ struct LargeWidgetView: View {
                     if entry.topFunds.isEmpty {
                         Spacer()
                         Text("Open the app to add funds")
-                            .font(.body).foregroundColor(.secondary)
+                            .font(.body).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                         Spacer()
                     } else {
                         Spacer(minLength: 0)
                         HStack {
                             Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
-                                .font(.caption).foregroundColor(.secondary)
+                                .font(.caption).foregroundStyle(.secondary)
                             Spacer()
                             Text(entry.date, style: .relative)
-                                .font(.caption).foregroundColor(.secondary)
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }

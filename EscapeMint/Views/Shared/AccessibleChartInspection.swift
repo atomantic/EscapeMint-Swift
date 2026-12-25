@@ -147,7 +147,7 @@ struct ChartReadoutBanner: View {
             Text(formatTooltipDate(date))
                 .font(.caption2)
                 .fontWeight(.semibold)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
                 .fixedSize()
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -159,11 +159,11 @@ struct ChartReadoutBanner: View {
                                 .frame(width: 5, height: 5)
                             Text("\(line.label):")
                                 .font(.caption2)
-                                .foregroundColor(.textMuted)
+                                .foregroundStyle(.textMuted)
                             Text(line.value)
                                 .font(.caption2.weight(.medium))
                                 .monospacedDigit()
-                                .foregroundColor(line.color)
+                                .foregroundStyle(line.color)
                         }
                         .fixedSize()
                     }
@@ -177,7 +177,7 @@ struct ChartReadoutBanner: View {
                     Text("Clear")
                         .font(.caption2.weight(.medium))
                 }
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(Color.bgCard.opacity(0.8))

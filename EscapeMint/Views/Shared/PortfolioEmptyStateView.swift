@@ -18,18 +18,18 @@ struct PortfolioActionCard: View {
                         .frame(width: 40, height: 40)
                     Image(systemName: systemImage)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(isPrimary ? .white : .mintDark)
+                        .foregroundStyle(isPrimary ? .white : .mintDark)
                 }
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundColor(isPrimary ? .white : .textPrimary)
+                        .foregroundStyle(isPrimary ? .white : .textPrimary)
                         .multilineTextAlignment(.leading)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundColor(isPrimary ? .white.opacity(0.9) : .textSecondary)
+                        .foregroundStyle(isPrimary ? .white.opacity(0.9) : .textSecondary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -43,7 +43,7 @@ struct PortfolioActionCard: View {
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(isPrimary ? .white.opacity(0.85) : .textMuted)
+                        .foregroundStyle(isPrimary ? .white.opacity(0.85) : .textMuted)
                         .accessibilityHidden(true)
                 }
             }
@@ -87,19 +87,19 @@ struct PortfolioEmptyStateView: View {
                         .frame(width: 64, height: 64)
                     Image(systemName: "leaf.fill")
                         .font(.system(size: 28, weight: .semibold))
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                 }
                 .accessibilityHidden(true)
                 .padding(.bottom, 4)
 
                 Text("Start your portfolio")
                     .font(.title2).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
                     .fixedSize(horizontal: false, vertical: true)
@@ -139,7 +139,7 @@ struct PortfolioEmptyStateView: View {
                 Button(action: onOpenStrategyGuide) {
                     Label("Read the 14-step Strategy Guide", systemImage: "book")
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundColor(.mintDark)
+                        .foregroundStyle(.mintDark)
                         .padding(.vertical, 6)
                         .padding(.horizontal, 12)
                 }
@@ -147,7 +147,7 @@ struct PortfolioEmptyStateView: View {
 
                 Text("Not financial advice. Use at your own risk.")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
             }
             .padding(.top, 4)
         }

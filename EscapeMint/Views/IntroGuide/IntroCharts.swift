@@ -250,7 +250,7 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
                let yPos = proxy.position(forY: pt.price) {
                 Text(badge.isBuy ? "BUY" : "SELL")
                     .font(.caption2).fontWeight(.bold)
-                    .foregroundColor(.onAccentFill)
+                    .foregroundStyle(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(badge.isBuy ? Color.accentFill : Color.red)
                     .clipShape(.rect(cornerRadius: 3))
@@ -273,7 +273,7 @@ private func introDollarAxis() -> some AxisContent {
     AxisMarks(position: .leading) { value in
         AxisValueLabel {
             if let v = value.as(Double.self) {
-                Text("$\(Int(v))").font(.caption2).foregroundColor(.textMuted)
+                Text("$\(Int(v))").font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -289,9 +289,9 @@ private func introKAxis(desiredCount: Int = 0, labelFont: Font = .caption2) -> s
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 if v >= 1000 {
-                    Text("$\(Int(v / 1000))K").font(labelFont).foregroundColor(.textMuted)
+                    Text("$\(Int(v / 1000))K").font(labelFont).foregroundStyle(.textMuted)
                 } else {
-                    Text("\(Int(v))").font(labelFont).foregroundColor(.textMuted)
+                    Text("\(Int(v))").font(labelFont).foregroundStyle(.textMuted)
                 }
             }
         }
@@ -338,7 +338,7 @@ struct MarketGrowthChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("$100 invested growing at 10% annually")
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             let visibleCount = max(1, Int(animationProgress * Double(data.count)))
@@ -359,7 +359,7 @@ struct MarketGrowthChart: View {
                 AxisMarks(values: .stride(by: 5)) { value in
                     AxisValueLabel {
                         if let v = value.as(Int.self) {
-                            Text("\(v)").font(.caption2).foregroundColor(.textMuted)
+                            Text("\(v)").font(.caption2).foregroundStyle(.textMuted)
                         }
                     }
                 }
@@ -370,7 +370,7 @@ struct MarketGrowthChart: View {
 
             if visibleCount >= data.count {
                 Text("$\(Int(data.last?.value ?? 0))")
-                    .font(.caption).fontWeight(.bold).foregroundColor(.mint)
+                    .font(.caption).fontWeight(.bold).foregroundStyle(.mint)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .transition(.opacity)
             }
@@ -439,7 +439,7 @@ struct VolatilityComparisonChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Same destination, different journey")
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             let visibleCount = max(1, Int(animationProgress * Double(data.count)))
@@ -503,7 +503,7 @@ private struct PriceTargetZoneChart<Legend: View>: View {
 
         VStack(alignment: .leading, spacing: 8) {
             Text(subtitle)
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             let visibleCount = max(1, Int(animationProgress * Double(data.count)))
@@ -718,7 +718,7 @@ struct LeverageComparisonChart: View {
             .frame(maxWidth: .infinity, alignment: .center)
 
             Text(viewMode == .price ? "Price: Normalized to 100 at start" : "DCA: $100/week invested")
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             let fullData = viewMode == .price ? cachedPriceData : cachedDcaData
@@ -901,7 +901,7 @@ struct ModeComparisonChart: View {
 
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption).fontWeight(.bold).foregroundColor(color)
+                .font(.caption).fontWeight(.bold).foregroundStyle(color)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             Chart {
@@ -943,7 +943,7 @@ struct ModeComparisonChart: View {
                     AxisValueLabel {
                         if let date = value.as(Date.self) {
                             Text(yearFormatter.string(from: date))
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                         }
                     }
                 }
@@ -979,13 +979,13 @@ struct PathRiskChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Nasdaq-100, 1999–2012. Same deposits. VTI finished ahead, with about half the drawdown.")
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
             if points.isEmpty {
                 Text(summary.isEmpty ? "Loading the 1999–2012 scenario…" : summary)
                     .font(.caption)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else {
                 let visibleCount = max(1, Int(animationProgress * Double(points.count)))
@@ -1041,7 +1041,7 @@ struct PathRiskChart: View {
 
                 Text("Yahoo Finance daily closes, retrieved 2026-10-25. The 3x line is simulated from the Nasdaq-100 with a 0.9% yearly fee. VTI uses the same buy amounts. No margin.")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

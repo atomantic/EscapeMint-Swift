@@ -79,7 +79,7 @@ struct PlatformsView: View {
         .toolbar {
             Button { showCreateFund = true } label: {
                 Image(systemName: "plus.circle.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
             }
             .accessibilityLabel("Add Fund")
         }
@@ -132,10 +132,10 @@ struct PlatformsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Platforms")
                     .font(.largeTitle).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Text("\(count) platform\(count == 1 ? "" : "s")")
-                    .font(.subheadline).foregroundColor(.textSecondary)
+                    .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
             Button { showCreateFund = true } label: {
@@ -205,14 +205,14 @@ struct PlatformsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(info.name.capitalized)
                         .font(.headline).fontWeight(.semibold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                         .sectionHeading()
                     Text("\(info.activeFundCount) active / \(info.fundCount) total fund\(info.fundCount == 1 ? "" : "s")")
-                        .font(.caption).foregroundColor(.textSecondary)
+                        .font(.caption).foregroundStyle(.textSecondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.caption).foregroundColor(.textMuted)
+                    .font(.caption).foregroundStyle(.textMuted)
                     .padding(.top, 4)
             }
 

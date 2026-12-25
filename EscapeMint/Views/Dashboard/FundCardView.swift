@@ -16,24 +16,24 @@ struct FundCardView: View {
             HStack {
                 CategoryBadge(category: fund.config.category, size: 10)
                 Text(fund.ticker.uppercased())
-                    .font(.headline).foregroundColor(.textPrimary)
+                    .font(.headline).foregroundStyle(.textPrimary)
                 Text(features.label)
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
                 if fund.config.status == .closed {
                     Text("Closed").font(.caption2)
                         .tagBadge(background: .bgInput)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                 }
                 if summary.fundSharesPct > 0 {
                     Text(formatPercent(summary.fundSharesPct))
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                 }
                 Spacer()
                 if let rec {
                     let isHold = rec.action == .HOLD
                     Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
                         .font(.caption2).fontWeight(.semibold)
-                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
+                        .foregroundStyle(isHold ? .textMuted : .onAccentFill)
                         .actionBadge(background: Color.backgroundForAction(rec.action))
                 }
             }
@@ -62,10 +62,10 @@ struct FundCardView: View {
             }
 
             HStack {
-                Text("\(fund.entries.count) entries").font(.caption2).foregroundColor(.textMuted)
+                Text("\(fund.entries.count) entries").font(.caption2).foregroundStyle(.textMuted)
                 Spacer()
                 if let first = fund.entries.first, let last = fund.entries.last {
-                    Text("\(first.date) \u{2192} \(last.date)").font(.caption2).foregroundColor(.textMuted)
+                    Text("\(first.date) \u{2192} \(last.date)").font(.caption2).foregroundStyle(.textMuted)
                 }
             }
         }

@@ -9,7 +9,7 @@ private struct StateCardContainer<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Current State")
-                .font(.headline).foregroundColor(.textPrimary)
+                .font(.headline).foregroundStyle(.textPrimary)
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -114,24 +114,24 @@ struct ChartBoundsButton: View {
         Button { showPopover.toggle() } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.caption)
-                .foregroundColor(hasCustomBounds ? .mint : .textMuted)
+                .foregroundStyle(hasCustomBounds ? .mint : .textMuted)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Adjust Y-axis bounds")
         .accessibilityValue(Self.boundsAccessibilityValue(bounds: bounds, isPercent: isPercent))
         .popover(isPresented: $showPopover) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
+                Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Min").font(.caption2).foregroundColor(.textMuted)
+                        Text("Min").font(.caption2).foregroundStyle(.textMuted)
                         TextField("Auto", text: $minText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 90)
                             .font(.caption)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Max").font(.caption2).foregroundColor(.textMuted)
+                        Text("Max").font(.caption2).foregroundStyle(.textMuted)
                         TextField("Auto", text: $maxText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 90)
@@ -143,7 +143,7 @@ struct ChartBoundsButton: View {
                         saveBounds(ChartBounds())
                         showPopover = false
                     }
-                    .font(.caption).foregroundColor(.red)
+                    .font(.caption).foregroundStyle(.red)
                     Spacer()
                     Button("Apply") {
                         let yMin = Double(minText).map { isPercent ? $0 / 100.0 : $0 }
@@ -151,7 +151,7 @@ struct ChartBoundsButton: View {
                         saveBounds(ChartBounds(yMin: yMin, yMax: yMax))
                         showPopover = false
                     }
-                    .font(.caption).fontWeight(.medium).foregroundColor(.mint)
+                    .font(.caption).fontWeight(.medium).foregroundStyle(.mint)
                 }
             }
             .padding(12)
@@ -204,7 +204,7 @@ private struct DerivativesChartEmptyState: View {
 
     var body: some View {
         Text(message)
-            .font(.caption).foregroundColor(.textMuted)
+            .font(.caption).foregroundStyle(.textMuted)
             .frame(maxWidth: .infinity)
             .frame(height: Layout.chartFrameHeight)
     }
@@ -512,7 +512,7 @@ struct DerivativesPriceChart: View {
                     }
                 } else {
                     Text("Not enough position data")
-                        .font(.caption).foregroundColor(.textMuted)
+                        .font(.caption).foregroundStyle(.textMuted)
                         .frame(height: Layout.chartFrameHeight)
                 }
             } else {

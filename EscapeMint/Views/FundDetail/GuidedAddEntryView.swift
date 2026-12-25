@@ -105,7 +105,7 @@ struct GuidedAddEntryContent: View {
         VStack(spacing: 6) {
             Text(model.stepTitle)
                 .font(.headline)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
                 .sectionHeading()
                 .accessibilityFocused($isStepTitleFocused)
             GuidedStepIndicator(step: model.step, total: 3)
@@ -150,7 +150,7 @@ struct GuidedAddEntryContent: View {
                 if model.withdrawalIsTooLarge {
                     Text(cashWithdrawalTooLargeMessage)
                         .font(.caption)
-                        .foregroundColor(.red)
+                        .foregroundStyle(.red)
                 }
                 Button {
                     onSave()
@@ -236,7 +236,7 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
                 Text(eyebrow)
                     .font(.title3).fontWeight(.bold)
                     .tracking(0.5)
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .background(Color.mint.opacity(0.12))
@@ -244,12 +244,12 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
                 Text(question)
                     .font(.title2).fontWeight(.semibold)
                     .multilineTextAlignment(.center)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .padding(.horizontal, 24)
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 32)
                 }
@@ -288,10 +288,10 @@ private struct BigDollarInput: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(prefix)
                     .font(.system(size: prefixSize, weight: .regular, design: .rounded))
-                    .foregroundColor(.textMuted)
-                TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.textMuted.opacity(0.4)))
+                    .foregroundStyle(.textMuted)
+                TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.4)))
                     .font(.system(size: fieldSize, weight: .semibold, design: .rounded))
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.leading)
                     .formulaKeyboard()
                     .focused($focused)
@@ -301,7 +301,7 @@ private struct BigDollarInput: View {
                 if let suffix {
                     Text(suffix)
                         .font(.title3)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                 }
             }
             .padding(.vertical, 12)
@@ -318,7 +318,7 @@ private struct BigDollarInput: View {
             if !isValid {
                 Text("Check number")
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundStyle(.red)
                     .padding(.horizontal, 4)
             }
         }
@@ -381,7 +381,7 @@ private struct GuidedStep1: View {
                         let lastVal = isCash ? last.cashFundBalance : last.value
                         Text("Last recorded: \(formatCurrency(lastVal, decimals: dd)) on \(last.date)")
                             .font(.caption)
-                            .foregroundColor(.textMuted)
+                            .foregroundStyle(.textMuted)
                     }
                     DateFooter(date: $date)
                 }
@@ -410,15 +410,15 @@ private struct GuidedStep1: View {
                         VStack(spacing: 4) {
                             Text("≈ \(formatCurrency(derivedPrice, decimals: dd)) per share")
                                 .font(.subheadline)
-                                .foregroundColor(.textSecondary)
+                                .foregroundStyle(.textSecondary)
                             if cumulativeShares > 0 {
                                 Text("Your equity: \(formatCurrency(derivedEquity, decimals: dd))  (\(cleanShares(cumulativeShares)) shares held)")
                                     .font(.caption)
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                             } else {
                                 Text("You don't hold any shares yet — we'll set up your starting position on the next step.")
                                     .font(.caption)
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                                     .multilineTextAlignment(.center)
                             }
                         }
@@ -434,7 +434,7 @@ private struct DateFooter: View {
     @Binding var date: Date
     var body: some View {
         HStack {
-            Text("Date").font(.caption).foregroundColor(.textMuted)
+            Text("Date").font(.caption).foregroundStyle(.textMuted)
                 .accessibilityHidden(true)
             Spacer()
             DatePicker("", selection: $date, displayedComponents: .date)
@@ -491,7 +491,7 @@ private struct GuidedStep2: View {
                 VStack(spacing: 14) {
                     Text(isCash ? "Record cash movement" : "What did you actually do?")
                         .font(.subheadline).fontWeight(.medium)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     Picker("Action", selection: $actualAction) {
@@ -530,7 +530,7 @@ private struct GuidedStep2: View {
                             ? "Enter the real dollars spent and shares received — market slippage means these often differ slightly from the recommendation."
                             : "Enter the real executed amount — market slippage means a $100 buy might settle at $100.01."))
                         .font(.caption)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -550,10 +550,10 @@ private struct GuidedStep2: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Exited position")
                     .font(.subheadline).fontWeight(.medium)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                 Text("Zero out remaining equity and close the cycle — use this when you sold everything, even if the dollar amount differs from your last recorded equity.")
                     .font(.caption)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -572,22 +572,22 @@ private struct GuidedStep2: View {
                 Text("WE SUGGEST")
                     .font(.caption2).fontWeight(.semibold)
                     .tracking(1.5)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                 if let rec = recommendation {
                     Text(recommendationTitle(rec, decimals: dd))
                         .font(.system(size: recAmountSize, weight: .bold, design: .rounded))
-                        .foregroundColor(Color.forAction(rec.action))
+                        .foregroundStyle(Color.forAction(rec.action))
                         .fixedSize(horizontal: false, vertical: true)
                     Text(rec.reasoning)
                         .font(.caption)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Manual entry")
                         .font(.system(size: recManualSize, weight: .semibold, design: .rounded))
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                     Text("This fund doesn't compute DCA recommendations — record what happened below.")
-                        .font(.caption).foregroundColor(.textMuted)
+                        .font(.caption).foregroundStyle(.textMuted)
                 }
             }
             Spacer()
@@ -773,7 +773,7 @@ private struct GuidedStep3: View {
         HStack {
             Text("Date")
                 .font(.subheadline)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .accessibilityHidden(true)
             Spacer()
             DatePicker("", selection: $date, displayedComponents: .date)
@@ -789,7 +789,7 @@ private struct GuidedStep3: View {
         HStack {
             Text("Action")
                 .font(.subheadline)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .accessibilityHidden(true)
             Spacer()
             Picker("", selection: $action) {
@@ -829,7 +829,7 @@ private struct GuidedStep3: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Details (optional)")
                 .font(.caption).fontWeight(.semibold).tracking(1)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
@@ -860,9 +860,9 @@ private struct GuidedStep3: View {
     private var notesCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Notes (optional)")
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 .accessibilityHidden(true)
-            TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundColor(.textMuted.opacity(0.5)))
+            TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundStyle(.textMuted.opacity(0.5)))
                 .accessibilityLabel("Notes")
                 .padding(12)
                 .background {
@@ -877,11 +877,11 @@ private struct GuidedStep3: View {
         HStack {
             Text(label)
                 .font(.subheadline)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
             Spacer()
             Text(value)
                 .font(.subheadline).fontWeight(.medium)
-                .foregroundColor(color)
+                .foregroundStyle(color)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

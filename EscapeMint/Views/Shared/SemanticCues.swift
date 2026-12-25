@@ -81,7 +81,7 @@ struct CategoryBadge: View {
     var body: some View {
         Image(systemName: symbolName)
             .font(.system(size: size, weight: .semibold))
-            .foregroundColor(Color.forCategory(category))
+            .foregroundStyle(Color.forCategory(category))
             .frame(width: size + 2, height: size + 2)
             .accessibilityLabel(accessibilityText)
     }
@@ -210,7 +210,7 @@ struct LegendAreaSwatch: View {
 
             Text(label)
                 .font(.caption2)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .lineLimit(1)
         }
     }

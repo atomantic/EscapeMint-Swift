@@ -61,7 +61,7 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
 
 @MainActor @ViewBuilder
 func cashEntryAmountFooter(errorMessage: String? = nil) -> some View {
-    if let errorMessage { Text(errorMessage).foregroundColor(.red) }
+    if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
     else { Text("Positive amount = deposit, negative = withdraw") }
 }
 
@@ -113,7 +113,7 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
                 price.wrappedValue = result.price
                 if !result.value.isEmpty { value.wrappedValue = result.value }
             }
-            .font(.callout).foregroundColor(.mint)
+            .font(.callout).foregroundStyle(.mint)
         }
         if features.supportsDividends { NumericFieldRow(label: "Dividend ($)", text: dividend) }
         afterDividend()
@@ -132,7 +132,7 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
                 HStack {
                     Text("Optional"); Spacer()
                     Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
                 }
             }

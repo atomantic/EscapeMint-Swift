@@ -129,13 +129,13 @@ func fundFormTipField(_ label: String, tip: String, text: Binding<String>, place
             HStack(spacing: 12) {
                 InfoTipLabel(label: label, tip: tip)
                     .font(.callout)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                 Spacer(minLength: 12)
                 TextField("", text: text, prompt: Text(placeholder))
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.trailing)
                     .frame(width: 92)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .accessibilityLabel(label)
                     .accessibilityHint(errorText ?? "")
             }
@@ -158,7 +158,7 @@ func fundFormTipToggle(_ label: String, tip: String, isOn: Binding<Bool>, style:
         Toggle(isOn: isOn) {
             InfoTipLabel(label: label, tip: tip)
                 .font(.callout)
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 44)

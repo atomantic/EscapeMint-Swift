@@ -64,14 +64,14 @@ struct BacktestTransactions: View {
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
-                                .foregroundColor(.textMuted)
+                                .foregroundStyle(.textMuted)
                                 .frame(width: col.width, alignment: .leading)
                             } else {
                                 Text(col.title)
                                     .font(.caption2.weight(.semibold))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                                     .frame(width: col.width, alignment: .trailing)
                             }
                         }
@@ -99,7 +99,7 @@ struct BacktestTransactions: View {
             // Footer
             HStack {
                 Text("\(entries.count) entries")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
                 Spacer()
             }
             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -160,7 +160,7 @@ struct BacktestTransactions: View {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .frame(width: width, alignment: alignment)
-            .foregroundColor(color)
+            .foregroundStyle(color)
             .accessibilityLabel("\(text)\(suffix)")
     }
 }
@@ -176,7 +176,7 @@ struct BacktestTablePlaceholder: View {
                         .font(.caption2.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                         .frame(width: col.width, alignment: col.leading ? .leading : .trailing)
                 }
             }
@@ -205,7 +205,7 @@ struct BacktestTablePlaceholder: View {
             HStack {
                 ProgressView().scaleEffect(0.7)
                 Text("Loading entries...")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
                 Spacer()
             }
             .padding(.horizontal, 8).padding(.vertical, 4)

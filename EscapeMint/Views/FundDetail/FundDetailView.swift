@@ -129,29 +129,29 @@ struct FundDetailView: View {
                     Button {
                         NotificationCenter.default.postSelectDashboard()
                     } label: {
-                        Text("Dashboard").font(.caption).foregroundColor(.mint)
+                        Text("Dashboard").font(.caption).foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
-                    Text("/").font(.caption).foregroundColor(.textMuted)
+                    Text("/").font(.caption).foregroundStyle(.textMuted)
                     Button {
                         NotificationCenter.default.postSelectPlatform(name: fund.platform)
                     } label: {
-                        Text(fund.platform.capitalized).font(.caption).foregroundColor(.mint)
+                        Text(fund.platform.capitalized).font(.caption).foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
-                    Text("/").font(.caption).foregroundColor(.textMuted)
-                    Text(fund.ticker.uppercased()).font(.caption).foregroundColor(.textPrimary).fontWeight(.medium)
+                    Text("/").font(.caption).foregroundStyle(.textMuted)
+                    Text(fund.ticker.uppercased()).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                     Spacer()
                     Button { showEditFund = true } label: {
                         Label("Edit Fund", systemImage: "gearshape")
                             .font(.callout).fontWeight(.medium)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.plain)
                     Button { showAddEntry = true } label: {
                         Label("Take Action", systemImage: "plus.circle.fill")
                             .font(.callout).fontWeight(.medium)
-                            .foregroundColor(.mint)
+                            .foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
                 }
@@ -180,7 +180,7 @@ struct FundDetailView: View {
                     }
                 } label: {
                     Text("Stats & Charts")
-                        .font(.headline).foregroundColor(.textPrimary)
+                        .font(.headline).foregroundStyle(.textPrimary)
                 }
                 .tint(.textSecondary)
                 .task(id: "\(fund.id)-\(store.contentVersion(for: fund.id))") {
@@ -201,7 +201,7 @@ struct FundDetailView: View {
             Button { showAddEntry = true } label: {
                 Label("Take Action", systemImage: "plus.circle.fill")
                     .font(.callout).fontWeight(.semibold)
-                    .foregroundColor(.onAccentFill)
+                    .foregroundStyle(.onAccentFill)
                     .padding(.horizontal, 20).padding(.vertical, 10)
                     .background(Color.accentFill)
                     .clipShape(.rect(cornerRadius: 20))
@@ -253,7 +253,7 @@ struct FundDetailView: View {
             }
         }
         .font(.caption)
-        .foregroundColor(.textMuted)
+        .foregroundStyle(.textMuted)
         .padding(8)
         .background(Color.bgCard)
         .clipShape(.rect(cornerRadius: 8))
@@ -273,12 +273,12 @@ struct FundDetailView: View {
         }
         if config.margin_enabled == true {
             Text("Margin")
-                .foregroundColor(.blue)
+                .foregroundStyle(.blue)
                 .tagBadge(background: Color.blue.opacity(0.2))
         }
         if let acc = config.accumulate {
             Text(acc ? "Accumulate" : "Harvest")
-                .foregroundColor(acc ? .mint : .orange)
+                .foregroundStyle(acc ? .mint : .orange)
         }
     }
 
@@ -300,7 +300,7 @@ struct FundDetailView: View {
         if config.margin_enabled == true,
            let marginAvail = fund.entries.last?.margin_available, marginAvail > 0 {
             Text("Margin: \(formatCurrency(marginAvail, decimals: config.dollarDec))")
-                .foregroundColor(.blue)
+                .foregroundStyle(.blue)
         }
     }
 
@@ -312,11 +312,11 @@ struct FundDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(recommendationTitle(rec, decimals: dd))
                     .font(.title2).fontWeight(.bold)
-                    .foregroundColor(Color.forAction(rec.action))
+                    .foregroundStyle(Color.forAction(rec.action))
                 Text(rec.reasoning)
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                 Text("Based on your configured rules — not financial advice.")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
             Spacer()
         }
@@ -434,7 +434,7 @@ struct FundDetailView: View {
         } label: {
             Label(isRecalculating ? "..." : "Recalc Prices", systemImage: "arrow.triangle.2.circlepath")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -455,7 +455,7 @@ struct FundDetailView: View {
         } label: {
             Text(isRecalculating ? "..." : "Recalculate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.white)
+                .foregroundStyle(.white)
                 .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
@@ -478,7 +478,7 @@ struct FundDetailView: View {
         } label: {
             Text("Interpolate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.white)
+                .foregroundStyle(.white)
                 .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
@@ -538,7 +538,7 @@ struct FundDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Entries (\(fund.entries.count))")
-                    .font(.headline).foregroundColor(.textPrimary)
+                    .font(.headline).foregroundStyle(.textPrimary)
                 Spacer()
                 if getFeatures(fund.config.fund_type).supportsShares && fund.entries.contains(where: { ($0.shares ?? 0) != 0 }) {
                     recalcPricesButton(fund)
@@ -551,7 +551,7 @@ struct FundDetailView: View {
                     showColumnConfig.toggle()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.callout).foregroundColor(.mint)
+                        .font(.callout).foregroundStyle(.mint)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Configure Columns")
@@ -563,7 +563,7 @@ struct FundDetailView: View {
                     showColumnConfig = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.callout).foregroundColor(.mint)
+                        .font(.callout).foregroundStyle(.mint)
                 }
                 .accessibilityLabel("Configure Columns")
                 .sheet(isPresented: $showColumnConfig) {
@@ -575,12 +575,12 @@ struct FundDetailView: View {
             if fund.entries.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "list.bullet.rectangle")
-                        .font(.title2).foregroundColor(.mint)
+                        .font(.title2).foregroundStyle(.mint)
                         .accessibilityHidden(true)
                     Text("No entries yet")
-                        .font(.callout).fontWeight(.semibold).foregroundColor(.textPrimary)
+                        .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
                     Text("Add your first entry to start tracking this fund.")
-                        .font(.caption).foregroundColor(.textSecondary)
+                        .font(.caption).foregroundStyle(.textSecondary)
                         .multilineTextAlignment(.center)
                     Button { showAddEntry = true } label: {
                         Label("Add Entry", systemImage: "plus.circle.fill")
@@ -662,7 +662,7 @@ struct FundDetailView: View {
         let isLastVisible = !EntryColumnPreferences.canHide(col.id, in: visibleColumns)
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .font(.caption)
                 .accessibilityHidden(true)
             Toggle(col.label, isOn: Binding(
@@ -704,7 +704,7 @@ struct FundDetailView: View {
                 .opacity(index >= totalCount - 1 ? 0.3 : 1)
                 .accessibilityLabel("Move \(col.label) down")
             }
-            .foregroundColor(.textMuted)
+            .foregroundStyle(.textMuted)
         }
     }
 
@@ -715,13 +715,13 @@ struct FundDetailView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Columns (drag to reorder)")
-                    .font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
+                    .font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
                 Spacer()
                 Button("Reset Defaults") {
                     resetColumns(for: fund.config.fund_type)
                 }
                 .font(.caption)
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
                 .buttonStyle(.plain)
             }
             .padding(.bottom, 4)
@@ -880,7 +880,7 @@ private struct FundEntriesTableView: View, Equatable {
                     Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
                 .font(.caption2).fontWeight(.semibold)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.vertical, 4)
 
                 Divider().background(Color.bgInput)
@@ -930,7 +930,7 @@ private struct EntryRowView: View, Equatable {
             && lhs.computed == rhs.computed
     }
 
-    private static let dash = Text("-").foregroundColor(.textMuted)
+    private static let dash = Text("-").foregroundStyle(.textMuted)
 
     var body: some View {
         #if os(iOS)
@@ -943,12 +943,12 @@ private struct EntryRowView: View, Equatable {
                         .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
                 }
                 Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
                     .frame(width: EntryTableLayout.editColumnWidth)
                     .accessibilityHidden(true)
             }
             .font(.caption)
-            .foregroundColor(.textPrimary)
+            .foregroundStyle(.textPrimary)
             .padding(.vertical, 3).padding(.horizontal, 4)
             .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
             .clipShape(.rect(cornerRadius: 4))
@@ -965,7 +965,7 @@ private struct EntryRowView: View, Equatable {
                 onEdit(entry, entryIndex)
             } label: {
                 Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundColor(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
                     .minAccessibleTarget()
             }
             .buttonStyle(.plain)
@@ -973,7 +973,7 @@ private struct EntryRowView: View, Equatable {
             .frame(width: EntryTableLayout.editColumnWidth)
         }
         .font(.caption)
-        .foregroundColor(.textPrimary)
+        .foregroundStyle(.textPrimary)
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
         .clipShape(.rect(cornerRadius: 4))
@@ -988,125 +988,125 @@ private struct EntryRowView: View, Equatable {
             Text(entry.date)
         case "action":
             if computed?.isClosingEntry == true {
-                Text("Close").italic().foregroundColor(.textMuted)
+                Text("Close").italic().foregroundStyle(.textMuted)
             } else {
                 Text(entry.action?.rawValue ?? "HOLD")
-                    .foregroundColor(Color.forAction(entry.action))
+                    .foregroundStyle(Color.forAction(entry.action))
             }
         case "value":
             Text(formatCurrency(entry.value, decimals: d))
         case "amount":
-            if let amt = entry.amount { Text(formatCurrency(amt, decimals: d)).foregroundColor(.textSecondary) }
+            if let amt = entry.amount { Text(formatCurrency(amt, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "extracted":
             if let c = computed, c.extracted > 0 {
-                Text(formatCurrency(c.extracted, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.extracted, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "realized":
             if let c = computed {
-                Text(formatCurrency(c.realized, decimals: d)).foregroundColor(Color.gain(c.realized))
+                Text(formatCurrency(c.realized, decimals: d)).foregroundStyle(Color.gain(c.realized))
             } else { Self.dash }
         case "liquid_pnl":
             if let c = computed {
-                Text(formatCurrency(c.liquidPnl, decimals: d)).foregroundColor(Color.gain(c.liquidPnl))
+                Text(formatCurrency(c.liquidPnl, decimals: d)).foregroundStyle(Color.gain(c.liquidPnl))
             } else { Self.dash }
         case "realized_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.realizedApy)).foregroundColor(Color.gain(c.realizedApy))
+                Text(formatPercentSigned(c.realizedApy)).foregroundStyle(Color.gain(c.realizedApy))
             } else { Self.dash }
         case "liquid_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.liquidApy)).foregroundColor(Color.gain(c.liquidApy))
+                Text(formatPercentSigned(c.liquidApy)).foregroundStyle(Color.gain(c.liquidApy))
             } else { Self.dash }
         case "shares":
-            if let s = entry.shares { Text(String(format: "%.4f", s)).foregroundColor(.textSecondary) }
+            if let s = entry.shares { Text(String(format: "%.4f", s)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "price":
-            if let p = entry.price { Text(formatCurrency(p, decimals: d)).foregroundColor(.textSecondary) }
+            if let p = entry.price { Text(formatCurrency(p, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "dividend":
-            if let div = entry.dividend { Text(formatCurrency(div, decimals: d)).foregroundColor(.mint) }
+            if let div = entry.dividend { Text(formatCurrency(div, decimals: d)).foregroundStyle(.mint) }
             else { Self.dash }
         case "expense":
-            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundColor(.red) }
+            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundStyle(.red) }
             else { Self.dash }
         case "cash_interest":
-            if let ci = entry.cash_interest { Text(formatCurrency(ci, decimals: d)).foregroundColor(.mint) }
+            if let ci = entry.cash_interest { Text(formatCurrency(ci, decimals: d)).foregroundStyle(.mint) }
             else { Self.dash }
         case "fund_size":
             if computed?.isClosingEntry == true {
-                Text("closed").italic().foregroundColor(.textMuted)
+                Text("closed").italic().foregroundStyle(.textMuted)
             } else if let fs = entry.fund_size {
-                Text(formatCurrency(fs, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(fs, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "cash":
-            if let c = entry.cash { Text(formatCurrency(c, decimals: d)).foregroundColor(.textSecondary) }
+            if let c = entry.cash { Text(formatCurrency(c, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "margin_available":
-            if let ma = entry.margin_available { Text(formatCurrency(ma, decimals: d)).foregroundColor(.textSecondary) }
+            if let ma = entry.margin_available { Text(formatCurrency(ma, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "margin_borrowed":
-            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundColor(.orange) }
+            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundStyle(.orange) }
             else { Self.dash }
         case "notes":
-            if let n = entry.notes, !n.isEmpty { Text(n).foregroundColor(.textMuted).lineLimit(3) }
+            if let n = entry.notes, !n.isEmpty { Text(n).foregroundStyle(.textMuted).lineLimit(3) }
             else { Self.dash }
         case "contracts":
-            if let c = entry.contracts { Text(String(format: "%.2f", c)).foregroundColor(.textSecondary) }
+            if let c = entry.contracts { Text(String(format: "%.2f", c)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "entry_price":
-            if let ep = entry.entry_price { Text(formatCurrency(ep, decimals: d)).foregroundColor(.textSecondary) }
+            if let ep = entry.entry_price { Text(formatCurrency(ep, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "fee":
-            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundColor(.red) }
+            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundStyle(.red) }
             else { Self.dash }
         case "margin_locked":
-            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundColor(.orange) }
+            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundStyle(.orange) }
             else { Self.dash }
         case "liquidation_price":
-            if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundColor(.textSecondary) }
+            if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "unrealized_pnl":
-            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundColor(Color.gain(up)) }
+            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up)) }
             else { Self.dash }
         case "position":
-            if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundColor(.textSecondary) }
+            if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "deriv_cash":
-            if let cash = entry.cash { Text(formatCurrency(cash, decimals: d)).foregroundColor(.textSecondary) }
+            if let cash = entry.cash { Text(formatCurrency(cash, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "deriv_equity":
             if let cash = entry.cash, let c = computed {
                 let equity = cash + c.unrealized
-                Text(formatCurrency(equity, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(equity, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "invested":
             if let c = computed {
-                Text(formatCurrency(c.invested, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(c.invested, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "unrealized":
             if let c = computed {
-                Text(formatCurrency(c.unrealized, decimals: d)).foregroundColor(Color.gain(c.unrealized))
+                Text(formatCurrency(c.unrealized, decimals: d)).foregroundStyle(Color.gain(c.unrealized))
             } else { Self.dash }
         case "sum_shares":
             if let c = computed, c.sumShares != 0 {
-                Text(String(format: "%.1f", c.sumShares)).foregroundColor(.textSecondary)
+                Text(String(format: "%.1f", c.sumShares)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "sum_expense":
             if let c = computed, c.sumExpenses > 0 {
-                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundColor(.red)
+                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundStyle(.red)
             } else { Self.dash }
         case "sum_extracted":
             if let c = computed, c.sumExtracted > 0 {
-                Text(formatCurrency(c.sumExtracted, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumExtracted, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "sum_cash_int":
             if let c = computed, c.sumCashInterest > 0 {
-                Text(formatCurrency(c.sumCashInterest, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumCashInterest, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "sum_dividends":
             if let c = computed, c.sumDividends > 0 {
-                Text(formatCurrency(c.sumDividends, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumDividends, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         default:
             Self.dash

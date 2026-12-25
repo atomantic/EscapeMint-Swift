@@ -101,9 +101,9 @@ struct BacktestView: View, SizeClassAware {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Backtest")
-                    .font(.largeTitle).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                 Text("Bet long on the future to build a money tree")
-                    .font(.subheadline).foregroundColor(.textSecondary)
+                    .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
             dateRangePicker
@@ -119,7 +119,7 @@ struct BacktestView: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Bet long on the future to build a money tree")
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                     .lineLimit(1)
                 Spacer()
                 Button {
@@ -177,7 +177,7 @@ struct BacktestView: View, SizeClassAware {
 
                 dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
                     .accessibilityIdentifier("picker-backtest-start-date")
-                Text("to").font(.caption).foregroundColor(.textMuted)
+                Text("to").font(.caption).foregroundStyle(.textMuted)
                 dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
                     .accessibilityIdentifier("picker-backtest-end-date")
 
@@ -185,7 +185,7 @@ struct BacktestView: View, SizeClassAware {
                     let safeDays = max(0, dr.daysElapsed)
                     let safeYears = max(0.0, dr.yearsElapsed)
                     Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                         .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
                         .accessibilityIdentifier("backtest-elapsed-duration")
                 }
@@ -214,7 +214,7 @@ struct BacktestView: View, SizeClassAware {
             .labelsHidden()
             .accessibilityLabel(label)
             .font(.caption)
-            .foregroundColor(.textPrimary)
+            .foregroundStyle(.textPrimary)
             #if os(macOS)
             .datePickerStyle(.field)
             #else
@@ -262,13 +262,13 @@ struct BacktestView: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "sparkles")
-                    .font(.title2).foregroundColor(.mint)
+                    .font(.title2).foregroundStyle(.mint)
                 Text("Welcome to EscapeMint")
-                    .font(.title2).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.title2).fontWeight(.bold).foregroundStyle(.textPrimary)
             }
 
             Text("EscapeMint helps you build a Dollar Cost Averaging (DCA) strategy for long-term wealth building. Before you start tracking real funds, try backtesting a strategy against historical data to see how it would have performed.")
-                .font(.subheadline).foregroundColor(.textSecondary)
+                .font(.subheadline).foregroundStyle(.textSecondary)
 
             VStack(alignment: .leading, spacing: 8) {
                 introStep(1, "Choose a preset or customize your asset allocation below")
@@ -312,11 +312,11 @@ struct BacktestView: View, SizeClassAware {
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundColor(.onAccentFill)
+                .font(.caption).fontWeight(.bold).foregroundStyle(.onAccentFill)
                 .frame(width: 20, height: 20)
                 .background(Color.accentFill, in: .rect(cornerRadius: 10))
             Text(text)
-                .font(.caption).foregroundColor(.textSecondary)
+                .font(.caption).foregroundStyle(.textSecondary)
         }
     }
 
@@ -429,17 +429,17 @@ struct BacktestView: View, SizeClassAware {
         VStack(spacing: 12) {
             Image(systemName: presentation.icon)
                 .font(.title2)
-                .foregroundColor(presentation.tint)
+                .foregroundStyle(presentation.tint)
                 .accessibilityHidden(true)
 
             Text(presentation.title)
                 .font(.headline)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
                 .multilineTextAlignment(.center)
 
             Text(presentation.message)
                 .font(.subheadline)
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 460)

@@ -133,3 +133,18 @@ extension Color {
         }
     }
 }
+
+// MARK: - Shared ShapeStyle Theme Accessors
+
+extension ShapeStyle where Self == Color {
+    // Brand & Accent Surfaces
+    static var mint: Color { Color.mint }
+    static var brandMint: Color { Color.brandMint }
+    static var accentFill: Color { Color.accentFill }
+    static var onAccentFill: Color { Color.onAccentFill }
+    static var mintDark: Color { Color.mintDark }
+
+    // Shared surface & neutral text tokens
+    static var bgInput: Color { Color.bgInput }
+    static var textSecondary: Color { Color.textSecondary }
+}

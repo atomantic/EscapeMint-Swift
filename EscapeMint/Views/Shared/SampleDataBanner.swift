@@ -13,16 +13,16 @@ struct SampleDataBanner: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: "flask.fill")
                     .font(.title3)
-                    .foregroundColor(.mintDark)
+                    .foregroundStyle(.mintDark)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Sample data active")
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                     Text("Exploring \(sampleFundCount) demo \(sampleFundCount == 1 ? "fund" : "funds"). Remove anytime without affecting real funds.")
                         .font(.caption)
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -50,7 +50,7 @@ struct SampleDataBanner: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }

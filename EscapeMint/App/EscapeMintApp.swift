@@ -734,11 +734,11 @@ struct MacContentView: View {
             // Logo + name + sync
             HStack(spacing: 8) {
                 Image(systemName: "leaf.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .font(.title2)
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Spacer()
                 if store.isICloud {
@@ -750,11 +750,11 @@ struct MacContentView: View {
                                 ProgressView().controlSize(.small)
                             } else if ICloudSyncMonitor.shared.monitoringError != nil {
                                 Image(systemName: "exclamationmark.icloud")
-                                    .foregroundColor(.orange)
+                                    .foregroundStyle(.orange)
                                     .font(.callout)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
-                                    .foregroundColor(.textMuted)
+                                    .foregroundStyle(.textMuted)
                                     .font(.callout)
                             }
                         }
@@ -794,7 +794,7 @@ struct MacContentView: View {
                     if store.actionableFunds.count > 0 {
                         Spacer()
                         Text("\(store.actionableFunds.count)")
-                            .font(.caption2).fontWeight(.bold).foregroundColor(.white)
+                            .font(.caption2).fontWeight(.bold).foregroundStyle(.white)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.red, in: .rect(cornerRadius: 8))
                     }
@@ -830,7 +830,7 @@ struct MacContentView: View {
                 Spacer()
                 Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                 Spacer()
             }
             .listRowBackground(Color.clear)
@@ -857,7 +857,7 @@ struct MacContentView: View {
                             CategoryBadge(category: fund.config.category, size: 9)
                             Text(fund.ticker.uppercased())
                                 .font(.callout)
-                                .foregroundColor(closed ? Color.textMuted : nil)
+                                .foregroundStyle(closed ? Color.textMuted : Color.primary)
                             if !closed {
                                 Spacer()
                                 if let summary = store.summaryMap[fund.id],
@@ -866,7 +866,7 @@ struct MacContentView: View {
                                     let isHold = rec.action == .HOLD
                                     Text(rec.action.rawValue)
                                         .font(.caption2).fontWeight(.semibold)
-                                        .foregroundColor(isHold ? .textMuted : .onAccentFill)
+                                        .foregroundStyle(isHold ? .textMuted : .onAccentFill)
                                         .padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Color.backgroundForAction(rec.action))
                                         .clipShape(.rect(cornerRadius: 3))
@@ -892,7 +892,7 @@ struct MacContentView: View {
                 toggleSidebarPlatform(platform, closed: closed)
             } label: {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
                     .frame(width: 16, height: 16)
                     .contentShape(Rectangle())
             }
@@ -905,21 +905,21 @@ struct MacContentView: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isSelected ? "building.2.fill" : "building.2")
-                        .font(.caption).foregroundColor(isSelected ? .mint : .textMuted)
+                        .font(.caption).foregroundStyle(isSelected ? .mint : .textMuted)
                         .accessibilityHidden(true)
                     Text(platform.capitalized)
                         .font(.callout).fontWeight(isSelected ? .bold : .medium)
-                        .foregroundColor(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
+                        .foregroundStyle(isSelected ? .mint : (closed ? .textMuted : .textPrimary))
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption2)
-                            .foregroundColor(.mint)
+                            .foregroundStyle(.mint)
                             .accessibilityHidden(true)
                     }
                     Spacer()
                     Text("\(count)")
                         .font(.caption2)
-                        .foregroundColor(.textMuted)
+                        .foregroundStyle(.textMuted)
                 }
                 .padding(.horizontal, 4)
                 .padding(.vertical, 2)

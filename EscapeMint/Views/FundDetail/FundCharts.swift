@@ -53,14 +53,14 @@ struct ChartTooltipCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(formatTooltipDate(date))
-                .font(.caption2).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.caption2).fontWeight(.medium).foregroundStyle(.textPrimary)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: 3) {
                     Circle().fill(line.color).frame(width: 5, height: 5)
                     Text("\(line.label):")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                     Text(line.value)
-                        .font(.caption2).fontWeight(.medium).foregroundColor(line.color)
+                        .font(.caption2).fontWeight(.medium).foregroundStyle(line.color)
                 }
             }
         }
@@ -596,7 +596,7 @@ func emDateAxisTemporal(spanDays: Int? = nil) -> some AxisContent {
         AxisValueLabel {
             if let date = value.as(Date.self) {
                 Text(formatter.string(from: date))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -615,7 +615,7 @@ func emCurrencyAxis() -> some AxisContent {
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatCurrencyCompact(v))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -627,7 +627,7 @@ func emPercentAxis() -> some AxisContent {
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatPercentCompact(v))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -643,7 +643,7 @@ func emLeverageAxis() -> some AxisContent {
             if let v = value.as(Double.self) {
                 Text("\(v, specifier: "%.1f")x")
                     .font(.caption2)
-                    .foregroundColor(.green)
+                    .foregroundStyle(.green)
             }
         }
     }

@@ -113,11 +113,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 Text("Allocation")
                     .font(.caption)
                     .fontWeight(.medium)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
 
                 Text("\(totalAllocationPercent)%")
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundColor(allocationTotalColor)
+                    .foregroundStyle(allocationTotalColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .tagBadge(background: allocationTotalColor.opacity(0.16))
@@ -134,7 +134,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     } label: {
                         Text("Normalize to 100%")
                             .font(.caption2.weight(.medium))
-                            .foregroundColor(.orange)
+                            .foregroundStyle(.orange)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                             .tagBadge(background: Color.orange.opacity(0.16))
@@ -148,7 +148,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             if showNormalizeButton {
                 Text("Weights are automatically normalized to 100% in simulation.")
                     .font(.caption2)
-                    .foregroundColor(.orange)
+                    .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("allocation-normalize-note")
             }
@@ -178,7 +178,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             if draftConfig.tqqqPct > 0 || draftConfig.soxlPct > 0 || draftConfig.spxlPct > 0 {
                 Text("In a multi-year bear, a daily-reset 3x fund can fall more than 99% and then be closed or reverse-split. On the fund, you can turn on a 1x fallback (TQQQ to QQQ, SOXL to SOXX, SPXL to SPY). It stays off until you enable it. A one-day 33% wipeout is a stress test: these indexes have not had a day that large. Do not use margin.")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -215,13 +215,13 @@ struct BacktestConfigPanel: View, SizeClassAware {
                                             .font(.caption2.weight(.bold))
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.8)
-                                            .foregroundColor(.white)
+                                            .foregroundStyle(.white)
                                     } else if fraction >= 0.15 {
                                         Text("\(Int((segment.pct * 100).rounded()))%")
                                             .font(.caption2.weight(.bold))
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.8)
-                                            .foregroundColor(.white)
+                                            .foregroundStyle(.white)
                                     }
                                 }
                                 .frame(width: width)
@@ -243,7 +243,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                                 .frame(width: 8, height: 8)
                             Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
-                                .foregroundColor(.textSecondary)
+                                .foregroundStyle(.textSecondary)
                                 .lineLimit(1)
                         }
                     }
@@ -285,7 +285,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             Circle().fill(color).frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(label)
-                .font(.caption).foregroundColor(.textSecondary)
+                .font(.caption).foregroundStyle(.textSecondary)
                 .frame(width: 42, alignment: .leading)
             CompactSlider(value: manualEditBinding(value), range: 0...1, step: 0.05, tint: color) {
                 commitDraft()
@@ -294,7 +294,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             .accessibilityValue("\(pctValue) percent")
             .accessibilityIdentifier("slider-\(label.lowercased())")
             Text("\(pctValue)%")
-                .font(.caption.monospaced()).foregroundColor(.textMuted)
+                .font(.caption.monospaced()).foregroundStyle(.textMuted)
                 .frame(width: 28, alignment: .trailing)
                 .accessibilityHidden(true)
         }
@@ -305,7 +305,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var strategyColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Strategy").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("Strategy").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
             styledSlider("Initial Cash", value: $draftConfig.initialCash,
                          range: 1000...100000, step: 1000,
@@ -328,7 +328,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var dcaTiersColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
             styledSlider("Min (\u{2265} target)", value: $draftConfig.inputMin,
                          range: 0...1000, step: 10,
@@ -356,7 +356,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var fundModeColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
             // Accumulate / Harvest toggle
             HStack(spacing: 4) {
@@ -376,7 +376,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .background(draftConfig.accumulate ? Color.accentFill : Color.bgInput)
-                    .foregroundColor(draftConfig.accumulate ? .onAccentFill : .textMuted)
+                    .foregroundStyle(draftConfig.accumulate ? .onAccentFill : .textMuted)
                     .clipShape(.rect(cornerRadius: 4))
                     .overlay {
                         RoundedRectangle(cornerRadius: 4)
@@ -404,7 +404,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
                     .background(!draftConfig.accumulate ? Color.accentFill : Color.bgInput)
-                    .foregroundColor(!draftConfig.accumulate ? .onAccentFill : .textMuted)
+                    .foregroundStyle(!draftConfig.accumulate ? .onAccentFill : .textMuted)
                     .clipShape(.rect(cornerRadius: 4))
                     .overlay {
                         RoundedRectangle(cornerRadius: 4)
@@ -421,7 +421,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                  ? "Sell min DCA amount when over target + min profit."
                  : "Close entire position to cash when over target + min profit.")
                 .font(.caption2)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Re-invest toggle
@@ -433,11 +433,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     HStack(spacing: 3) {
                         Image(systemName: draftConfig.reinvest ? "checkmark.square.fill" : "square")
                             .font(.caption)
-                            .foregroundColor(draftConfig.reinvest ? .mint : .textMuted)
+                            .foregroundStyle(draftConfig.reinvest ? .mint : .textMuted)
                             .accessibilityHidden(true)
                         Text("Re-invest proceeds")
                             .font(.caption2)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
                     .minAccessibleTarget(alignment: .leading)
                 }
@@ -450,11 +450,11 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
             // Presets
             HStack(spacing: 6) {
-                Text("Presets").font(.caption2).foregroundColor(.textMuted)
+                Text("Presets").font(.caption2).foregroundStyle(.textMuted)
                 if selectedPreset == nil {
                     Text("Custom")
                         .font(.caption2.weight(.medium))
-                        .foregroundColor(.textSecondary)
+                        .foregroundStyle(.textSecondary)
                         .tagBadge(background: Color.bgInput)
                         .accessibilityLabel("Custom configuration active")
                         .accessibilityIdentifier("preset-custom-badge")
@@ -488,7 +488,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         .padding(.vertical, 4)
                         .padding(.horizontal, 2)
                         .background(isSelected ? Color.accentFill : Color.bgInput)
-                        .foregroundColor(isSelected ? .onAccentFill : .textSecondary)
+                        .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
                         .clipShape(.rect(cornerRadius: 4))
                         .overlay {
                             RoundedRectangle(cornerRadius: 4)
@@ -515,7 +515,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                               format: @escaping (Double) -> String) -> some View {
         HStack(spacing: 4) {
             Text(label)
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 #if os(macOS)
                 .frame(width: 85, alignment: .leading)
                 #else
@@ -529,7 +529,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             .accessibilityValue(format(value.wrappedValue))
             .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
             Text(format(value.wrappedValue))
-                .font(.caption.monospaced()).foregroundColor(.textSecondary)
+                .font(.caption.monospaced()).foregroundStyle(.textSecondary)
                 .frame(width: 60, alignment: .trailing)
                 .accessibilityHidden(true)
         }

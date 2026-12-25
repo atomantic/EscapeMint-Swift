@@ -121,7 +121,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
         ViewThatFits(in: .horizontal) {
             HStack {
                 Text(title)
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
+                    .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 8)
                 HStack(spacing: 8) { legend() }
@@ -130,7 +130,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
+                    .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)
                 FlowLayout(spacing: 8, lineSpacing: 4, alignment: .leading) {
                     legend()
                 }
@@ -442,7 +442,7 @@ struct BacktestChartsPlaceholder: View, SizeClassAware {
     private func chartPlaceholderCard(_ title: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption).fontWeight(.medium).foregroundColor(.textSecondary)
+                .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)
             ProgressView()
                 .scaleEffect(0.8)
                 .frame(maxWidth: .infinity, minHeight: plotMinHeight)

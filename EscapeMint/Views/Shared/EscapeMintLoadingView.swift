@@ -89,11 +89,11 @@ struct EscapeMintLoadingBanner: View {
                         Text(message)
                             .font(.caption)
                             .fontWeight(.semibold)
-                            .foregroundColor(.textPrimary)
+                            .foregroundStyle(.textPrimary)
                         if totalCount > 0 {
                             Text("\(loadedCount)/\(totalCount)")
                                 .font(.caption2)
-                                .foregroundColor(.textMuted)
+                                .foregroundStyle(.textMuted)
                                 .monospacedDigit()
                         }
                     }
@@ -107,7 +107,7 @@ struct EscapeMintLoadingBanner: View {
                     } label: {
                         Image(systemName: isMotionPaused ? "play.circle" : "pause.circle")
                             .font(.callout)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                             .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
@@ -116,7 +116,7 @@ struct EscapeMintLoadingBanner: View {
                 }
                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                     .font(.callout)
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .rotationEffect(.degrees(time * 42))
                     .accessibilityHidden(true)
             }
@@ -153,20 +153,20 @@ private struct LoadingStatusPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(message)
                         .font(.headline)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                     if let detail {
                         Text(detail)
                             .font(.caption)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     } else if totalCount > 0 {
                         Text("\(loadedCount) of \(totalCount) funds indexed")
                             .font(.caption)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                             .monospacedDigit()
                     } else {
                         Text("Preparing secure local cache")
                             .font(.caption)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
                 }
                 Spacer()
@@ -294,10 +294,10 @@ private struct MarketLoadingGraphic: View {
                     Text(symbol)
                         .fontWeight(.semibold)
                     Text(formattedMove(symbol, time: time))
-                        .foregroundColor(moveIsPositive(symbol, time: time) ? .mint : .red)
+                        .foregroundStyle(moveIsPositive(symbol, time: time) ? .mint : .red)
                 }
                 .font(.system(.caption2, design: .monospaced))
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
             }
         }
         .padding(.horizontal, 14)

@@ -29,17 +29,17 @@ struct NumericFieldRow: View {
     var body: some View {
         HStack {
             Text(label)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityHidden(true)
             Spacer()
             if let sign {
                 Text(sign)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .font(.callout)
             }
-            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(.textMuted.opacity(0.5)))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
                 .formulaKeyboard()
                 .multilineTextAlignment(.trailing)
                 .focused($isFocused)
@@ -58,16 +58,16 @@ struct NumericFieldRow: View {
             if let validationError {
                 Text(validationError)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundStyle(.red)
             } else if let formulaHint {
                 Text(formulaHint)
                     .font(.caption)
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
                     .frame(minWidth: 60, alignment: .trailing)
             } else if let hint {
                 Text(hint)
                     .font(.caption)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .frame(minWidth: 50, alignment: .trailing)
             }
         }
@@ -143,15 +143,15 @@ struct QuickEntryFormContent: View {
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
             HStack {
                 Text("Cash Balance After ($)")
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                 Spacer()
                 if let after = model.projectedCashBalanceAfter {
                     Text(formatCurrency(after, decimals: model.dd))
                         .fontWeight(.medium)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                 } else {
                     Text("—")
-                        .foregroundColor(.red)
+                        .foregroundStyle(.red)
                 }
             }
         } footer: {
@@ -182,13 +182,13 @@ struct QuickEntryFormContent: View {
                         Text("LIVE RECOMMENDATION")
                             .font(.caption2).fontWeight(.semibold)
                             .tracking(1)
-                            .foregroundColor(.textMuted)
+                            .foregroundStyle(.textMuted)
                         Text(recommendationTitle(rec, decimals: model.dd))
                             .font(.headline).fontWeight(.bold)
-                            .foregroundColor(Color.forAction(rec.action))
+                            .foregroundStyle(Color.forAction(rec.action))
                         Text(rec.reasoning)
                             .font(.caption)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
@@ -232,7 +232,7 @@ struct QuickEntryFormContent: View {
                             .font(.subheadline).fontWeight(.medium)
                         Text("Zero out remaining equity and close the cycle.")
                             .font(.caption)
-                            .foregroundColor(.textMuted)
+                            .foregroundStyle(.textMuted)
                     }
                 }
                 .tint(.mint)
@@ -247,7 +247,7 @@ struct QuickEntryFormContent: View {
                 NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price)
                 Button("Calc Price/Equity") { model.calcPriceEquity() }
                     .font(.callout)
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
             }
             if model.features.supportsDividends {
                 NumericFieldRow(label: "Dividend ($)", text: $model.dividend)
@@ -269,7 +269,7 @@ struct QuickEntryFormContent: View {
                     Text("Optional")
                     Spacer()
                     Image(systemName: showOptional ? "chevron.up" : "chevron.down")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
                 }
             }

@@ -266,13 +266,13 @@ private struct BannerCardView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: severity.iconName)
                     .font(.callout.weight(.semibold))
-                    .foregroundColor(severity.foregroundColor)
+                    .foregroundStyle(severity.foregroundColor)
                     .padding(.top, 1)
                     .accessibilityHidden(true)
 
                 Text(message)
                     .font(.callout).fontWeight(.medium)
-                    .foregroundColor(severity.foregroundColor)
+                    .foregroundStyle(severity.foregroundColor)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -284,7 +284,7 @@ private struct BannerCardView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.bold))
-                            .foregroundColor(severity.foregroundColor)
+                            .foregroundStyle(severity.foregroundColor)
                             .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
@@ -308,7 +308,7 @@ private struct BannerCardView: View {
                         } label: {
                             Label(didCopy ? "Copied" : copyLabel, systemImage: didCopy ? "checkmark" : "doc.on.doc")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(severity.foregroundColor)
+                                .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
@@ -325,7 +325,7 @@ private struct BannerCardView: View {
                         } label: {
                             Label(retryLabel, systemImage: "arrow.clockwise")
                                 .font(.caption.weight(.semibold))
-                                .foregroundColor(severity.foregroundColor)
+                                .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Color.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))

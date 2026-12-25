@@ -25,15 +25,15 @@ struct StatBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundColor(.textMuted)
+            Text(label).font(.caption2).foregroundStyle(.textMuted)
             HStack(spacing: 3) {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)
                         .font(.caption2.weight(.semibold))
-                        .foregroundColor(color)
+                        .foregroundStyle(color)
                         .accessibilityHidden(true)
                 }
-                Text(value).font(.callout).fontWeight(.semibold).foregroundColor(color)
+                Text(value).font(.callout).fontWeight(.semibold).foregroundStyle(color)
             }
         }
         .metricCardSurface(showCard: showCard, padding: 10)

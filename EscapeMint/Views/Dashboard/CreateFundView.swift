@@ -256,13 +256,13 @@ struct CreateFundView: View {
             HStack(spacing: 12) {
                 Text(label)
                     .font(.callout)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
                 Spacer(minLength: 12)
                 TextField("", text: text, prompt: Text(macPlaceholder))
                     .textFieldStyle(.plain)
                     .multilineTextAlignment(.trailing)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .accessibilityLabel(label)
                     .accessibilityHint(accessibilityHint)
             }
@@ -285,7 +285,7 @@ struct CreateFundView: View {
             HStack(spacing: 12) {
                 Text(label)
                     .font(.callout)
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
                 Spacer(minLength: 12)
                 Picker("", selection: selection) { content() }
@@ -382,9 +382,9 @@ struct CreateFundView: View {
             case .macCard:
                 fundFormDivider
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Platform Cash").font(.caption).fontWeight(.semibold).foregroundColor(.textSecondary)
+                    Text("Platform Cash").font(.caption).fontWeight(.semibold).foregroundStyle(.textSecondary)
                     fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", style: .macCard)
-                    Text("A cash fund will be created for \(platform) to track available cash.").font(.caption).foregroundColor(.textMuted)
+                    Text("A cash fund will be created for \(platform) to track available cash.").font(.caption).foregroundStyle(.textMuted)
                 }
             }
         }
@@ -427,11 +427,11 @@ struct CreateFundView: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Create Fund")
-                    .font(.title3).fontWeight(.bold).foregroundColor(.textPrimary)
+                    .font(.title3).fontWeight(.bold).foregroundStyle(.textPrimary)
                 Spacer()
                 Button { handleCancel() } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.title3).foregroundColor(.textMuted)
+                        .font(.title3).foregroundStyle(.textMuted)
                 }
                 .buttonStyle(.plain)
                 .disabled(isSaving)
@@ -484,7 +484,7 @@ struct CreateFundView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
                 .font(.headline)
-                .foregroundColor(.textPrimary)
+                .foregroundStyle(.textPrimary)
             VStack(spacing: 0) {
                 content()
             }

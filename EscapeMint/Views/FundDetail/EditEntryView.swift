@@ -107,20 +107,20 @@ struct EditEntryView: View {
             NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
             HStack {
                 Text("Cash Balance After ($)")
-                    .foregroundColor(.textSecondary)
+                    .foregroundStyle(.textSecondary)
                 Spacer()
                 if let after = model.projectedCashBalanceAfter {
                     Text(formatCurrency(after, decimals: model.dd))
                         .fontWeight(.medium)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
                 } else {
                     Text("—")
-                        .foregroundColor(.red)
+                        .foregroundStyle(.red)
                 }
             }
         } header: {
             Text("Cash Balance Entry")
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
         } footer: {
             cashEntryAmountFooter(errorMessage: model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }

@@ -126,7 +126,7 @@ struct EntrySheetView: View {
             HStack {
                 Text(navigationTitleText)
                     .font(.headline)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Spacer()
                 layoutToggle
