@@ -420,16 +420,8 @@ struct EscapeMintWidget: Widget {
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: EscapeMintTimelineProvider()) { entry in
-            Group {
-                if #available(iOSApplicationExtension 17.0, macOSApplicationExtension 14.0, *) {
-                    WidgetContentView(entry: entry)
-                        .containerBackground(.fill.tertiary, for: .widget)
-                } else {
-                    WidgetContentView(entry: entry)
-                        .padding()
-                        .background()
-                }
-            }
+            WidgetContentView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Portfolio")
         .description("Track your portfolio value and DCA actions.")

@@ -78,11 +78,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let window = NSApp.orderedWindows.first(where: portfolioWindows.contains)
             ?? portfolioWindows.anyObject {
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         reopenWindow?()
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     @objc private func handleWorkspaceLockNotification(_ notification: Notification) {
