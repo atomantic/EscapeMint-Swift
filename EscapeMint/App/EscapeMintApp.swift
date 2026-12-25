@@ -704,25 +704,27 @@ struct MacContentView: View {
             // Active funds grouped by platform
             Section("Active Funds") {
                 ForEach(groupedActive, id: \.0) { platform, platformFunds in
-                    // Platform header — tap navigates AND toggles collapse
-                    HStack {
-                        Image(systemName: isSidebarCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Image(systemName: "building.2")
-                            .font(.caption).foregroundColor(.textMuted)
-                        Text(platform.capitalized)
-                            .font(.callout).fontWeight(.medium)
-                            .foregroundColor(selectedNav == .platform(platform) ? .mint : .textPrimary)
-                        Spacer()
-                        Text("\(platformFunds.count)")
-                            .font(.caption2)
-                            .foregroundColor(.textMuted)
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
+                    // Platform header — navigates AND toggles collapse
+                    CollapsibleSectionHeader(isExpanded: !isSidebarCollapsed(platform, closed: false)) {
                         selectedNav = .platform(platform)
                         toggleSidebarPlatform(platform, closed: false)
+                    } label: {
+                        HStack {
+                            Image(systemName: isSidebarCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
+                                .font(.caption2).foregroundColor(.textMuted)
+                                .frame(width: 12)
+                                .accessibilityHidden(true)
+                            Image(systemName: "building.2")
+                                .font(.caption).foregroundColor(.textMuted)
+                                .accessibilityHidden(true)
+                            Text(platform.capitalized)
+                                .font(.callout).fontWeight(.medium)
+                                .foregroundColor(selectedNav == .platform(platform) ? .mint : .textPrimary)
+                            Spacer()
+                            Text("\(platformFunds.count)")
+                                .font(.caption2)
+                                .foregroundColor(.textMuted)
+                        }
                     }
 
                     // Individual funds (collapsible)
@@ -759,24 +761,26 @@ struct MacContentView: View {
             if !closedFunds.isEmpty {
                 Section("Closed Funds") {
                     ForEach(groupedClosed, id: \.0) { platform, platformFunds in
-                        HStack {
-                            Image(systemName: isSidebarCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                            Image(systemName: "building.2")
-                                .font(.caption).foregroundColor(.textMuted)
-                            Text(platform.capitalized)
-                                .font(.callout).fontWeight(.medium)
-                                .foregroundColor(selectedNav == .platform(platform) ? .mint : .textMuted)
-                            Spacer()
-                            Text("\(platformFunds.count)")
-                                .font(.caption2)
-                                .foregroundColor(.textMuted)
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
+                        CollapsibleSectionHeader(isExpanded: !isSidebarCollapsed(platform, closed: true)) {
                             selectedNav = .platform(platform)
                             toggleSidebarPlatform(platform, closed: true)
+                        } label: {
+                            HStack {
+                                Image(systemName: isSidebarCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .frame(width: 12)
+                                    .accessibilityHidden(true)
+                                Image(systemName: "building.2")
+                                    .font(.caption).foregroundColor(.textMuted)
+                                    .accessibilityHidden(true)
+                                Text(platform.capitalized)
+                                    .font(.callout).fontWeight(.medium)
+                                    .foregroundColor(selectedNav == .platform(platform) ? .mint : .textMuted)
+                                Spacer()
+                                Text("\(platformFunds.count)")
+                                    .font(.caption2)
+                                    .foregroundColor(.textMuted)
+                            }
                         }
 
                         if !isSidebarCollapsed(platform, closed: true) {

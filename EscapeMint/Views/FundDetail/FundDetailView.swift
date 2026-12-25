@@ -627,11 +627,17 @@ struct FundDetailView: View {
     }
 
     @ViewBuilder
-    private func columnRow(_ col: (id: String, label: String)) -> some View {
+    private func columnRow(
+        _ col: (id: String, label: String),
+        index: Int,
+        totalCount: Int,
+        fundType: FundType?
+    ) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
                 .foregroundColor(.textMuted)
                 .font(.caption)
+                .accessibilityHidden(true)
             Toggle(col.label, isOn: Binding(
                 get: { visibleColumns.contains(col.id) },
                 set: { toggleColumn(col.id, on: $0) }
@@ -640,19 +646,51 @@ struct FundDetailView: View {
             .toggleStyle(.checkbox)
             .font(.caption)
             #endif
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                Button {
+                    guard index > 0 else { return }
+                    moveColumns(from: IndexSet(integer: index), to: index - 1, fundType: fundType)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index <= 0)
+                .opacity(index <= 0 ? 0.3 : 1)
+                .accessibilityLabel("Move \(col.label) up")
+
+                Button {
+                    guard index < totalCount - 1 else { return }
+                    moveColumns(from: IndexSet(integer: index), to: index + 2, fundType: fundType)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index >= totalCount - 1)
+                .opacity(index >= totalCount - 1 ? 0.3 : 1)
+                .accessibilityLabel("Move \(col.label) down")
+            }
+            .foregroundColor(.textMuted)
         }
     }
 
     #if os(macOS)
     @ViewBuilder
     private func columnConfigPopover(_ fund: FundData) -> some View {
+        let columns = orderedAllColumns(for: fund.config.fund_type)
         VStack(alignment: .leading, spacing: 4) {
-            Text("Columns (drag to reorder)")
+            Text("Columns")
                 .font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
                 .padding(.bottom, 4)
             List {
-                ForEach(orderedAllColumns(for: fund.config.fund_type), id: \.id) { col in
-                    columnRow(col)
+                ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
+                    columnRow(col, index: index, totalCount: columns.count, fundType: fund.config.fund_type)
                 }
                 .onMove { source, dest in
                     moveColumns(from: source, to: dest, fundType: fund.config.fund_type)
@@ -661,16 +699,17 @@ struct FundDetailView: View {
             .listStyle(.plain)
         }
         .padding(12)
-        .frame(minWidth: 220, minHeight: 300, maxHeight: 500)
+        .frame(minWidth: 260, minHeight: 300, maxHeight: 500)
     }
     #endif
 
     @ViewBuilder
     private func columnConfigSheet(_ fund: FundData) -> some View {
+        let columns = orderedAllColumns(for: fund.config.fund_type)
         NavigationStack {
             List {
-                ForEach(orderedAllColumns(for: fund.config.fund_type), id: \.id) { col in
-                    columnRow(col)
+                ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
+                    columnRow(col, index: index, totalCount: columns.count, fundType: fund.config.fund_type)
                 }
                 .onMove { source, dest in
                     moveColumns(from: source, to: dest, fundType: fund.config.fund_type)
@@ -890,6 +929,29 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func entryRow(_ entry: FundEntry, entryIndex: Int, columns: [(id: String, label: String)], config: FundConfig, isEven: Bool, computed: ComputedEntryRow?) -> some View {
+        #if os(iOS)
+        Button {
+            editTarget = EditTarget(entry: entry, index: entryIndex)
+        } label: {
+            HStack(spacing: 6) {
+                ForEach(columns, id: \.id) { col in
+                    entryCell(entry, columnId: col.id, computed: computed)
+                        .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
+                }
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption).foregroundColor(.secondary)
+                    .frame(width: editColumnWidth)
+                    .accessibilityHidden(true)
+            }
+            .font(.caption)
+            .foregroundColor(.textPrimary)
+            .padding(.vertical, 3).padding(.horizontal, 4)
+            .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
+            .cornerRadius(4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #else
         HStack(spacing: 6) {
             ForEach(columns, id: \.id) { col in
                 entryCell(entry, columnId: col.id, computed: computed)
@@ -911,12 +973,6 @@ struct FundDetailView: View {
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
         .cornerRadius(4)
-        #if os(iOS)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            editTarget = EditTarget(entry: entry, index: entryIndex)
-        }
-        .accessibilityAddTraits(.isButton)
         #endif
     }
 

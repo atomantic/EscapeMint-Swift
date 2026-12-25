@@ -292,14 +292,17 @@ struct AddEntryView: View {
             TextField("Notes", text: $notes)
                 .accessibilityLabel("Notes")
         } header: {
-            HStack {
-                Text("Optional")
-                Spacer()
-                Image(systemName: showOptional ? "chevron.up" : "chevron.down")
-                    .font(.caption2).foregroundColor(.textMuted)
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundColor(.textMuted)
+                        .accessibilityHidden(true)
+                }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { showOptional.toggle() }
         }
     }
 

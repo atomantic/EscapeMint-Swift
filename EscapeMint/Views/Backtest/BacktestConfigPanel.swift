@@ -360,6 +360,7 @@ private struct CompactSlider: View {
     let step: Double
     let tint: Color
     let onDragEnd: () -> Void
+    @FocusState private var isFocused: Bool
 
     init(value: Binding<Double>, range: ClosedRange<Double>, step: Double, tint: Color, onDragEnd: @escaping () -> Void) {
         self._value = value
@@ -367,6 +368,13 @@ private struct CompactSlider: View {
         self.step = step
         self.tint = tint
         self.onDragEnd = onDragEnd
+    }
+
+    private func stepValue(by delta: Double) {
+        let raw = value + delta
+        let stepped = step > 0 ? (raw / step).rounded() * step : raw
+        value = min(range.upperBound, max(range.lowerBound, stepped))
+        onDragEnd()
     }
 
     var body: some View {
@@ -406,10 +414,30 @@ private struct CompactSlider: View {
         }
         .frame(height: 44)
         .contentShape(Rectangle())
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.accentColor, lineWidth: 2)
+                .padding(.vertical, 10)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+        )
+        .focusable()
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+            switch press.key {
+            case .rightArrow, .upArrow:
+                stepValue(by: step)
+                return .handled
+            case .leftArrow, .downArrow:
+                stepValue(by: -step)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
         .accessibilityAdjustableAction { direction in
-            let delta = direction == .increment ? step : -step
-            value = min(range.upperBound, max(range.lowerBound, value + delta))
-            onDragEnd()
+            stepValue(by: direction == .increment ? step : -step)
         }
     }
 }

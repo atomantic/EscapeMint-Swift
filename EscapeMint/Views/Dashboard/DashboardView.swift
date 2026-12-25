@@ -543,9 +543,13 @@ struct DashboardView: View, SizeClassAware {
                         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(platformFunds, id: \.fund.id) { summary in
-                                FundCardView(summary: summary)
-                                    .onTapGesture { navigateToFund(summary.fund.id) }
-                                    .accessibilityAddTraits(.isButton)
+                                Button {
+                                    navigateToFund(summary.fund.id)
+                                } label: {
+                                    FundCardView(summary: summary)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         #else
@@ -569,21 +573,23 @@ struct DashboardView: View, SizeClassAware {
                         #endif
                     }
                 } header: {
-                    HStack {
-                        Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Text(platform.capitalized)
-                            .font(.caption).fontWeight(.semibold)
-                            .foregroundColor(.textSecondary)
-                        Spacer()
-                        Text("\(platformFunds.count) funds")
-                            .font(.caption2).foregroundColor(.textMuted)
+                    CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: false)) {
+                        toggleDashPlatform(platform, closed: false)
+                    } label: {
+                        HStack {
+                            Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
+                                .font(.caption2).foregroundColor(.textMuted)
+                                .frame(width: 12)
+                                .accessibilityHidden(true)
+                            Text(platform.capitalized)
+                                .font(.caption).fontWeight(.semibold)
+                                .foregroundColor(.textSecondary)
+                            Spacer()
+                            Text("\(platformFunds.count) funds")
+                                .font(.caption2).foregroundColor(.textMuted)
+                        }
                     }
                     .padding(.top, 8)
-                    .contentShape(Rectangle())
-                    .onTapGesture { toggleDashPlatform(platform, closed: false) }
-                    .accessibilityAddTraits(.isButton)
                 }
             }
         }
@@ -600,9 +606,13 @@ struct DashboardView: View, SizeClassAware {
                             let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                             LazyVGrid(columns: columns, spacing: 10) {
                                 ForEach(platformFunds, id: \.fund.id) { summary in
-                                    FundCardView(summary: summary)
-                                        .onTapGesture { navigateToFund(summary.fund.id) }
-                                        .accessibilityAddTraits(.isButton)
+                                    Button {
+                                        navigateToFund(summary.fund.id)
+                                    } label: {
+                                        FundCardView(summary: summary)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
                             #else
@@ -626,21 +636,23 @@ struct DashboardView: View, SizeClassAware {
                             #endif
                         }
                     } header: {
-                        HStack {
-                            Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
-                                .frame(width: 12)
-                            Text("\(platform.capitalized) (Closed)")
-                                .font(.caption).fontWeight(.semibold)
-                                .foregroundColor(.textMuted)
-                            Spacer()
-                            Text("\(platformFunds.count) funds")
-                                .font(.caption2).foregroundColor(.textMuted)
+                        CollapsibleSectionHeader(isExpanded: !isDashCollapsed(platform, closed: true)) {
+                            toggleDashPlatform(platform, closed: true)
+                        } label: {
+                            HStack {
+                                Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                                    .frame(width: 12)
+                                    .accessibilityHidden(true)
+                                Text("\(platform.capitalized) (Closed)")
+                                    .font(.caption).fontWeight(.semibold)
+                                    .foregroundColor(.textMuted)
+                                Spacer()
+                                Text("\(platformFunds.count) funds")
+                                    .font(.caption2).foregroundColor(.textMuted)
+                            }
                         }
                         .padding(.top, 8)
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleDashPlatform(platform, closed: true) }
-                        .accessibilityAddTraits(.isButton)
                     }
                 }
             }
@@ -667,48 +679,52 @@ struct DashboardView: View, SizeClassAware {
                 .background(Color.bgInput.opacity(0.5))
 
                 ForEach(activeSummaries, id: \.fund.id) { s in
-                    Grid(horizontalSpacing: 8) {
-                        GridRow {
-                            Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.fund.platform)
-                                .foregroundColor(.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.features.label)
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(formatCurrency(s.metrics.fundSize))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.currentValue))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.metrics.realizedGains))
-                                .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized \(gainLossWord(s.metrics.realizedGains)) \(formatCurrency(s.metrics.realizedGains))")
-                            Text(formatPercent(s.realizedAPY))
-                                .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized APY \(gainLossWord(s.realizedAPY)) \(formatPercent(s.realizedAPY))")
-                            Text(formatCurrency(s.liquidGain))
-                                .foregroundColor(Color.gain(s.liquidGain))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid \(gainLossWord(s.liquidGain)) \(formatCurrency(s.liquidGain))")
-                            Text(formatPercent(s.liquidAPY))
-                                .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid APY \(gainLossWord(s.liquidAPY)) \(formatPercent(s.liquidAPY))")
-                            Text("\(s.fund.entries.count)")
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                    Button {
+                        navigateToFund(s.fund.id)
+                    } label: {
+                        Grid(horizontalSpacing: 8) {
+                            GridRow {
+                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.fund.platform)
+                                    .foregroundColor(.textSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.features.label)
+                                    .foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(formatCurrency(s.metrics.fundSize))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.currentValue))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.metrics.realizedGains))
+                                    .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .accessibilityLabel("Realized \(gainLossWord(s.metrics.realizedGains)) \(formatCurrency(s.metrics.realizedGains))")
+                                Text(formatPercent(s.realizedAPY))
+                                    .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .accessibilityLabel("Realized APY \(gainLossWord(s.realizedAPY)) \(formatPercent(s.realizedAPY))")
+                                Text(formatCurrency(s.liquidGain))
+                                    .foregroundColor(Color.gain(s.liquidGain))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .accessibilityLabel("Liquid \(gainLossWord(s.liquidGain)) \(formatCurrency(s.liquidGain))")
+                                Text(formatPercent(s.liquidAPY))
+                                    .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                    .accessibilityLabel("Liquid APY \(gainLossWord(s.liquidAPY)) \(formatPercent(s.liquidAPY))")
+                                Text("\(s.fund.entries.count)")
+                                    .foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                         }
+                        .font(.caption)
+                        .foregroundColor(.textPrimary)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.bgCard)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption)
-                    .foregroundColor(.textPrimary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.bgCard)
-                    .contentShape(Rectangle())
-                    .onTapGesture { navigateToFund(s.fund.id) }
-                    .accessibilityAddTraits(.isButton)
+                    .buttonStyle(.plain)
 
                     Divider().background(Color.bgInput)
                 }

@@ -157,50 +157,53 @@ struct PlatformDetailView: View {
                 .background(Color.bgInput.opacity(0.5))
 
                 ForEach(activeSummaries + closedSummaries, id: \.fund.id) { s in
-                    Grid(horizontalSpacing: 8) {
-                        GridRow {
-                            HStack(spacing: 4) {
-                                Circle().fill(Color.forCategory(s.fund.config.category)).frame(width: 6, height: 6)
-                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                if s.fund.config.status == .closed {
-                                    Text("Closed").font(.caption2).foregroundColor(.textMuted)
-                                        .padding(.horizontal, 4).padding(.vertical, 1)
-                                        .background(Color.bgInput).cornerRadius(3)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.features.label).foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(formatCurrency(s.metrics.fundSize))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.currentValue))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.metrics.startInput))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.unrealizedGains))
-                                .foregroundColor(Color.gain(s.unrealizedGains))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.effectiveRealized))
-                                .foregroundColor(Color.gain(s.effectiveRealized, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatPercent(s.effectiveRealizedAPY))
-                                .foregroundColor(Color.gain(s.effectiveRealizedAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatPercent(s.effectiveLiquidAPY))
-                                .foregroundColor(Color.gain(s.effectiveLiquidAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text("\(s.fund.entries.count)").foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundColor(.textPrimary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.bgCard)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
+                    Button {
                         NotificationCenter.default.postSelectFund(id: s.fund.id)
+                    } label: {
+                        Grid(horizontalSpacing: 8) {
+                            GridRow {
+                                HStack(spacing: 4) {
+                                    Circle().fill(Color.forCategory(s.fund.config.category)).frame(width: 6, height: 6)
+                                    Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                    if s.fund.config.status == .closed {
+                                        Text("Closed").font(.caption2).foregroundColor(.textMuted)
+                                            .padding(.horizontal, 4).padding(.vertical, 1)
+                                            .background(Color.bgInput).cornerRadius(3)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.features.label).foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(formatCurrency(s.metrics.fundSize))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.currentValue))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.metrics.startInput))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.unrealizedGains))
+                                    .foregroundColor(Color.gain(s.unrealizedGains))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.effectiveRealized))
+                                    .foregroundColor(Color.gain(s.effectiveRealized, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.effectiveRealizedAPY))
+                                    .foregroundColor(Color.gain(s.effectiveRealizedAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.effectiveLiquidAPY))
+                                    .foregroundColor(Color.gain(s.effectiveLiquidAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("\(s.fund.entries.count)").foregroundColor(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundColor(.textPrimary)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.bgCard)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     .onHover { hovering in
                         #if os(macOS)
                         if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
