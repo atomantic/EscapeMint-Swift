@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard isObservingLifecycle else { return }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        // swiftlint:disable:next notification_center_detachment
         NotificationCenter.default.removeObserver(self)
         isObservingLifecycle = false
     }

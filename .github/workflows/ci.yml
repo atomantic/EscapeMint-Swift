@@ -60,14 +60,8 @@ jobs:
           curl --fail --location --retry 3 --output "$sl_archive" \
             "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/swiftlint_linux_amd64.zip"
           printf '%s  %s\n' "$SWIFTLINT_SHA256" "$sl_archive" | sha256sum --check
-          unzip -q "$sl_archive" swiftlint -d "$work_dir"
-          install -m 0755 "${work_dir}/swiftlint" "${bin_dir}/swiftlint"
-
-          sourcekit_lib="$(find /usr -name 'libsourcekitdInProc.so' -print -quit 2>/dev/null || true)"
-          if [[ -n "$sourcekit_lib" ]]; then
-            sourcekit_dir="$(dirname "$sourcekit_lib")"
-            echo "LD_LIBRARY_PATH=${sourcekit_dir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          fi
+          unzip -q "$sl_archive" swiftlint-static -d "$work_dir"
+          install -m 0755 "${work_dir}/swiftlint-static" "${bin_dir}/swiftlint"
 
           echo "$bin_dir" >> "$GITHUB_PATH"
 
@@ -78,7 +72,28 @@ jobs:
         run: actionlint -shellcheck="$(command -v shellcheck)"
 
       - name: Lint Swift sources (SwiftLint)
-        run: swiftlint lint --strict
+        run: |
+          set -euo pipefail
+          swiftlint lint --strict
+          # swiftlint-static skips SourceKit-dependent custom_rules on Linux, so also
+          # enforce the nonisolated(unsafe) justification comment rule directly in CI.
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          pattern = re.compile(r'nonisolated\(unsafe\)(?![^\n]*//)')
+          violations = []
+          for root in ("EscapeMint", "EscapeMintWidget", "Shared", "EscapeMintTests", "EscapeMintUITests"):
+              for path in sorted(pathlib.Path(root).rglob("*.swift")):
+                  for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                      stripped = line.lstrip()
+                      if stripped.startswith("//") or stripped.startswith("*"):
+                          continue
+                      if pattern.search(line):
+                          violations.append(f"{path}:{lineno}: error: nonisolated(unsafe) must include a trailing // justification comment")
+          if violations:
+              print("\n".join(violations), file=sys.stderr)
+              sys.exit(1)
+          PY
 
   changes:
     runs-on: ubuntu-latest

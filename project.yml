@@ -97,7 +97,9 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - EscapeMintTests
+      - path: EscapeMintTests
+        excludes:
+          - .swiftlint.yml
     dependencies:
       - target: EscapeMint_iOS
     settings:
@@ -109,7 +111,9 @@ targets:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - EscapeMintTests
+      - path: EscapeMintTests
+        excludes:
+          - .swiftlint.yml
     dependencies:
       - target: EscapeMint_macOS
     settings:
