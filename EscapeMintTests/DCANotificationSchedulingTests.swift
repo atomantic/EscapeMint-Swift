@@ -17,6 +17,7 @@ final class FakeNotificationCenter: NotificationScheduling {
 
     private(set) var addedRequests: [UNNotificationRequest] = []
     private(set) var removeAllCallCount = 0
+    private(set) var removeAllDeliveredCallCount = 0
 
     struct AuthError: Error {}
 
@@ -38,6 +39,10 @@ final class FakeNotificationCenter: NotificationScheduling {
     func removeAllPendingNotificationRequests() {
         removeAllCallCount += 1
         addedRequests.removeAll()
+    }
+
+    func removeAllDeliveredNotifications() {
+        removeAllDeliveredCallCount += 1
     }
 }
 
@@ -307,5 +312,115 @@ final class DCANotificationSchedulingTests: XCTestCase {
 
         XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
         XCTAssertTrue(center.addedRequests.isEmpty)
+    }
+
+    // MARK: - Biometric lock redaction
+
+    /// When biometric lock is enabled, scheduled reminders use generic copy that exposes
+    /// neither ticker nor brokerage platform, and previously delivered banners are cleared.
+    func testRescheduleRedactsTickerAndPlatformWhenBiometricLockEnabled() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "btc", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { true }
+        )
+
+        await manager.rescheduleAll()
+
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Enabling lock must clear already-delivered notifications")
+        let req = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(req.identifier, "dca-coinbase-btc")
+        XCTAssertEqual(req.content.title, "DCA Reminder")
+        XCTAssertEqual(req.content.body, "You have a fund due for review")
+        XCTAssertFalse(req.content.title.localizedCaseInsensitiveContains("btc"),
+                       "Redacted title must not expose ticker")
+        XCTAssertFalse(req.content.body.localizedCaseInsensitiveContains("btc"),
+                       "Redacted body must not expose ticker")
+        XCTAssertFalse(req.content.title.localizedCaseInsensitiveContains("coinbase"),
+                       "Redacted title must not expose brokerage platform")
+        XCTAssertFalse(req.content.body.localizedCaseInsensitiveContains("coinbase"),
+                       "Redacted body must not expose brokerage platform")
+        XCTAssertEqual(req.content.categoryIdentifier, "DCA_REMINDER")
+        XCTAssertEqual(req.content.userInfo[NotificationUserInfoKey.fundId] as? String,
+                       "coinbase-btc", "userInfo remains available for post-unlock deep linking")
+    }
+
+    /// Toggling biometric lock on clears delivered notifications and redacts pending copy;
+    /// toggling it back off restores ticker and platform details.
+    func testRescheduleRedactsWhenLockTurnsOnAndRestoresWhenLockTurnsOff() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let vti = fund(platform: "vanguard", ticker: "vti", type: .stock, intervalDays: 14,
+                       lastEntryDate: "2020-01-01")
+        var biometricLocked = false
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [vti] },
+            isBiometricLockEnabled: { biometricLocked }
+        )
+
+        // Initially unlocked: full ticker and platform details appear.
+        await manager.rescheduleAll()
+        let unlockedReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(unlockedReq.content.title, "DCA Reminder: VTI")
+        XCTAssertEqual(unlockedReq.content.body, "Time to review your VTI position on Vanguard")
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 0,
+                       "Unlocked reschedule does not clear delivered notifications")
+
+        // Biometric lock turns on: delivered notifications cleared and copy redacted.
+        biometricLocked = true
+        await manager.rescheduleAll()
+        let lockedReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Locking clears previously delivered notifications")
+        XCTAssertEqual(lockedReq.content.title, "DCA Reminder")
+        XCTAssertEqual(lockedReq.content.body, "You have a fund due for review")
+
+        // Biometric lock turns off: full ticker and platform details restored.
+        biometricLocked = false
+        await manager.rescheduleAll()
+        let restoredReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Unlocking does not clear delivered notifications again")
+        XCTAssertEqual(restoredReq.content.title, "DCA Reminder: VTI")
+        XCTAssertEqual(restoredReq.content.body, "Time to review your VTI position on Vanguard")
+    }
+
+    /// Explicit `locked` flag passed by callers (such as AuthManager and StoreSideEffects)
+    /// overrides the injected closure and still clears delivered notifications when disabled.
+    func testRescheduleExplicitLockedFlagAndDisabledCleanup() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let enabledManager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { false }
+        )
+
+        await enabledManager.rescheduleAll(locked: true)
+        let req = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(req.content.title, "DCA Reminder")
+        XCTAssertEqual(req.content.body, "You have a fund due for review")
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1)
+
+        // Even when reminders are disabled, a locked reschedule still clears stale delivered banners.
+        let disabledManager = DCANotificationManager(
+            center: center,
+            isEnabled: false,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { true }
+        )
+        await disabledManager.rescheduleAll()
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 2)
     }
 }

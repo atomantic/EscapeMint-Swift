@@ -59,6 +59,7 @@ final class AuthManager {
     private(set) var biometryType: LABiometryType = .none
     private(set) var biometryAvailable = false
     private var authTask: Task<Void, Never>?
+    private var notificationRescheduleTask: Task<Void, Never>?
     private var activeContext: (any AuthenticationContext)?
     /// Incremented for every cancellation/lock. An evaluation can still finish
     /// after `Task.cancel()`; this token prevents that late success from
@@ -156,8 +157,15 @@ final class AuthManager {
         self.pendingKeychainRecheck = (state == .unreadable)
         refreshBiometry()
         // Remove entries from earlier versions even if loading the portfolio fails.
-        if enabled { SpotlightIndexer.shared.deindexAll() }
-        else { isUnlocked = true }
+        if enabled {
+            SpotlightIndexer.shared.deindexAll()
+            DCANotificationManager.shared.clearDeliveredNotifications()
+            notificationRescheduleTask = Task {
+                await DCANotificationManager.shared.rescheduleAll(locked: true)
+            }
+        } else {
+            isUnlocked = true
+        }
         syncExternalPortfolioAccess(locked: enabled)
     }
 
@@ -277,6 +285,14 @@ final class AuthManager {
             // Spotlight is system-wide on both platforms: wipe it as soon as the lock
             // turns on, and restore it when the lock turns off.
             SpotlightIndexer.shared.reconcile(funds: FundDataStore.shared.funds, locked: enabled)
+            if enabled {
+                DCANotificationManager.shared.clearDeliveredNotifications()
+            }
+            notificationRescheduleTask?.cancel()
+            notificationRescheduleTask = Task {
+                guard !Task.isCancelled else { return }
+                await DCANotificationManager.shared.rescheduleAll(locked: enabled)
+            }
             #if os(iOS)
             if !enabled {
                 WidgetDataProvider.shared.updateSnapshot()

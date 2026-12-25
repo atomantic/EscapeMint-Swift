@@ -43,6 +43,7 @@ protocol NotificationScheduling {
     func currentAuthorizationStatus() async -> UNAuthorizationStatus
     func add(_ request: UNNotificationRequest) async throws
     func removeAllPendingNotificationRequests()
+    func removeAllDeliveredNotifications()
 }
 
 /// Production seam: forwards every call to the real `UNUserNotificationCenter`.
@@ -59,6 +60,9 @@ struct SystemNotificationCenter: NotificationScheduling {
     }
     func removeAllPendingNotificationRequests() {
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
+    func removeAllDeliveredNotifications() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }
 }
 
@@ -87,11 +91,15 @@ final class DCANotificationManager {
     /// Where the "reminders on" preference persists. Tests inject a scratch suite so they
     /// never change the user's real setting.
     private let defaults: UserDefaults
+    /// Reports whether biometric lock is enabled so notifications can redact sensitive
+    /// fund details on the Lock Screen and Notification Center.
+    private let isBiometricLockEnabled: @MainActor () -> Bool
 
     private init() {
         self.defaults = .standard
         self.center = SystemNotificationCenter()
         self.fundsProvider = { FundDataStore.shared.funds }
+        self.isBiometricLockEnabled = { AuthManager.shared.isEnabled }
         self.isEnabled = UserDefaults.standard.bool(forKey: AppStorageKeys.dcaNotifications)
     }
 
@@ -100,10 +108,12 @@ final class DCANotificationManager {
     init(center: NotificationScheduling,
          isEnabled: Bool = true,
          fundsProvider: @escaping @MainActor () -> [FundData] = { [] },
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         isBiometricLockEnabled: @escaping @MainActor () -> Bool = { false }) {
         self.defaults = defaults
         self.center = center
         self.fundsProvider = fundsProvider
+        self.isBiometricLockEnabled = isBiometricLockEnabled
         self.isEnabled = isEnabled
     }
 
@@ -154,16 +164,29 @@ final class DCANotificationManager {
         pendingIdentifiers = []
     }
 
+    func clearDeliveredNotifications() {
+        center.removeAllDeliveredNotifications()
+    }
+
     private var pendingIdentifiers: [String] = []
+    private var rescheduleGeneration = 0
 
     /// Identifiers of notifications scheduled in the current session. Exposed for tests
     /// to assert scheduling correctness; production code only mutates it internally.
     var scheduledIdentifiers: [String] { pendingIdentifiers }
 
-    func rescheduleAll() async {
+    func rescheduleAll(locked: Bool? = nil) async {
+        rescheduleGeneration &+= 1
+        let generation = rescheduleGeneration
+
+        let isLocked = locked ?? isBiometricLockEnabled()
+        if isLocked {
+            clearDeliveredNotifications()
+        }
+
         guard isEnabled else { return }
         await checkAuthorization()
-        guard isAuthorized else { return }
+        guard generation == rescheduleGeneration, isAuthorized else { return }
 
         cancelAll()
 
@@ -171,6 +194,7 @@ final class DCANotificationManager {
         var identifiers: [String] = []
 
         for fund in funds {
+            guard generation == rescheduleGeneration else { return }
             guard let intervalDays = fund.config.interval_days, intervalDays > 0 else { continue }
             guard let fundType = fund.config.fund_type, !isCashFund(fundType) else { continue }
             if fundType == .derivatives { continue }
@@ -180,10 +204,16 @@ final class DCANotificationManager {
 
             // Intentionally omit the recommended dollar amount — notification bodies render
             // on the lock screen and Notification Center without biometric auth, so leaking
-            // a user's DCA size would expose PII. Users see the amount after unlocking the app.
+            // a user's DCA size would expose PII. When biometric lock is enabled, also redact
+            // ticker and brokerage platform names so system surfaces never expose holdings.
             let content = UNMutableNotificationContent()
-            content.title = "DCA Reminder: \(fund.ticker.uppercased())"
-            content.body = "Time to review your \(fund.ticker.uppercased()) position on \(fund.platform.capitalized)"
+            if isLocked {
+                content.title = "DCA Reminder"
+                content.body = "You have a fund due for review"
+            } else {
+                content.title = "DCA Reminder: \(fund.ticker.uppercased())"
+                content.body = "Time to review your \(fund.ticker.uppercased()) position on \(fund.platform.capitalized)"
+            }
             content.sound = .default
             content.categoryIdentifier = Self.categoryId
             content.userInfo = [NotificationUserInfoKey.fundId: fund.id]
@@ -197,6 +227,7 @@ final class DCANotificationManager {
 
             do {
                 try await center.add(request)
+                guard generation == rescheduleGeneration else { return }
                 identifiers.append(identifier)
                 Self.logger.info("Scheduled DCA notification for \(fund.ticker, privacy: .private) on \(fireDate, privacy: .private)")
             } catch {
@@ -204,6 +235,7 @@ final class DCANotificationManager {
             }
         }
 
+        guard generation == rescheduleGeneration else { return }
         pendingIdentifiers = identifiers
     }
 
