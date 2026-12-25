@@ -168,4 +168,171 @@ final class ChartSeriesTests: XCTestCase {
         // Cash funds report the same value on realized and liquid lines.
         XCTAssertEqual(points[1].realizedAPY, points[1].liquidAPY, accuracy: 0.0001)
     }
+
+    // MARK: - Value points expected target equivalence
+
+    /// Verifies that every sampled `ValuePoint.target` produced by `computeValuePoints`
+    /// matches `computeExpectedTarget` evaluated on the matching chronological prefix.
+    private func assertValuePointTargetsMatchReference(
+        entries: [FundEntry],
+        config: FundConfig,
+        accuracy: Double = 1e-6,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let ordered = sortedChronologically(entries)
+        let points = computeValuePoints(entries: entries, config: config)
+
+        for point in points {
+            let prefixTrades = entriesToTrades(ordered.filter { $0.date <= point.date })
+            let expected = computeExpectedTarget(config: config, trades: prefixTrades, asOfDate: point.date)
+            XCTAssertEqual(
+                point.target, expected, accuracy: accuracy,
+                "Target mismatch on \(point.date)", file: file, line: line
+            )
+        }
+    }
+
+    func testValuePointsTargetMatchesReferenceForBuysAndHarvestPartialSells() {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.15)
+        config.accumulate = false
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-01", value: 1600, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-06-01", value: 2000, action: .SELL, amount: 600, shares: 4.5),
+            FundEntry(date: "2024-09-01", value: 1800, action: .BUY, amount: 400, shares: 3),
+            FundEntry(date: "2024-11-01", value: 2200, action: .SELL, amount: 550), // value-based partial sell
+            FundEntry(date: "2025-01-01", value: 2400, action: .HOLD),
+        ]
+
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+    }
+
+    func testValuePointsTargetMatchesReferenceForAccumulatePartialSells() {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        config.accumulate = true
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-04-01", value: 1500, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-07-01", value: 2200, action: .SELL, amount: 400, shares: 2),
+            FundEntry(date: "2024-10-01", value: 2500, action: .SELL, amount: 300, shares: 1.5),
+            FundEntry(date: "2025-01-01", value: 2700, action: .HOLD),
+        ]
+
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+    }
+
+    func testValuePointsTargetMatchesReferenceAcrossFullLiquidationsAndReentries() throws {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.20)
+        config.accumulate = false
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-04-01", value: 1300, action: .SELL, amount: 1300, shares: 10), // share full liquidation
+            FundEntry(date: "2024-05-01", value: 0, action: .HOLD),
+            FundEntry(date: "2024-06-01", value: 800, action: .BUY, amount: 800, shares: 8), // fresh re-entry
+            FundEntry(date: "2024-09-01", value: 950, action: .SELL, amount: 950), // value full liquidation
+            FundEntry(date: "2024-10-01", value: 1200, action: .BUY, amount: 1200, shares: 12), // second re-entry
+            FundEntry(date: "2025-01-01", value: 1350, action: .HOLD),
+        ]
+
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+
+        let points = computeValuePoints(entries: entries, config: config)
+        let afterClose = try XCTUnwrap(points.first { $0.date == "2024-04-01" })
+        XCTAssertEqual(afterClose.target, 0, accuracy: 1e-9, "Full liquidation must reset expected target to 0")
+        let reentry = try XCTUnwrap(points.first { $0.date == "2024-06-01" })
+        XCTAssertEqual(reentry.target, 800, accuracy: 1e-6, "Re-entry after full liquidation must start fresh with no carried target")
+    }
+
+    func testValuePointsTargetMatchesReferenceForZeroTargetApy() {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0)
+        config.accumulate = false
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-06-01", value: 2000, action: .SELL, amount: 500, shares: 2.5),
+            FundEntry(date: "2024-09-01", value: 1800, action: .BUY, amount: 400, shares: 2),
+            FundEntry(date: "2025-01-01", value: 2100, action: .HOLD),
+        ]
+
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+    }
+
+    func testValuePointsTargetMatchesReferenceForSameDateTrades() {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.18)
+        config.accumulate = false
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-01-01", value: 1500, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-06-01", value: 11500, action: .BUY, amount: 10000, shares: 100),
+            FundEntry(date: "2024-06-01", value: 5750, action: .SELL, amount: 5750, shares: 57.5),
+            FundEntry(date: "2024-09-01", value: 6000, action: .SELL, amount: 6000, shares: 57.5), // full liquidation
+            FundEntry(date: "2024-09-01", value: 2000, action: .BUY, amount: 2000, shares: 20), // same-day re-entry
+            FundEntry(date: "2024-12-31", value: 2200, action: .HOLD),
+        ]
+
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+    }
+
+    func testValuePointsTargetForEmptyAndTradeFreeHistories() {
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10)
+
+        XCTAssertTrue(computeValuePoints(entries: [], config: config).isEmpty)
+
+        let tradeFreeEntries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2024-06-01", value: 1050, action: .HOLD),
+            FundEntry(date: "2024-12-31", value: 1100, action: .WITHDRAW, amount: 100),
+        ]
+        let points = computeValuePoints(entries: tradeFreeEntries, config: config)
+        XCTAssertEqual(points.count, 3)
+        for point in points {
+            XCTAssertEqual(point.target, 0, accuracy: 1e-9)
+        }
+    }
+
+    func testComputeValuePointsPerformance2000Entries() {
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        config.accumulate = false
+
+        let cal = Calendar(identifier: .gregorian)
+        let start = cal.date(from: DateComponents(year: 2020, month: 1, day: 1))!
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(2000)
+
+        var shares = 0.0
+        var price = 100.0
+        for i in 0..<2000 {
+            let date = isoDateFormatter.string(from: cal.date(byAdding: .day, value: i, to: start)!)
+            price = 100.0 + Double(i % 40) * 0.5
+            if i % 100 == 99 && shares > 0 {
+                // Periodic full liquidation
+                let value = shares * price
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: value, shares: shares))
+                shares = 0
+            } else if i % 15 == 0 && shares > 2 {
+                // Periodic partial harvest sell
+                let sellShares = shares * 0.25
+                let value = shares * price
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: sellShares * price, shares: sellShares))
+                shares -= sellShares
+            } else if i % 3 == 0 {
+                // Regular buy
+                let buyAmount = 200.0
+                let buyShares = buyAmount / price
+                let value = shares * price
+                entries.append(FundEntry(date: date, value: value, action: .BUY, amount: buyAmount, shares: buyShares))
+                shares += buyShares
+            } else {
+                entries.append(FundEntry(date: date, value: shares * price, action: .HOLD))
+            }
+        }
+
+        // Guard against regressions: verify reference equivalence once, then measure runtime.
+        assertValuePointTargetsMatchReference(entries: entries, config: config)
+
+        measure {
+            let points = computeValuePoints(entries: entries, config: config)
+            XCTAssertFalse(points.isEmpty)
+        }
+    }
 }

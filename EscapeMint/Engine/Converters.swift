@@ -12,14 +12,16 @@ func decodeJSONFile<T: Decodable>(_ url: URL, as type: T.Type = T.self) -> T? {
     return decoded
 }
 
+func entryToTrade(_ entry: FundEntry) -> Trade? {
+    guard let amount = entry.amount, amount != 0, entry.action == .BUY || entry.action == .SELL else { return nil }
+    var trade = Trade(date: entry.date, amountUsd: amount, type: entry.action == .BUY ? .buy : .sell)
+    trade.shares = entry.shares
+    if entry.action == .BUY || entry.value > 0 { trade.value = entry.value }
+    return trade
+}
+
 func entriesToTrades(_ entries: [FundEntry]) -> [Trade] {
-    entries.compactMap { e in
-        guard let amount = e.amount, amount != 0, e.action == .BUY || e.action == .SELL else { return nil }
-        var trade = Trade(date: e.date, amountUsd: amount, type: e.action == .BUY ? .buy : .sell)
-        trade.shares = e.shares
-        if e.action == .BUY || e.value > 0 { trade.value = e.value }
-        return trade
-    }
+    entries.compactMap(entryToTrade)
 }
 
 func entriesToCashFlows(_ entries: [FundEntry]) -> [CashFlow] {
