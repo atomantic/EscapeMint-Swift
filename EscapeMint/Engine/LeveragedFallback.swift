@@ -241,7 +241,16 @@ func scaledBuyLimit(
 struct PathRiskPoint: Identifiable, DateIdentifiable {
     let id: Int
     let date: String
+    let parsedDate: Date
+    var dateValue: Date { parsedDate }
     let value: Double
+
+    init(id: Int, date: String, parsedDate: Date? = nil, value: Double) {
+        self.id = id
+        self.date = date
+        self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+        self.value = value
+    }
 }
 
 struct PathRiskAssumptions: Codable, Equatable {
@@ -331,29 +340,11 @@ func loadBundledPathRiskLibrary() -> PathRiskLibrary? {
 
 /// Proleptic Gregorian ordinal equal to Python's `datetime.date.toordinal()`.
 func pythonDateOrdinal(year: Int, month: Int, day: Int) -> Int {
-    let priorYear = year - 1
-    let daysBeforeYear = priorYear * 365 + priorYear / 4 - priorYear / 100 + priorYear / 400
-    let monthLengths = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-    var daysBeforeMonth = 0
-    if month > 1 {
-        for length in monthLengths[1..<month] {
-            daysBeforeMonth += length
-        }
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-    if month > 2 && leap {
-        daysBeforeMonth += 1
-    }
-    return daysBeforeYear + daysBeforeMonth + day
+    gregorianDayOrdinal(year: year, month: month, day: day) ?? 0
 }
 
 func pythonDateOrdinal(_ isoDate: String) -> Int {
-    let parts = isoDate.split(separator: "-")
-    guard parts.count == 3,
-          let year = Int(parts[0]),
-          let month = Int(parts[1]),
-          let day = Int(parts[2]) else { return 0 }
-    return pythonDateOrdinal(year: year, month: month, day: day)
+    gregorianDayOrdinal(isoDate) ?? 0
 }
 
 /// Money-weighted annual return. Contributions are positive amounts the investor paid in.
@@ -433,7 +424,14 @@ func compareLeveragedPath(bars: [PathRiskBar], assumptions: PathRiskAssumptions)
         buySchedule: schedule,
         assumptions: assumptions
     )
-    let held = runBenchmarkPortfolio(bars: bars, benchmarkPrices: benchmark, buySchedule: schedule, assumptions: assumptions)
+    let held = runPathPortfolio(
+        bars: bars,
+        leveragedPrices: benchmark,
+        oneXPrices: benchmark,
+        routes: Array(repeating: true, count: bars.count),
+        buySchedule: schedule,
+        assumptions: assumptions
+    ).result
     return PathComparison(
         leveragedOnly: only.result,
         fallback: withFallback.result,
@@ -552,64 +550,4 @@ private func runPathPortfolio(
         points: points
     )
     return PathPortfolioDraft(result: result, buys: buys, contributions: contributions)
-}
-
-private func runBenchmarkPortfolio(
-    bars: [PathRiskBar],
-    benchmarkPrices: [Double],
-    buySchedule: [String: Double],
-    assumptions: PathRiskAssumptions
-) -> PathRiskResult {
-    let every = max(1, assumptions.buyEveryTradingDays)
-    var cash = 0.0
-    var shares = 0.0
-    var contributions: [(date: String, amount: Double)] = []
-    var points: [PathRiskPoint] = []
-    points.reserveCapacity(bars.count)
-    var peakValue = 0.0
-    var maxDrawdown = 0.0
-    var minimumValue = Double.greatestFiniteMagnitude
-    var minimumCash = Double.greatestFiniteMagnitude
-    var totalBought = 0.0
-    var buys = 0
-
-    for index in bars.indices {
-        let bar = bars[index]
-        if index % every == 0 {
-            let contribution = index == 0 ? assumptions.initialCash : assumptions.weeklyDeposit
-            cash += contribution
-            contributions.append((date: bar.date, amount: contribution))
-        }
-        let amount = min(buySchedule[bar.date] ?? 0, max(0, cash))
-        let price = benchmarkPrices[index]
-        if amount > 0.01 && price > 0 {
-            shares += amount / price
-            cash -= amount
-            totalBought += amount
-            buys += 1
-        }
-        minimumCash = min(minimumCash, cash)
-        let value = shares * price + cash
-        minimumValue = min(minimumValue, value)
-        peakValue = max(peakValue, value)
-        if peakValue > 0 {
-            maxDrawdown = max(maxDrawdown, (peakValue - value) / peakValue)
-        }
-        points.append(PathRiskPoint(id: index, date: bar.date, value: value))
-    }
-
-    let finalValue = points.last?.value ?? cash
-    let finalDate = bars.last?.date ?? ""
-    return PathRiskResult(
-        finalValue: finalValue,
-        totalContributed: contributions.reduce(0) { $0 + $1.amount },
-        annualizedIRR: annualizedIRR(contributions: contributions, finalValue: finalValue, finalDate: finalDate),
-        maxDrawdown: maxDrawdown,
-        minimumValue: minimumValue == .greatestFiniteMagnitude ? finalValue : minimumValue,
-        minimumCash: minimumCash == .greatestFiniteMagnitude ? cash : minimumCash,
-        leveragedBuys: 0,
-        underlyingBuys: buys,
-        totalBought: totalBought,
-        points: points
-    )
 }

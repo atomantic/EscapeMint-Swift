@@ -10,11 +10,11 @@ struct InfoTipLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(label)
-                .foregroundColor(.textSecondary)
+                .foregroundStyle(.textSecondary)
             Button { showTip = true } label: {
                 Image(systemName: "info.circle")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
@@ -25,7 +25,7 @@ struct InfoTipLabel: View {
             .popover(isPresented: $showTip) {
                 Text(tip)
                     .font(.callout)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .padding()
                     .frame(maxWidth: 300)
                     .presentationCompactAdaptation(.popover)
@@ -34,7 +34,7 @@ struct InfoTipLabel: View {
             .popover(isPresented: $showTip) {
                 Text(tip)
                     .font(.callout)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
                     .padding()
                     .frame(maxWidth: 300)
             }

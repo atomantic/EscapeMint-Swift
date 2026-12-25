@@ -20,6 +20,23 @@ func recommendationForLiveEquity(fund: FundData, currentEquity: Double, external
     return FundSummary.recommendation(for: fund, state: state)
 }
 
+/// Format the recommendation headline for display in fund detail and guided entry cards.
+func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
+    if rec.action == .HOLD { return "HOLD" }
+    if rec.action == .BUY,
+       let ticker = rec.routeTicker?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !ticker.isEmpty {
+        return "BUY \(ticker) \(formatCurrency(rec.amount, decimals: decimals))"
+    }
+    return "\(rec.action.rawValue) \(formatCurrency(rec.amount, decimals: decimals))"
+}
+
+/// Round a currency value to `decimals` decimal places (defaults to 2 for cents).
+func roundedCurrency(_ value: Double, decimals: Int = 2) -> Double {
+    let factor = pow(10.0, Double(decimals))
+    return (value * factor).rounded() / factor
+}
+
 /// Calculate price from amount/shares and derive equity from prior shares.
 /// Returns (price, equity) or nil if inputs are invalid.
 func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEntry], date: Date, dollarDecimals: Int = 2) -> (price: String, value: String)? {
@@ -38,6 +55,91 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
         return (priceStr, String(format: fmt, equity))
     }
     return (priceStr, "")
+}
+
+// MARK: - Shared Entry Form Sections
+
+@MainActor @ViewBuilder
+func cashEntryAmountFooter(errorMessage: String? = nil) -> some View {
+    if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+    else { Text("Positive amount = deposit, negative = withdraw") }
+}
+
+@MainActor @ViewBuilder
+func cashEntryDetailRows(
+    feeLabel: String, supportsMargin: Bool,
+    cashInterest: Binding<String>, feeOrExpense: Binding<String>,
+    marginAvailable: Binding<String>, marginBorrowed: Binding<String>, notes: Binding<String>
+) -> some View {
+    NumericFieldRow(label: "Interest Earned ($)", text: cashInterest)
+    NumericFieldRow(label: feeLabel, text: feeOrExpense, sign: "-")
+    if supportsMargin {
+        NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
+        NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
+    }
+    TextField("Notes", text: notes)
+        .accessibilityLabel("Notes")
+}
+
+@MainActor @ViewBuilder
+func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
+    features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,
+    showOptionalChevron: Bool = false,
+    date: Binding<Date>, action: Binding<FundAction>, value: Binding<String>, amount: Binding<String>,
+    shares: Binding<String>, price: Binding<String>, dividend: Binding<String>,
+    marginAvailable: Binding<String>, marginBorrowed: Binding<String>, notes: Binding<String>,
+    showOptional: Binding<Bool>,
+    @ViewBuilder afterDividend: () -> AfterDividend = { EmptyView() },
+    @ViewBuilder afterMargin: () -> AfterMargin
+) -> some View {
+    Section {
+        DatePicker("Date", selection: date, displayedComponents: .date)
+        Picker("Action", selection: action) {
+            Text("BUY").tag(FundAction.BUY); Text("SELL").tag(FundAction.SELL); Text("HOLD").tag(FundAction.HOLD)
+        }
+    }
+    Section("Action") {
+        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value)
+        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount)
+            .disabled(action.wrappedValue == .HOLD)
+            .opacity(action.wrappedValue == .HOLD ? 0.5 : 1)
+    }
+    Section(isExpanded: showOptional) {
+        if features.supportsShares {
+            NumericFieldRow(label: "Shares/Units", text: shares)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price)
+            Button("Calc Price/Equity") {
+                guard let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }
+                price.wrappedValue = result.price
+                if !result.value.isEmpty { value.wrappedValue = result.value }
+            }
+            .font(.callout).foregroundStyle(.mint)
+        }
+        if features.supportsDividends { NumericFieldRow(label: "Dividend ($)", text: dividend) }
+        afterDividend()
+        if features.supportsMargin {
+            NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
+            NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
+        }
+        afterMargin()
+        TextField("Notes", text: notes)
+            .accessibilityLabel("Notes")
+    } header: {
+        if showOptionalChevron {
+            CollapsibleSectionHeader(isExpanded: showOptional.wrappedValue) {
+                showOptional.wrappedValue.toggle()
+            } label: {
+                HStack {
+                    Text("Optional"); Spacer()
+                    Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+        } else {
+            Text("Optional")
+        }
+    }
 }
 
 // MARK: - Form Number Input
@@ -95,9 +197,160 @@ func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale 
 
 /// Fund identity rule shared by the create and edit forms.
 func isValidFundIdentity(platform: String, ticker: String) -> Bool {
+    fundIdentityValidationError(platform: platform, ticker: ticker) == nil
+}
+
+/// Inline validation reason for fund platform and ticker, shared by create and edit forms.
+/// Returns nil when both values are present and form a safe file-backed fund identifier.
+func fundIdentityValidationError(platform: String, ticker: String) -> String? {
     let cleanPlatform = platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     let cleanTicker = ticker.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    return !cleanPlatform.isEmpty && !cleanTicker.isEmpty && FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)")
+    if cleanPlatform.isEmpty && cleanTicker.isEmpty {
+        return "Enter a platform and ticker."
+    }
+    if cleanPlatform.isEmpty {
+        return "Platform is required."
+    }
+    if cleanTicker.isEmpty {
+        return "Ticker is required."
+    }
+    if !FundStore.isSafeFundID("\(cleanPlatform)-\(cleanTicker)") {
+        return "Platform and ticker cannot contain slashes (/, \\) or null characters."
+    }
+    return nil
+}
+
+/// Represents a validation problem on an inactive form tab so the active tab can summarize it
+/// and offer a quick jump action (WCAG 2.2 SC 3.3.1).
+struct TabValidationIssue: Identifiable, Equatable {
+    let tabIndex: Int
+    let tabName: String
+    let message: String
+
+    var id: String { "\(tabIndex)-\(message)" }
+}
+
+/// Inline validation summary banner rendered on the active tab when another tab has errors.
+struct FormValidationBanner: View {
+    let issues: [TabValidationIssue]
+    let onSelectTab: (Int) -> Void
+
+    var body: some View {
+        if !issues.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(issues) { issue in
+                        HStack(alignment: .center, spacing: 8) {
+                            Label(issue.message, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout)
+                                .foregroundStyle(Color.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Go to \(issue.tabName)") {
+                                onSelectTab(issue.tabIndex)
+                            }
+                            .font(.callout.weight(.semibold))
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(Color.mint)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+/// Shared tab-level validation state for segmented fund forms (`CreateFundView`, `EditFundView`).
+/// Surfaces an indicator on inactive tabs that contain invalid fields so disabled primary buttons
+/// are always explained.
+struct FormTabValidation: Equatable, Sendable {
+    let invalidTabs: Set<Int>
+
+    var hasErrors: Bool { !invalidTabs.isEmpty }
+
+    func hasError(inTab tab: Int) -> Bool {
+        invalidTabs.contains(tab)
+    }
+
+    func hasInactiveTabError(selectedTab: Int) -> Bool {
+        invalidTabs.contains { $0 != selectedTab }
+    }
+
+    /// Title for a segmented tab, appending an error marker when an inactive tab has invalid fields.
+    func tabTitle(_ title: String, tab: Int, selectedTab: Int) -> String {
+        tab != selectedTab && hasError(inTab: tab) ? "\(title) (!)" : title
+    }
+
+    static func validate(
+        tabs: [Int: [(String, NumericFieldKind)]],
+        extraInvalidTabs: Set<Int> = [],
+        locale: Locale = .current
+    ) -> FormTabValidation {
+        var invalid = extraInvalidTabs
+        for (tab, checks) in tabs {
+            if !checks.allSatisfy({ isValidNumericInput($0.0, kind: $0.1, locale: locale) }) {
+                invalid.insert(tab)
+            }
+        }
+        return FormTabValidation(invalidTabs: invalid)
+    }
+}
+
+/// Strip a redundant leading minus sign on plain numbers when a field already displays
+/// a fixed sign prefix (e.g. Fee, Expense, Margin Borrowed, Withdrawal), while preserving
+/// subtraction operators and formulas (e.g. "10-2", "=10-2", "-10+20").
+func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
+    guard sign != nil else { return input }
+    let trimmed = input.trimmingCharacters(in: .whitespaces)
+    guard trimmed.hasPrefix("-"), !isFormula(trimmed) else { return input }
+    if let dashIndex = input.firstIndex(of: "-") {
+        var result = input
+        result.remove(at: dashIndex)
+        return result
+    }
+    return input
+}
+
+/// Per-step formula validation for `GuidedAddEntryView`.
+/// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
+func guidedStepNumbersAreValid(
+    step: Int,
+    equityInput: EquityInputMethod,
+    enteredEquity: String,
+    sharesForDca: String,
+    actualAmount: String,
+    actualShares: String,
+    equityBeforeOverride: String,
+    equityAfterOverride: String,
+    dividend: String,
+    marginAvailable: String,
+    marginBorrowed: String,
+    cashInterest: String,
+    fee: String,
+    locale: Locale = .current
+) -> Bool {
+    switch step {
+    case 1:
+        switch equityInput {
+        case .direct:
+            return isValidFormulaInput(enteredEquity, locale: locale)
+        case .shares_price:
+            return isValidFormulaInput(sharesForDca, locale: locale)
+        }
+    case 2:
+        var fields = [actualAmount]
+        if equityInput == .shares_price {
+            fields.append(actualShares)
+        }
+        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
+    default:
+        return [
+            enteredEquity, sharesForDca, actualAmount, actualShares,
+            equityBeforeOverride, equityAfterOverride,
+            dividend, marginAvailable, marginBorrowed, cashInterest, fee,
+        ].allSatisfy { isValidFormulaInput($0, locale: locale) }
+    }
 }
 
 /// Max threshold is stored as a negative fraction (-0.25) but entered as a loss size (25).
@@ -130,6 +383,7 @@ func cleanShares(_ val: Double?) -> String {
 /// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
+    let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
     VStack(alignment: .leading, spacing: 2) {
         HStack {
             InfoTipLabel(label: label, tip: tip)
@@ -138,11 +392,14 @@ func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholde
                 .multilineTextAlignment(.trailing)
                 .frame(width: 100)
                 .numericKeyboard()
+                .accessibilityLabel(label)
+                .accessibilityHint(errorText ?? "")
         }
-        if !isValidNumericInput(text.wrappedValue, kind: kind) {
-            Text("Not a number").font(.caption).foregroundStyle(.red)
+        if let errorText {
+            Text(errorText).font(.caption).foregroundStyle(Color.red)
         }
     }
+    .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
 }
 
 /// A labeled toggle with an info tip tooltip.

@@ -4,6 +4,11 @@ struct PlatformsView: View {
     private var store: FundDataStore { .shared }
     @State private var platformToDelete: PlatformInfo? = nil
     @State private var showCreateFund = false
+    @State private var showStrategyGuide = false
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var isLoadingSampleData = false
+    @State private var toastMessage: String?
+    @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @State private var editingPlatform: String? = nil
     @State private var editName: String = ""
     @State private var showRenameError = false
@@ -40,6 +45,10 @@ struct PlatformsView: View {
         }.sorted { $0.totalValue > $1.totalValue }
     }
 
+    private var sampleFundCount: Int {
+        store.funds.filter { isTestPlatform($0.platform) }.count
+    }
+
     var body: some View {
         let infos = platformInfos
         return ScrollView {
@@ -50,20 +59,29 @@ struct PlatformsView: View {
                 if infos.isEmpty {
                     emptyState
                 } else {
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                    }
                     platformList(infos)
                 }
             }
             .padding()
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .navigationTitle("Platforms")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button { showCreateFund = true } label: {
                 Image(systemName: "plus.circle.fill")
-                    .foregroundColor(.mint)
+                    .foregroundStyle(.mint)
             }
+            .accessibilityLabel("Add Fund")
         }
         #endif
         .confirmationDialog(
@@ -92,6 +110,18 @@ struct PlatformsView: View {
         .sheet(isPresented: $showCreateFund) {
             CreateFundView {}
         }
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
+        }
+        .portfolioImportPresenter(coordinator: importCoordinator)
+        .banner(
+            isPresented: Binding(
+                get: { toastMessage != nil },
+                set: { if !$0 { toastMessage = nil } }
+            ),
+            message: toastMessage ?? "",
+            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
     }
 
     // MARK: - Header (macOS only)
@@ -102,9 +132,10 @@ struct PlatformsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Platforms")
                     .font(.largeTitle).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Text("\(count) platform\(count == 1 ? "" : "s")")
-                    .font(.subheadline).foregroundColor(.textSecondary)
+                    .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
             Button { showCreateFund = true } label: {
@@ -143,7 +174,7 @@ struct PlatformsView: View {
             }
             .padding(14)
             .background(Color.bgCard)
-            .cornerRadius(12)
+            .clipShape(.rect(cornerRadius: 12))
         } else {
             #if os(macOS)
             Button {
@@ -174,13 +205,14 @@ struct PlatformsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(info.name.capitalized)
                         .font(.headline).fontWeight(.semibold)
-                        .foregroundColor(.textPrimary)
+                        .foregroundStyle(.textPrimary)
+                        .sectionHeading()
                     Text("\(info.activeFundCount) active / \(info.fundCount) total fund\(info.fundCount == 1 ? "" : "s")")
-                        .font(.caption).foregroundColor(.textSecondary)
+                        .font(.caption).foregroundStyle(.textSecondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.caption).foregroundColor(.textMuted)
+                    .font(.caption).foregroundStyle(.textMuted)
                     .padding(.top, 4)
             }
 
@@ -192,24 +224,24 @@ struct PlatformsView: View {
             LazyVGrid(columns: platformCardMetricColumns, alignment: .leading, spacing: 14) {
                 platformMetric("Fund Size", formatCurrency(info.totalFundSize))
                 platformMetric("Current Value", formatCurrency(info.totalValue), color: .mint)
-                platformMetric("Realized Gain", formatCurrency(info.totalRealized), color: Color.gain(info.totalRealized))
-                platformMetric("Unrealized Gain", formatCurrency(info.totalUnrealized), color: Color.gain(info.totalUnrealized))
+                platformMetric("Realized Gain", formatCurrencySigned(info.totalRealized), color: Color.gain(info.totalRealized), trend: MetricTrend.forValue(info.totalRealized))
+                platformMetric("Unrealized Gain", formatCurrencySigned(info.totalUnrealized), color: Color.gain(info.totalUnrealized), trend: MetricTrend.forValue(info.totalUnrealized))
                 platformMetric("Cash", formatCurrency(info.cashBalance))
             }
             #else
             LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
                 StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
                 StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
-                StatBox(label: "Realized", value: formatCurrency(info.totalRealized),
-                        color: Color.gain(info.totalRealized), showCard: false)
-                StatBox(label: "Unrealized", value: formatCurrency(info.totalUnrealized),
-                        color: Color.gain(info.totalUnrealized), showCard: false)
+                StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
+                        color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
+                StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
+                        color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
             }
             #endif
         }
         .padding(14)
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     #if os(macOS)
@@ -217,8 +249,8 @@ struct PlatformsView: View {
         [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .leading)]
     }
 
-    private func platformMetric(_ label: String, _ value: String, color: Color = .textPrimary) -> some View {
-        StatBox(label: label, value: value, color: color, showCard: false)
+    private func platformMetric(_ label: String, _ value: String, color: Color = .textPrimary, trend: MetricTrend = .neutral) -> some View {
+        StatBox(label: label, value: value, color: color, showCard: false, trend: trend)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
     #endif
@@ -243,23 +275,32 @@ struct PlatformsView: View {
 
     @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "building.2")
-                .font(.largeTitle).foregroundColor(.mint)
-            Text("No platforms yet")
-                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
-            Text("Platforms are created automatically when you add a fund. Head to the Dashboard to get started.")
-                .font(.subheadline).foregroundColor(.textSecondary)
-                .multilineTextAlignment(.center)
-            Button { showCreateFund = true } label: {
-                Label("Add Fund", systemImage: "plus.circle.fill")
-            }
-            .buttonStyle(.borderedProminent).tint(.mint)
-        }
-        .padding(.top, 60)
+        PortfolioEmptyStateView(
+            isImporting: importCoordinator.isCheckingBackup,
+            isLoadingSampleData: isLoadingSampleData,
+            onCreateFund: { showCreateFund = true },
+            onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onExploreSampleData: { exploreSampleData() },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     // MARK: - Actions
+
+    private func exploreSampleData() {
+        guard !isLoadingSampleData else { return }
+        isLoadingSampleData = true
+        Task {
+            defer { isLoadingSampleData = false }
+            do {
+                let count = try await store.loadTestData()
+                sampleDataBannerDismissed = false
+                toastMessage = "Loaded \(count) sample funds"
+            } catch {
+                toastMessage = "Failed to load sample data"
+            }
+        }
+    }
 
 
     private func attemptDelete(_ info: PlatformInfo) {

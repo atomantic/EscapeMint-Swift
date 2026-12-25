@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 private struct EditTarget: Identifiable {
     let id = UUID()
@@ -13,6 +12,7 @@ struct FundDetailView: View {
     var autoShowAddEntry: Bool = false
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
+    @State private var activeFundId: String
     @State private var showAddEntry = false
     @State private var showEditFund = false
     @State private var wasDeleted = false
@@ -22,22 +22,22 @@ struct FundDetailView: View {
     @State private var showColumnConfig = false
     @State private var showStats = true
     @State private var isRecalculating = false
-    @State private var advancedToolsMessage = ""
-    @State private var showAdvancedToast = false
+    @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
-    @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
     @State private var viewModel = FundDetailViewModel()
 
-    private var fund: FundData? { store.fund(byId: fundId) }
-    private var summary: FundSummary? { store.summary(byId: fundId) }
+    init(fundId: String, autoShowAddEntry: Bool = false) {
+        self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+        _activeFundId = State(initialValue: fundId)
+    }
+
+    private var fund: FundData? { store.fund(byId: activeFundId) }
+    private var summary: FundSummary? { store.summary(byId: activeFundId) }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
     private var derivPoints: [DerivativesChartPoint]? {
         guard let fund else { return nil }
         return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
-    }
-    private var computedRows: [ComputedEntryRow] {
-        guard let fund else { return [] }
-        return cache.cachedRows(fundId: fund.id, version: store.contentVersion(for: fund.id)) ?? []
     }
 
     var body: some View {
@@ -61,7 +61,7 @@ struct FundDetailView: View {
                 EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
                     .padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(Color.bg.ignoresSafeArea())
+                    .background(Color.bg, ignoresSafeAreaEdges: .all)
             }
         }
         .navigationTitle(fund.map { "\($0.ticker.uppercased()) (\($0.platform))" } ?? "Fund")
@@ -75,9 +75,13 @@ struct FundDetailView: View {
                     Button { showEditFund = true } label: {
                         Image(systemName: "gearshape")
                     }
+                    .accessibilityLabel("Edit Fund")
                 }
                 #endif
             }
+        }
+        .onChange(of: fundId) { _, newId in
+            activeFundId = newId
         }
         .onAppear {
             if autoShowAddEntry {
@@ -86,16 +90,19 @@ struct FundDetailView: View {
         }
         .sheet(isPresented: $showAddEntry) {
             if let fund {
-                if advancedEntryMode {
-                    AddEntryView(fundId: fund.id, fundType: fund.config.fund_type ?? .stock, fundConfig: fund.config, existingEntries: fund.entries, recommendation: summary?.isDueForAction == true ? summary?.recommendation : nil) {}
-                } else {
-                    GuidedAddEntryView(fundId: fund.id) {}
-                }
+                EntrySheetView(fund: fund) {}
             }
         }
         .sheet(isPresented: $showEditFund) {
             if let fund {
-                EditFundView(fund: fund, onSaved: {}, onDeleted: {
+                EditFundView(fund: fund, onSaved: { newFundId in
+                    if newFundId != activeFundId {
+                        activeFundId = newFundId
+                        #if os(macOS)
+                        NotificationCenter.default.postSelectFund(id: newFundId)
+                        #endif
+                    }
+                }, onDeleted: {
                     wasDeleted = true
                     NotificationCenter.default.postSelectDashboard()
                     dismiss()
@@ -103,8 +110,9 @@ struct FundDetailView: View {
             }
         }
         .sheet(item: $editTarget) { target in
-            EditEntryView(entry: target.entry, entryIndex: target.index, fundId: fundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
+            EditEntryView(entry: target.entry, entryIndex: target.index, fundId: activeFundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
         }
+        .banner($activeBanner)
     }
 
     @ViewBuilder
@@ -118,22 +126,32 @@ struct FundDetailView: View {
                 // Breadcrumb (macOS)
                 #if os(macOS)
                 HStack(spacing: 4) {
-                    Text("Dashboard").font(.caption).foregroundColor(.mint)
-                    Text("/").font(.caption).foregroundColor(.textMuted)
-                    Text(fund.platform.capitalized).font(.caption).foregroundColor(.mint)
-                    Text("/").font(.caption).foregroundColor(.textMuted)
-                    Text(fund.ticker.uppercased()).font(.caption).foregroundColor(.textPrimary).fontWeight(.medium)
+                    Button {
+                        NotificationCenter.default.postSelectDashboard()
+                    } label: {
+                        Text("Dashboard").font(.caption).foregroundStyle(.mint)
+                    }
+                    .buttonStyle(.plain)
+                    Text("/").font(.caption).foregroundStyle(.textMuted)
+                    Button {
+                        NotificationCenter.default.postSelectPlatform(name: fund.platform)
+                    } label: {
+                        Text(fund.platform.capitalized).font(.caption).foregroundStyle(.mint)
+                    }
+                    .buttonStyle(.plain)
+                    Text("/").font(.caption).foregroundStyle(.textMuted)
+                    Text(fund.ticker.uppercased()).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                     Spacer()
                     Button { showEditFund = true } label: {
                         Label("Edit Fund", systemImage: "gearshape")
                             .font(.callout).fontWeight(.medium)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.plain)
                     Button { showAddEntry = true } label: {
                         Label("Take Action", systemImage: "plus.circle.fill")
                             .font(.callout).fontWeight(.medium)
-                            .foregroundColor(.mint)
+                            .foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
                 }
@@ -156,13 +174,13 @@ struct FundDetailView: View {
                         #else
                         stateCard(summary: summary)
                         if fund.entries.count >= 3 || summary.closedMetrics != nil {
-                            chartsStackIOS(fund: fund, summary: summary)
+                            chartsStackIOS(fund: fund)
                         }
                         #endif
                     }
                 } label: {
                     Text("Stats & Charts")
-                        .font(.headline).foregroundColor(.textPrimary)
+                        .font(.headline).foregroundStyle(.textPrimary)
                 }
                 .tint(.textSecondary)
                 .task(id: "\(fund.id)-\(store.contentVersion(for: fund.id))") {
@@ -177,16 +195,16 @@ struct FundDetailView: View {
             .padding(.bottom, 80)
             #endif
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .overlay(alignment: .bottom) {
             Button { showAddEntry = true } label: {
                 Label("Take Action", systemImage: "plus.circle.fill")
                     .font(.callout).fontWeight(.semibold)
-                    .foregroundColor(.white)
+                    .foregroundStyle(.onAccentFill)
                     .padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color.mint)
-                    .cornerRadius(20)
+                    .background(Color.accentFill)
+                    .clipShape(.rect(cornerRadius: 20))
             }
             .padding(.bottom, 16)
         }
@@ -235,10 +253,10 @@ struct FundDetailView: View {
             }
         }
         .font(.caption)
-        .foregroundColor(.textMuted)
+        .foregroundStyle(.textMuted)
         .padding(8)
         .background(Color.bgCard)
-        .cornerRadius(8)
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -255,12 +273,12 @@ struct FundDetailView: View {
         }
         if config.margin_enabled == true {
             Text("Margin")
-                .foregroundColor(.blue)
+                .foregroundStyle(.blue)
                 .tagBadge(background: Color.blue.opacity(0.2))
         }
         if let acc = config.accumulate {
             Text(acc ? "Accumulate" : "Harvest")
-                .foregroundColor(acc ? .mint : .orange)
+                .foregroundStyle(acc ? .mint : .orange)
         }
     }
 
@@ -282,43 +300,34 @@ struct FundDetailView: View {
         if config.margin_enabled == true,
            let marginAvail = fund.entries.last?.margin_available, marginAvail > 0 {
             Text("Margin: \(formatCurrency(marginAvail, decimals: config.dollarDec))")
-                .foregroundColor(.blue)
+                .foregroundStyle(.blue)
         }
     }
 
     // MARK: - Recommendation Card
 
-    private func recommendationTitle(_ rec: Recommendation) -> String {
-        if rec.action == .HOLD { return "HOLD" }
-        if rec.action == .BUY, let ticker = rec.routeTicker {
-            return "BUY \(ticker) \(formatCurrency(rec.amount, decimals: dd))"
-        }
-        return "\(rec.action.rawValue) \(formatCurrency(rec.amount, decimals: dd))"
-    }
-
     @ViewBuilder
     private func recommendationCard(_ rec: Recommendation) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text(recommendationTitle(rec))
+                Text(recommendationTitle(rec, decimals: dd))
                     .font(.title2).fontWeight(.bold)
-                    .foregroundColor(Color.forAction(rec.action))
+                    .foregroundStyle(Color.forAction(rec.action))
                 Text(rec.reasoning)
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                 Text("Based on your configured rules — not financial advice.")
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
             Spacer()
         }
         .padding(12)
         .background(Color.bgCard)
-        .overlay(
+        .overlay(alignment: .leading) {
             Rectangle()
                 .fill(Color.forAction(rec.action))
-                .frame(width: 4),
-            alignment: .leading
-        )
-        .cornerRadius(12)
+                .frame(width: 4)
+        }
+        .clipShape(.rect(cornerRadius: 12))
     }
 
     // MARK: - Stats Grid
@@ -402,7 +411,7 @@ struct FundDetailView: View {
     // MARK: - Charts (iOS - stacked)
 
     @ViewBuilder
-    private func chartsStackIOS(fund: FundData, summary: FundSummary) -> some View {
+    private func chartsStackIOS(fund: FundData) -> some View {
         if fund.config.fund_type == .derivatives {
             derivativesChartContent()
         } else {
@@ -418,15 +427,14 @@ struct FundDetailView: View {
             guard !isRecalculating else { return }
             isRecalculating = true
             Task {
-                let (_, msg) = await store.recalculatePrices(fundId: fund.id)
-                advancedToolsMessage = msg
+                let (success, msg) = await store.recalculatePrices(fundId: fund.id)
                 isRecalculating = false
-                showAdvancedToast = true
+                presentAdvancedBanner(success: success, message: msg)
             }
         } label: {
             Label(isRecalculating ? "..." : "Recalc Prices", systemImage: "arrow.triangle.2.circlepath")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.mint)
+                .foregroundStyle(.mint)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -440,16 +448,15 @@ struct FundDetailView: View {
             guard !isRecalculating else { return }
             isRecalculating = true
             Task {
-                let (_, msg) = await store.recalculateFund(fundId: fund.id)
-                advancedToolsMessage = msg
+                let (success, msg) = await store.recalculateFund(fundId: fund.id)
                 isRecalculating = false
-                showAdvancedToast = true
+                presentAdvancedBanner(success: success, message: msg)
             }
         } label: {
             Text(isRecalculating ? "..." : "Recalculate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7))
+                .foregroundStyle(.white)
+                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -462,18 +469,17 @@ struct FundDetailView: View {
                     guard !isRecalculating else { return }
                     isRecalculating = true
                     Task {
-                        let (_, msg) = await store.interpolateFundColumn(fundId: fund.id, column: column)
-                        advancedToolsMessage = msg
+                        let (success, msg) = await store.interpolateFundColumn(fundId: fund.id, column: column)
                         isRecalculating = false
-                        showAdvancedToast = true
+                        presentAdvancedBanner(success: success, message: msg)
                     }
                 }
             }
         } label: {
             Text("Interpolate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundColor(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7))
+                .foregroundStyle(.white)
+                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -483,63 +489,41 @@ struct FundDetailView: View {
 
     // MARK: - Entries Table
 
-    private func availableColumns(for fundType: FundType?) -> [(id: String, label: String)] {
-        let ft = fundType ?? .stock
-        return allEntryColumns
-            .filter { !$0.excludeFrom.contains(ft) }
-            .map { (id: $0.id, label: $0.label) }
+    private func availableColumns(for fundType: FundType?) -> [EntryTableColumn] {
+        EntryColumnPreferences.availableColumns(for: fundType)
+            .map { EntryTableColumn(id: $0.id, label: $0.label) }
     }
 
     private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
-        let ft = fundType ?? .stock
-        var cols = Set(allEntryColumns
-            .filter { $0.defaultVisible && !$0.excludeFrom.contains(ft) }
-            .map(\.id))
-        if ft == .derivatives {
-            cols.formUnion(["contracts", "price", "fee", "position", "entry_price", "deriv_cash", "margin_locked", "liquidation_price", "deriv_equity", "unrealized_pnl"])
-        } else if ft == .cash {
-            cols.formUnion(["cash_interest", "sum_cash_int"])
-        }
-        return cols
-    }
-
-    /// Prefix for the per-fund column-visibility/order UserDefaults keys.
-    private static let columnPrefsPrefix = "columns_"
-
-    private func columnPrefsKey(_ suffix: String) -> String {
-        "\(Self.columnPrefsPrefix)\(fundId)_\(suffix)"
+        EntryColumnPreferences.defaultVisibleColumns(for: fundType)
     }
 
     private func saveColumnPrefs() {
-        let defaults = UserDefaults.standard
-        defaults.set(Array(visibleColumns), forKey: columnPrefsKey("visible"))
-        defaults.set(columnOrder, forKey: columnPrefsKey("order"))
+        EntryColumnPreferences.save(visible: visibleColumns, order: columnOrder, fundId: activeFundId)
     }
 
     private func initVisibleColumnsIfNeeded(for fund: FundData) {
         if visibleColumns.isEmpty {
-            let defaults = UserDefaults.standard
-            if let saved = defaults.stringArray(forKey: columnPrefsKey("visible")) {
-                visibleColumns = Set(saved)
-            } else {
-                visibleColumns = defaultVisibleColumns(for: fund.config.fund_type)
-            }
-            if let savedOrder = defaults.stringArray(forKey: columnPrefsKey("order")) {
-                columnOrder = savedOrder
-            } else {
-                columnOrder = availableColumns(for: fund.config.fund_type).map(\.id)
-            }
+            let loaded = EntryColumnPreferences.load(fundId: activeFundId, fundType: fund.config.fund_type)
+            visibleColumns = loaded.visible
+            columnOrder = loaded.order
         }
     }
 
+    private func resetColumns(for fundType: FundType?) {
+        let defaults = EntryColumnPreferences.reset(fundId: activeFundId, fundType: fundType)
+        visibleColumns = defaults.visible
+        columnOrder = defaults.order
+    }
+
     /// Columns in user-defined order, filtered to visible + available
-    private func orderedVisibleColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+    private func orderedVisibleColumns(for fundType: FundType?) -> [EntryTableColumn] {
         let available = availableColumns(for: fundType)
         let availableMap = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.label) })
         // Start with ordered columns that are visible and available
-        var result: [(id: String, label: String)] = columnOrder.compactMap { id in
+        var result: [EntryTableColumn] = columnOrder.compactMap { id in
             guard visibleColumns.contains(id), let label = availableMap[id] else { return nil }
-            return (id: id, label: label)
+            return EntryTableColumn(id: id, label: label)
         }
         // Append any visible columns not yet in the order
         let orderedSet = Set(result.map(\.id))
@@ -554,7 +538,7 @@ struct FundDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Entries (\(fund.entries.count))")
-                    .font(.headline).foregroundColor(.textPrimary)
+                    .font(.headline).foregroundStyle(.textPrimary)
                 Spacer()
                 if getFeatures(fund.config.fund_type).supportsShares && fund.entries.contains(where: { ($0.shares ?? 0) != 0 }) {
                     recalcPricesButton(fund)
@@ -567,9 +551,10 @@ struct FundDetailView: View {
                     showColumnConfig.toggle()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.callout).foregroundColor(.mint)
+                        .font(.callout).foregroundStyle(.mint)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Configure Columns")
                 .popover(isPresented: $showColumnConfig) {
                     columnConfigPopover(fund)
                 }
@@ -578,30 +563,73 @@ struct FundDetailView: View {
                     showColumnConfig = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.callout).foregroundColor(.mint)
+                        .font(.callout).foregroundStyle(.mint)
                 }
+                .accessibilityLabel("Configure Columns")
                 .sheet(isPresented: $showColumnConfig) {
                     columnConfigSheet(fund)
                 }
                 #endif
             }
 
-            entriesScrollTable(fund)
+            if fund.entries.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "list.bullet.rectangle")
+                        .font(.title2).foregroundStyle(.mint)
+                        .accessibilityHidden(true)
+                    Text("No entries yet")
+                        .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                    Text("Add your first entry to start tracking this fund.")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button { showAddEntry = true } label: {
+                        Label("Add Entry", systemImage: "plus.circle.fill")
+                            .font(.caption).fontWeight(.medium)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.accentFill)
+                    .foregroundStyle(Color.onAccentFill)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+            } else {
+                FundEntriesTableView(
+                    fundId: fund.id,
+                    entries: fund.entries,
+                    contentVersion: store.contentVersion(for: fund.id),
+                    dollarDecimals: fund.config.dollarDec,
+                    columns: orderedVisibleColumns(for: fund.config.fund_type),
+                    onEdit: { entry, index in
+                        editTarget = EditTarget(entry: entry, index: index)
+                    }
+                )
+                .equatable()
+            }
         }
         .padding(12)
         .background(Color.bgCard)
-        .cornerRadius(12)
+        .clipShape(.rect(cornerRadius: 12))
         .onAppear { initVisibleColumnsIfNeeded(for: fund) }
-        .toast(isPresented: $showAdvancedToast, message: advancedToolsMessage)
+    }
+
+    private func presentAdvancedBanner(success: Bool, message: String) {
+        let incoming = BannerMessage(
+            message: message,
+            severity: success ? .success : .error,
+            copyText: success ? nil : message
+        )
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
     }
 
     /// All available columns in user-defined order (for the config UI)
-    private func orderedAllColumns(for fundType: FundType?) -> [(id: String, label: String)] {
+    private func orderedAllColumns(for fundType: FundType?) -> [EntryTableColumn] {
         let available = availableColumns(for: fundType)
         let availableMap = Dictionary(uniqueKeysWithValues: available.map { ($0.id, $0.label) })
-        var result: [(id: String, label: String)] = columnOrder.compactMap { id in
+        var result: [EntryTableColumn] = columnOrder.compactMap { id in
             guard let label = availableMap[id] else { return nil }
-            return (id: id, label: label)
+            return EntryTableColumn(id: id, label: label)
         }
         let orderedSet = Set(result.map(\.id))
         for col in available where !orderedSet.contains(col.id) {
@@ -611,8 +639,9 @@ struct FundDetailView: View {
     }
 
     private func toggleColumn(_ id: String, on: Bool) {
-        if on { visibleColumns.insert(id) }
-        else { visibleColumns.remove(id) }
+        let updated = EntryColumnPreferences.toggling(id, on: on, in: visibleColumns)
+        guard updated != visibleColumns else { return }
+        visibleColumns = updated
         saveColumnPrefs()
     }
 
@@ -624,32 +653,81 @@ struct FundDetailView: View {
     }
 
     @ViewBuilder
-    private func columnRow(_ col: (id: String, label: String)) -> some View {
+    private func columnRow(
+        _ col: EntryTableColumn,
+        index: Int,
+        totalCount: Int,
+        fundType: FundType?
+    ) -> some View {
+        let isLastVisible = !EntryColumnPreferences.canHide(col.id, in: visibleColumns)
         HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal")
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .font(.caption)
+                .accessibilityHidden(true)
             Toggle(col.label, isOn: Binding(
                 get: { visibleColumns.contains(col.id) },
                 set: { toggleColumn(col.id, on: $0) }
             ))
+            .disabled(isLastVisible)
             #if os(macOS)
             .toggleStyle(.checkbox)
             .font(.caption)
             #endif
+            Spacer(minLength: 4)
+            HStack(spacing: 2) {
+                Button {
+                    guard index > 0 else { return }
+                    moveColumns(from: IndexSet(integer: index), to: index - 1, fundType: fundType)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index <= 0)
+                .opacity(index <= 0 ? 0.3 : 1)
+                .accessibilityLabel("Move \(col.label) up")
+
+                Button {
+                    guard index < totalCount - 1 else { return }
+                    moveColumns(from: IndexSet(integer: index), to: index + 2, fundType: fundType)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(index >= totalCount - 1)
+                .opacity(index >= totalCount - 1 ? 0.3 : 1)
+                .accessibilityLabel("Move \(col.label) down")
+            }
+            .foregroundStyle(.textMuted)
         }
     }
 
     #if os(macOS)
     @ViewBuilder
     private func columnConfigPopover(_ fund: FundData) -> some View {
+        let columns = orderedAllColumns(for: fund.config.fund_type)
         VStack(alignment: .leading, spacing: 4) {
-            Text("Columns (drag to reorder)")
-                .font(.caption).fontWeight(.semibold).foregroundColor(.textMuted)
-                .padding(.bottom, 4)
+            HStack {
+                Text("Columns (drag to reorder)")
+                    .font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
+                Spacer()
+                Button("Reset Defaults") {
+                    resetColumns(for: fund.config.fund_type)
+                }
+                .font(.caption)
+                .foregroundStyle(.mint)
+                .buttonStyle(.plain)
+            }
+            .padding(.bottom, 4)
             List {
-                ForEach(orderedAllColumns(for: fund.config.fund_type), id: \.id) { col in
-                    columnRow(col)
+                ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
+                    columnRow(col, index: index, totalCount: columns.count, fundType: fund.config.fund_type)
                 }
                 .onMove { source, dest in
                     moveColumns(from: source, to: dest, fundType: fund.config.fund_type)
@@ -658,16 +736,17 @@ struct FundDetailView: View {
             .listStyle(.plain)
         }
         .padding(12)
-        .frame(minWidth: 220, minHeight: 300, maxHeight: 500)
+        .frame(minWidth: 260, minHeight: 300, maxHeight: 500)
     }
     #endif
 
     @ViewBuilder
     private func columnConfigSheet(_ fund: FundData) -> some View {
+        let columns = orderedAllColumns(for: fund.config.fund_type)
         NavigationStack {
             List {
-                ForEach(orderedAllColumns(for: fund.config.fund_type), id: \.id) { col in
-                    columnRow(col)
+                ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
+                    columnRow(col, index: index, totalCount: columns.count, fundType: fund.config.fund_type)
                 }
                 .onMove { source, dest in
                     moveColumns(from: source, to: dest, fundType: fund.config.fund_type)
@@ -678,6 +757,11 @@ struct FundDetailView: View {
             #endif
             .navigationTitle("Columns")
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Reset Defaults") {
+                        resetColumns(for: fund.config.fund_type)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showColumnConfig = false }
                 }
@@ -685,7 +769,22 @@ struct FundDetailView: View {
         }
     }
 
-    private func columnWidth(_ id: String) -> CGFloat {
+}
+
+// MARK: - Isolated Entries Table
+
+struct EntryTableColumn: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+}
+
+enum EntryTableLayout {
+    static let columnSpacing: CGFloat = 6
+    static var editColumnWidth: CGFloat {
+        max(30, Layout.minAccessibleTargetSize)
+    }
+
+    static func columnWidth(_ id: String) -> CGFloat {
         switch id {
         case "date": return 85
         case "action": return 60
@@ -700,217 +799,319 @@ struct FundDetailView: View {
         }
     }
 
-    private func columnAlignment(_ id: String) -> Alignment {
+    static func columnAlignment(_ id: String) -> Alignment {
         switch id {
         case "date", "action", "notes": return .leading
         default: return .trailing
         }
     }
 
-    @ViewBuilder
-    private func entriesScrollTable(_ fund: FundData) -> some View {
-        let cols = orderedVisibleColumns(for: fund.config.fund_type)
-        let contentWidth = cols.reduce(CGFloat(0)) { $0 + columnWidth($1.id) } + CGFloat(cols.count - 1) * 6 + 30
+    static func contentWidth(for columns: [EntryTableColumn]) -> CGFloat {
+        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id) }
+            + CGFloat(max(columns.count - 1, 0)) * columnSpacing
+            + editColumnWidth
+    }
+}
+
+/// Lightweight `RandomAccessCollection` over reversed entry indices so `ForEach`
+/// can lazily visit entries in reverse chronological order without allocating a
+/// reversed/enumerated copy, while preserving `entry.id` as the row identity.
+struct ReversedFundEntries: RandomAccessCollection {
+    struct Element: Identifiable, Equatable {
+        let reverseIndex: Int
+        let actualIndex: Int
+        let entry: FundEntry
+
+        var id: String { entry.id }
+        var isEven: Bool { reverseIndex.isMultiple(of: 2) }
+    }
+
+    private let entries: [FundEntry]
+
+    init(_ entries: [FundEntry]) {
+        self.entries = entries
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { entries.count }
+
+    subscript(position: Int) -> Element {
+        let actualIndex = entries.count - 1 - position
+        return Element(
+            reverseIndex: position,
+            actualIndex: actualIndex,
+            entry: entries[actualIndex]
+        )
+    }
+}
+
+private struct FundEntriesTableView: View, Equatable {
+    let fundId: String
+    let entries: [FundEntry]
+    let contentVersion: Int
+    let dollarDecimals: Int
+    let columns: [EntryTableColumn]
+    let onEdit: (FundEntry, Int) -> Void
+
+    nonisolated static func == (lhs: FundEntriesTableView, rhs: FundEntriesTableView) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.contentVersion == rhs.contentVersion
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.columns == rhs.columns
+            && lhs.entries == rhs.entries
+    }
+
+    private var computedRows: [ComputedEntryRow] {
+        ChartCache.shared.cachedRows(fundId: fundId, version: contentVersion) ?? []
+    }
+
+    var body: some View {
+        let contentWidth = EntryTableLayout.contentWidth(for: columns)
+        let rows = computedRows
 
         ScrollView(.horizontal, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 0) {
                 // Header
-                HStack(spacing: 6) {
-                    ForEach(cols, id: \.id) { col in
+                HStack(spacing: EntryTableLayout.columnSpacing) {
+                    ForEach(columns) { col in
                         Text(col.label)
-                            .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
+                            .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
                     }
-                    Text("").frame(width: 30) // Edit column
+                    Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
                 .font(.caption2).fontWeight(.semibold)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.vertical, 4)
 
                 Divider().background(Color.bgInput)
-
-                let count = fund.entries.count
 
                 // Use entry.id (computed composite of date + value + action + amount + shares +
                 // cash) for ForEach identity. Stable across reloads because it's derived from
                 // durable content fields. Offset would NOT be stable here: since the array is
                 // reversed, appending a new entry shifts every existing row's offset and causes
                 // SwiftUI to rebuild the entire visible list.
-                ForEach(Array(fund.entries.reversed().enumerated()), id: \.element.id) { reverseIdx, entry in
-                    let actualIndex = count - 1 - reverseIdx
-                    let computed = actualIndex < computedRows.count ? computedRows[actualIndex] : nil
-                    entryRow(entry, entryIndex: actualIndex, columns: cols, config: fund.config, isEven: reverseIdx.isMultiple(of: 2), computed: computed)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(ReversedFundEntries(entries)) { item in
+                        let computed = item.actualIndex < rows.count ? rows[item.actualIndex] : nil
+                        EntryRowView(
+                            entry: item.entry,
+                            entryIndex: item.actualIndex,
+                            columns: columns,
+                            dollarDecimals: dollarDecimals,
+                            isEven: item.isEven,
+                            computed: computed,
+                            onEdit: onEdit
+                        )
+                        .equatable()
+                    }
                 }
             }
             .frame(minWidth: contentWidth)
         }
         .scrollIndicators(.visible)
     }
+}
 
-    private static let dash = Text("-").foregroundColor(.textMuted)
+private struct EntryRowView: View, Equatable {
+    let entry: FundEntry
+    let entryIndex: Int
+    let columns: [EntryTableColumn]
+    let dollarDecimals: Int
+    let isEven: Bool
+    let computed: ComputedEntryRow?
+    let onEdit: (FundEntry, Int) -> Void
+
+    nonisolated static func == (lhs: EntryRowView, rhs: EntryRowView) -> Bool {
+        lhs.entry == rhs.entry
+            && lhs.entryIndex == rhs.entryIndex
+            && lhs.columns == rhs.columns
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.isEven == rhs.isEven
+            && lhs.computed == rhs.computed
+    }
+
+    private static let dash = Text("-").foregroundStyle(.textMuted)
+
+    var body: some View {
+        #if os(iOS)
+        Button {
+            onEdit(entry, entryIndex)
+        } label: {
+            HStack(spacing: EntryTableLayout.columnSpacing) {
+                ForEach(columns) { col in
+                    entryCell(columnId: col.id)
+                        .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                }
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(width: EntryTableLayout.editColumnWidth)
+                    .accessibilityHidden(true)
+            }
+            .font(.caption)
+            .foregroundStyle(.textPrimary)
+            .padding(.vertical, 3).padding(.horizontal, 4)
+            .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
+            .clipShape(.rect(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #else
+        HStack(spacing: EntryTableLayout.columnSpacing) {
+            ForEach(columns) { col in
+                entryCell(columnId: col.id)
+                    .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+            }
+            Button {
+                onEdit(entry, entryIndex)
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .minAccessibleTarget()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Edit Entry for \(entry.date)")
+            .frame(width: EntryTableLayout.editColumnWidth)
+        }
+        .font(.caption)
+        .foregroundStyle(.textPrimary)
+        .padding(.vertical, 3).padding(.horizontal, 4)
+        .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
+        .clipShape(.rect(cornerRadius: 4))
+        #endif
+    }
 
     @ViewBuilder
-    private func entryCell(_ entry: FundEntry, columnId: String, computed: ComputedEntryRow?) -> some View {
-        let d = dd
+    private func entryCell(columnId: String) -> some View {
+        let d = dollarDecimals
         switch columnId {
         case "date":
             Text(entry.date)
         case "action":
             if computed?.isClosingEntry == true {
-                Text("Close").italic().foregroundColor(.textMuted)
+                Text("Close").italic().foregroundStyle(.textMuted)
             } else {
                 Text(entry.action?.rawValue ?? "HOLD")
-                    .foregroundColor(Color.forAction(entry.action))
+                    .foregroundStyle(Color.forAction(entry.action))
             }
         case "value":
             Text(formatCurrency(entry.value, decimals: d))
         case "amount":
-            if let amt = entry.amount { Text(formatCurrency(amt, decimals: d)).foregroundColor(.textSecondary) }
+            if let amt = entry.amount { Text(formatCurrency(amt, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "extracted":
             if let c = computed, c.extracted > 0 {
-                Text(formatCurrency(c.extracted, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.extracted, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "realized":
             if let c = computed {
-                Text(formatCurrency(c.realized, decimals: d)).foregroundColor(Color.gain(c.realized))
+                Text(formatCurrency(c.realized, decimals: d)).foregroundStyle(Color.gain(c.realized))
             } else { Self.dash }
         case "liquid_pnl":
             if let c = computed {
-                Text(formatCurrency(c.liquidPnl, decimals: d)).foregroundColor(Color.gain(c.liquidPnl))
+                Text(formatCurrency(c.liquidPnl, decimals: d)).foregroundStyle(Color.gain(c.liquidPnl))
             } else { Self.dash }
         case "realized_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.realizedApy)).foregroundColor(Color.gain(c.realizedApy))
+                Text(formatPercentSigned(c.realizedApy)).foregroundStyle(Color.gain(c.realizedApy))
             } else { Self.dash }
         case "liquid_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.liquidApy)).foregroundColor(Color.gain(c.liquidApy))
+                Text(formatPercentSigned(c.liquidApy)).foregroundStyle(Color.gain(c.liquidApy))
             } else { Self.dash }
         case "shares":
-            if let s = entry.shares { Text(String(format: "%.4f", s)).foregroundColor(.textSecondary) }
+            if let s = entry.shares { Text(String(format: "%.4f", s)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "price":
-            if let p = entry.price { Text(formatCurrency(p, decimals: d)).foregroundColor(.textSecondary) }
+            if let p = entry.price { Text(formatCurrency(p, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "dividend":
-            if let div = entry.dividend { Text(formatCurrency(div, decimals: d)).foregroundColor(.mint) }
+            if let div = entry.dividend { Text(formatCurrency(div, decimals: d)).foregroundStyle(.mint) }
             else { Self.dash }
         case "expense":
-            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundColor(.red) }
+            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundStyle(.red) }
             else { Self.dash }
         case "cash_interest":
-            if let ci = entry.cash_interest { Text(formatCurrency(ci, decimals: d)).foregroundColor(.mint) }
+            if let ci = entry.cash_interest { Text(formatCurrency(ci, decimals: d)).foregroundStyle(.mint) }
             else { Self.dash }
         case "fund_size":
             if computed?.isClosingEntry == true {
-                Text("closed").italic().foregroundColor(.textMuted)
+                Text("closed").italic().foregroundStyle(.textMuted)
             } else if let fs = entry.fund_size {
-                Text(formatCurrency(fs, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(fs, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "cash":
-            if let c = entry.cash { Text(formatCurrency(c, decimals: d)).foregroundColor(.textSecondary) }
+            if let c = entry.cash { Text(formatCurrency(c, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "margin_available":
-            if let ma = entry.margin_available { Text(formatCurrency(ma, decimals: d)).foregroundColor(.textSecondary) }
+            if let ma = entry.margin_available { Text(formatCurrency(ma, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "margin_borrowed":
-            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundColor(.orange) }
+            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundStyle(.orange) }
             else { Self.dash }
         case "notes":
-            if let n = entry.notes, !n.isEmpty { Text(n).foregroundColor(.textMuted).lineLimit(3) }
+            if let n = entry.notes, !n.isEmpty { Text(n).foregroundStyle(.textMuted).lineLimit(3) }
             else { Self.dash }
         case "contracts":
-            if let c = entry.contracts { Text(String(format: "%.2f", c)).foregroundColor(.textSecondary) }
+            if let c = entry.contracts { Text(String(format: "%.2f", c)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "entry_price":
-            if let ep = entry.entry_price { Text(formatCurrency(ep, decimals: d)).foregroundColor(.textSecondary) }
+            if let ep = entry.entry_price { Text(formatCurrency(ep, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "fee":
-            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundColor(.red) }
+            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundStyle(.red) }
             else { Self.dash }
         case "margin_locked":
-            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundColor(.orange) }
+            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundStyle(.orange) }
             else { Self.dash }
         case "liquidation_price":
-            if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundColor(.textSecondary) }
+            if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "unrealized_pnl":
-            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundColor(Color.gain(up)) }
+            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up)) }
             else { Self.dash }
         case "position":
-            if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundColor(.textSecondary) }
+            if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "deriv_cash":
-            if let cash = entry.cash { Text(formatCurrency(cash, decimals: d)).foregroundColor(.textSecondary) }
+            if let cash = entry.cash { Text(formatCurrency(cash, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "deriv_equity":
             if let cash = entry.cash, let c = computed {
                 let equity = cash + c.unrealized
-                Text(formatCurrency(equity, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(equity, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "invested":
             if let c = computed {
-                Text(formatCurrency(c.invested, decimals: d)).foregroundColor(.textSecondary)
+                Text(formatCurrency(c.invested, decimals: d)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "unrealized":
             if let c = computed {
-                Text(formatCurrency(c.unrealized, decimals: d)).foregroundColor(Color.gain(c.unrealized))
+                Text(formatCurrency(c.unrealized, decimals: d)).foregroundStyle(Color.gain(c.unrealized))
             } else { Self.dash }
         case "sum_shares":
             if let c = computed, c.sumShares != 0 {
-                Text(String(format: "%.1f", c.sumShares)).foregroundColor(.textSecondary)
+                Text(String(format: "%.1f", c.sumShares)).foregroundStyle(.textSecondary)
             } else { Self.dash }
         case "sum_expense":
             if let c = computed, c.sumExpenses > 0 {
-                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundColor(.red)
+                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundStyle(.red)
             } else { Self.dash }
         case "sum_extracted":
             if let c = computed, c.sumExtracted > 0 {
-                Text(formatCurrency(c.sumExtracted, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumExtracted, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "sum_cash_int":
             if let c = computed, c.sumCashInterest > 0 {
-                Text(formatCurrency(c.sumCashInterest, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumCashInterest, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         case "sum_dividends":
             if let c = computed, c.sumDividends > 0 {
-                Text(formatCurrency(c.sumDividends, decimals: d)).foregroundColor(.mint)
+                Text(formatCurrency(c.sumDividends, decimals: d)).foregroundStyle(.mint)
             } else { Self.dash }
         default:
             Self.dash
         }
     }
-
-    @ViewBuilder
-    private func entryRow(_ entry: FundEntry, entryIndex: Int, columns: [(id: String, label: String)], config: FundConfig, isEven: Bool, computed: ComputedEntryRow?) -> some View {
-        HStack(spacing: 6) {
-            ForEach(columns, id: \.id) { col in
-                entryCell(entry, columnId: col.id, computed: computed)
-                    .frame(width: columnWidth(col.id), alignment: columnAlignment(col.id))
-            }
-            Button {
-                editTarget = EditTarget(entry: entry, index: entryIndex)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundColor(.secondary)
-            }
-            .buttonStyle(.plain)
-            .frame(width: 30)
-        }
-        .font(.caption)
-        .foregroundColor(.textPrimary)
-        .padding(.vertical, 3).padding(.horizontal, 4)
-        .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-        .cornerRadius(4)
-        #if os(iOS)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            editTarget = EditTarget(entry: entry, index: entryIndex)
-        }
-        .accessibilityAddTraits(.isButton)
-        #endif
-    }
-
 }
 
 #if DEBUG

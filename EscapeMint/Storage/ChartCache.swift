@@ -28,7 +28,6 @@ struct DashboardScope: Hashable, Sendable {
 /// escapes the main actor, the stored value types need no `Sendable` conformance.
 @MainActor @Observable
 final class ChartCache {
-    static let maxCachedFunds = 10
     static let shared: ChartCache = {
         let cache = ChartCache()
         #if os(iOS)
@@ -51,22 +50,26 @@ final class ChartCache {
     // Only completed results are shared. Each view owns its own cancellable
     // .task so changing one window's filter never cancels another's work.
     private(set) var dashboardTimeSeries: [DashboardScope: [PortfolioTimeSeriesPoint]] = [:]
+    private(set) var dashboardMarginSeries: [DashboardScope: [PortfolioTimeSeriesPoint]] = [:]
 
     func loadDashboardTimeSeries(funds: [FundData], for scope: DashboardScope) async {
         guard dashboardTimeSeries[scope] == nil else { return }
         // Coalesce rapid edits and filter changes before doing expensive work.
         do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         guard dashboardTimeSeries[scope] == nil else { return }
-        let result = await Task.detached(priority: .utility) {
-            computePortfolioTimeSeries(funds.filter { scope.includes($0) })
+        let (result, marginResult) = await Task.detached(priority: .utility) {
+            let points = computePortfolioTimeSeries(funds.filter { scope.includes($0) })
+            return (points, dashboardMarginSlice(points))
         }.value
         guard !Task.isCancelled else { return }
         // A slower window finishing an older revision must not evict newer results.
         if let cached = dashboardTimeSeries.keys.first, cached.revision != scope.revision {
             guard cached.revision < scope.revision else { return }
             dashboardTimeSeries.removeAll()
+            dashboardMarginSeries.removeAll()
         }
         dashboardTimeSeries[scope] = result
+        dashboardMarginSeries[scope] = marginResult
     }
 
     // MARK: - Fund Detail
@@ -144,7 +147,7 @@ final class ChartCache {
         chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"]?.unwrap(as: T.self)
     }
 
-    func cacheChartPoints<T>(_ points: [T], type: T.Type, fundId: String, version: Int) {
+    func cacheChartPoints<T>(_ points: [T], fundId: String, version: Int) {
         guard let entry = CachedChartPoints.wrap(points) else { return }
         chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"] = entry
     }

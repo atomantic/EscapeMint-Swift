@@ -11,7 +11,7 @@ final class TSVAppendTests: XCTestCase {
     override func setUp() {
         super.setUp()
         dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("EscapeMintTSVAppendTests-\(UUID().uuidString)")
+            .appending(path: "EscapeMintTSVAppendTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         store = FundStore(fundsDirectory: dir)
     }
@@ -21,7 +21,7 @@ final class TSVAppendTests: XCTestCase {
         super.tearDown()
     }
 
-    private func tsvURL(_ id: String) -> URL { dir.appendingPathComponent("\(id).tsv") }
+    private func tsvURL(_ id: String) -> URL { dir.appending(path: "\(id).tsv", directoryHint: .notDirectory) }
 
     private func write(_ id: String, _ text: String) throws {
         try text.write(to: tsvURL(id), atomically: true, encoding: .utf8)
@@ -37,7 +37,7 @@ final class TSVAppendTests: XCTestCase {
 
         let text = try String(contentsOf: tsvURL("legacy"), encoding: .utf8)
         XCTAssertEqual(text.split(separator: "\n").first.map(String.init), canonicalHeader)
-        let entries = parseTSV(text)
+        let entries = try XCTUnwrap(readableTSV(text))
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(entries[0].amount, 500)
         XCTAssertEqual(entries[0].notes, "old")
@@ -55,7 +55,7 @@ final class TSVAppendTests: XCTestCase {
 
         try await store.appendEntry(fundId: "oldweb", entry: FundEntry(date: "2025-01-08", value: 1100, cash: 10))
 
-        let entries = parseTSV(try String(contentsOf: tsvURL("oldweb"), encoding: .utf8))
+        let entries = try XCTUnwrap(readableTSV(try String(contentsOf: tsvURL("oldweb"), encoding: .utf8)))
         XCTAssertEqual(entries.count, 2)
         let first = entries[0]
         XCTAssertEqual(first.value, 1000)
@@ -106,7 +106,7 @@ final class TSVAppendTests: XCTestCase {
 
         try await store.appendEntry(fundId: "long", entry: earlier)
 
-        // Check disk bytes because parseTSV sorts out-of-order files on read.
+        // Check disk bytes because readableTSV sorts out-of-order files on read.
         XCTAssertEqual(try Data(contentsOf: tsvURL("long")), Data(buildTSV([earlier, latest]).utf8))
     }
 
@@ -119,7 +119,7 @@ final class TSVAppendTests: XCTestCase {
             try await store.replaceEntries(fundId: "ghost", entries: [FundEntry(date: "2025-01-01", value: 1)])
             XCTFail("replaceEntries should throw for a missing TSV")
         } catch {}
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tsvURL("ghost").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tsvURL("ghost").path(percentEncoded: false)))
     }
 
     func testAppendEntriesValidatesAllDestinationsBeforeWriting() async throws {
@@ -136,6 +136,43 @@ final class TSVAppendTests: XCTestCase {
             XCTFail("appendEntries should throw when any destination is missing")
         } catch {}
         XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
+    }
+
+    func testReplaceEntriesValidatesAllDestinationsBeforeWriting() async throws {
+        let original = buildTSV([FundEntry(date: "2025-01-01", value: 1000)])
+        let protectedOriginal = buildTSV([FundEntry(date: "2025-01-01", value: 2000)])
+        try write("present", original)
+        try write("protected", protectedOriginal)
+        let updated = FundEntry(date: "2025-01-08", value: 1500)
+        // Dispatch through the protocol, as FundDataStore does: on the concrete type
+        // the protocol-extension default shadows the actor's batch override.
+        let proto: FundStoreProtocol = store
+
+        do {
+            try await proto.replaceEntries([
+                (fundId: "present", entries: [updated], allowClearingEntries: false),
+                (fundId: "ghost", entries: [updated], allowClearingEntries: false),
+            ])
+            XCTFail("replaceEntries should throw when any destination is missing")
+        } catch {}
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
+
+        do {
+            try await proto.replaceEntries([
+                (fundId: "present", entries: [updated], allowClearingEntries: false),
+                (fundId: "protected", entries: [], allowClearingEntries: false),
+            ])
+            XCTFail("replaceEntries should throw when any destination refuses an implicit clear")
+        } catch {}
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), original)
+        XCTAssertEqual(try String(contentsOf: tsvURL("protected"), encoding: .utf8), protectedOriginal)
+
+        try await proto.replaceEntries([
+            (fundId: "present", entries: [updated], allowClearingEntries: false),
+            (fundId: "protected", entries: [], allowClearingEntries: true),
+        ])
+        XCTAssertEqual(try String(contentsOf: tsvURL("present"), encoding: .utf8), buildTSV([updated]))
+        XCTAssertEqual(try String(contentsOf: tsvURL("protected"), encoding: .utf8), buildTSV([]))
     }
 
     @MainActor

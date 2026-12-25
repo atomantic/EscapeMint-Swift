@@ -12,14 +12,16 @@ func decodeJSONFile<T: Decodable>(_ url: URL, as type: T.Type = T.self) -> T? {
     return decoded
 }
 
+func entryToTrade(_ entry: FundEntry) -> Trade? {
+    guard let amount = entry.amount, amount != 0, entry.action == .BUY || entry.action == .SELL else { return nil }
+    var trade = Trade(date: entry.date, amountUsd: amount, type: entry.action == .BUY ? .buy : .sell)
+    trade.shares = entry.shares
+    if entry.action == .BUY || entry.value > 0 { trade.value = entry.value }
+    return trade
+}
+
 func entriesToTrades(_ entries: [FundEntry]) -> [Trade] {
-    entries.compactMap { e in
-        guard let amount = e.amount, amount != 0, e.action == .BUY || e.action == .SELL else { return nil }
-        var trade = Trade(date: e.date, amountUsd: amount, type: e.action == .BUY ? .buy : .sell)
-        trade.shares = e.shares
-        if e.action == .BUY || e.value > 0 { trade.value = e.value }
-        return trade
-    }
+    entries.compactMap(entryToTrade)
 }
 
 func entriesToCashFlows(_ entries: [FundEntry]) -> [CashFlow] {
@@ -57,11 +59,6 @@ func entriesToExpenses(_ entries: [FundEntry]) -> [Expense] {
     }
 }
 
-func getLatestValue(_ entries: [FundEntry]) -> Double {
-    entries.last?.value ?? 0
-}
-
-
 func getFundStartDate(_ entries: [FundEntry]) -> String {
     guard let first = entries.min(by: { $0.date < $1.date }) else {
         return todayString()
@@ -76,11 +73,114 @@ let isoDateFormatter: DateFormatter = {
     return f
 }()
 
+/// Thread-safe lock guarding `isoDateFormatter` (and paired display formatters)
+/// across `@MainActor` chart/UI reads and `Task.detached` background engine jobs.
+private let isoDateFormatterLock = OSAllocatedUnfairLock()
+
+private func parseISODateOptional(_ dateStr: String) -> Date? {
+    isoDateFormatterLock.withLock {
+        isoDateFormatter.date(from: dateStr)
+    }
+}
+
+private func formatISODate(_ date: Date) -> String {
+    isoDateFormatterLock.withLock {
+        isoDateFormatter.string(from: date)
+    }
+}
+
+private func isLeapGregorianYear(_ year: Int) -> Bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+private func isValidGregorianDate(year: Int, month: Int, day: Int) -> Bool {
+    guard year >= 1, (1...12).contains(month), day >= 1 else { return false }
+    let maxDay: Int
+    switch month {
+    case 1, 3, 5, 7, 8, 10, 12: maxDay = 31
+    case 4, 6, 9, 11: maxDay = 30
+    case 2: maxDay = isLeapGregorianYear(year) ? 29 : 28
+    default: return false
+    }
+    return day <= maxDay
+}
+
+/// Parse a strict `yyyy-MM-dd` ISO date string into validated proleptic Gregorian components.
+/// Returns `nil` if the string is not exactly 10 ASCII characters (`YYYY-MM-DD`) or represents
+/// an invalid calendar date (such as `0000-01-01`, `2025-02-29`, or `2025-13-01`).
+func parseISODateComponents(_ dateStr: String) -> (year: Int, month: Int, day: Int)? {
+    let utf8 = dateStr.utf8
+    guard utf8.count == 10 else { return nil }
+    var index = utf8.startIndex
+
+    @inline(__always)
+    func readDigit() -> Int? {
+        let byte = utf8[index]
+        utf8.formIndex(after: &index)
+        guard byte >= 48 && byte <= 57 else { return nil }
+        return Int(byte - 48)
+    }
+
+    @inline(__always)
+    func readDash() -> Bool {
+        let byte = utf8[index]
+        utf8.formIndex(after: &index)
+        return byte == 45
+    }
+
+    guard let y1 = readDigit(), let y2 = readDigit(), let y3 = readDigit(), let y4 = readDigit(),
+          readDash(),
+          let m1 = readDigit(), let m2 = readDigit(),
+          readDash(),
+          let d1 = readDigit(), let d2 = readDigit() else {
+        return nil
+    }
+
+    let year = y1 * 1000 + y2 * 100 + y3 * 10 + y4
+    let month = m1 * 10 + m2
+    let day = d1 * 10 + d2
+    guard isValidGregorianDate(year: year, month: month, day: day) else { return nil }
+    return (year, month, day)
+}
+
+/// Proleptic Gregorian day ordinal where `0001-01-01` == 1 (equal to Python's
+/// `datetime.date.toordinal()`). Returns `nil` for invalid Gregorian dates.
+func gregorianDayOrdinal(year: Int, month: Int, day: Int) -> Int? {
+    guard isValidGregorianDate(year: year, month: month, day: day) else { return nil }
+    let priorYear = year - 1
+    let daysBeforeYear = priorYear * 365 + priorYear / 4 - priorYear / 100 + priorYear / 400
+    let daysBeforeMonth: Int
+    switch month {
+    case 1: daysBeforeMonth = 0
+    case 2: daysBeforeMonth = 31
+    case 3: daysBeforeMonth = 59
+    case 4: daysBeforeMonth = 90
+    case 5: daysBeforeMonth = 120
+    case 6: daysBeforeMonth = 151
+    case 7: daysBeforeMonth = 181
+    case 8: daysBeforeMonth = 212
+    case 9: daysBeforeMonth = 243
+    case 10: daysBeforeMonth = 273
+    case 11: daysBeforeMonth = 304
+    case 12: daysBeforeMonth = 334
+    default: return nil
+    }
+    let leapOffset = (month > 2 && isLeapGregorianYear(year)) ? 1 : 0
+    return daysBeforeYear + daysBeforeMonth + leapOffset + day
+}
+
+/// Parse a strict `yyyy-MM-dd` ISO date string into its proleptic Gregorian day ordinal,
+/// or `nil` if malformed or out of range.
+func gregorianDayOrdinal(_ isoDate: String) -> Int? {
+    guard let (year, month, day) = parseISODateComponents(isoDate) else { return nil }
+    return gregorianDayOrdinal(year: year, month: month, day: day)
+}
+
 /// Parse an ISO `yyyy-MM-dd` date string, returning `fallback` when the string is
 /// missing or malformed. Centralizes the `isoDateFormatter.date(from:) ?? fallback`
 /// pattern used across views, charts, and the backtest range pickers.
 func parseISODate(_ dateStr: String, fallback: Date = Date()) -> Date {
-    isoDateFormatter.date(from: dateStr) ?? fallback
+    parseISODateOptional(dateStr) ?? fallback
 }
 
 /// Format a Double with up to `maxDecimals` fractional digits, stripping trailing
@@ -118,23 +218,23 @@ private let tooltipDateFormatter: DateFormatter = {
     return f
 }()
 
-func formatDateLabel(_ dateStr: String) -> String {
-    guard let date = isoDateFormatter.date(from: dateStr) else { return dateStr }
-    return shortDateFormatter.string(from: date)
-}
-
 func formatTooltipDate(_ dateStr: String) -> String {
-    guard let date = isoDateFormatter.date(from: dateStr) else { return dateStr }
-    return tooltipDateFormatter.string(from: date)
+    isoDateFormatterLock.withLock {
+        guard let date = isoDateFormatter.date(from: dateStr) else { return dateStr }
+        return tooltipDateFormatter.string(from: date)
+    }
 }
 
 func daysBetween(_ start: String, _ end: String) -> Int {
-    guard let s = isoDateFormatter.date(from: start), let e = isoDateFormatter.date(from: end) else { return 0 }
-    return Calendar.current.dateComponents([.day], from: s, to: e).day ?? 0
+    guard let startOrdinal = gregorianDayOrdinal(start),
+          let endOrdinal = gregorianDayOrdinal(end) else {
+        return 0
+    }
+    return endOrdinal - startOrdinal
 }
 
 func todayString() -> String {
-    isoDateFormatter.string(from: Date())
+    formatISODate(Date())
 }
 
 // MARK: - Stock Trading Day Detection
@@ -181,7 +281,7 @@ private func computeUSMarketHolidays(year: Int) -> Set<String> {
         comps.weekday = weekday
         comps.weekdayOrdinal = n
         guard let date = cal.date(from: comps) else { return nil }
-        return isoDateFormatter.string(from: date)
+        return formatISODate(date)
     }
 
     // New Year's Day — Jan 1
@@ -196,7 +296,7 @@ private func computeUSMarketHolidays(year: Int) -> Set<String> {
     // Good Friday — 2 days before Easter
     if let easter = computeEaster(year: year) {
         if let gf = cal.date(byAdding: .day, value: -2, to: easter) {
-            holidays.insert(isoDateFormatter.string(from: gf))
+            holidays.insert(formatISODate(gf))
         }
     }
 
@@ -248,7 +348,7 @@ private func computeEaster(year: Int) -> Date? {
 
 /// Whether the given ISO date string (yyyy-MM-dd) is a US stock market trading day
 func isStockTradingDay(_ dateStr: String) -> Bool {
-    guard let date = isoDateFormatter.date(from: dateStr) else { return false }
+    guard let date = parseISODateOptional(dateStr) else { return false }
     let weekday = Calendar.current.component(.weekday, from: date)
     // 1 = Sunday, 7 = Saturday
     if weekday == 1 || weekday == 7 { return false }
@@ -258,7 +358,7 @@ func isStockTradingDay(_ dateStr: String) -> Bool {
 
 /// Whether the given Date is a US stock market trading day
 func isStockTradingDay(_ date: Date) -> Bool {
-    isStockTradingDay(isoDateFormatter.string(from: date))
+    isStockTradingDay(formatISODate(date))
 }
 
 /// Returns the next trading day on or after the given date. For stock funds,

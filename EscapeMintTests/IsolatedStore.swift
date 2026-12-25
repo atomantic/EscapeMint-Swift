@@ -7,7 +7,7 @@ extension XCTestCase {
     /// the developer's real (possibly iCloud-synced) portfolio.
     func makeIsolatedFundStore() -> FundStore {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-test-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return FundStore(fundsDirectory: dir)

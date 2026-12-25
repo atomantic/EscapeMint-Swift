@@ -122,4 +122,45 @@ final class LiveRecommendationTests: XCTestCase {
         XCTAssertEqual(rec.amount, 30, accuracy: 0.001,
                        "Without margin, the BUY is capped at the 30 in-fund cash")
     }
+
+    // MARK: - Recommendation title formatting
+
+    func testRecommendationTitleHold() {
+        let rec = Recommendation(action: .HOLD, amount: 0, reasoning: "No action needed")
+        XCTAssertEqual(recommendationTitle(rec, decimals: 2), "HOLD")
+    }
+
+    func testRecommendationTitleStandardBuy() {
+        let rec = Recommendation(action: .BUY, amount: 100, reasoning: "Standard DCA")
+        XCTAssertEqual(recommendationTitle(rec, decimals: 2), "BUY $100")
+    }
+
+    func testRecommendationTitleRoutedBuy() {
+        let rec = Recommendation(action: .BUY, amount: 150, reasoning: "1x fallback active", routeTicker: "QQQ")
+        XCTAssertEqual(recommendationTitle(rec, decimals: 2), "BUY QQQ $150")
+    }
+
+    func testRecommendationTitleSell() {
+        let rec = Recommendation(action: .SELL, amount: 250.5, reasoning: "Take profit")
+        XCTAssertEqual(recommendationTitle(rec, decimals: 2), "SELL $250.50")
+
+        let sellWithRoute = Recommendation(action: .SELL, amount: 250.5, reasoning: "Take profit", routeTicker: "QQQ")
+        XCTAssertEqual(recommendationTitle(sellWithRoute, decimals: 2), "SELL $250.50",
+                       "SELL titles should never include routeTicker")
+    }
+
+    func testRecommendationTitleBuyWithEmptyRouteTicker() {
+        let emptyRoute = Recommendation(action: .BUY, amount: 100, reasoning: "Standard DCA", routeTicker: "")
+        XCTAssertEqual(recommendationTitle(emptyRoute, decimals: 2), "BUY $100",
+                       "Empty routeTicker should not insert an extra space")
+
+        let whitespaceRoute = Recommendation(action: .BUY, amount: 100, reasoning: "Standard DCA", routeTicker: "   ")
+        XCTAssertEqual(recommendationTitle(whitespaceRoute, decimals: 2), "BUY $100",
+                       "Whitespace-only routeTicker should not insert an extra space")
+    }
+
+    func testRecommendationTitleRespectsDecimals() {
+        let rec = Recommendation(action: .BUY, amount: 42.0001, reasoning: "1x fallback active", routeTicker: "QQQ")
+        XCTAssertEqual(recommendationTitle(rec, decimals: 4), "BUY QQQ $42.0001")
+    }
 }

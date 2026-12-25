@@ -16,7 +16,10 @@ final class FakeNotificationCenter: NotificationScheduling {
     var addError: Error?
 
     private(set) var addedRequests: [UNNotificationRequest] = []
+    private(set) var addCallCount = 0
     private(set) var removeAllCallCount = 0
+    private(set) var removeAllDeliveredCallCount = 0
+    private(set) var removedIdentifiers: [[String]] = []
 
     struct AuthError: Error {}
 
@@ -30,14 +33,30 @@ final class FakeNotificationCenter: NotificationScheduling {
         authorizationStatusValue
     }
 
+    func pendingNotificationRequestIdentifiers() async -> [String] {
+        addedRequests.map(\.identifier)
+    }
+
     func add(_ request: UNNotificationRequest) async throws {
+        addCallCount += 1
         if let addError { throw addError }
+        addedRequests.removeAll { $0.identifier == request.identifier }
         addedRequests.append(request)
     }
 
     func removeAllPendingNotificationRequests() {
         removeAllCallCount += 1
         addedRequests.removeAll()
+    }
+
+    func removeAllDeliveredNotifications() {
+        removeAllDeliveredCallCount += 1
+    }
+
+    func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
+        removedIdentifiers.append(identifiers)
+        let toRemove = Set(identifiers)
+        addedRequests.removeAll { toRemove.contains($0.identifier) }
     }
 }
 
@@ -131,6 +150,63 @@ final class DCANotificationSchedulingTests: XCTestCase {
         center.authorizationStatusValue = .authorized
         await manager.checkAuthorization()
         XCTAssertTrue(manager.isAuthorized, ".authorized status → authorized")
+    }
+
+    /// Revoking OS notification permission reconciles `isEnabled` and persisted UserDefaults
+    /// to `false`, exposes `.denied` authorizationStatus, and zeroes `scheduledReminderCount`.
+    func testCheckAuthorizationReconcilesEnabledStateWhenPermissionRevoked() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
+        let manager = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc] }, defaults: defaults
+        )
+
+        await manager.rescheduleAll()
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+
+        // Simulate user revoking notification permission in System Settings.
+        center.authorizationStatusValue = .denied
+        await manager.checkAuthorization()
+
+        XCTAssertFalse(manager.isAuthorized)
+        XCTAssertEqual(manager.authorizationStatus, .denied)
+        XCTAssertFalse(manager.isEnabled, "Revoked OS permission must turn isEnabled off")
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.dcaNotifications),
+                       "Revoked OS permission must persist false in UserDefaults")
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+    }
+
+    /// `checkAuthorization` queries pending DCA notification requests when enabled and authorized
+    /// so `scheduledReminderCount` stays accurate even across launches.
+    func testScheduledReminderCountReflectsPendingDCARequests() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let eth = fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14,
+                       lastEntryDate: "2020-01-01")
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc, eth] }, defaults: defaults
+        )
+
+        await manager.rescheduleAll()
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+
+        // A fresh manager instance using the same notification center picks up the 2 pending reminders.
+        let relaunched = DCANotificationManager(
+            center: center, isEnabled: true, fundsProvider: { [btc, eth] }, defaults: defaults
+        )
+        await relaunched.checkAuthorization()
+        XCTAssertEqual(relaunched.scheduledReminderCount, 2)
+
+        await relaunched.setEnabled(false)
+        XCTAssertEqual(relaunched.scheduledReminderCount, 0)
     }
 
     // MARK: - Scheduling correctness (identifiers, content, fire dates)
@@ -307,5 +383,234 @@ final class DCANotificationSchedulingTests: XCTestCase {
 
         XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
         XCTAssertTrue(center.addedRequests.isEmpty)
+    }
+
+    // MARK: - Biometric lock redaction
+
+    /// When biometric lock is enabled, scheduled reminders use generic copy that exposes
+    /// neither ticker nor brokerage platform, and previously delivered banners are cleared.
+    func testRescheduleRedactsTickerAndPlatformWhenBiometricLockEnabled() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "btc", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { true }
+        )
+
+        await manager.rescheduleAll()
+
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Enabling lock must clear already-delivered notifications")
+        let req = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(req.identifier, "dca-coinbase-btc")
+        XCTAssertEqual(req.content.title, "DCA Reminder")
+        XCTAssertEqual(req.content.body, "You have a fund due for review")
+        XCTAssertFalse(req.content.title.localizedCaseInsensitiveContains("btc"),
+                       "Redacted title must not expose ticker")
+        XCTAssertFalse(req.content.body.localizedCaseInsensitiveContains("btc"),
+                       "Redacted body must not expose ticker")
+        XCTAssertFalse(req.content.title.localizedCaseInsensitiveContains("coinbase"),
+                       "Redacted title must not expose brokerage platform")
+        XCTAssertFalse(req.content.body.localizedCaseInsensitiveContains("coinbase"),
+                       "Redacted body must not expose brokerage platform")
+        XCTAssertEqual(req.content.categoryIdentifier, "DCA_REMINDER")
+        XCTAssertEqual(req.content.userInfo[NotificationUserInfoKey.fundId] as? String,
+                       "coinbase-btc", "userInfo remains available for post-unlock deep linking")
+    }
+
+    /// Toggling biometric lock on clears delivered notifications and redacts pending copy;
+    /// toggling it back off restores ticker and platform details.
+    func testRescheduleRedactsWhenLockTurnsOnAndRestoresWhenLockTurnsOff() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let vti = fund(platform: "vanguard", ticker: "vti", type: .stock, intervalDays: 14,
+                       lastEntryDate: "2020-01-01")
+        final class LockBox { var isLocked = false }
+        let lockBox = LockBox()
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [vti] },
+            isBiometricLockEnabled: { lockBox.isLocked }
+        )
+
+        // Initially unlocked: full ticker and platform details appear.
+        await manager.rescheduleAll()
+        let unlockedReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(unlockedReq.content.title, "DCA Reminder: VTI")
+        XCTAssertEqual(unlockedReq.content.body, "Time to review your VTI position on Vanguard")
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 0,
+                       "Unlocked reschedule does not clear delivered notifications")
+
+        // Biometric lock turns on: delivered notifications cleared and copy redacted.
+        lockBox.isLocked = true
+        await manager.rescheduleAll()
+        let lockedReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Locking clears previously delivered notifications")
+        XCTAssertEqual(lockedReq.content.title, "DCA Reminder")
+        XCTAssertEqual(lockedReq.content.body, "You have a fund due for review")
+
+        // Biometric lock turns off: full ticker and platform details restored.
+        lockBox.isLocked = false
+        await manager.rescheduleAll()
+        let restoredReq = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1,
+                       "Unlocking does not clear delivered notifications again")
+        XCTAssertEqual(restoredReq.content.title, "DCA Reminder: VTI")
+        XCTAssertEqual(restoredReq.content.body, "Time to review your VTI position on Vanguard")
+    }
+
+    /// Explicit `locked` flag passed by callers (such as AuthManager and StoreSideEffects)
+    /// overrides the injected closure and still clears delivered notifications when disabled.
+    func testRescheduleExplicitLockedFlagAndDisabledCleanup() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let enabledManager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { false }
+        )
+
+        await enabledManager.rescheduleAll(locked: true)
+        let req = try! XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(req.content.title, "DCA Reminder")
+        XCTAssertEqual(req.content.body, "You have a fund due for review")
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 1)
+
+        // Even when reminders are disabled, a locked reschedule still clears stale delivered banners.
+        let disabledManager = DCANotificationManager(
+            center: center,
+            isEnabled: false,
+            fundsProvider: { [btc] },
+            isBiometricLockEnabled: { true }
+        )
+        await disabledManager.rescheduleAll()
+        XCTAssertEqual(center.removeAllDeliveredCallCount, 2)
+    }
+
+    // MARK: - Incremental reconciliation
+
+    /// Reconciling an unchanged portfolio issues zero `removeAllPendingNotificationRequests`,
+    /// zero targeted removals, and zero `add` calls.
+    func testReconcileUnchangedPortfolioIssuesZeroIPC() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: futureStr),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // Entry value edit that does not alter fire date or metadata.
+        box.funds[0].entries[0].value = 9999
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Unchanged schedule must issue zero removeAll calls")
+        XCTAssertEqual(center.addCallCount, 2, "Unchanged schedule must issue zero add calls")
+        XCTAssertTrue(center.removedIdentifiers.isEmpty, "Unchanged schedule must issue zero targeted removals")
+    }
+
+    /// Editing one fund's last entry date updates only that fund's notification without
+    /// clearing or re-adding untouched funds.
+    func testReconcileSingleFundEntryDateChangeUpdatesOnlyThatFund() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // Advance only BTC's last entry date.
+        box.funds[0].entries[0].date = date2
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Single-fund update must not call removeAll")
+        XCTAssertEqual(center.addCallCount, 3, "Only the modified fund should be re-added")
+        XCTAssertTrue(center.removedIdentifiers.isEmpty)
+        XCTAssertEqual(center.addedRequests.count, 2)
+        XCTAssertEqual(center.addedRequests.last?.identifier, "dca-coinbase-BTC")
+    }
+
+    /// Closing or removing a fund removes only its identifier without calling `removeAll`.
+    func testReconcileClosedFundRemovesOnlyThatIdentifier() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: futureStr),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 2)
+
+        box.funds[1].config.status = .closed
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.removeAllCallCount, 1, "Targeted removal must not call removeAll")
+        XCTAssertEqual(center.addCallCount, 2, "Closing a fund must not re-add untouched funds")
+        XCTAssertEqual(center.removedIdentifiers, [["dca-coinbase-ETH"]])
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC"])
+    }
+
+    /// Day rollovers and `cancelAll()` invalidate the cached schedule so the next
+    /// reconciliation performs a full rebuild.
+    func testReconcileDayRolloverAndCancelAllInvalidateCache() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let day1 = Date()
+        let day2 = cal.date(byAdding: .day, value: 1, to: day1)!
+        let futureStr = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: day1)!)
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: futureStr)
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        await manager.reconcile(now: day1)
+        XCTAssertEqual(center.removeAllCallCount, 1)
+        XCTAssertEqual(center.addCallCount, 1)
+
+        // Day rollover invalidates cached schedule and triggers a full rebuild.
+        await manager.reconcile(now: day2)
+        XCTAssertEqual(center.removeAllCallCount, 2, "Day rollover must invalidate cache and rebuild")
+        XCTAssertEqual(center.addCallCount, 2)
+
+        // cancelAll() also invalidates cached schedule.
+        manager.cancelAll()
+        XCTAssertEqual(center.removeAllCallCount, 3)
+
+        await manager.reconcile(now: day2)
+        XCTAssertEqual(center.removeAllCallCount, 4, "Post-cancelAll reconcile must rebuild")
+        XCTAssertEqual(center.addCallCount, 3)
     }
 }

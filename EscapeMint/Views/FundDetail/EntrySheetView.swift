@@ -1,0 +1,165 @@
+import SwiftUI
+
+/// Unified adaptive entry sheet presenting either the Guided wizard or Quick single-screen
+/// form over one shared `EntryFormModel`, with an in-sheet header toggle synced to
+/// `AppStorageKeys.advancedEntryMode`.
+struct EntrySheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
+
+    let fund: FundData
+    let onSaved: () -> Void
+
+    @State private var model: EntryFormModel
+    @State private var isSaving = false
+    @State private var showDiscardConfirm = false
+    @State private var saveError: String? = nil
+    @State private var showSaveError = false
+
+    private func handleCancel() {
+        guard !isSaving else { return }
+        if model.isDirty {
+            showDiscardConfirm = true
+        } else {
+            dismiss()
+        }
+    }
+
+    init(fund: FundData, onSaved: @escaping () -> Void) {
+        self.fund = fund
+        self.onSaved = onSaved
+        let startQuick = UserDefaults.standard.bool(forKey: AppStorageKeys.advancedEntryMode)
+        let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
+        let externalCash = platformCashBalance(FundDataStore.shared.fund(byId: cashFundId))
+        _model = State(initialValue: EntryFormModel.forCreate(
+            fund: fund,
+            externalCashAvailable: externalCash,
+            startInQuickLayout: startQuick
+        ))
+    }
+
+    private var layoutBinding: Binding<Bool> {
+        Binding(
+            get: { advancedEntryMode },
+            set: { newValue in
+                advancedEntryMode = newValue
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    model.switchLayout(toQuick: newValue)
+                }
+            }
+        )
+    }
+
+    private var navigationTitleText: String {
+        if advancedEntryMode {
+            return model.isCash ? "Cash Balance Entry" : "Add Entry"
+        }
+        return model.stepTitle
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if advancedEntryMode {
+                    QuickEntryFormContent(model: model)
+                } else {
+                    GuidedAddEntryContent(
+                        model: model,
+                        fund: fund,
+                        isSaving: isSaving,
+                        onSave: save
+                    )
+                }
+            }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            #if os(macOS)
+            .frame(minWidth: 460, minHeight: model.isCash && advancedEntryMode ? 420 : 540)
+            .safeAreaInset(edge: .top) {
+                macHeaderBar
+            }
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { handleCancel() }
+                        .disabled(isSaving)
+                }
+                #if os(iOS)
+                ToolbarItem(placement: .principal) {
+                    layoutToggle
+                }
+                #endif
+                if advancedEntryMode {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { save() }
+                            .disabled(isSaving || !model.canSave)
+                    }
+                }
+            }
+            .onChange(of: advancedEntryMode) { _, newValue in
+                model.switchLayout(toQuick: newValue)
+            }
+            .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+        }
+        .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
+        .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
+    }
+
+    @ViewBuilder
+    private var layoutToggle: some View {
+        Picker("Entry Layout", selection: layoutBinding) {
+            Text("Guided").tag(false)
+            Text("Quick").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(maxWidth: 200)
+        .accessibilityLabel("Entry layout mode")
+    }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var macHeaderBar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(navigationTitleText)
+                    .font(.headline)
+                    .foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                Spacer()
+                layoutToggle
+            }
+            if !advancedEntryMode {
+                GuidedStepIndicator(step: model.step, total: 3)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(Color.bg)
+    }
+    #endif
+
+    private func save() {
+        guard !isSaving, let entry = model.buildNewEntry() else { return }
+        isSaving = true
+
+        var writes: [(fundId: String, entry: FundEntry)] = [(fund.id, entry)]
+        if !model.isCash, let cashWrite = buildCashSyncWrite(fundId: fund.id, entry: entry) {
+            writes.append(cashWrite)
+        }
+
+        Task {
+            let ok = await FundDataStore.shared.appendEntries(writes: writes)
+            if ok {
+                onSaved()
+                dismiss()
+            } else {
+                isSaving = false
+                saveError = FundDataStore.shared.lastDiskWriteError ?? "Couldn't save entry. Please try again."
+                showSaveError = true
+            }
+        }
+    }
+}

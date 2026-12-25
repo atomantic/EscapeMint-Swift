@@ -1,0 +1,203 @@
+import XCTest
+@testable import EscapeMint
+
+final class FormValidationTests: XCTestCase {
+
+    // MARK: - Fund Identity Validation
+
+    func testFundIdentityValidationErrorCoversEmptyAndUnsafeIdentifiers() {
+        XCTAssertNotNil(fundIdentityValidationError(platform: "", ticker: ""))
+        XCTAssertNotNil(fundIdentityValidationError(platform: "   ", ticker: "tqqq"))
+        XCTAssertNotNil(fundIdentityValidationError(platform: "robinhood", ticker: ""))
+        XCTAssertNotNil(fundIdentityValidationError(platform: "robin/hood", ticker: "tqqq"))
+        XCTAssertNotNil(fundIdentityValidationError(platform: "robinhood", ticker: "tqqq\\x"))
+        XCTAssertNil(fundIdentityValidationError(platform: "robinhood", ticker: "TQQQ"))
+        XCTAssertTrue(isValidFundIdentity(platform: "robinhood", ticker: "TQQQ"))
+        XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "TQQQ"))
+    }
+
+    // MARK: - Segmented Tab Validation
+
+    func testFormTabValidationMarksInactiveInvalidTabsOnly() {
+        let validation = FormTabValidation.validate(
+            tabs: [
+                0: [("2", .integer)],
+                1: [("abc", .decimal), ("7", .integer)],
+                2: [("100", .decimal)],
+            ],
+            locale: Locale(identifier: "en_US")
+        )
+
+        XCTAssertTrue(validation.hasErrors)
+        XCTAssertFalse(validation.hasError(inTab: 0))
+        XCTAssertTrue(validation.hasError(inTab: 1))
+        XCTAssertFalse(validation.hasError(inTab: 2))
+
+        // Viewing General (tab 0): inactive DCA (tab 1) shows error indicator.
+        XCTAssertTrue(validation.hasInactiveTabError(selectedTab: 0))
+        XCTAssertEqual(validation.tabTitle("General", tab: 0, selectedTab: 0), "General")
+        XCTAssertEqual(validation.tabTitle("DCA", tab: 1, selectedTab: 0), "DCA (!)")
+        XCTAssertEqual(validation.tabTitle("Options", tab: 2, selectedTab: 0), "Options")
+
+        // Viewing DCA (tab 1): active tab shows inline error, not tab marker.
+        XCTAssertFalse(validation.hasInactiveTabError(selectedTab: 1))
+        XCTAssertEqual(validation.tabTitle("DCA", tab: 1, selectedTab: 1), "DCA")
+    }
+
+    func testFormTabValidationIncludesExtraInvalidTabs() {
+        let validation = FormTabValidation.validate(
+            tabs: [0: [("2", .integer)], 1: [("25", .decimal)]],
+            extraInvalidTabs: [0],
+            locale: Locale(identifier: "en_US")
+        )
+        XCTAssertTrue(validation.hasError(inTab: 0))
+        XCTAssertEqual(validation.tabTitle("General", tab: 0, selectedTab: 1), "General (!)")
+    }
+
+    // MARK: - Signed Numeric Field Sanitization
+
+    func testSanitizeSignedFieldPreservesSubtractionFormulas() {
+        XCTAssertEqual(sanitizeSignedFieldInput("10-2", sign: "-"), "10-2")
+        XCTAssertEqual(parseFormulaValue(sanitizeSignedFieldInput("10-2", sign: "-")), 8, accuracy: 0.001)
+        XCTAssertEqual(sanitizeSignedFieldInput("=10-2", sign: "-"), "=10-2")
+        XCTAssertEqual(sanitizeSignedFieldInput("-10+20", sign: "-"), "-10+20")
+        XCTAssertEqual(parseFormulaValue(sanitizeSignedFieldInput("-10+20", sign: "-")), 10, accuracy: 0.001)
+    }
+
+    func testSanitizeSignedFieldStripsRedundantLeadingMinusOnPlainNumbers() {
+        XCTAssertEqual(sanitizeSignedFieldInput("-25", sign: "-"), "25")
+        XCTAssertEqual(sanitizeSignedFieldInput("-", sign: "-"), "")
+        XCTAssertEqual(sanitizeSignedFieldInput(" -12.50", sign: "-"), " 12.50")
+        XCTAssertEqual(sanitizeSignedFieldInput("-50", sign: nil), "-50")
+    }
+
+    // MARK: - Guided Wizard Per-Step Validation
+
+    func testGuidedStepValidationScopesToActiveStep() {
+        // Invalid Step 3 field ("bad") must not block Step 1 or Step 2 Next.
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 1,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "bad-step2",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "bad-step3",
+            locale: Locale(identifier: "en_US")
+        ))
+
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "150",
+            actualShares: "bad-unused-in-direct",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "bad-step3",
+            locale: Locale(identifier: "en_US")
+        ))
+
+        // Shares-price mode validates actualShares on Step 2.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .shares_price,
+            enteredEquity: "",
+            sharesForDca: "2.5",
+            actualAmount: "150",
+            actualShares: "bad",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            locale: Locale(identifier: "en_US")
+        ))
+
+        // Step 3 validates all fields before saving.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "1150",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "bad-step3",
+            locale: Locale(identifier: "en_US")
+        ))
+    }
+
+    // MARK: - CreateFundView Stock Defaults
+
+    @MainActor
+    func testCreateFundViewDefaultsManageCashToStockDefault() {
+        let view = CreateFundView(onCreated: {})
+        XCTAssertEqual(view.manageCash, fundTypeDefaults[.stock]?.manage_cash ?? true)
+        XCTAssertTrue(view.manageCash)
+    }
+
+    // MARK: - FundDataStore Write Return Values
+
+    @MainActor
+    func testStoreWriteMethodsReturnDiskSuccessAndFailure() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
+        let fund = FundData(
+            platform: "broker",
+            ticker: "tqqq",
+            config: fundTypeDefaults[.stock] ?? FundConfig(fund_type: .stock),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)]
+        )
+
+        // addFunds succeeds initially, then fails on duplicate conflict.
+        let added = await store.addFunds([fund])
+        XCTAssertTrue(added)
+        let duplicate = await store.addFunds([fund])
+        XCTAssertFalse(duplicate)
+
+        // appendEntry / appendEntries succeed for existing fund and fail for missing fund.
+        let appended = await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2026-01-08", value: 1100, action: .HOLD)
+        )
+        XCTAssertTrue(appended)
+        let missingAppend = await store.appendEntries(writes: [
+            (fundId: "broker-nonexistent", entry: FundEntry(date: "2026-01-08", value: 100))
+        ])
+        XCTAssertFalse(missingAppend)
+
+        // updateConfig succeeds for existing fund and fails for missing fund.
+        var updatedConfig = fund.config
+        updatedConfig.target_apy = 0.30
+        let updated = await store.updateConfig(fundId: fund.id, config: updatedConfig)
+        XCTAssertTrue(updated)
+        let missingUpdate = await store.updateConfig(fundId: "broker-nonexistent", config: updatedConfig)
+        XCTAssertFalse(missingUpdate)
+
+        // renameFund succeeds for existing fund and fails for missing fund.
+        let renamed = await store.renameFund(from: fund.id, platform: "broker", ticker: "soxl", config: updatedConfig)
+        XCTAssertTrue(renamed)
+        let missingRename = await store.renameFund(from: "broker-nonexistent", platform: "broker", ticker: "spxl", config: updatedConfig)
+        XCTAssertFalse(missingRename)
+    }
+}

@@ -560,4 +560,21 @@ final class EntryFormRulesTests: XCTestCase {
         XCTAssertTrue(final.closedPosition)
         XCTAssertEqual(acc.costBasis, 0)
     }
+
+    // MARK: - Currency rounding
+
+    func testRoundedCurrencyDefaultTwoDecimals() {
+        XCTAssertEqual(roundedCurrency(12.345), 12.35)
+        XCTAssertEqual(roundedCurrency(12.344), 12.34)
+        XCTAssertEqual(roundedCurrency(-12.345), -12.35)
+        XCTAssertEqual(roundedCurrency(45.55000000000001), 45.55)
+        XCTAssertEqual(roundedCurrency(0), 0)
+    }
+
+    func testRoundedCurrencyCustomDecimals() {
+        XCTAssertEqual(roundedCurrency(12.6, decimals: 0), 13)
+        XCTAssertEqual(roundedCurrency(12.4, decimals: 0), 12)
+        XCTAssertEqual(roundedCurrency(-12.5, decimals: 0), -13)
+        XCTAssertEqual(roundedCurrency(1.23456, decimals: 4), 1.2346)
+    }
 }

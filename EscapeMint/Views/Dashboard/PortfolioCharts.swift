@@ -59,7 +59,7 @@ struct PortfolioAllocationChart: View {
 
     private static let categoryOrder: [FundCategory] = [.liquidity, .yield, .sov, .volatility]
 
-    private var categories: [(label: String, value: Double, color: Color)] {
+    private var categories: [(category: FundCategory, label: String, value: Double, color: Color)] {
         let grouped = Dictionary(grouping: summaries, by: { s -> FundCategory in
             if s.isCash { return .liquidity }
             return s.fund.config.category ?? .volatility
@@ -70,6 +70,7 @@ struct PortfolioAllocationChart: View {
             let value = sums.reduce(0.0) { $0 + $1.currentValue }
             guard value > 0 else { return nil }
             return (
+                category: cat,
                 label: info?.label ?? cat.rawValue,
                 value: value,
                 color: info?.color ?? .gray
@@ -92,21 +93,44 @@ struct PortfolioAllocationChart: View {
         let margin = marginStats
         VStack(alignment: .leading, spacing: 8) {
             Text("Portfolio Allocation")
-                .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
             ForEach(categories.indices, id: \.self) { i in
                 let cat = categories[i]
                 let pct = total > 0 ? cat.value / total : 0
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(cat.label)
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Spacer()
-                        Text(formatCurrency(cat.value))
-                            .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
-                        Text(formatPercent(pct))
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 44, alignment: .trailing)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            CategoryBadge(category: cat.category, size: 9)
+                            Text(cat.label)
+                                .font(.caption).foregroundStyle(.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(formatCurrency(cat.value))
+                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text(formatPercent(pct))
+                                .font(.caption2).foregroundStyle(.textMuted)
+                                .monospacedDigit()
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minWidth: 44, alignment: .trailing)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                CategoryBadge(category: cat.category, size: 9)
+                                Text(cat.label)
+                                    .font(.caption).foregroundStyle(.textSecondary)
+                            }
+                            HStack(spacing: 8) {
+                                Text(formatCurrency(cat.value))
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                Text(formatPercent(pct))
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     GeometryReader { geo in
                         RoundedRectangle(cornerRadius: 3)
@@ -120,16 +144,35 @@ struct PortfolioAllocationChart: View {
             if margin.available > 0 || margin.borrowed > 0 {
                 Divider()
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text("Margin Capacity")
-                            .font(.caption).foregroundColor(.textSecondary)
-                        Spacer()
-                        Text(formatCurrency(margin.available))
-                            .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
-                        if margin.borrowed > 0 {
-                            Text("(\(formatCurrency(margin.borrowed)) used)")
-                                .font(.caption2).foregroundColor(.textMuted)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text("Margin Capacity")
+                                .font(.caption).foregroundStyle(.textSecondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(formatCurrency(margin.available))
+                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if margin.borrowed > 0 {
+                                Text("(\(formatCurrency(margin.borrowed)) used)")
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                         }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Margin Capacity")
+                                .font(.caption).foregroundStyle(.textSecondary)
+                            FlowLayout(spacing: 6, lineSpacing: 2, alignment: .leading) {
+                                Text(formatCurrency(margin.available))
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                if margin.borrowed > 0 {
+                                    Text("(\(formatCurrency(margin.borrowed)) used)")
+                                        .font(.caption2).foregroundStyle(.textMuted)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     GeometryReader { geo in
                         let totalMargin = margin.available + margin.borrowed
@@ -147,7 +190,7 @@ struct PortfolioAllocationChart: View {
                     }
                     .frame(height: 6)
                     Text("Borrowing capacity from holdings (not an allocation)")
-                        .font(.caption2).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                 }
             }
         }
@@ -162,10 +205,21 @@ private struct AllocationPieChart: View {
 
     private var total: Double { slices.reduce(0) { $0 + $1.value } }
 
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        AccessibleChartDescriptor.categorical(
+            title: title,
+            categoryAxisTitle: "Allocation",
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: 2),
+            slices: slices.map { (label: $0.label, value: $0.value) }
+        )
+    }
+
     var body: some View {
+        let descriptor = chartDescriptor
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
             HStack(spacing: 12) {
                 Chart(slices.indices, id: \.self) { i in
@@ -178,6 +232,10 @@ private struct AllocationPieChart: View {
                     .foregroundStyle(slice.color)
                 }
                 .frame(width: 80, height: 80)
+                .accessibleChart(
+                    label: descriptor?.accessibilityLabel ?? "\(title). No allocation data.",
+                    descriptor: descriptor
+                )
 
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(slices.prefix(6).indices, id: \.self) { i in
@@ -186,11 +244,11 @@ private struct AllocationPieChart: View {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
                                 Text(slice.label)
-                                    .font(.caption).foregroundColor(.textSecondary)
+                                    .font(.caption).foregroundStyle(.textSecondary)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(formatCurrency(slice.value))
-                                    .font(.caption).fontWeight(.medium).foregroundColor(.textPrimary)
+                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
                             }
                             GeometryReader { geo in
                                 RoundedRectangle(cornerRadius: 2)
@@ -202,7 +260,7 @@ private struct AllocationPieChart: View {
                     }
                     if slices.count > 6 {
                         Text("+ \(slices.count - 6) more")
-                            .font(.caption2).foregroundColor(.textMuted)
+                            .font(.caption2).foregroundStyle(.textMuted)
                     }
                 }
             }
@@ -214,122 +272,171 @@ private struct AllocationPieChart: View {
 
 // MARK: - Dashboard Time Series Charts
 
-struct DashboardAPYChart: View {
+private struct DashboardPerformanceChart: View {
+    let title: String
+    let inspectionTitle: String
+    let yAxisTitle: String
+    let isPercent: Bool
+    let seriesSuffix: String
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+    let realized: (PortfolioTimeSeriesPoint) -> Double
+    let unrealized: ((PortfolioTimeSeriesPoint) -> Double)?
+    let liquid: (PortfolioTimeSeriesPoint) -> Double
+    let formatValue: (Double) -> String
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        var specs: [AccessibleSeriesSpec<PortfolioTimeSeriesPoint>] = [
+            AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized)
+        ]
+        var parts = ["Realized\(seriesSuffix) \(formatValue(realized(last)))"]
+        if let unrealized {
+            specs.append(AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized))
+            parts.append("Unrealized\(seriesSuffix) \(formatValue(unrealized(last)))")
+        }
+        specs.append(AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid))
+        parts.append("Liquid\(seriesSuffix) \(formatValue(liquid(last)))")
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: title,
+            summary: summary,
+            points: points,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: yAxisTitle,
+            yFormat: isPercent ? .percent : .currency(decimals: 2),
+            series: specs
+        )
+    }
 
     var body: some View {
         let data = points
-        let hasNegative = data.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
+        let hasNegative = data.contains { realized($0) < 0 || liquid($0) < 0 }
+        let liquidStyle: ChartSeriesStyle = unrealized == nil ? .dashed : .dotted
 
-        EMChartCard(title: "APY") {
+        EMChartCard(title: title) {
             if let last = data.last {
-                LegendDot(color: .mint, label: "R: \(formatPercent(last.realizedAPY))")
-                LegendDot(color: .blue, label: "L: \(formatPercent(last.liquidAPY))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
+                if let unrealized {
+                    LegendLine(color: .orange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
+                }
+                LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
             }
         } chart: {
             if data.count >= 2 {
                 Chart {
                     ForEach(data) { pt in
                         let d = pt.parsedDate
-                        AreaMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
+                        AreaMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
                             .foregroundStyle(Color.blue.opacity(0.1))
                             .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("R.APY", pt.realizedAPY))
+                        LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
                             .foregroundStyle(by: .value("Type", "Realized"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("L.APY", pt.liquidAPY))
+                        if let unrealized {
+                            LineMark(x: .value("Date", d), y: .value("Unrealized", unrealized(pt)))
+                                .foregroundStyle(by: .value("Type", "Unrealized"))
+                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
+                        LineMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
                             .foregroundStyle(by: .value("Type", "Liquid"))
+                            .lineStyle(liquidStyle.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasNegative { emZeroLine() }
                 }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
+                .chartForegroundStyleScale(
+                    unrealized == nil
+                        ? ["Realized": Color.mint, "Liquid": Color.blue]
+                        : ["Realized": Color.mint, "Unrealized": Color.orange, "Liquid": Color.blue]
+                )
                 .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emPercentAxis() }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: inspectionTitle, entries: data, descriptor: chartDescriptor) { pt in
+                    var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
+                    if let unrealized {
+                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange))
+                    }
+                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue))
+                    return lines
+                }
             } else {
                 emChartPlaceholder
             }
         }
+    }
+}
+
+struct DashboardAPYChart: View {
+    let points: [PortfolioTimeSeriesPoint]
+
+    var body: some View {
+        DashboardPerformanceChart(
+            title: "APY",
+            inspectionTitle: "APY (%)",
+            yAxisTitle: "APY",
+            isPercent: true,
+            seriesSuffix: " APY",
+            points: points,
+            realized: \.realizedAPY,
+            unrealized: nil,
+            liquid: \.liquidAPY,
+            formatValue: { formatPercent($0) }
+        )
     }
 }
 
 struct DashboardGainChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     var body: some View {
-        let data = points
-        let hasNegative = data.contains { $0.realized < 0 || $0.liquid < 0 }
-
-        EMChartCard(title: "Gain ($)") {
-            if let last = data.last {
-                LegendDot(color: .mint, label: "R: \(formatCurrency(last.realized))")
-                LegendDot(color: .orange, label: "U: \(formatCurrency(last.unrealized))")
-                LegendDot(color: .blue, label: "L: \(formatCurrency(last.liquid))")
-            }
-        } chart: {
-            if data.count >= 2 {
-                Chart {
-                    ForEach(data) { pt in
-                        let d = pt.parsedDate
-                        AreaMark(x: .value("Date", d), y: .value("Liquid", pt.liquid))
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Realized", pt.realized))
-                            .foregroundStyle(by: .value("Type", "Realized"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Unrealized", pt.unrealized))
-                            .foregroundStyle(by: .value("Type", "Unrealized"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Liquid", pt.liquid))
-                            .foregroundStyle(by: .value("Type", "Liquid"))
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNegative { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Unrealized": Color.orange, "Liquid": Color.blue])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emCurrencyAxis() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.realized), color: .mint),
-                            (label: "Unrealized", value: formatCurrency(pt.unrealized), color: .orange),
-                            (label: "Liquid", value: formatCurrency(pt.liquid), color: .blue),
-                        ]
-                    }
-                }
-                .frame(height: Layout.dashboardChartHeight)
-            } else {
-                emChartPlaceholder
-            }
-        }
+        DashboardPerformanceChart(
+            title: "Gain ($)",
+            inspectionTitle: "Gain ($)",
+            yAxisTitle: "Gain",
+            isPercent: false,
+            seriesSuffix: "",
+            points: points,
+            realized: \.realized,
+            unrealized: \.unrealized,
+            liquid: \.liquid,
+            formatValue: { formatCurrency($0) }
+        )
     }
 }
 
 struct DashboardValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.totalValue)), Invested \(formatCurrency(last.totalInvested))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Value & Allocation",
+            summary: summary,
+            points: points,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: 2),
+            series: [
+                AccessibleSeriesSpec(name: "Value", value: \.totalValue),
+                AccessibleSeriesSpec(name: "Invested", value: \.totalInvested),
+            ]
+        )
+    }
 
     var body: some View {
         let data = points
 
         EMChartCard(title: "Value & Allocation") {
             if let last = data.last {
-                LegendDot(color: .orange, label: "V: \(formatCurrency(last.totalValue))")
-                LegendDot(color: .purple, label: "I: \(formatCurrency(last.totalInvested))")
+                LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
+                LegendLine(color: .purple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
             }
         } chart: {
             if data.count >= 2 {
@@ -343,22 +450,24 @@ struct DashboardValueChart: View {
                             )
                         )
                         .interpolationMethod(.linear)
-                    LineMark(x: .value("Date", d), y: .value("Value", pt.totalValue))
+                    LineMark(x: .value("Date", d), y: .value("Invested", pt.totalInvested), series: .value("Series", "Invested"))
+                        .foregroundStyle(Color.purple)
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                        .interpolationMethod(.monotone)
+                    LineMark(x: .value("Date", d), y: .value("Value", pt.totalValue), series: .value("Series", "Value"))
                         .foregroundStyle(Color.orange)
-                        .lineStyle(StrokeStyle(lineWidth: 2))
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
-                            (label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
-                        ]
-                    }
-                }
                 .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: data, descriptor: chartDescriptor) { pt in
+                    [
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -368,9 +477,31 @@ struct DashboardValueChart: View {
 
 struct DashboardFundSizeChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
 
     private let fundColors = Color.fundPalette
+
+    private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint], tickers: [String]) -> AccessibleChartDescriptor? {
+        guard data.count >= 2, !tickers.isEmpty, let first = data.first, let last = data.last else { return nil }
+        let breakdown = tickers.map { ticker in
+            "\(ticker) \(formatCurrency(last.perFundValues[ticker] ?? 0))"
+        }.joined(separator: ", ")
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)) across \(tickers.count) funds totaling \(formatCurrency(last.totalFundSize)): \(breakdown)."
+        let specs = tickers.map { ticker in
+            AccessibleSeriesSpec<PortfolioTimeSeriesPoint>(name: ticker) { pt in
+                pt.perFundValues[ticker] ?? 0
+            }
+        }
+        return AccessibleChartDescriptor.stackedArea(
+            title: "Total Fund Size",
+            summary: summary,
+            points: data,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Fund Size",
+            yFormat: .currency(decimals: 2),
+            series: specs
+        )
+    }
 
     var body: some View {
         let data = points
@@ -379,7 +510,7 @@ struct DashboardFundSizeChart: View {
 
         EMChartCard(title: "Total Fund Size") {
             ForEach(tickers.prefix(5).indices, id: \.self) { i in
-                LegendDot(color: fundColors[i % fundColors.count], label: tickers[i])
+                LegendLine(color: fundColors[i % fundColors.count], style: ChartSeriesStyle.style(for: i), label: tickers[i])
             }
         } chart: {
             if data.count >= 2 && !tickers.isEmpty {
@@ -387,12 +518,21 @@ struct DashboardFundSizeChart: View {
                     ForEach(data) { pt in
                         ForEach(tickers.indices, id: \.self) { i in
                             let ticker = tickers[i]
+                            let cumulativeTop = tickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
                             AreaMark(
                                 x: .value("Date", pt.parsedDate),
                                 y: .value("Value", pt.perFundValues[ticker] ?? 0),
                                 stacking: .standard
                             )
                             .foregroundStyle(by: .value("Fund", ticker))
+                            .interpolationMethod(.linear)
+                            LineMark(
+                                x: .value("Date", pt.parsedDate),
+                                y: .value("Top", cumulativeTop),
+                                series: .value("Boundary", ticker)
+                            )
+                            .foregroundStyle(fundColors[i % fundColors.count])
+                            .lineStyle(ChartSeriesStyle.style(for: i).strokeStyle)
                             .interpolationMethod(.linear)
                         }
                     }
@@ -404,14 +544,90 @@ struct DashboardFundSizeChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        tickers.prefix(5).enumerated().map { i, ticker in
-                            (label: ticker, value: formatCurrency(pt.perFundValues[ticker] ?? 0), color: fundColors[i % fundColors.count])
-                        }
+                .frame(height: Layout.dashboardChartHeight)
+                .accessibleChartInspection(title: "Total Fund Size", entries: data, descriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
+                    tickers.prefix(5).enumerated().map { i, ticker in
+                        ChartReadoutLine(
+                            label: ticker,
+                            value: formatCurrency(pt.perFundValues[ticker] ?? 0),
+                            color: fundColors[i % fundColors.count]
+                        )
                     }
                 }
+            } else {
+                emChartPlaceholder
+            }
+        }
+    }
+}
+
+private func cashAssetRatios(for pt: PortfolioTimeSeriesPoint) -> (cash: Double, asset: Double) {
+    let total = pt.cashBalance + pt.assetValue
+    return total > 0 ? (pt.cashBalance / total, pt.assetValue / total) : (0, 0)
+}
+
+private struct DashboardCashAssetStackedChart<Legend: View>: View {
+    let title: String
+    let assetSeriesName: String
+    let isPercent: Bool
+    let points: [PortfolioTimeSeriesPoint]
+    let chartDescriptor: AccessibleChartDescriptor?
+    let values: (PortfolioTimeSeriesPoint) -> (cash: Double, asset: Double)
+    let formatValue: (Double) -> String
+    @ViewBuilder let legend: () -> Legend
+
+    var body: some View {
+        let data = points
+        EMChartCard(title: title) {
+            legend()
+        } chart: {
+            if data.count >= 2 {
+                let chartView = Chart(data) { pt in
+                    let d = pt.parsedDate
+                    let pair = values(pt)
+                    AreaMark(
+                        x: .value("Date", d),
+                        y: .value("Value", pair.cash),
+                        stacking: .standard
+                    )
+                    .foregroundStyle(by: .value("Type", "Cash"))
+                    .interpolationMethod(.linear)
+                    AreaMark(
+                        x: .value("Date", d),
+                        y: .value("Value", pair.asset),
+                        stacking: .standard
+                    )
+                    .foregroundStyle(by: .value("Type", assetSeriesName))
+                    .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", d), y: .value("Boundary", pair.cash), series: .value("Boundary", "Cash"))
+                        .foregroundStyle(Color.mint)
+                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
+                        .interpolationMethod(.linear)
+                    LineMark(x: .value("Date", d), y: .value("Boundary", pair.cash + pair.asset), series: .value("Boundary", assetSeriesName))
+                        .foregroundStyle(Color.purple)
+                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                        .interpolationMethod(.linear)
+                }
+                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), assetSeriesName: Color.purple.opacity(0.6)])
+                .chartXAxis { emDateAxisTemporal() }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartLegend(.hidden)
                 .frame(height: Layout.dashboardChartHeight)
+
+                Group {
+                    if isPercent {
+                        chartView.chartYScale(domain: 0.0...1.0)
+                    } else {
+                        chartView
+                    }
+                }
+                .accessibleChartInspection(title: title, entries: data, descriptor: chartDescriptor) { pt in
+                    let pair = values(pt)
+                    return [
+                        ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint),
+                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .purple),
+                    ]
+                }
             } else {
                 emChartPlaceholder
             }
@@ -421,74 +637,82 @@ struct DashboardFundSizeChart: View {
 
 struct DashboardLiquidValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let total = last.cashBalance + last.assetValue
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.cashBalance)), Assets \(formatCurrency(last.assetValue)), Total \(formatCurrency(total))."
+        return AccessibleChartDescriptor.stackedArea(
+            title: "Liquid Value",
+            summary: summary,
+            points: points,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Liquid Value",
+            yFormat: .currency(decimals: 2),
+            series: [
+                AccessibleSeriesSpec(name: "Cash", value: \.cashBalance),
+                AccessibleSeriesSpec(name: "Assets", value: \.assetValue),
+            ]
+        )
+    }
 
     var body: some View {
-        let data = points
-
-        EMChartCard(title: "Liquid Value") {
-            LegendDot(color: .mint, label: "Cash")
-            LegendDot(color: .purple, label: "Assets")
-        } chart: {
-            if data.count >= 2 {
-                Chart(data) { pt in
-                    let d = pt.parsedDate
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Value", pt.cashBalance),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Cash"))
-                    .interpolationMethod(.linear)
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Value", pt.assetValue),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Assets"))
-                    .interpolationMethod(.linear)
-                }
-                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), "Assets": Color.purple.opacity(0.6)])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emCurrencyAxis() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Cash", value: formatCurrency(pt.cashBalance), color: .mint),
-                            (label: "Assets", value: formatCurrency(pt.assetValue), color: .purple),
-                        ]
-                    }
-                }
-                .frame(height: Layout.dashboardChartHeight)
-            } else {
-                emChartPlaceholder
-            }
+        DashboardCashAssetStackedChart(
+            title: "Liquid Value",
+            assetSeriesName: "Assets",
+            isPercent: false,
+            points: points,
+            chartDescriptor: chartDescriptor,
+            values: { ($0.cashBalance, $0.assetValue) },
+            formatValue: { formatCurrency($0) }
+        ) {
+            LegendLine(color: .mint, style: .solid, label: "Cash")
+            LegendLine(color: .purple, style: .dashed, label: "Assets")
         }
     }
 }
 
 struct DashboardMarginChart: View {
-    let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+    let marginData: [PortfolioTimeSeriesPoint]
 
-    private var hasMarginData: Bool {
-        points.contains { $0.marginAccess > 0 || $0.marginBorrowed > 0 }
+    init(points: [PortfolioTimeSeriesPoint]) {
+        self.marginData = dashboardMarginSlice(points)
+    }
+
+    init(marginData: [PortfolioTimeSeriesPoint]) {
+        self.marginData = marginData
+    }
+
+    private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint]) -> AccessibleChartDescriptor? {
+        guard data.count >= 2, let first = data.first, let last = data.last else { return nil }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Available \(formatCurrency(last.marginAccess)), Borrowed \(formatCurrency(last.marginBorrowed))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Margin",
+            summary: summary,
+            points: data,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Margin",
+            yFormat: .currency(decimals: 2),
+            series: [
+                AccessibleSeriesSpec(name: "Available", value: \.marginAccess),
+                AccessibleSeriesSpec(name: "Borrowed", value: \.marginBorrowed),
+            ]
+        )
     }
 
     @ViewBuilder
     var body: some View {
-        if hasMarginData {
-            let firstMarginIdx = points.firstIndex { $0.marginAccess > 0 || $0.marginBorrowed > 0 } ?? 0
-            let data = Array(points[firstMarginIdx...])
+        if !marginData.isEmpty {
             EMChartCard(title: "Margin") {
-                if let last = data.last {
-                    LegendDot(color: .green, label: "Avail: \(formatCurrency(last.marginAccess))")
-                    LegendDot(color: .red, label: "Borrow: \(formatCurrency(last.marginBorrowed))")
+                if let last = marginData.last {
+                    LegendLine(color: .green, style: .solid, label: "Avail: \(formatCurrency(last.marginAccess))")
+                    LegendLine(color: .red, style: .dashed, label: "Borrow: \(formatCurrency(last.marginBorrowed))")
                 }
             } chart: {
-                if data.count >= 2 {
-                    Chart(data) { pt in
+                if marginData.count >= 2 {
+                    Chart(marginData) { pt in
                         let d = pt.parsedDate
                         AreaMark(x: .value("Date", d), y: .value("Amount", pt.marginAccess), stacking: .unstacked)
                             .foregroundStyle(by: .value("Series", "Avail"))
@@ -498,26 +722,24 @@ struct DashboardMarginChart: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Amount", pt.marginAccess))
                             .foregroundStyle(by: .value("Series", "Avail"))
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Amount", pt.marginBorrowed))
                             .foregroundStyle(by: .value("Series", "Borrow"))
-                            .lineStyle(StrokeStyle(lineWidth: 2))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     .chartForegroundStyleScale(["Avail": Color.green.opacity(0.6), "Borrow": Color.red.opacity(0.6)])
                     .chartXAxis { emDateAxisTemporal() }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
-                    .chartOverlay { proxy in
-                        chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                            [
-                                (label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
-                                (label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
-                            ]
-                        }
-                    }
                     .frame(height: Layout.dashboardChartHeight)
+                    .accessibleChartInspection(title: "Margin", entries: marginData, descriptor: makeChartDescriptor(data: marginData)) { pt in
+                        [
+                            ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
+                            ChartReadoutLine(label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
+                        ]
+                    }
                 } else {
                     emChartPlaceholder
                 }
@@ -528,60 +750,41 @@ struct DashboardMarginChart: View {
 
 struct DashboardCashVsAssetChart: View {
     let points: [PortfolioTimeSeriesPoint]
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let pair = cashAssetRatios(for: last)
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatPercent(pair.cash)), Asset \(formatPercent(pair.asset))."
+        return AccessibleChartDescriptor.stackedArea(
+            title: "Cash vs Asset",
+            summary: summary,
+            points: points,
+            date: \.parsedDate,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Allocation",
+            yFormat: .percent,
+            yDomain: 0.0...1.0,
+            series: [
+                AccessibleSeriesSpec(name: "Cash", value: { cashAssetRatios(for: $0).cash }),
+                AccessibleSeriesSpec(name: "Asset", value: { cashAssetRatios(for: $0).asset }),
+            ]
+        )
+    }
 
     var body: some View {
-        let data = points
-
-        EMChartCard(title: "Cash vs Asset") {
-            if let last = data.last {
-                let total = last.cashBalance + last.assetValue
-                let cashPct = total > 0 ? last.cashBalance / total : 0
-                let assetPct = total > 0 ? last.assetValue / total : 0
-                LegendDot(color: .mint, label: "Cash \(formatPercent(cashPct))")
-                LegendDot(color: .purple, label: "Asset \(formatPercent(assetPct))")
-            }
-        } chart: {
-            if data.count >= 2 {
-                Chart(data) { pt in
-                    let d = pt.parsedDate
-                    let total = pt.cashBalance + pt.assetValue
-                    let cashPct = total > 0 ? pt.cashBalance / total : 0
-                    let assetPct = total > 0 ? pt.assetValue / total : 0
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Pct", cashPct),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Cash"))
-                    .interpolationMethod(.linear)
-                    AreaMark(
-                        x: .value("Date", d),
-                        y: .value("Pct", assetPct),
-                        stacking: .standard
-                    )
-                    .foregroundStyle(by: .value("Type", "Asset"))
-                    .interpolationMethod(.linear)
-                }
-                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), "Asset": Color.purple.opacity(0.6)])
-                .chartXAxis { emDateAxisTemporal() }
-                .chartYAxis { emPercentAxis() }
-                .chartYScale(domain: 0.0...1.0)
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: data, hoverIndex: $hoverIndex) { pt in
-                        let total = pt.cashBalance + pt.assetValue
-                        let cashPct = total > 0 ? pt.cashBalance / total : 0
-                        let assetPct = total > 0 ? pt.assetValue / total : 0
-                        return [
-                            (label: "Cash", value: formatPercent(cashPct), color: .mint),
-                            (label: "Asset", value: formatPercent(assetPct), color: .purple),
-                        ]
-                    }
-                }
-                .frame(height: Layout.dashboardChartHeight)
-            } else {
-                emChartPlaceholder
+        DashboardCashAssetStackedChart(
+            title: "Cash vs Asset",
+            assetSeriesName: "Asset",
+            isPercent: true,
+            points: points,
+            chartDescriptor: chartDescriptor,
+            values: cashAssetRatios(for:),
+            formatValue: { formatPercent($0) }
+        ) {
+            if let last = points.last {
+                let pair = cashAssetRatios(for: last)
+                LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(pair.cash))")
+                LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
             }
         }
     }
@@ -591,18 +794,34 @@ struct DashboardCashVsAssetChart: View {
 
 struct EMChartCard<Legend: View, ChartContent: View>: View {
     let title: String
+    var accessibilityLabel: String? = nil
+    var chartDescriptor: AccessibleChartDescriptor? = nil
     @ViewBuilder let legend: () -> Legend
     @ViewBuilder let chart: () -> ChartContent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                    .font(.subheadline).fontWeight(.medium).foregroundColor(.textPrimary)
-                Spacer()
-                HStack(spacing: 6) { legend() }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(title)
+                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 6) { legend() }
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
+                    FlowLayout(spacing: 6, lineSpacing: 4, alignment: .leading) {
+                        legend()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             chart()
+                .accessibleChart(label: accessibilityLabel, descriptor: chartDescriptor)
         }
         .padding(8)
         .cardStyle()
@@ -616,8 +835,10 @@ struct LegendDot: View {
     var body: some View {
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(label).font(.caption2).foregroundColor(.textSecondary)
+            Text(label).font(.caption2).foregroundStyle(.textSecondary)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -625,23 +846,51 @@ struct LegendLine: View {
     let color: Color
     let dash: [CGFloat]
     let label: String
+    var lineWidth: CGFloat = 1.5
+    var symbolName: String? = nil
+
+    init(color: Color, dash: [CGFloat] = [], label: String, lineWidth: CGFloat = 1.5, symbolName: String? = nil) {
+        self.color = color
+        self.dash = dash
+        self.label = label
+        self.lineWidth = lineWidth
+        self.symbolName = symbolName
+    }
+
+    init(color: Color, style: ChartSeriesStyle, label: String) {
+        self.color = color
+        self.dash = style.dash
+        self.label = label
+        self.lineWidth = style.lineWidth
+        self.symbolName = style.symbol?.sfSymbolName
+    }
 
     var body: some View {
         HStack(spacing: 3) {
-            Path { path in
-                path.move(to: CGPoint(x: 0, y: 2))
-                path.addLine(to: CGPoint(x: 16, y: 2))
+            ZStack {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: 4))
+                    path.addLine(to: CGPoint(x: 14, y: 4))
+                }
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, dash: dash))
+                if let symbolName {
+                    Image(systemName: symbolName)
+                        .font(.system(size: 6, weight: .bold))
+                        .foregroundStyle(color)
+                }
             }
-            .stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: dash))
-            .frame(width: 16, height: 4)
-            Text(label).font(.caption2).foregroundColor(.textSecondary)
+            .frame(width: 14, height: 8)
+            .accessibilityHidden(true)
+            Text(label).font(.caption2).foregroundStyle(.textSecondary)
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
 private var emChartPlaceholder: some View {
     Text("Not enough data for chart")
-        .font(.caption).foregroundColor(.textMuted)
+        .font(.caption).foregroundStyle(.textMuted)
         .frame(maxWidth: .infinity)
         .frame(height: Layout.dashboardChartHeight)
 }

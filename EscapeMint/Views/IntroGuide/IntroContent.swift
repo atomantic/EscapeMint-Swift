@@ -198,8 +198,7 @@ let introSteps: [IntroStepData] = [
         id: 14,
         title: "Get Started",
         content: [
-            .text("Ready to see the strategy in action? Run a backtest with historical data to explore how different assets and configurations would have performed."),
-            .text("When you're ready, head to the Dashboard to create your first fund.")
+            .text("Ready to put the strategy into action? Head to the Dashboard to create your first fund, or open Backtest to simulate how different assets and configurations would have performed.")
         ],
         chartType: .none,
         showDisclaimer: true

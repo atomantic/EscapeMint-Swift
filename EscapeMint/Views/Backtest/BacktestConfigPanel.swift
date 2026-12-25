@@ -2,9 +2,26 @@ import SwiftUI
 
 struct BacktestConfigPanel: View, SizeClassAware {
     @Binding var config: BacktestConfig
-    @Binding var selectedPreset: BacktestPreset
+    @Binding var selectedPreset: BacktestPreset?
     let onConfigChanged: () -> Void
+    @State private var draftConfig: BacktestConfig
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+
+    init(
+        config: Binding<BacktestConfig>,
+        selectedPreset: Binding<BacktestPreset?>,
+        onConfigChanged: @escaping () -> Void
+    ) {
+        self._config = config
+        self._selectedPreset = selectedPreset
+        self.onConfigChanged = onConfigChanged
+        self._draftConfig = State(initialValue: config.wrappedValue)
+    }
+
+    private func commitDraft() {
+        config = draftConfig
+        onConfigChanged()
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -51,37 +68,117 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
             #endif
         }
-        .cardStyle(cornerRadius: 12, borderColor: .textMuted.opacity(0.2))
+        .cardStyle()
+        .onChange(of: config) { _, newConfig in
+            if draftConfig != newConfig {
+                draftConfig = newConfig
+            }
+        }
     }
 
     // MARK: - Allocation Column
 
+    private var totalAllocationPercent: Int {
+        Int((draftConfig.totalAllocation * 100).rounded())
+    }
+
+    private var allocationTotalColor: Color {
+        if totalAllocationPercent == 100 {
+            return .green
+        } else if totalAllocationPercent == 0 {
+            return .red
+        } else {
+            return .orange
+        }
+    }
+
+    private var showNormalizeButton: Bool {
+        totalAllocationPercent > 0 && totalAllocationPercent != 100
+    }
+
+    private var allocationTotalAccessibilityLabel: String {
+        if totalAllocationPercent == 100 {
+            return "Total allocation 100 percent"
+        } else if totalAllocationPercent == 0 {
+            return "Total allocation 0 percent, no assets selected"
+        } else {
+            return "Total allocation \(totalAllocationPercent) percent, simulation will normalize to 100 percent"
+        }
+    }
+
     @ViewBuilder
     private var allocationColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Allocation").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            HStack(spacing: 6) {
+                Text("Allocation")
+                    .font(.caption)
+                    .fontWeight(.medium)
+                    .foregroundStyle(.textMuted)
+
+                Text("\(totalAllocationPercent)%")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(allocationTotalColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .tagBadge(background: allocationTotalColor.opacity(0.16))
+                    .accessibilityLabel(allocationTotalAccessibilityLabel)
+                    .accessibilityIdentifier("allocation-total-badge")
+
+                Spacer(minLength: 4)
+
+                if showNormalizeButton {
+                    Button {
+                        draftConfig.normalizeAllocations()
+                        selectedPreset = nil
+                        commitDraft()
+                    } label: {
+                        Text("Normalize to 100%")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .tagBadge(background: Color.orange.opacity(0.16))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Normalize allocation to 100 percent")
+                    .accessibilityIdentifier("btn-normalize-allocation")
+                }
+            }
+
+            if showNormalizeButton {
+                Text("Weights are automatically normalized to 100% in simulation.")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("allocation-normalize-note")
+            }
 
             // Allocation bar
             allocationBar
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int($0.pct * 100))%" }.joined(separator: ", "))")
+                .accessibilityLabel(
+                    allocationBarSegments.isEmpty
+                        ? "Asset allocation bar, empty, 0 percent allocated"
+                        : "Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int(($0.pct * 100).rounded()))%" }.joined(separator: ", "))"
+                )
+                .accessibilityIdentifier("allocation-bar")
 
             // Sliders
-            allocationSlider("SPXL", value: $config.spxlPct, color: .assetSPXL)
-            allocationSlider("VTI", value: $config.vtiPct, color: .assetVTI)
-            allocationSlider("BRGNX", value: $config.brgnxPct, color: .assetBRGNX)
-            allocationSlider("TQQQ", value: $config.tqqqPct, color: .assetTQQQ)
-            allocationSlider("QQQ", value: $config.qqqPct, color: .assetQQQ)
-            allocationSlider("SOXL", value: $config.soxlPct, color: .assetSOXL)
-            allocationSlider("SOXX", value: $config.soxxPct, color: .assetSOXX)
-            allocationSlider("BTC", value: $config.btcPct, color: .assetBTC)
-            allocationSlider("GLD", value: $config.gldPct, color: .assetGLD)
-            allocationSlider("SLV", value: $config.slvPct, color: .assetSLV)
+            allocationSlider("SPXL", value: $draftConfig.spxlPct, color: .assetSPXL)
+            allocationSlider("VTI", value: $draftConfig.vtiPct, color: .assetVTI)
+            allocationSlider("BRGNX", value: $draftConfig.brgnxPct, color: .assetBRGNX)
+            allocationSlider("TQQQ", value: $draftConfig.tqqqPct, color: .assetTQQQ)
+            allocationSlider("QQQ", value: $draftConfig.qqqPct, color: .assetQQQ)
+            allocationSlider("SOXL", value: $draftConfig.soxlPct, color: .assetSOXL)
+            allocationSlider("SOXX", value: $draftConfig.soxxPct, color: .assetSOXX)
+            allocationSlider("BTC", value: $draftConfig.btcPct, color: .assetBTC)
+            allocationSlider("GLD", value: $draftConfig.gldPct, color: .assetGLD)
+            allocationSlider("SLV", value: $draftConfig.slvPct, color: .assetSLV)
 
-            if config.tqqqPct > 0 || config.soxlPct > 0 || config.spxlPct > 0 {
+            if draftConfig.tqqqPct > 0 || draftConfig.soxlPct > 0 || draftConfig.spxlPct > 0 {
                 Text("In a multi-year bear, a daily-reset 3x fund can fall more than 99% and then be closed or reverse-split. On the fund, you can turn on a 1x fallback (TQQQ to QQQ, SOXL to SOXX, SPXL to SPY). It stays off until you enable it. A one-day 33% wipeout is a stress test: these indexes have not had a day that large. Do not use margin.")
                     .font(.caption2)
-                    .foregroundColor(.textMuted)
+                    .foregroundStyle(.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -92,71 +189,112 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     @ViewBuilder
     private var allocationBar: some View {
-        GeometryReader { geo in
-            HStack(spacing: 0) {
-                ForEach(allocationBarSegments, id: \.label) { segment in
-                    let width = geo.size.width * segment.pct
-                    if width > 0 {
-                        ZStack {
-                            Rectangle().fill(segment.color)
-                            // The bar is a fixed 20pt tall, so its labels can't scale with
-                            // Dynamic Type. Rather than shrink below legibility, show the
-                            // label only when the segment is wide enough to hold it, and
-                            // hide it entirely on narrow slices (the a11y label on the bar
-                            // conveys the full breakdown to VoiceOver).
-                            if segment.pct >= 0.20 {
-                                Text("\(segment.label) \(Int(segment.pct * 100))%")
-                                    .font(.caption2.weight(.bold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .foregroundColor(.white)
-                            } else if segment.pct >= 0.15 {
-                                Text("\(Int(segment.pct * 100))%")
-                                    .font(.caption2.weight(.bold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .foregroundColor(.white)
+        let segments = allocationBarSegments
+        let scale = max(1.0, draftConfig.totalAllocation)
+        let narrowSegments = segments.filter { ($0.pct / scale) < 0.15 }
+
+        VStack(alignment: .leading, spacing: 4) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.bgInput)
+
+                    HStack(spacing: 0) {
+                        ForEach(segments, id: \.label) { segment in
+                            let fraction = segment.pct / scale
+                            let width = geo.size.width * fraction
+                            if width > 0 {
+                                ZStack {
+                                    Rectangle().fill(segment.color)
+                                    Rectangle().stroke(Color.bgCard.opacity(0.6), lineWidth: 0.75)
+                                    // The bar is a fixed 20pt tall, so its labels can't scale with
+                                    // Dynamic Type. Show text inline on wide slices and list narrow
+                                    // slices (< 15%) in the compact legend below so no slice relies
+                                    // on color alone.
+                                    if fraction >= 0.20 {
+                                        Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
+                                            .font(.caption2.weight(.bold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .foregroundStyle(.white)
+                                    } else if fraction >= 0.15 {
+                                        Text("\(Int((segment.pct * 100).rounded()))%")
+                                            .font(.caption2.weight(.bold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(width: width)
                             }
                         }
-                        .frame(width: width)
+                    }
+                }
+            }
+            .frame(height: 20)
+            .clipShape(.rect(cornerRadius: 4))
+
+            if !narrowSegments.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 6)], alignment: .leading, spacing: 3) {
+                    ForEach(narrowSegments, id: \.label) { segment in
+                        HStack(spacing: 3) {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(segment.color)
+                                .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75) }
+                                .frame(width: 8, height: 8)
+                            Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
+                                .font(.caption2)
+                                .foregroundStyle(.textSecondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
         }
-        .frame(height: 20)
-        .cornerRadius(4)
     }
 
     private var allocationBarSegments: [(label: String, pct: Double, color: Color)] {
         [
-            ("SPXL", config.spxlPct, .assetSPXL),
-            ("VTI", config.vtiPct, .assetVTI),
-            ("BRGNX", config.brgnxPct, .assetBRGNX),
-            ("TQQQ", config.tqqqPct, .assetTQQQ),
-            ("QQQ", config.qqqPct, .assetQQQ),
-            ("SOXL", config.soxlPct, .assetSOXL),
-            ("SOXX", config.soxxPct, .assetSOXX),
-            ("BTC", config.btcPct, .assetBTC),
-            ("GLD", config.gldPct, .assetGLD),
-            ("SLV", config.slvPct, .assetSLV),
+            ("SPXL", draftConfig.spxlPct, .assetSPXL),
+            ("VTI", draftConfig.vtiPct, .assetVTI),
+            ("BRGNX", draftConfig.brgnxPct, .assetBRGNX),
+            ("TQQQ", draftConfig.tqqqPct, .assetTQQQ),
+            ("QQQ", draftConfig.qqqPct, .assetQQQ),
+            ("SOXL", draftConfig.soxlPct, .assetSOXL),
+            ("SOXX", draftConfig.soxxPct, .assetSOXX),
+            ("BTC", draftConfig.btcPct, .assetBTC),
+            ("GLD", draftConfig.gldPct, .assetGLD),
+            ("SLV", draftConfig.slvPct, .assetSLV),
         ].filter { $0.pct > 0 }
     }
 
+    private func manualEditBinding(_ binding: Binding<Double>) -> Binding<Double> {
+        Binding(
+            get: { binding.wrappedValue },
+            set: { newValue in
+                if newValue != binding.wrappedValue {
+                    binding.wrappedValue = newValue
+                    selectedPreset = nil
+                }
+            }
+        )
+    }
+
     private func allocationSlider(_ label: String, value: Binding<Double>, color: Color) -> some View {
-        HStack(spacing: 4) {
+        let pctValue = Int((value.wrappedValue * 100).rounded())
+        return HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(label)
-                .font(.caption).foregroundColor(.textSecondary)
+                .font(.caption).foregroundStyle(.textSecondary)
                 .frame(width: 42, alignment: .leading)
-            CompactSlider(value: value, range: 0...1, step: 0.05, tint: color) {
-                onConfigChanged()
+            CompactSlider(value: manualEditBinding(value), range: 0...1, step: 0.05, tint: color) {
+                commitDraft()
             }
             .accessibilityLabel("\(label) allocation")
-            .accessibilityValue("\(Int(value.wrappedValue * 100)) percent")
+            .accessibilityValue("\(pctValue) percent")
             .accessibilityIdentifier("slider-\(label.lowercased())")
-            Text("\(Int(value.wrappedValue * 100))%")
-                .font(.caption.monospaced()).foregroundColor(.textMuted)
+            Text("\(pctValue)%")
+                .font(.caption.monospaced()).foregroundStyle(.textMuted)
                 .frame(width: 28, alignment: .trailing)
                 .accessibilityHidden(true)
         }
@@ -167,18 +305,18 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var strategyColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Strategy").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("Strategy").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
-            styledSlider("Initial Cash", value: $config.initialCash,
+            styledSlider("Initial Cash", value: $draftConfig.initialCash,
                          range: 1000...100000, step: 1000,
                          format: { formatCurrency($0) })
-            styledSlider("Target APY", value: $config.targetAPY,
+            styledSlider("Target APY", value: $draftConfig.targetAPY,
                          range: 0...1, step: 0.01,
                          format: { "\(Int($0 * 100))%" })
-            styledSlider("Min Profit", value: $config.minProfitUSD,
+            styledSlider("Min Profit", value: $draftConfig.minProfitUSD,
                          range: 0...5000, step: 50,
                          format: { formatCurrency($0) })
-            styledSlider("Cash APY", value: $config.cashAPY,
+            styledSlider("Cash APY", value: $draftConfig.cashAPY,
                          range: 0...0.10, step: 0.005,
                          format: { String(format: "%.1f%%", $0 * 100) })
         }
@@ -190,21 +328,21 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var dcaTiersColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
-            styledSlider("Min (\u{2265} target)", value: $config.inputMin,
+            styledSlider("Min (\u{2265} target)", value: $draftConfig.inputMin,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
-            styledSlider("Mid (< target)", value: $config.inputMid,
+            styledSlider("Mid (< target)", value: $draftConfig.inputMid,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
-            styledSlider("Max (\u{2264} \(Int(config.maxAtPct * 100))%)", value: $config.inputMax,
+            styledSlider("Max (\u{2264} \(Int(draftConfig.maxAtPct * 100))%)", value: $draftConfig.inputMax,
                          range: 0...1000, step: 10,
                          format: { formatCurrency($0) })
 
             let thresholdBinding = Binding<Double>(
-                get: { abs(config.maxAtPct) * 100 },
-                set: { config.maxAtPct = -($0 / 100) }
+                get: { abs(draftConfig.maxAtPct) * 100 },
+                set: { draftConfig.maxAtPct = -($0 / 100) }
             )
             styledSlider("Threshold", value: thresholdBinding,
                          range: 10...50, step: 5,
@@ -218,97 +356,149 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private var fundModeColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundColor(.textMuted)
+            Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
 
             // Accumulate / Harvest toggle
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 Button {
-                    config.accumulate = true
-                    onConfigChanged()
+                    draftConfig.accumulate = true
+                    commitDraft()
                 } label: {
-                    Text("Accumulate")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(config.accumulate ? Color.blue : Color.bgInput)
-                        .foregroundColor(config.accumulate ? .white : .textMuted)
-                        .cornerRadius(4)
+                    HStack(spacing: 4) {
+                        if draftConfig.accumulate {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .accessibilityHidden(true)
+                        }
+                        Text("Accumulate")
+                            .font(.caption.weight(draftConfig.accumulate ? .semibold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(draftConfig.accumulate ? Color.accentFill : Color.bgInput)
+                    .foregroundStyle(draftConfig.accumulate ? .onAccentFill : .textMuted)
+                    .clipShape(.rect(cornerRadius: 4))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Accumulate mode")
-                .accessibilityAddTraits(config.accumulate ? .isSelected : [])
+                .accessibilityAddTraits(draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-accumulate")
 
                 Button {
-                    config.accumulate = false
-                    onConfigChanged()
+                    draftConfig.accumulate = false
+                    commitDraft()
                 } label: {
-                    Text("Harvest")
-                        .font(.caption.weight(.medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                        .background(!config.accumulate ? Color.orange : Color.bgInput)
-                        .foregroundColor(!config.accumulate ? .white : .textMuted)
-                        .cornerRadius(4)
+                    HStack(spacing: 4) {
+                        if !draftConfig.accumulate {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.weight(.bold))
+                                .accessibilityHidden(true)
+                        }
+                        Text("Harvest")
+                            .font(.caption.weight(!draftConfig.accumulate ? .semibold : .medium))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(!draftConfig.accumulate ? Color.accentFill : Color.bgInput)
+                    .foregroundStyle(!draftConfig.accumulate ? .onAccentFill : .textMuted)
+                    .clipShape(.rect(cornerRadius: 4))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(!draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                    }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Harvest mode")
-                .accessibilityAddTraits(!config.accumulate ? .isSelected : [])
+                .accessibilityAddTraits(!draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-harvest")
             }
 
-            Text(config.accumulate
+            Text(draftConfig.accumulate
                  ? "Sell min DCA amount when over target + min profit."
                  : "Close entire position to cash when over target + min profit.")
                 .font(.caption2)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
             // Re-invest toggle
             HStack(spacing: 4) {
                 Button {
-                    config.reinvest.toggle()
-                    onConfigChanged()
+                    draftConfig.reinvest.toggle()
+                    commitDraft()
                 } label: {
                     HStack(spacing: 3) {
-                        Image(systemName: config.reinvest ? "checkmark.square.fill" : "square")
+                        Image(systemName: draftConfig.reinvest ? "checkmark.square.fill" : "square")
                             .font(.caption)
-                            .foregroundColor(config.reinvest ? .blue : .textMuted)
+                            .foregroundStyle(draftConfig.reinvest ? .mint : .textMuted)
+                            .accessibilityHidden(true)
                         Text("Re-invest proceeds")
                             .font(.caption2)
-                            .foregroundColor(.textSecondary)
+                            .foregroundStyle(.textSecondary)
                     }
+                    .minAccessibleTarget(alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Re-invest proceeds")
+                .accessibilityValue(draftConfig.reinvest ? "On" : "Off")
+                .accessibilityAddTraits(draftConfig.reinvest ? [.isSelected] : [])
                 .accessibilityIdentifier("btn-reinvest")
             }
 
             // Presets
-            Text("Presets").font(.caption2).foregroundColor(.textMuted)
+            HStack(spacing: 6) {
+                Text("Presets").font(.caption2).foregroundStyle(.textMuted)
+                if selectedPreset == nil {
+                    Text("Custom")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.textSecondary)
+                        .tagBadge(background: Color.bgInput)
+                        .accessibilityLabel("Custom configuration active")
+                        .accessibilityIdentifier("preset-custom-badge")
+                }
+                Spacer()
+            }
 
             let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
             LazyVGrid(columns: columns, spacing: 4) {
                 ForEach(BacktestPreset.allCases) { preset in
+                    let isSelected = selectedPreset == preset
                     Button {
                         selectedPreset = preset
-                        var presetConfig = preset.config(accumulate: config.accumulate)
-                        presetConfig.reinvest = config.reinvest
-                        config = presetConfig
-                        onConfigChanged()
+                        var presetConfig = preset.config(accumulate: draftConfig.accumulate)
+                        presetConfig.reinvest = draftConfig.reinvest
+                        draftConfig = presetConfig
+                        commitDraft()
                     } label: {
-                        Text(preset.rawValue)
-                            .font(.caption2.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .background(selectedPreset == preset
-                                        ? (config.accumulate ? Color.blue : Color.orange)
-                                        : Color.bgInput)
-                            .foregroundColor(selectedPreset == preset ? .white : .textSecondary)
-                            .cornerRadius(4)
+                        HStack(spacing: 2) {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2.weight(.bold))
+                                    .accessibilityHidden(true)
+                            }
+                            Text(preset.rawValue)
+                                .font(.caption2.weight(isSelected ? .bold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .background(isSelected ? Color.accentFill : Color.bgInput)
+                        .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
+                        .clipShape(.rect(cornerRadius: 4))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(isSelected ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                        }
+                        .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Preset \(preset.rawValue)")
-                    .accessibilityAddTraits(selectedPreset == preset ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("preset-\(preset.rawValue.lowercased())")
                 }
             }
@@ -325,21 +515,21 @@ struct BacktestConfigPanel: View, SizeClassAware {
                               format: @escaping (Double) -> String) -> some View {
         HStack(spacing: 4) {
             Text(label)
-                .font(.caption).foregroundColor(.textMuted)
+                .font(.caption).foregroundStyle(.textMuted)
                 #if os(macOS)
                 .frame(width: 85, alignment: .leading)
                 #else
                 .frame(width: 70, alignment: .leading)
                 #endif
                 .lineLimit(1)
-            CompactSlider(value: value, range: range, step: step, tint: .blue) {
-                onConfigChanged()
+            CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
+                commitDraft()
             }
             .accessibilityLabel(label)
             .accessibilityValue(format(value.wrappedValue))
             .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
             Text(format(value.wrappedValue))
-                .font(.caption.monospaced()).foregroundColor(.textSecondary)
+                .font(.caption.monospaced()).foregroundStyle(.textSecondary)
                 .frame(width: 60, alignment: .trailing)
                 .accessibilityHidden(true)
         }
@@ -354,6 +544,7 @@ private struct CompactSlider: View {
     let step: Double
     let tint: Color
     let onDragEnd: () -> Void
+    @FocusState private var isFocused: Bool
 
     init(value: Binding<Double>, range: ClosedRange<Double>, step: Double, tint: Color, onDragEnd: @escaping () -> Void) {
         self._value = value
@@ -361,6 +552,13 @@ private struct CompactSlider: View {
         self.step = step
         self.tint = tint
         self.onDragEnd = onDragEnd
+    }
+
+    private func stepValue(by delta: Double) {
+        let raw = value + delta
+        let stepped = step > 0 ? (raw / step).rounded() * step : raw
+        value = min(range.upperBound, max(range.lowerBound, stepped))
+        onDragEnd()
     }
 
     var body: some View {
@@ -393,17 +591,40 @@ private struct CompactSlider: View {
                         let pct = max(0, min(1, drag.location.x / geo.size.width))
                         let raw = range.lowerBound + pct * span
                         let stepped = step > 0 ? (raw / step).rounded() * step : raw
-                        value = max(range.lowerBound, min(range.upperBound, stepped))
+                        let clamped = max(range.lowerBound, min(range.upperBound, stepped))
+                        if value != clamped {
+                            value = clamped
+                        }
                     }
                     .onEnded { _ in onDragEnd() }
             )
         }
         .frame(height: 44)
         .contentShape(Rectangle())
+        .overlay {
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(Color.accentColor, lineWidth: 2)
+                .padding(.vertical, 10)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .focusable()
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
+            switch press.key {
+            case .rightArrow, .upArrow:
+                stepValue(by: step)
+                return .handled
+            case .leftArrow, .downArrow:
+                stepValue(by: -step)
+                return .handled
+            default:
+                return .ignored
+            }
+        }
         .accessibilityAdjustableAction { direction in
-            let delta = direction == .increment ? step : -step
-            value = min(range.upperBound, max(range.lowerBound, value + delta))
-            onDragEnd()
+            stepValue(by: direction == .increment ? step : -step)
         }
     }
 }

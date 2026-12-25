@@ -587,19 +587,6 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(expenses[1].amountUsd, 10)
     }
 
-    func testGetLatestValue() {
-        let entries = [
-            FundEntry(date: "2025-01-01", value: 100),
-            FundEntry(date: "2025-02-01", value: 200),
-            FundEntry(date: "2025-03-01", value: 300),
-        ]
-        XCTAssertEqual(getLatestValue(entries), 300)
-    }
-
-    func testGetLatestValueEmpty() {
-        XCTAssertEqual(getLatestValue([]), 0)
-    }
-
     // MARK: - New Entry Equity Prefill
 
     func testPrefilledEquityValueResetsAfterValueBasedExit() {
@@ -683,11 +670,6 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(daysBetween("2025-01-31", "2025-01-01"), -30)
     }
 
-    func testFormatDateLabel() {
-        let result = formatDateLabel("2025-03-15")
-        XCTAssertEqual(result, "Mar '25")
-    }
-
     func testFormatTooltipDate() {
         let result = formatTooltipDate("2025-03-15")
         XCTAssertEqual(result, "Mar 15, 2025")
@@ -695,7 +677,7 @@ final class EngineTests: XCTestCase {
 
     // MARK: - TSV Parsing & Serialization
 
-    func testParseTSVRoundTrip() {
+    func testParseTSVRoundTrip() throws {
         let entries = [
             FundEntry(date: "2025-01-01", value: 1000, cash: 4000, action: .BUY, amount: 500, shares: 10, price: 50),
             FundEntry(date: "2025-01-08", value: 1050, cash: 3950, action: .HOLD),
@@ -703,7 +685,7 @@ final class EngineTests: XCTestCase {
         ]
 
         let tsv = buildTSV(entries)
-        let parsed = parseTSV(tsv)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
 
         XCTAssertEqual(parsed.count, 3)
         XCTAssertEqual(parsed[0].date, "2025-01-01")
@@ -798,12 +780,11 @@ final class EngineTests: XCTestCase {
     }
 
     func testParseTSVEmpty() {
-        let result = parseTSV("")
-        XCTAssertEqual(result.count, 0)
+        XCTAssertNil(readableTSV(""))
     }
 
-    func testParseTSVHeaderOnly() {
-        let result = parseTSV("date\tvalue\tcash\n")
+    func testParseTSVHeaderOnly() throws {
+        let result = try XCTUnwrap(readableTSV("date\tvalue\tcash\n"))
         XCTAssertEqual(result.count, 0)
     }
 
@@ -923,7 +904,7 @@ final class EngineTests: XCTestCase {
     func testBacktestPresetsAllocationsValid() {
         for preset in BacktestPreset.allCases {
             let config = preset.config(accumulate: true)
-            let total = config.totalAllocation
+            let total = config.allocations.reduce(0) { $0 + $1.pct }
             XCTAssertEqual(total, 1.0, accuracy: 0.001,
                            "Preset \(preset.rawValue) accumulate allocations should sum to 1.0, got \(total)")
         }
@@ -932,7 +913,7 @@ final class EngineTests: XCTestCase {
     func testBacktestPresetsHarvestAllocationsValid() {
         for preset in BacktestPreset.allCases {
             let config = preset.config(accumulate: false)
-            let total = config.totalAllocation
+            let total = config.allocations.reduce(0) { $0 + $1.pct }
             XCTAssertEqual(total, 1.0, accuracy: 0.001,
                            "Preset \(preset.rawValue) harvest allocations should sum to 1.0, got \(total)")
         }
@@ -1003,7 +984,6 @@ final class EngineTests: XCTestCase {
         let historicalData: [String: HistoricalData] = ["BTC": hist]
         config.btcPct = 1.0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1017,7 +997,6 @@ final class EngineTests: XCTestCase {
             XCTAssertGreaterThan(result.totalInvested, 0)
             XCTAssertLessThanOrEqual(result.totalInvested, 15200)
             XCTAssertGreaterThanOrEqual(result.finalValue, 0)
-            XCTAssertEqual(result.weeks, 52)
             XCTAssertGreaterThan(result.daysElapsed, 350)
             // Monotonically increasing prices → no sell signals should fire
             XCTAssertEqual(result.totalSells, 0)
@@ -1040,6 +1019,187 @@ final class EngineTests: XCTestCase {
         // No BTC data provided
         let result = runBacktest(config: config, historicalData: [:])
         XCTAssertNil(result)
+    }
+
+    func testRunBacktestNormalizesOver100AndUnder100WeightsIdentically() {
+        let spxlPrices = (0..<52).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 + Double(i) * 1.2
+            )
+        }
+        let btcPrices = (0..<52).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 50000.0 + Double(i) * 800.0
+            )
+        }
+        let spxlDividends = [
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(12, from: "2024-01-01"), amount: 0.75),
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(26, from: "2024-01-01"), amount: 0.80),
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(40, from: "2024-01-01"), amount: 0.85),
+        ]
+
+        let spxl = HistoricalData(
+            ticker: "SPXL", name: "SPXL", type: "stock",
+            startDate: spxlPrices.first!.date, endDate: spxlPrices.last!.date,
+            dataPoints: spxlPrices.count, prices: spxlPrices, dividends: spxlDividends
+        )
+        let btc = HistoricalData(
+            ticker: "BTC", name: "Bitcoin", type: "crypto",
+            startDate: btcPrices.first!.date, endDate: btcPrices.last!.date,
+            dataPoints: btcPrices.count, prices: btcPrices, dividends: nil
+        )
+        let historicalData = ["SPXL": spxl, "BTC": btc]
+
+        func makeConfig(spxlPct: Double, btcPct: Double) -> BacktestConfig {
+            var config = BacktestConfig()
+            config.spxlPct = spxlPct
+            config.vtiPct = 0
+            config.brgnxPct = 0
+            config.tqqqPct = 0
+            config.btcPct = btcPct
+            config.gldPct = 0
+            config.slvPct = 0
+            config.qqqPct = 0
+            config.soxxPct = 0
+            config.soxlPct = 0
+            config.initialCash = 10000
+            config.targetAPY = 0.20
+            return config
+        }
+
+        let baseline = runBacktest(config: makeConfig(spxlPct: 0.50, btcPct: 0.50), historicalData: historicalData)
+        let over100 = runBacktest(config: makeConfig(spxlPct: 0.80, btcPct: 0.80), historicalData: historicalData)
+        let under100 = runBacktest(config: makeConfig(spxlPct: 0.25, btcPct: 0.25), historicalData: historicalData)
+
+        XCTAssertNotNil(baseline)
+        XCTAssertNotNil(over100)
+        XCTAssertNotNil(under100)
+
+        guard let baseline, let over100, let under100 else { return }
+        XCTAssertGreaterThan(baseline.sumDividends, 0)
+
+        for variant in [over100, under100] {
+            XCTAssertEqual(variant.entries.count, baseline.entries.count)
+            XCTAssertEqual(variant.finalValue, baseline.finalValue, accuracy: 1e-6)
+            XCTAssertEqual(variant.liquidAPY, baseline.liquidAPY, accuracy: 1e-9)
+            XCTAssertEqual(variant.realizedAPY, baseline.realizedAPY, accuracy: 1e-9)
+            XCTAssertEqual(variant.totalInvested, baseline.totalInvested, accuracy: 1e-6)
+            XCTAssertEqual(variant.totalExtracted, baseline.totalExtracted, accuracy: 1e-6)
+            XCTAssertEqual(variant.sumDividends, baseline.sumDividends, accuracy: 1e-6)
+            XCTAssertEqual(variant.sumCashInterest, baseline.sumCashInterest, accuracy: 1e-6)
+            XCTAssertEqual(variant.entries.last?.equity ?? -1, baseline.entries.last?.equity ?? -2, accuracy: 1e-6)
+        }
+    }
+
+    func testBacktestConfigNormalizeAllocations() {
+        // 80% SPXL + 80% BTC -> 50% SPXL + 50% BTC
+        var equalOver = BacktestConfig()
+        equalOver.spxlPct = 0.80
+        equalOver.vtiPct = 0; equalOver.brgnxPct = 0; equalOver.tqqqPct = 0
+        equalOver.btcPct = 0.80
+        equalOver.gldPct = 0; equalOver.slvPct = 0
+        equalOver.qqqPct = 0; equalOver.soxxPct = 0; equalOver.soxlPct = 0
+
+        equalOver.normalizeAllocations()
+        XCTAssertEqual(equalOver.spxlPct, 0.50, accuracy: 1e-9)
+        XCTAssertEqual(equalOver.btcPct, 0.50, accuracy: 1e-9)
+        XCTAssertEqual(equalOver.totalAllocation, 1.0, accuracy: 1e-9)
+
+        // Rounding remainder assigned to largest active asset (60/20/5/5 = 90% -> 70/20/5/5)
+        var remainderCase = BacktestConfig()
+        remainderCase.spxlPct = 0; remainderCase.brgnxPct = 0; remainderCase.slvPct = 0
+        remainderCase.qqqPct = 0; remainderCase.soxxPct = 0; remainderCase.soxlPct = 0
+        remainderCase.btcPct = 0.60
+        remainderCase.tqqqPct = 0.20
+        remainderCase.vtiPct = 0.05
+        remainderCase.gldPct = 0.05
+
+        remainderCase.normalizeAllocations()
+        XCTAssertEqual(remainderCase.btcPct, 0.70, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.tqqqPct, 0.20, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.vtiPct, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.gldPct, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(remainderCase.totalAllocation, 1.0, accuracy: 1e-9)
+
+        // Three-way tie (40/40/40 = 120%) sums to 100% in 5% steps
+        var tieCase = BacktestConfig()
+        tieCase.spxlPct = 0.40; tieCase.tqqqPct = 0.40; tieCase.btcPct = 0.40
+        tieCase.vtiPct = 0; tieCase.brgnxPct = 0; tieCase.gldPct = 0; tieCase.slvPct = 0
+        tieCase.qqqPct = 0; tieCase.soxxPct = 0; tieCase.soxlPct = 0
+
+        tieCase.normalizeAllocations()
+        XCTAssertEqual(tieCase.totalAllocation, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.spxlPct, 0.30, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.tqqqPct, 0.35, accuracy: 1e-9)
+        XCTAssertEqual(tieCase.btcPct, 0.35, accuracy: 1e-9)
+
+        // Zero allocation stays zero
+        var zeroCase = BacktestConfig()
+        zeroCase.spxlPct = 0; zeroCase.vtiPct = 0; zeroCase.brgnxPct = 0
+        zeroCase.tqqqPct = 0; zeroCase.btcPct = 0; zeroCase.gldPct = 0; zeroCase.slvPct = 0
+        zeroCase.qqqPct = 0; zeroCase.soxxPct = 0; zeroCase.soxlPct = 0
+
+        zeroCase.normalizeAllocations()
+        XCTAssertEqual(zeroCase.totalAllocation, 0.0, accuracy: 1e-9)
+    }
+
+    func testRunBacktestResultTypedErrors() {
+        let btcPrices = (0..<10).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 + Double(i) * 5.0
+            )
+        }
+        let btcHist = HistoricalData(
+            ticker: "BTC", name: "Bitcoin", type: "crypto",
+            startDate: btcPrices.first!.date, endDate: btcPrices.last!.date,
+            dataPoints: btcPrices.count, prices: btcPrices, dividends: nil
+        )
+
+        // 1. noAllocation
+        var zeroConfig = BacktestConfig()
+        zeroConfig.spxlPct = 0; zeroConfig.vtiPct = 0; zeroConfig.brgnxPct = 0
+        zeroConfig.tqqqPct = 0; zeroConfig.btcPct = 0; zeroConfig.gldPct = 0; zeroConfig.slvPct = 0
+        zeroConfig.qqqPct = 0; zeroConfig.soxxPct = 0; zeroConfig.soxlPct = 0
+        if case .failure(let error) = runBacktestResult(config: zeroConfig, historicalData: ["BTC": btcHist]) {
+            XCTAssertEqual(error, .noAllocation)
+        } else {
+            XCTFail("Expected .noAllocation failure")
+        }
+
+        // 2. invalidDateRange
+        var btcConfig = zeroConfig
+        btcConfig.btcPct = 1.0
+        let invertedRange = BacktestDateRange(start: "2024-03-01", end: "2024-01-01")
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist], dateRange: invertedRange) {
+            XCTAssertEqual(error, .invalidDateRange)
+        } else {
+            XCTFail("Expected .invalidDateRange failure")
+        }
+
+        // 3. missingHistoricalData
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: [:]) {
+            XCTAssertEqual(error, .missingHistoricalData)
+        } else {
+            XCTFail("Expected .missingHistoricalData failure")
+        }
+
+        // 4. insufficientDateOverlap (narrow date window with < 2 points)
+        let narrowRange = BacktestDateRange(start: "2024-01-01", end: "2024-01-03")
+        if case .failure(let error) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist], dateRange: narrowRange) {
+            XCTAssertEqual(error, .insufficientDateOverlap)
+        } else {
+            XCTFail("Expected .insufficientDateOverlap failure")
+        }
+
+        // 5. valid input succeeds
+        if case .success(let result) = runBacktestResult(config: btcConfig, historicalData: ["BTC": btcHist]) {
+            XCTAssertEqual(result.entries.count, 10)
+        } else {
+            XCTFail("Expected .success for valid backtest input")
+        }
     }
 
     // MARK: - computeAvailableDateRange
@@ -1427,7 +1587,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.10
         config.accumulate = true
 
@@ -1467,7 +1626,6 @@ final class EngineTests: XCTestCase {
         configAccumulate.spxlPct = 0; configAccumulate.vtiPct = 0; configAccumulate.brgnxPct = 0
         configAccumulate.tqqqPct = 0; configAccumulate.btcPct = 1.0; configAccumulate.gldPct = 0; configAccumulate.slvPct = 0
         configAccumulate.initialCash = 10000
-        configAccumulate.weeklyDCA = 100
         configAccumulate.targetAPY = 0.25
         configAccumulate.accumulate = true
 
@@ -1567,7 +1725,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 5000
-        config.weeklyDCA = 100
         config.targetAPY = 0.05  // Low target — actual gains exceed it quickly
         config.accumulate = false
 
@@ -1612,7 +1769,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.10
         config.accumulate = true
 
@@ -1665,7 +1821,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1704,7 +1859,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1748,7 +1902,6 @@ final class EngineTests: XCTestCase {
         config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
         config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
         config.initialCash = 10000
-        config.weeklyDCA = 100
         config.targetAPY = 0.25
         config.accumulate = true
 
@@ -1783,6 +1936,261 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(sellRow.unrealized, 0, accuracy: 0.01)
         // Not a closing entry (shares remain)
         XCTAssertFalse(sellRow.isClosingEntry)
+    }
+
+    // MARK: - ISO Date Arithmetic & Cached Chart Dates
+
+    func testDaysBetweenParityWithICU() {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        let calendar = Calendar.current
+
+        func icuDaysBetween(_ start: String, _ end: String) -> Int {
+            guard let s = formatter.date(from: start), let e = formatter.date(from: end) else {
+                return 0
+            }
+            return calendar.dateComponents([.day], from: s, to: e).day ?? 0
+        }
+
+        let pairs: [(String, String)] = [
+            // Normal spans
+            ("2025-01-01", "2025-01-31"),
+            ("2025-01-01", "2025-01-01"),
+            ("2024-01-01", "2025-01-01"),
+            ("1999-12-31", "2000-01-01"),
+            ("2000-01-01", "2026-12-25"),
+            // Leap years (including 400-year and 100-year rules)
+            ("2024-02-28", "2024-02-29"),
+            ("2024-02-29", "2024-03-01"),
+            ("2024-02-28", "2024-03-01"),
+            ("2024-01-01", "2024-12-31"),
+            ("2000-02-28", "2000-03-01"),
+            ("1900-02-28", "1900-03-01"),
+            // DST spring-forward and fall-back transitions (US & EU)
+            ("2024-03-09", "2024-03-11"),
+            ("2025-03-08", "2025-03-10"),
+            ("2025-03-09", "2025-03-10"),
+            ("2024-11-02", "2024-11-04"),
+            ("2025-11-01", "2025-11-03"),
+            ("2025-11-02", "2025-11-03"),
+            ("2025-03-29", "2025-03-31"),
+            ("2025-10-25", "2025-10-27"),
+            // Negative spans
+            ("2025-01-31", "2025-01-01"),
+            ("2025-03-10", "2025-03-08"),
+            ("2025-11-03", "2025-11-01"),
+            ("2025-01-01", "2024-02-29"),
+            // Non-leap Feb 29 and out-of-range / malformed strings
+            ("2025-02-29", "2025-03-01"),
+            ("2025-02-28", "2025-02-29"),
+            ("1900-02-29", "1900-03-01"),
+            ("2025-13-01", "2025-12-31"),
+            ("2025-00-10", "2025-01-10"),
+            ("2025-01-00", "2025-01-10"),
+            ("2025-04-31", "2025-05-01"),
+            ("", "2025-01-01"),
+            ("2025-01-01", ""),
+            ("not-a-date", "2025-01-01"),
+        ]
+
+        for (start, end) in pairs {
+            XCTAssertEqual(
+                daysBetween(start, end),
+                icuDaysBetween(start, end),
+                "daysBetween(\(start), \(end)) diverged from DateFormatter + Calendar.current"
+            )
+        }
+
+        // Strict yyyy-MM-dd format validation (ICU DateFormatter can accept `/` separators)
+        XCTAssertEqual(daysBetween("2025/01/01", "2025/01/02"), 0)
+        XCTAssertEqual(daysBetween("0000-01-01", "0001-01-01"), 0)
+        XCTAssertEqual(daysBetween("2025-2-9", "2025-02-10"), 0)
+        XCTAssertEqual(daysBetween("25-01-01", "2025-01-02"), 0)
+        XCTAssertEqual(daysBetween("2025-01-01T00:00:00Z", "2025-01-02"), 0)
+
+        // Shared Gregorian ordinal helper used by pythonDateOrdinal
+        XCTAssertEqual(gregorianDayOrdinal("1999-03-10"), 729823)
+        XCTAssertEqual(gregorianDayOrdinal("2000-02-29"), 730179)
+        XCTAssertNil(gregorianDayOrdinal("2025-02-29"))
+        XCTAssertEqual(pythonDateOrdinal("2025-02-29"), 0)
+    }
+
+    func testISODateUtilitiesConcurrentAccess() async {
+        let dates = [
+            "2024-01-01", "2024-02-29", "2024-03-10",
+            "2024-11-03", "2025-01-15", "2025-06-30", "2025-12-31"
+        ]
+        let expectedDates = dates.map { parseISODate($0, fallback: .distantPast) }
+
+        await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    await Task.detached(priority: .userInitiated) {
+                        var ok = true
+                        for i in 0..<400 {
+                            let idx = (worker + i) % dates.count
+                            let nextIdx = (idx + 1) % dates.count
+                            let dateStr = dates[idx]
+                            if parseISODate(dateStr, fallback: .distantPast) != expectedDates[idx] {
+                                ok = false
+                            }
+                            if todayString().count != 10 {
+                                ok = false
+                            }
+                            _ = daysBetween(dateStr, dates[nextIdx])
+                            if formatTooltipDate(dateStr).isEmpty {
+                                ok = false
+                            }
+                            _ = isStockTradingDay(dateStr)
+                        }
+                        return ok
+                    }.value
+                }
+            }
+
+            let mainActorOk = await MainActor.run {
+                let points = dates.map { PLPoint(id: $0, date: $0, realized: 10, liquid: 20) }
+                var ok = true
+                for _ in 0..<400 {
+                    for (idx, point) in points.enumerated() {
+                        if point.dateValue != expectedDates[idx] {
+                            ok = false
+                        }
+                    }
+                }
+                return ok
+            }
+            XCTAssertTrue(mainActorOk, "MainActor dateValue reads returned unexpected dates")
+
+            for await workerOk in group {
+                XCTAssertTrue(workerOk, "Detached ISO date utility worker returned an unexpected result")
+            }
+        }
+    }
+
+    func testChartPointsCacheParsedDate() {
+        func readViaProtocol<T: DateIdentifiable>(_ point: T) -> Date {
+            point.dateValue
+        }
+
+        let sentinel = Date(timeIntervalSince1970: 1_700_000_000)
+        let validDateStr = "2025-03-15"
+        let expectedValidDate = parseISODate(validDateStr, fallback: .distantPast)
+
+        // Default initialization parses once and caches; malformed dates fall back to .distantPast
+        let defaultPL = PLPoint(id: validDateStr, date: validDateStr, realized: 1, liquid: 2)
+        XCTAssertEqual(defaultPL.parsedDate, expectedValidDate)
+        XCTAssertEqual(defaultPL.dateValue, expectedValidDate)
+        XCTAssertEqual(readViaProtocol(defaultPL), expectedValidDate)
+        let malformedPL = PLPoint(id: "bad", date: "2025-02-29", realized: 0, liquid: 0)
+        XCTAssertEqual(malformedPL.parsedDate, .distantPast)
+        XCTAssertEqual(malformedPL.dateValue, .distantPast)
+
+        // Injecting a distinct sentinel parsedDate with an unparseable date string proves
+        // repeated dateValue reads return the stored parsedDate rather than re-parsing `date`.
+        let pl = PLPoint(id: "pl", date: "not-a-date", parsedDate: sentinel, realized: 10, liquid: 20)
+        let apy = APYPoint(id: "apy", date: "not-a-date", parsedDate: sentinel, realizedAPY: 0.1, liquidAPY: 0.2)
+        let profit = ProfitPoint(
+            id: "profit", date: "not-a-date", parsedDate: sentinel,
+            cumDividend: 1, cumInterest: 2, cumExtracted: 3
+        )
+        let value = ValuePoint(
+            id: "value", date: "not-a-date", parsedDate: sentinel,
+            value: 1000, invested: 800, target: 900
+        )
+        let deriv = DerivativesChartPoint(
+            id: "deriv", date: "not-a-date", parsedDate: sentinel,
+            costBasis: 100, positionValue: 110,
+            avgEntry: 50, liqPrice: 20, position: 2,
+            marginBalance: 200, marginLocked: 50, leverage: 2,
+            capturedProfit: 10, liquidPL: 20,
+            realizedAPY: 0.1, liquidAPY: 0.2,
+            sumRealized: 5, sumFunding: 2, sumInterest: 1, sumRebates: 3, sumFees: 1
+        )
+        let backtestEntry = BacktestResult.BacktestEntry(
+            date: "not-a-date", parsedDate: sentinel,
+            equity: 1000, cash: 500, fundSize: 1500,
+            invested: 900, totalInvested: 900, totalExtracted: 0,
+            expectedTarget: 950, action: .BUY, amount: 100,
+            cashInterest: 1, sumCashInterest: 10, dividend: 0, sumDividends: 0
+        )
+        let pathRisk = PathRiskPoint(id: 0, date: "not-a-date", parsedDate: sentinel, value: 1200)
+
+        for _ in 0..<5 {
+            XCTAssertEqual(pl.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(pl), sentinel)
+            XCTAssertEqual(apy.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(apy), sentinel)
+            XCTAssertEqual(profit.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(profit), sentinel)
+            XCTAssertEqual(value.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(value), sentinel)
+            XCTAssertEqual(deriv.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(deriv), sentinel)
+            XCTAssertEqual(backtestEntry.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(backtestEntry), sentinel)
+            XCTAssertEqual(pathRisk.dateValue, sentinel)
+            XCTAssertEqual(readViaProtocol(pathRisk), sentinel)
+        }
+    }
+
+    // MARK: - Performance Benchmarks
+
+    func testBenchmarkDaysBetween10k() {
+        let dates = (0..<100).map { dateByAddingWeeks($0, from: "2020-01-01") }
+        measure(metrics: [XCTClockMetric()]) {
+            var total = 0
+            for i in 0..<10_000 {
+                let idx = i % 80
+                total += daysBetween(dates[idx], dates[idx + 17])
+            }
+            XCTAssertEqual(total, 1_190_000)
+        }
+    }
+
+    func testBenchmarkComputeEntryRows500Entries() {
+        let config = makeStockConfig(accumulate: true)
+        let entries = (0..<500).map { i in
+            FundEntry(
+                date: dateByAddingWeeks(i, from: "2016-01-01"),
+                value: 1000 + Double(i) * 125.0,
+                action: i % 10 == 9 ? .SELL : .BUY,
+                amount: i % 10 == 9 ? 200 : 100,
+                shares: i % 10 == 9 ? 2 : 1
+            )
+        }
+
+        measure(metrics: [XCTClockMetric()]) {
+            let rows = computeEntryRows(entries: entries, config: config)
+            XCTAssertEqual(rows.count, 500)
+        }
+    }
+
+    func testBenchmarkRunBacktestFiveYearSeries() {
+        let prices = (0..<260).map { i in
+            let wave = sin(Double(i) / 12.0) * 15.0
+            return HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2020-01-01"),
+                value: max(20.0, 100.0 + Double(i) * 0.6 + wave)
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "BENCH", name: "Benchmark Asset", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: []
+        )
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10000
+        config.targetAPY = 0.25
+        config.accumulate = true
+
+        measure(metrics: [XCTClockMetric()]) {
+            let result = runBacktest(config: config, historicalData: ["BTC": hist])
+            XCTAssertEqual(result?.entries.count, 260)
+        }
     }
 }
 

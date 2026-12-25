@@ -11,6 +11,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: macos-26
@@ -19,6 +22,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -57,10 +62,11 @@ jobs:
 
       - name: Build iOS tests
         run: |
+          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
+          # so UI test compile errors are caught in CI before local deploys.
           xcodebuild build-for-testing \
             -project EscapeMint.xcodeproj \
             -scheme EscapeMint_iOS \
-            -only-testing:EscapeMintTests_iOS \
             -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
             -configuration Debug \
             -derivedDataPath build \

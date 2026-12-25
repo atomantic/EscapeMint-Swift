@@ -1,9 +1,98 @@
 import SwiftUI
-import Charts
-import UniformTypeIdentifiers
-import os
 
-private let dashboardLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "Dashboard")
+struct DashboardMetricDescriptor: Identifiable {
+    let label: String
+    let value: String
+    var sub: String? = nil
+    var color: Color? = nil
+    let tooltip: String
+    var trend: MetricTrend = .neutral
+
+    var id: String { label }
+}
+
+func dashboardMetricDescriptors(
+    for portfolio: PortfolioMetrics,
+    cashFundCount: Int
+) -> [DashboardMetricDescriptor] {
+    let fundCount = portfolio.funds.count
+    let avgDays = fundCount > 0 ? portfolio.totalDaysActive / fundCount : 0
+    let unrealizedPct = portfolio.totalStartInput > 0 ? portfolio.totalUnrealizedGains / portfolio.totalStartInput : 0
+    let liquidPct = portfolio.totalStartInput > 0 ? portfolio.totalGainUsd / portfolio.totalStartInput : 0
+    var items: [DashboardMetricDescriptor] = [
+        DashboardMetricDescriptor(
+            label: "Total Fund Size",
+            value: formatCurrency(portfolio.totalFundSize),
+            sub: "\(fundCount) funds",
+            tooltip: "Total capital allocated across all funds"
+        ),
+        DashboardMetricDescriptor(
+            label: "Current Value",
+            value: formatCurrency(portfolio.totalValue),
+            sub: "\(portfolio.activeFunds) active",
+            tooltip: "Current market value of all positions"
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized Gain",
+            value: formatCurrencySigned(portfolio.totalRealizedGains),
+            sub: "Divs + Interest + Sells",
+            color: Color.gain(portfolio.totalRealizedGains, includingZero: false),
+            tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses",
+            trend: MetricTrend.forValue(portfolio.totalRealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized APY",
+            value: formatPercentSigned(portfolio.realizedAPY),
+            sub: "\(avgDays) avg days",
+            color: Color.gain(portfolio.realizedAPY, includingZero: false),
+            tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(portfolio.totalTimeWeightedFundSize))",
+            trend: MetricTrend.forValue(portfolio.realizedAPY)
+        ),
+        DashboardMetricDescriptor(
+            label: "Unrealized Gain",
+            value: formatCurrencySigned(portfolio.totalUnrealizedGains),
+            sub: formatPercentSigned(unrealizedPct),
+            color: Color.gain(portfolio.totalUnrealizedGains),
+            tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)",
+            trend: MetricTrend.forValue(portfolio.totalUnrealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid Gain",
+            value: formatCurrencySigned(portfolio.totalGainUsd),
+            sub: formatPercentSigned(liquidPct),
+            color: Color.gain(portfolio.totalGainUsd),
+            tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)",
+            trend: MetricTrend.forValue(portfolio.totalGainUsd)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid APY",
+            value: formatPercentSigned(portfolio.liquidAPY),
+            sub: "If liquidated now",
+            color: Color.gain(portfolio.liquidAPY, includingZero: false),
+            tooltip: "Annualized return based on total liquid gain",
+            trend: MetricTrend.forValue(portfolio.liquidAPY)
+        ),
+        DashboardMetricDescriptor(
+            label: "Projected Annual",
+            value: formatCurrencySigned(portfolio.projectedAnnualReturn),
+            sub: "Based on realized APY",
+            color: Color.gain(portfolio.projectedAnnualReturn, includingZero: false),
+            tooltip: "Expected annual return if current realized APY continues",
+            trend: MetricTrend.forValue(portfolio.projectedAnnualReturn)
+        ),
+    ]
+    if portfolio.cashBalance > 0.01 {
+        items.append(
+            DashboardMetricDescriptor(
+                label: "Cash Balance",
+                value: formatCurrency(portfolio.cashBalance),
+                sub: "Interest: \(formatCurrency(portfolio.totalInterest))",
+                tooltip: "Total cash across \(cashFundCount) platform cash funds"
+            )
+        )
+    }
+    return items
+}
 
 private struct MetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
@@ -16,13 +105,17 @@ struct DashboardView: View, SizeClassAware {
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
     @State private var showCreateFund = false
-    @State private var showImport = false
-    @State private var showCharts = true
+    @State private var showStrategyGuide = false
+    @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var isLoadingSampleData = false
+    @State private var toastMessage: String?
+    @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
+    @AppStorage(AppStorageKeys.dashboardShowCharts) private var showCharts = true
+    @AppStorage(AppStorageKeys.dashboardSegment) private var selectedSegment: DashboardSegment = .funds
     @State private var platformFilter: String? = nil
     @State private var viewMode: ViewMode = .grid
-    @State private var dismissedAlertIds: Set<String> = []
+    @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
     @State private var collapsedDashPlatforms: Set<String> = []
-    @State private var importErrorMessage: String?
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
     @State private var activeSummaries: [FundSummary] = []
@@ -35,6 +128,13 @@ struct DashboardView: View, SizeClassAware {
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    enum DashboardSegment: String, CaseIterable, Sendable {
+        case funds = "Funds"
+        case analytics = "Analytics"
+    }
 
     enum ViewMode: String, CaseIterable {
         case grid = "Grid"
@@ -70,6 +170,10 @@ struct DashboardView: View, SizeClassAware {
 
     var platforms: [String] { store.platforms }
 
+    private var sampleFundCount: Int {
+        store.funds.filter { isTestPlatform($0.platform) }.count
+    }
+
     /// True when at least one fund has entry data worth showing metrics for
     private var hasEntryData: Bool {
         chartDataAvailable || (store.isLoaded && closedSummaries.contains { !$0.fund.entries.isEmpty })
@@ -79,8 +183,36 @@ struct DashboardView: View, SizeClassAware {
         store.isLoaded && activeSummaries.contains { !$0.fund.entries.isEmpty }
     }
 
+    private var dismissedAlertCount: Int {
+        filteredAlerts.filter { dismissedAlertIds.contains($0.id) }.count
+    }
+
+    private var visibleAlertCount: Int {
+        filteredAlerts.filter { !dismissedAlertIds.contains($0.id) }.count
+    }
+
+    private var hasAllAlertsDismissed: Bool {
+        dismissedAlertCount > 0 && visibleAlertCount == 0
+    }
+
+    private func restoreDismissedAlerts() {
+        dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+    }
+
+    nonisolated static func shouldLoadCharts(isMacOS: Bool, showCharts: Bool, segment: DashboardSegment) -> Bool {
+        isMacOS ? showCharts : segment == .analytics
+    }
+
+    private var shouldLoadCharts: Bool {
+        #if os(macOS)
+        Self.shouldLoadCharts(isMacOS: true, showCharts: showCharts, segment: selectedSegment)
+        #else
+        Self.shouldLoadCharts(isMacOS: false, showCharts: showCharts, segment: selectedSegment)
+        #endif
+    }
+
     private var chartScope: DashboardScope? {
-        showCharts && chartDataAvailable ? dashboardScope : nil
+        shouldLoadCharts && chartDataAvailable ? dashboardScope : nil
     }
 
     var body: some View {
@@ -94,7 +226,7 @@ struct DashboardView: View, SizeClassAware {
             .toolbar {
                 Button { showCreateFund = true } label: {
                     Image(systemName: "plus.circle.fill")
-                        .foregroundColor(.mint)
+                        .foregroundStyle(.mint)
                         .accessibilityLabel("Add Fund")
                 }
             }
@@ -110,22 +242,43 @@ struct DashboardView: View, SizeClassAware {
             guard let chartScope else { return }
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onAppear { loadDashCollapsedState() }
-        .alert("Import failed", isPresented: Binding(
-            get: { importErrorMessage != nil },
-            set: { if !$0 { importErrorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { importErrorMessage = nil }
-        } message: {
-            Text("\(importErrorMessage ?? "")\n\nChoose the folder containing the EscapeMint .tsv and .json fund files, then try again.")
+        .onChange(of: dismissedAlertIds) { _, newValue in
+            DismissedAlertsStore.save(newValue)
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                let loaded = DismissedAlertsStore.load()
+                if loaded != dismissedAlertIds {
+                    dismissedAlertIds = loaded
+                }
+            }
+        }
+        .onAppear {
+            loadDashCollapsedState()
+            let loaded = DismissedAlertsStore.load()
+            if loaded != dismissedAlertIds {
+                dismissedAlertIds = loaded
+            }
+        }
+        .portfolioImportPresenter(coordinator: importCoordinator)
+        .sheet(isPresented: $showStrategyGuide) {
+            IntroGuideView(isPresented: $showStrategyGuide)
+        }
+        .banner(
+            isPresented: Binding(
+                get: { toastMessage != nil },
+                set: { if !$0 { toastMessage = nil } }
+            ),
+            message: toastMessage ?? "",
+            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
+        )
     }
 
     @ViewBuilder
     private var chartLoadingIndicator: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("Computing charts\u{2026}").font(.caption).foregroundColor(.textSecondary)
+            Text("Computing charts\u{2026}").font(.caption).foregroundStyle(.textSecondary)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 40)
     }
@@ -189,6 +342,14 @@ struct DashboardView: View, SizeClassAware {
                 dashboardHeader
                 loadingBanner
                 if store.isLoaded && !store.funds.isEmpty {
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                    }
                     if !filteredAlerts.isEmpty {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                     }
@@ -198,7 +359,8 @@ struct DashboardView: View, SizeClassAware {
                 }
                 if let chartScope {
                     if let points = cache.dashboardTimeSeries[chartScope] {
-                        dashboardCharts(points: points)
+                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                        dashboardCharts(points: points, marginPoints: marginPoints)
                     } else {
                         chartLoadingIndicator
                     }
@@ -208,7 +370,7 @@ struct DashboardView: View, SizeClassAware {
             }
             .padding()
         }
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
     }
 
     // MARK: - iOS Dashboard
@@ -223,57 +385,89 @@ struct DashboardView: View, SizeClassAware {
                 if store.isLoaded && !store.funds.isEmpty {
                     // iOS header controls
                     iosHeaderControls
-                    if !filteredAlerts.isEmpty {
-                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
+                        SampleDataBanner(
+                            sampleFundCount: sampleFundCount,
+                            isDismissed: $sampleDataBannerDismissed
+                        ) { deleted in
+                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
+                        }
+                        .padding(.horizontal)
+                    }
+                    switch selectedSegment {
+                    case .funds:
+                        if !filteredAlerts.isEmpty {
+                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                                .padding(.horizontal)
+                        }
+                        if hasEntryData {
+                            iosFundsSummaryGrid
+                        }
+                        fundList
                             .padding(.horizontal)
+                    case .analytics:
+                        if hasEntryData {
+                            iosMetricsGrid
+                        }
+                        if let chartScope {
+                            if let points = cache.dashboardTimeSeries[chartScope] {
+                                let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                                iosDashboardCharts(points: points, marginPoints: marginPoints)
+                            } else {
+                                chartLoadingIndicator
+                            }
+                        } else if !hasEntryData {
+                            Text("Add entries to view analytics")
+                                .font(.subheadline)
+                                .foregroundStyle(.textSecondary)
+                                .padding(.vertical, 32)
+                        }
                     }
-                    if hasEntryData {
-                        iosMetricsGrid
-                    }
+                } else {
+                    fundList
+                        .padding(.horizontal)
                 }
-                if let chartScope {
-                    if let points = cache.dashboardTimeSeries[chartScope] {
-                        iosDashboardCharts(points: points)
-                    } else {
-                        chartLoadingIndicator
-                    }
-                }
-                fundList
-                    .padding(.horizontal)
             }
             .padding(.bottom, 32)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.bg.ignoresSafeArea())
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .toolbarBackground(Color.bgCard, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .refreshable { await ICloudSyncMonitor.shared.syncNow() }
-        .fileImporter(isPresented: $showImport, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result {
-                importFunds(from: url)
-            }
-        }
     }
 
     // MARK: - iOS Header Controls
 
     @ViewBuilder
+    private var iosSegmentPicker: some View {
+        Picker("Dashboard section", selection: $selectedSegment) {
+            ForEach(DashboardSegment.allCases, id: \.self) { segment in
+                Text(segment.rawValue).tag(segment)
+            }
+        }
+        .pickerStyle(.segmented)
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+        .accessibilityLabel("Dashboard section")
+    }
+
+    @ViewBuilder
     private var iosHeaderControls: some View {
         VStack(spacing: 8) {
-            HStack {
-                Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                    .font(.caption).foregroundColor(.textSecondary)
-                Spacer()
-                if chartDataAvailable {
-                    Toggle("Show charts", isOn: $showCharts)
-                    .toggleStyle(.switch)
-                    .tint(.mint)
-                    .labelsHidden()
-                    .accessibilityLabel("Show charts")
-                    Text("Charts")
-                        .font(.caption).foregroundColor(.textSecondary)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                    iosSegmentPicker
+                }
+            } else {
+                HStack {
+                    Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                    Spacer()
+                    iosSegmentPicker
                 }
             }
             if platforms.count > 1 {
@@ -297,48 +491,77 @@ struct DashboardView: View, SizeClassAware {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            if selectedSegment == .funds && hasAllAlertsDismissed {
+                HStack {
+                    Button(action: restoreDismissedAlerts) {
+                        Label(
+                            "Restore \(dismissedAlertCount) snoozed alert\(dismissedAlertCount == 1 ? "" : "s")",
+                            systemImage: "bell.badge"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
+                    Spacer()
+                }
+            }
         }
         .padding(.horizontal)
         .padding(.top, 4)
     }
 
-    // MARK: - iOS Metrics Grid
+    // MARK: - iOS Metrics Grids
 
     @ViewBuilder
-    private var iosMetricsGrid: some View {
+    private var iosFundsSummaryGrid: some View {
         let p = filteredPortfolio
-        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
+        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
             MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
             MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
             MetricCard(label: "Realized", value: formatCurrency(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false))
-            MetricCard(label: "R.APY", value: formatPercent(p.realizedAPY), color: Color.gain(p.realizedAPY, includingZero: false))
-            MetricCard(label: "Unrealized", value: formatCurrency(p.totalUnrealizedGains), color: Color.gain(p.totalUnrealizedGains))
             MetricCard(label: "Liquid", value: formatCurrency(p.totalGainUsd), color: Color.gain(p.totalGainUsd))
-            MetricCard(label: "L.APY", value: formatPercent(p.liquidAPY), color: Color.gain(p.liquidAPY, includingZero: false))
-            MetricCard(label: "Projected", value: formatCurrency(p.projectedAnnualReturn), color: Color.gain(p.projectedAnnualReturn, includingZero: false))
-            MetricCard(label: "Cash", value: formatCurrency(p.cashBalance), sub: "\(cashFundCount) cash funds")
-            MetricCard(label: "Interest", value: formatCurrency(p.totalInterest), sub: "Earned to date")
         }
         .padding(.horizontal)
     }
 
     @ViewBuilder
-    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private var iosMetricsGrid: some View {
+        let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
+        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         DashboardAPYChart(points: points)
         DashboardGainChart(points: points)
         DashboardFundSizeChart(points: points)
         DashboardLiquidValueChart(points: points)
         DashboardValueChart(points: points)
-        DashboardMarginChart(points: points)
+        DashboardMarginChart(marginData: marginPoints)
         DashboardCashVsAssetChart(points: points)
     }
 
     // MARK: - iOS Dashboard Charts
 
     @ViewBuilder
-    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
             if isWide {
@@ -352,7 +575,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 // iPad: time series in 2-column grid
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                    timeSeriesCharts(points: points)
+                    timeSeriesCharts(points: points, marginPoints: marginPoints)
                 }
             } else {
                 // iPhone: single column
@@ -361,7 +584,7 @@ struct DashboardView: View, SizeClassAware {
                     PortfolioAllocationChart(summaries: activeSummaries)
                     PlatformAllocationChart(summaries: activeSummaries)
                 }
-                timeSeriesCharts(points: points)
+                timeSeriesCharts(points: points, marginPoints: marginPoints)
             }
         }
         .padding(.horizontal)
@@ -375,10 +598,11 @@ struct DashboardView: View, SizeClassAware {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Dashboard")
                     .font(.largeTitle).fontWeight(.bold)
-                    .foregroundColor(.textPrimary)
+                    .foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 if store.isLoaded && !store.funds.isEmpty {
                     Text("\(filteredPortfolio.activeFunds) active \u{2022} \(filteredPortfolio.closedFunds) closed")
-                        .font(.subheadline).foregroundColor(.textSecondary)
+                        .font(.subheadline).foregroundStyle(.textSecondary)
                 }
             }
 
@@ -397,12 +621,31 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private func headerControls(compact: Bool) -> some View {
         HStack {
+            if hasAllAlertsDismissed {
+                Button(action: restoreDismissedAlerts) {
+                    if compact {
+                        Image(systemName: "bell.badge")
+                            .font(.callout)
+                    } else {
+                        Label(
+                            "Restore \(dismissedAlertCount) alert\(dismissedAlertCount == 1 ? "" : "s")",
+                            systemImage: "bell.badge"
+                        )
+                        .font(.callout)
+                    }
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+                .help("Restore \(dismissedAlertCount) snoozed reminder\(dismissedAlertCount == 1 ? "" : "s")")
+                .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
+            }
+
             if chartDataAvailable {
                 // Charts toggle
                 Toggle(isOn: $showCharts) {
                     if !compact {
                         Text("Charts")
-                            .font(.callout).foregroundColor(.textSecondary)
+                            .font(.callout).foregroundStyle(.textSecondary)
                     }
                 }
                 .toggleStyle(.switch)
@@ -445,38 +688,32 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var metricsGrid: some View {
-        let p = filteredPortfolio
-        let fundCount = p.funds.count
-        let avgDays = fundCount > 0 ? p.totalDaysActive / fundCount : 0
-        let unrealizedPct = p.totalStartInput > 0 ? p.totalUnrealizedGains / p.totalStartInput : 0
-        let liquidPct = p.totalStartInput > 0 ? p.totalGainUsd / p.totalStartInput : 0
-        let hasCash = p.cashBalance > 0.01
-        let fullColCount = hasCash ? 9 : 8
+        let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
+        let fullColCount = descriptors.count
         // Narrow detail panes (e.g. Stage Manager) squeeze ~62pt cards that truncate
         // every value; step the column count down so cards stay legible.
         let colCount = metricsGridWidth >= 900 ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2)
-        metricsGridContent(p: p, fundCount: fundCount, avgDays: avgDays, unrealizedPct: unrealizedPct, liquidPct: liquidPct, hasCash: hasCash, colCount: colCount)
-            .background(
+        metricsGridContent(descriptors: descriptors, colCount: colCount)
+            .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: MetricsGridWidthKey.self, value: geo.size.width)
                 }
-            )
+            }
             .onPreferenceChange(MetricsGridWidthKey.self) { metricsGridWidth = $0 }
     }
 
     @ViewBuilder
-    private func metricsGridContent(p: PortfolioMetrics, fundCount: Int, avgDays: Int, unrealizedPct: Double, liquidPct: Double, hasCash: Bool, colCount: Int) -> some View {
+    private func metricsGridContent(descriptors: [DashboardMetricDescriptor], colCount: Int) -> some View {
         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 10), count: colCount), spacing: 10) {
-            MetricCard(label: "Total Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(fundCount) funds", tooltip: "Total capital allocated across all funds")
-            MetricCard(label: "Current Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active", tooltip: "Current market value of all positions")
-            MetricCard(label: "Realized Gain", value: formatCurrency(p.totalRealizedGains), sub: "Divs + Interest + Sells", color: Color.gain(p.totalRealizedGains, includingZero: false), tooltip: "Profits already extracted: dividends, interest, and sell profits minus expenses")
-            MetricCard(label: "Realized APY", value: formatPercentSigned(p.realizedAPY), sub: "\(avgDays) avg days", color: Color.gain(p.realizedAPY, includingZero: false), tooltip: "Annualized realized return. Time-Weighted Fund Size: \(formatCurrency(p.totalTimeWeightedFundSize))")
-            MetricCard(label: "Unrealized Gain", value: formatCurrency(p.totalUnrealizedGains), sub: formatPercentSigned(unrealizedPct), color: Color.gain(p.totalUnrealizedGains), tooltip: "Paper gains: Current Value minus Cost Basis (not yet realized)")
-            MetricCard(label: "Liquid Gain", value: formatCurrency(p.totalGainUsd), sub: formatPercentSigned(liquidPct), color: Color.gain(p.totalGainUsd), tooltip: "Total lifetime gain: Unrealized + Realized (if liquidated now)")
-            MetricCard(label: "Liquid APY", value: formatPercentSigned(p.liquidAPY), sub: "If liquidated now", color: Color.gain(p.liquidAPY, includingZero: false), tooltip: "Annualized return based on total liquid gain")
-            MetricCard(label: "Projected Annual", value: formatCurrency(p.projectedAnnualReturn), sub: "Based on realized APY", color: Color.gain(p.projectedAnnualReturn, includingZero: false), tooltip: "Expected annual return if current realized APY continues")
-            if hasCash {
-                MetricCard(label: "Cash Balance", value: formatCurrency(p.cashBalance), sub: "Interest: \(formatCurrency(p.totalInterest))", tooltip: "Total cash across \(cashFundCount) platform cash funds")
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
             }
         }
     }
@@ -484,7 +721,7 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Dashboard Charts
 
     @ViewBuilder
-    private func dashboardCharts(points: [PortfolioTimeSeriesPoint]) -> some View {
+    private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         // Allocation pie charts row (only when there are active funds)
         if !activeSummaries.isEmpty {
             HStack(alignment: .top, spacing: 8) {
@@ -496,7 +733,7 @@ struct DashboardView: View, SizeClassAware {
 
         // Time series charts — adaptive grid so columns reflow on narrow detail panes
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
-            timeSeriesCharts(points: points)
+            timeSeriesCharts(points: points, marginPoints: marginPoints)
         }
     }
 
@@ -526,26 +763,32 @@ struct DashboardView: View, SizeClassAware {
             if viewMode == .table {
                 fundTable
             } else {
-                fundCards
+                fundCardSections(grouped: activeSummariesByPlatform, closed: false)
             }
-            closedFundCards
+            if !closedSummaries.isEmpty {
+                fundCardSections(grouped: closedSummariesByPlatform, closed: true)
+            }
         }
     }
 
     @ViewBuilder
-    private var fundCards: some View {
-        let grouped = activeSummariesByPlatform
+    private func fundCardSections(grouped: [String: [FundSummary]], closed: Bool) -> some View {
         ForEach(grouped.keys.sorted(), id: \.self) { platform in
             if let platformFunds = grouped[platform] {
+                let collapsed = isDashCollapsed(platform, closed: closed)
                 Section {
-                    if !isDashCollapsed(platform, closed: false) {
+                    if !collapsed {
                         #if os(macOS)
                         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(platformFunds, id: \.fund.id) { summary in
-                                FundCardView(summary: summary)
-                                    .onTapGesture { navigateToFund(summary.fund.id) }
-                                    .accessibilityAddTraits(.isButton)
+                                Button {
+                                    navigateToFund(summary.fund.id)
+                                } label: {
+                                    FundCardView(summary: summary)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         #else
@@ -569,79 +812,24 @@ struct DashboardView: View, SizeClassAware {
                         #endif
                     }
                 } header: {
-                    HStack {
-                        Image(systemName: isDashCollapsed(platform, closed: false) ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundColor(.textMuted)
-                            .frame(width: 12)
-                        Text(platform.capitalized)
-                            .font(.caption).fontWeight(.semibold)
-                            .foregroundColor(.textSecondary)
-                        Spacer()
-                        Text("\(platformFunds.count) funds")
-                            .font(.caption2).foregroundColor(.textMuted)
-                    }
-                    .padding(.top, 8)
-                    .contentShape(Rectangle())
-                    .onTapGesture { toggleDashPlatform(platform, closed: false) }
-                    .accessibilityAddTraits(.isButton)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var closedFundCards: some View {
-        if !closedSummaries.isEmpty {
-            ForEach(closedSummariesByPlatform.keys.sorted(), id: \.self) { platform in
-                if let platformFunds = closedSummariesByPlatform[platform] {
-                    Section {
-                        if !isDashCollapsed(platform, closed: true) {
-                            #if os(macOS)
-                            let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
-                            LazyVGrid(columns: columns, spacing: 10) {
-                                ForEach(platformFunds, id: \.fund.id) { summary in
-                                    FundCardView(summary: summary)
-                                        .onTapGesture { navigateToFund(summary.fund.id) }
-                                        .accessibilityAddTraits(.isButton)
-                                }
-                            }
-                            #else
-                            if isWide {
-                                LazyVGrid(columns: [.init(.flexible(), spacing: 10), .init(.flexible(), spacing: 10)], spacing: 10) {
-                                    ForEach(platformFunds, id: \.fund.id) { summary in
-                                        NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
-                                            FundCardView(summary: summary)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            } else {
-                                ForEach(platformFunds, id: \.fund.id) { summary in
-                                    NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
-                                        FundCardView(summary: summary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            #endif
-                        }
-                    } header: {
+                    CollapsibleSectionHeader(isExpanded: !collapsed) {
+                        toggleDashPlatform(platform, closed: closed)
+                    } label: {
                         HStack {
-                            Image(systemName: isDashCollapsed(platform, closed: true) ? "chevron.right" : "chevron.down")
-                                .font(.caption2).foregroundColor(.textMuted)
+                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                .font(.caption2).foregroundStyle(.textMuted)
                                 .frame(width: 12)
-                            Text("\(platform.capitalized) (Closed)")
+                                .accessibilityHidden(true)
+                            Text(closed ? "\(platform.capitalized) (Closed)" : platform.capitalized)
                                 .font(.caption).fontWeight(.semibold)
-                                .foregroundColor(.textMuted)
+                                .foregroundStyle(closed ? .textMuted : .textSecondary)
                             Spacer()
                             Text("\(platformFunds.count) funds")
-                                .font(.caption2).foregroundColor(.textMuted)
+                                .font(.caption2).foregroundStyle(.textMuted)
                         }
-                        .padding(.top, 8)
-                        .contentShape(Rectangle())
-                        .onTapGesture { toggleDashPlatform(platform, closed: true) }
-                        .accessibilityAddTraits(.isButton)
                     }
+                    .sectionHeading()
+                    .padding(.top, 8)
                 }
             }
         }
@@ -662,64 +850,76 @@ struct DashboardView: View, SizeClassAware {
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
-                .foregroundColor(.textMuted)
+                .foregroundStyle(.textMuted)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(Color.bgInput.opacity(0.5))
+                .accessibilityHidden(true)
 
                 ForEach(activeSummaries, id: \.fund.id) { s in
-                    Grid(horizontalSpacing: 8) {
-                        GridRow {
-                            Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.fund.platform)
-                                .foregroundColor(.textSecondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(s.features.label)
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text(formatCurrency(s.metrics.fundSize))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.currentValue))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            Text(formatCurrency(s.metrics.realizedGains))
-                                .foregroundColor(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized \(gainLossWord(s.metrics.realizedGains)) \(formatCurrency(s.metrics.realizedGains))")
-                            Text(formatPercent(s.realizedAPY))
-                                .foregroundColor(Color.gain(s.realizedAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Realized APY \(gainLossWord(s.realizedAPY)) \(formatPercent(s.realizedAPY))")
-                            Text(formatCurrency(s.liquidGain))
-                                .foregroundColor(Color.gain(s.liquidGain))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid \(gainLossWord(s.liquidGain)) \(formatCurrency(s.liquidGain))")
-                            Text(formatPercent(s.liquidAPY))
-                                .foregroundColor(Color.gain(s.liquidAPY, includingZero: false))
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                                .accessibilityLabel("Liquid APY \(gainLossWord(s.liquidAPY)) \(formatPercent(s.liquidAPY))")
-                            Text("\(s.fund.entries.count)")
-                                .foregroundColor(.textMuted)
-                                .frame(maxWidth: .infinity, alignment: .trailing)
+                    Button {
+                        navigateToFund(s.fund.id)
+                    } label: {
+                        Grid(horizontalSpacing: 8) {
+                            GridRow {
+                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.fund.platform)
+                                    .foregroundStyle(.textSecondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(s.features.label)
+                                    .foregroundStyle(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(formatCurrency(s.metrics.fundSize))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.currentValue))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.metrics.realizedGains))
+                                    .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.realizedAPY))
+                                    .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatCurrency(s.liquidGain))
+                                    .foregroundStyle(Color.gain(s.liquidGain))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(formatPercent(s.liquidAPY))
+                                    .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text("\(s.fund.entries.count)")
+                                    .foregroundStyle(.textMuted)
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                            }
                         }
+                        .font(.caption)
+                        .foregroundStyle(.textPrimary)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.bgCard)
+                        .contentShape(Rectangle())
                     }
-                    .font(.caption)
-                    .foregroundColor(.textPrimary)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.bgCard)
-                    .contentShape(Rectangle())
-                    .onTapGesture { navigateToFund(s.fund.id) }
-                    .accessibilityAddTraits(.isButton)
+                    .buttonStyle(.plain)
+                    .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                     Divider().background(Color.bgInput)
                 }
             }
-            .cornerRadius(8)
+            .clipShape(.rect(cornerRadius: 8))
         }
     }
 
-    // Conveys the color-coded gain/loss state to VoiceOver, which can't perceive the tint.
-    private func gainLossWord(_ value: Double) -> String {
-        value >= 0 ? "gain" : "loss"
+    private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+        [
+            AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased()),
+            AccessibleTableColumn("Platform", value: s.fund.platform),
+            AccessibleTableColumn("Type", value: s.features.label),
+            AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
+            AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
+            .signed("Realized", formattedValue: formatCurrency(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
+            .signed("Realized APY", formattedValue: formatPercent(s.realizedAPY), numericValue: s.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrency(s.liquidGain), numericValue: s.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercent(s.liquidAPY), numericValue: s.liquidAPY),
+            AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
+        ]
     }
 
     private var tableColumns: [(label: String, alignment: Alignment)] {
@@ -732,33 +932,14 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Spacer()
-            Image(systemName: "leaf.fill")
-                .font(.largeTitle).foregroundColor(.mint)
-                .accessibilityHidden(true)
-            Text("No funds yet")
-                .font(.title2).fontWeight(.semibold).foregroundColor(.textPrimary)
-            Text("Create a fund or import a folder of fund files. To restore a JSON backup, open Settings.")
-                .font(.subheadline).foregroundColor(.textSecondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 12) {
-                Button { showCreateFund = true } label: {
-                    Label("Add Fund", systemImage: "plus.circle.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.mint)
-                Button { pickAndImport() } label: {
-                    Label("Import", systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.bordered)
-                .tint(.textSecondary)
-            }
-            .padding(.top, 4)
-            Spacer()
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, minHeight: 400)
+        PortfolioEmptyStateView(
+            isImporting: importCoordinator.isCheckingBackup,
+            isLoadingSampleData: isLoadingSampleData,
+            onCreateFund: { showCreateFund = true },
+            onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onExploreSampleData: { exploreSampleData() },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     // MARK: - Platform Collapse
@@ -773,7 +954,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func toggleDashPlatform(_ platform: String, closed: Bool) {
         let key = dashPlatformKey(platform, closed: closed)
-        withAnimation(.easeInOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
             if collapsedDashPlatforms.contains(key) {
                 collapsedDashPlatforms.remove(key)
             } else {
@@ -797,36 +978,17 @@ struct DashboardView: View, SizeClassAware {
 
     // MARK: - Actions
 
-    private func pickAndImport() {
-        #if os(macOS)
-        showOpenPanel(
-            title: "Select funds directory",
-            message: "Choose the folder containing your .tsv and .json fund files",
-            canChooseFiles: false,
-            canChooseDirectories: true,
-            allowedContentTypes: [],
-            canCreateDirectories: false,
-            treatsFilePackagesAsDirectories: true
-        ) { url in
-            self.importFunds(from: url)
-        }
-        #else
-        showImport = true
-        #endif
-    }
-
-    private func importFunds(from url: URL) {
+    private func exploreSampleData() {
+        guard !isLoadingSampleData else { return }
+        isLoadingSampleData = true
         Task {
-            let gotAccess = url.startAccessingSecurityScopedResource()
-            defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
+            defer { isLoadingSampleData = false }
             do {
-                _ = try await store.importFromDirectory(url)
+                let count = try await store.loadTestData()
+                sampleDataBannerDismissed = false
+                toastMessage = "Loaded \(count) sample funds"
             } catch {
-                dashboardLogger.error("Import failed: \(error.localizedDescription)")
-                let message = error.localizedDescription
-                await MainActor.run {
-                    importErrorMessage = message
-                }
+                toastMessage = "Failed to load sample data"
             }
         }
     }

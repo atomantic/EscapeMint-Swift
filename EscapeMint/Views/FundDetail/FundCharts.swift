@@ -36,7 +36,7 @@ extension View {
                 } else {
                     let computed = await Task.detached(priority: priority, operation: compute).value
                     guard !Task.isCancelled else { return }
-                    ChartCache.shared.cacheChartPoints(computed, type: T.self, fundId: fundId, version: version)
+                    ChartCache.shared.cacheChartPoints(computed, fundId: fundId, version: version)
                     points.wrappedValue = computed
                 }
             }
@@ -53,87 +53,116 @@ struct ChartTooltipCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(formatTooltipDate(date))
-                .font(.caption2).fontWeight(.medium).foregroundColor(.textPrimary)
+                .font(.caption2).fontWeight(.medium).foregroundStyle(.textPrimary)
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 HStack(spacing: 3) {
                     Circle().fill(line.color).frame(width: 5, height: 5)
                     Text("\(line.label):")
-                        .font(.system(size: 9)).foregroundColor(.textMuted)
+                        .font(.caption2).foregroundStyle(.textMuted)
                     Text(line.value)
-                        .font(.system(size: 9, weight: .medium)).foregroundColor(line.color)
+                        .font(.caption2).fontWeight(.medium).foregroundStyle(line.color)
                 }
             }
         }
         .padding(6)
         .background(Color.bgCard)
-        .cornerRadius(6)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.textMuted.opacity(0.3), lineWidth: 1))
+        .clipShape(.rect(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).stroke(Color.textMuted.opacity(0.3), lineWidth: 1) }
         .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
     }
 }
 
-struct ChartHoverLine: Shape {
-    let xPos: CGFloat
-    let yStart: CGFloat
-    let yEnd: CGFloat
+/// Computes a tooltip center point clamped inside `plotFrame` so enlarged
+/// Dynamic Type tooltips never clip past the chart's leading, trailing, top,
+/// or bottom edges.
+func clampedTooltipCenter(
+    xPos: CGFloat,
+    plotFrame: CGRect,
+    tooltipSize: CGSize,
+    horizontalGap: CGFloat = 10,
+    edgePadding: CGFloat = 4
+) -> CGPoint {
+    let halfW = tooltipSize.width / 2
+    let halfH = tooltipSize.height / 2
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: xPos, y: yStart))
-        path.addLine(to: CGPoint(x: xPos, y: yEnd))
-        return path
-    }
+    let preferredX = xPos > plotFrame.midX
+        ? xPos - halfW - horizontalGap
+        : xPos + halfW + horizontalGap
+
+    let minX = plotFrame.minX + halfW + edgePadding
+    let maxX = plotFrame.maxX - halfW - edgePadding
+    let x: CGFloat = minX <= maxX
+        ? min(max(preferredX, minX), maxX)
+        : plotFrame.midX
+
+    let minY = plotFrame.minY + halfH + edgePadding
+    let maxY = plotFrame.maxY - halfH - edgePadding
+    let y: CGFloat = minY <= maxY
+        ? minY
+        : plotFrame.midY
+
+    return CGPoint(x: x, y: y)
 }
 
-func chartHoverOverlay<T: DateIdentifiable>(
-    proxy: ChartProxy,
-    entries: [T],
-    hoverIndex: Binding<Int?>,
-    tooltipLines: @escaping (T) -> [(label: String, value: String, color: Color)]
-) -> some View {
-    GeometryReader { geo in
-        if let plotFrame = proxy.plotFrame {
-            let frame = geo[plotFrame]
-
-            Rectangle().fill(.clear).contentShape(Rectangle())
-                .onContinuousHover { phase in
-                    switch phase {
-                    case .active(let loc):
-                        let x = loc.x - frame.origin.x
-                        let frac = max(0, min(1, x / frame.width))
-                        hoverIndex.wrappedValue = Int(round(frac * Double(entries.count - 1)))
-                    case .ended:
-                        hoverIndex.wrappedValue = nil
-                    @unknown default:
-                        hoverIndex.wrappedValue = nil
-                    }
-                }
-                .overlay {
-                    if let idx = hoverIndex.wrappedValue,
-                       idx >= 0, idx < entries.count {
-                        let entry = entries[idx]
-                        let xFrac = Double(idx) / Double(max(1, entries.count - 1))
-                        let xPos = frame.origin.x + xFrac * frame.width
-
-                        ChartHoverLine(xPos: xPos, yStart: frame.origin.y, yEnd: frame.origin.y + frame.height)
-                            .stroke(Color.textMuted.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-
-                        ChartTooltipCard(date: entry.date, lines: tooltipLines(entry))
-                            .position(
-                                x: xPos > frame.midX ? xPos - 70 : xPos + 70,
-                                y: frame.origin.y + 40
-                            )
-                    }
-                }
+private struct ChartTooltipSizeKey: PreferenceKey {
+    static let defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        let next = nextValue()
+        if next != .zero {
+            value = next
         }
     }
 }
 
-// MARK: - APY Auto-Range
+struct ClampedChartTooltip: View {
+    let date: String
+    let lines: [(label: String, value: String, color: Color)]
+    let xPos: CGFloat
+    let plotFrame: CGRect
+
+    @State private var tooltipSize: CGSize = .zero
+
+    private static let edgePadding: CGFloat = 4
+
+    var body: some View {
+        let center = clampedTooltipCenter(
+            xPos: xPos,
+            plotFrame: plotFrame,
+            tooltipSize: tooltipSize,
+            edgePadding: Self.edgePadding
+        )
+
+        ChartTooltipCard(date: date, lines: lines)
+            .frame(maxWidth: max(0, plotFrame.width - Self.edgePadding * 2))
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ChartTooltipSizeKey.self, value: proxy.size)
+                }
+            }
+            .onPreferenceChange(ChartTooltipSizeKey.self) { size in
+                tooltipSize = size
+            }
+            .position(center)
+    }
+}
+
+func chartHoverIndex(
+    locationX: CGFloat,
+    frameOriginX: CGFloat,
+    frameWidth: CGFloat,
+    count: Int
+) -> Int? {
+    guard count > 0, frameWidth > 0 else { return nil }
+    let x = locationX - frameOriginX
+    let frac = max(0, min(1, x / frameWidth))
+    return Int(round(frac * Double(count - 1)))
+}
+
+// MARK: - APY Auto-Range & Chart Metadata
 
 /// Auto-clamp APY charts when outliers would make the chart unreadable.
 /// If most values fit within -100%...+100% but outliers push beyond, clamp to that range.
-private func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
+func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
     guard !values.isEmpty else { return nil }
     let sorted = values.sorted()
     // Use 5th/95th percentile to detect outliers
@@ -149,6 +178,31 @@ private func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
     return ChartBounds(yMin: min(clampMin, -0.1), yMax: max(clampMax, 0.1))
 }
 
+struct PLChartMetadata: Equatable {
+    let hasNegative: Bool
+    let domain: ClosedRange<Double>
+
+    init(points: [PLPoint], bounds: ChartBounds?) {
+        self.hasNegative = points.contains { $0.realized < 0 || $0.liquid < 0 }
+        let allValues = points.flatMap { [$0.realized, $0.liquid] }
+        self.domain = chartYDomain(bounds, points: allValues)
+    }
+}
+
+struct APYChartMetadata: Equatable {
+    let hasNegative: Bool
+    let effectiveBounds: ChartBounds?
+    let domain: ClosedRange<Double>
+
+    init(points: [APYPoint], bounds: ChartBounds?) {
+        self.hasNegative = points.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
+        let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
+        let effective = bounds ?? apyAutoBounds(allValues)
+        self.effectiveBounds = effective
+        self.domain = chartYDomain(effective, points: allValues)
+    }
+}
+
 // MARK: - Chart Views
 
 struct ValueChartView: View {
@@ -157,19 +211,34 @@ struct ValueChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [ValuePoint]?
-    @State private var hoverIndex: Int?
+
+    private var chartDescriptor: AccessibleChartDescriptor? {
+        guard let points, !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let d = config.dollarDec
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Value & Allocation",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: d),
+            series: [
+                AccessibleSeriesSpec(name: "Value", value: \.value),
+                AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                AccessibleSeriesSpec(name: "Target", value: \.target),
+            ]
+        )
+    }
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
             if let last = points?.last {
                 let d = config.dollarDec
-                LegendDot(color: .mint, label: "Value \(formatCurrency(last.value, decimals: d))")
-                LegendDot(color: .purple, label: "Invested \(formatCurrency(last.invested, decimals: d))")
-                LegendLine(
-                    color: .green,
-                    dash: [4, 4],
-                    label: "Target \(formatCurrency(last.target, decimals: d))"
-                )
+                LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
+                LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
+                LegendLine(color: .green, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
             }
         } chart: {
             if let points {
@@ -186,31 +255,31 @@ struct ValueChartView: View {
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Value", pt.value))
                             .foregroundStyle(by: .value("Type", "Value"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Invested", pt.invested))
                             .foregroundStyle(by: .value("Type", "Invested"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                         LineMark(x: .value("Date", d), y: .value("Target", pt.target))
                             .foregroundStyle(by: .value("Type", "Target"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(dash: [4, 4]))
                     }
                 }
                 .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.purple, "Target": Color.green])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let d = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
-                            (label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
-                            (label: "Target", value: formatCurrency(pt.target, decimals: d), color: .green),
-                        ]
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
+                    let d = config.dollarDec
+                    return [
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
+                        ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .green),
+                    ]
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -221,71 +290,149 @@ struct ValueChartView: View {
     }
 }
 
+private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
+    let title: String
+    let yAxisTitle: String
+    let boundsKey: String
+    let isPercent: Bool
+    let yFormat: AccessibleChartValueFormat
+    let seriesSuffix: String
+    let useBaselineArea: Bool
+    let fundId: String
+    let version: Int
+    let bounds: ChartBounds?
+    let priority: TaskPriority
+    let compute: @Sendable () -> [Point]
+    let makeMetadata: ([Point], ChartBounds?) -> (hasNegative: Bool, domain: ClosedRange<Double>)
+    let realized: (Point) -> Double
+    let liquid: (Point) -> Double
+    let formatValue: (Double) -> String
+
+    @State private var points: [Point]?
+    @State private var cachedMeta: (hasNegative: Bool, domain: ClosedRange<Double>)?
+
+    private var pointsBinding: Binding<[Point]?> {
+        Binding(
+            get: { points },
+            set: { newPoints in
+                points = newPoints
+                cachedMeta = newPoints.map { makeMetadata($0, bounds) }
+            }
+        )
+    }
+
+    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized\(seriesSuffix) \(formatValue(realized(last))), Liquid\(seriesSuffix) \(formatValue(liquid(last)))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: title,
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
+            yDomain: domain,
+            series: [
+                AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
+                AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
+            ]
+        )
+    }
+
+    var body: some View {
+        EMChartCard(title: title) {
+            if let last = points?.last {
+                LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
+                LegendLine(color: .blue, style: .dashed, label: "Liquid \(formatValue(liquid(last)))")
+            }
+            ChartBoundsButton(fundId: fundId, boundsKey: boundsKey, isPercent: isPercent, bounds: bounds)
+        } chart: {
+            if let points, let meta = cachedMeta {
+                let domain = meta.domain
+                let descriptor = makeChartDescriptor(points: points, domain: domain)
+                Chart {
+                    ForEach(points) { pt in
+                        let d = pt.dateValue
+                        let rVal = domain.clamping(realized(pt))
+                        let lVal = domain.clamping(liquid(pt))
+                        if useBaselineArea {
+                            AreaMark(
+                                x: .value("Date", d),
+                                yStart: .value("Baseline", domain.clamping(0)),
+                                yEnd: .value("Liquid", lVal)
+                            )
+                                .foregroundStyle(Color.blue.opacity(0.1))
+                                .interpolationMethod(.linear)
+                        } else {
+                            AreaMark(x: .value("Date", d), y: .value("Liquid", lVal))
+                                .foregroundStyle(Color.blue.opacity(0.1))
+                                .interpolationMethod(.linear)
+                        }
+                        LineMark(x: .value("Date", d), y: .value("Realized", rVal))
+                            .foregroundStyle(by: .value("Type", "Realized"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
+                            .interpolationMethod(.monotone)
+                        LineMark(x: .value("Date", d), y: .value("Liquid", lVal))
+                            .foregroundStyle(by: .value("Type", "Liquid"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                            .interpolationMethod(.monotone)
+                    }
+                    if meta.hasNegative { emZeroLine() }
+                }
+                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartYScale(domain: domain)
+                .chartPlotStyle { $0.clipped() }
+                .chartLegend(.hidden)
+                .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: title, entries: points, descriptor: descriptor) { pt in
+                    [
+                        ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
+                        ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue),
+                    ]
+                }
+            } else {
+                EMChartLoadingPlaceholder()
+            }
+        }
+        .chartDataTask(fundId: fundId, version: version, points: pointsBinding, priority: priority, compute: compute)
+        .onChange(of: bounds) { _, newBounds in
+            cachedMeta = points.map { makeMetadata($0, newBounds) }
+        }
+    }
+}
+
 struct PLChartView: View {
     let entries: [FundEntry]
     let config: FundConfig
     let fundId: String
     let version: Int
-    @State private var points: [PLPoint]?
-    @State private var hoverIndex: Int?
-
-    private var bounds: ChartBounds? { config.chart_bounds?["pnl"] }
 
     var body: some View {
-        EMChartCard(title: "P&L Over Time") {
-            if let last = points?.last {
-                let d = config.dollarDec
-                LegendDot(color: .mint, label: "R: \(formatCurrency(last.realized, decimals: d))")
-                LegendDot(color: .blue, label: "L: \(formatCurrency(last.liquid, decimals: d))")
-            }
-            ChartBoundsButton(fundId: fundId, boundsKey: "pnl", isPercent: false, bounds: bounds)
-        } chart: {
-            if let points {
-                let hasNegative = points.contains { $0.realized < 0 || $0.liquid < 0 }
-                let allValues = points.flatMap { [$0.realized, $0.liquid] }
-                let domain = chartYDomain(bounds, points: allValues)
-                Chart {
-                    ForEach(points) { pt in
-                        let d = pt.dateValue
-                        AreaMark(
-                            x: .value("Date", d),
-                            yStart: .value("Baseline", domain.clamping(0)),
-                            yEnd: .value("Liquid", domain.clamping(pt.liquid))
-                        )
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Realized", domain.clamping(pt.realized)))
-                            .foregroundStyle(by: .value("Type", "Realized"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Liquid", domain.clamping(pt.liquid)))
-                            .foregroundStyle(by: .value("Type", "Liquid"))
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNegative { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emCurrencyAxis() }
-                .chartYScale(domain: domain)
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let d = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Realized", value: formatCurrency(pt.realized, decimals: d), color: .mint),
-                            (label: "Liquid", value: formatCurrency(pt.liquid, decimals: d), color: .blue),
-                        ]
-                    }
-                }
-                .frame(height: Layout.chartFrameHeight)
-            } else {
-                EMChartLoadingPlaceholder()
-            }
-        }
-        .chartDataTask(fundId: fundId, version: version, points: $points, priority: .userInitiated) { [entries, config] in
-            computePLPoints(entries: entries, config: config)
-        }
+        let d = config.dollarDec
+        FundDualSeriesChart(
+            title: "P&L Over Time",
+            yAxisTitle: "P&L",
+            boundsKey: "pnl",
+            isPercent: false,
+            yFormat: .currency(decimals: d),
+            seriesSuffix: "",
+            useBaselineArea: true,
+            fundId: fundId,
+            version: version,
+            bounds: config.chart_bounds?["pnl"],
+            priority: .userInitiated,
+            compute: { [entries, config] in computePLPoints(entries: entries, config: config) },
+            makeMetadata: { pts, b in
+                let m = PLChartMetadata(points: pts, bounds: b)
+                return (m.hasNegative, m.domain)
+            },
+            realized: \.realized,
+            liquid: \.liquid,
+            formatValue: { formatCurrency($0, decimals: d) }
+        )
     }
 }
 
@@ -294,65 +441,29 @@ struct APYChartView: View {
     let config: FundConfig
     let fundId: String
     let version: Int
-    @State private var points: [APYPoint]?
-    @State private var hoverIndex: Int?
-
-    private var bounds: ChartBounds? { config.chart_bounds?["apy"] }
 
     var body: some View {
-        EMChartCard(title: "APY Over Time") {
-            if let last = points?.last {
-                LegendDot(color: .mint, label: "R: \(formatPercent(last.realizedAPY))")
-                LegendDot(color: .blue, label: "L: \(formatPercent(last.liquidAPY))")
-            }
-            ChartBoundsButton(fundId: fundId, boundsKey: "apy", isPercent: true, bounds: bounds)
-        } chart: {
-            if let points {
-                let hasNegative = points.contains { $0.realizedAPY < 0 || $0.liquidAPY < 0 }
-                let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
-                let effectiveBounds = bounds ?? apyAutoBounds(allValues)
-                let domain = chartYDomain(effectiveBounds, points: allValues)
-                Chart {
-                    ForEach(points) { pt in
-                        let d = pt.dateValue
-                        // Clamp into the domain: early-life APYs can annualize to
-                        // absurd values; saturate at the edge (tooltip shows truth).
-                        let rAPY = domain.clamping(pt.realizedAPY)
-                        let lAPY = domain.clamping(pt.liquidAPY)
-                        AreaMark(x: .value("Date", d), y: .value("L.APY", lAPY))
-                            .foregroundStyle(Color.blue.opacity(0.1))
-                            .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("R.APY", rAPY))
-                            .foregroundStyle(by: .value("Type", "Realized"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("L.APY", lAPY))
-                            .foregroundStyle(by: .value("Type", "Liquid"))
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNegative { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Realized": Color.mint, "Liquid": Color.blue])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { emPercentAxis() }
-                .chartYScale(domain: domain)
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        [
-                            (label: "Realized", value: formatPercent(pt.realizedAPY), color: .mint),
-                            (label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
-                        ]
-                    }
-                }
-                .frame(height: Layout.chartFrameHeight)
-            } else {
-                EMChartLoadingPlaceholder()
-            }
-        }
-        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
-            computeAPYPoints(entries: entries, config: config)
-        }
+        FundDualSeriesChart(
+            title: "APY Over Time",
+            yAxisTitle: "APY",
+            boundsKey: "apy",
+            isPercent: true,
+            yFormat: .percent,
+            seriesSuffix: " APY",
+            useBaselineArea: false,
+            fundId: fundId,
+            version: version,
+            bounds: config.chart_bounds?["apy"],
+            priority: .utility,
+            compute: { [entries, config] in computeAPYPoints(entries: entries, config: config) },
+            makeMetadata: { pts, b in
+                let m = APYChartMetadata(points: pts, bounds: b)
+                return (m.hasNegative, m.domain)
+            },
+            realized: \.realizedAPY,
+            liquid: \.liquidAPY,
+            formatValue: { formatPercent($0) }
+        )
     }
 }
 
@@ -362,7 +473,43 @@ struct CapturedProfitChartView: View {
     let fundId: String
     let version: Int
     @State private var points: [ProfitPoint]?
-    @State private var hoverIndex: Int?
+
+    private func makeChartDescriptor(
+        points: [ProfitPoint],
+        hasExtracted: Bool,
+        hasDividends: Bool,
+        hasInterest: Bool
+    ) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let dd = config.dollarDec
+        var parts = ["Total \(formatCurrency(last.total, decimals: dd))"]
+        var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
+            AccessibleSeriesSpec(name: "Total", value: \.total)
+        ]
+        if hasExtracted {
+            parts.append("Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
+        }
+        if hasDividends {
+            parts.append("Dividends \(formatCurrency(last.cumDividend, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
+        }
+        if hasInterest {
+            parts.append("Interest \(formatCurrency(last.cumInterest, decimals: dd))")
+            specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
+        }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        return AccessibleChartDescriptor.timeSeries(
+            title: "Captured Profit",
+            summary: summary,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Captured Profit",
+            yFormat: .currency(decimals: dd),
+            series: specs
+        )
+    }
 
     var body: some View {
         let pts = points ?? []
@@ -370,18 +517,21 @@ struct CapturedProfitChartView: View {
         let hasExtracted = (last?.cumExtracted ?? 0) > 0
         let hasDividends = (last?.cumDividend ?? 0) > 0
         let hasInterest = (last?.cumInterest ?? 0) > 0
+        let descriptor = points.flatMap {
+            makeChartDescriptor(points: $0, hasExtracted: hasExtracted, hasDividends: hasDividends, hasInterest: hasInterest)
+        }
 
         EMChartCard(title: "Captured Profit") {
             if let last {
                 let dd = config.dollarDec
                 if hasExtracted {
-                    LegendDot(color: .mint, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
+                    LegendLine(color: .mint, style: .solid, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
                 }
                 if hasDividends {
-                    LegendDot(color: .green, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
+                    LegendLine(color: .green, style: .dashed, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
                 }
                 if hasInterest {
-                    LegendDot(color: .yellow, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
+                    LegendLine(color: .yellow, style: .dotted, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
                 }
             }
         } chart: {
@@ -394,16 +544,19 @@ struct CapturedProfitChartView: View {
                     if hasExtracted {
                         LineMark(x: .value("Date", d), y: .value("Extracted", pt.cumExtracted))
                             .foregroundStyle(by: .value("Type", "Extracted"))
+                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasDividends {
                         LineMark(x: .value("Date", d), y: .value("Dividends", pt.cumDividend))
                             .foregroundStyle(by: .value("Type", "Dividends"))
+                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                     if hasInterest {
                         LineMark(x: .value("Date", d), y: .value("Interest", pt.cumInterest))
                             .foregroundStyle(by: .value("Type", "Interest"))
+                            .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
                 }
@@ -411,17 +564,15 @@ struct CapturedProfitChartView: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .chartOverlay { proxy in
-                    let dd = config.dollarDec
-                    chartHoverOverlay(proxy: proxy, entries: points, hoverIndex: $hoverIndex) { pt in
-                        var lines: [(label: String, value: String, color: Color)] = []
-                        if hasExtracted { lines.append((label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
-                        if hasDividends { lines.append((label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }
-                        if hasInterest { lines.append((label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .yellow)) }
-                        return lines
-                    }
-                }
                 .frame(height: Layout.chartFrameHeight)
+                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: descriptor) { pt in
+                    let dd = config.dollarDec
+                    var lines: [ChartReadoutLine] = []
+                    if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
+                    if hasDividends { lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }
+                    if hasInterest { lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .yellow)) }
+                    return lines
+                }
             } else {
                 EMChartLoadingPlaceholder()
             }
@@ -434,7 +585,7 @@ struct CapturedProfitChartView: View {
 
 // MARK: - Chart Axis Builders
 // Date formatters (isoDateFormatter, shortDateFormatter) and format helpers
-// (formatDateLabel, formatTooltipDate) are in Converters.swift
+// (formatTooltipDate) are in Converters.swift
 
 /// Date axis with span-aware labels: histories under ~6 months label ticks by day
 /// ("May 18") so short ranges don't repeat the same month label on every tick;
@@ -445,7 +596,7 @@ func emDateAxisTemporal(spanDays: Int? = nil) -> some AxisContent {
         AxisValueLabel {
             if let date = value.as(Date.self) {
                 Text(formatter.string(from: date))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -464,7 +615,7 @@ func emCurrencyAxis() -> some AxisContent {
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatCurrencyCompact(v))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -476,7 +627,7 @@ func emPercentAxis() -> some AxisContent {
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatPercentCompact(v))
-                    .font(.caption2).foregroundColor(.textMuted)
+                    .font(.caption2).foregroundStyle(.textMuted)
             }
         }
     }
@@ -492,7 +643,7 @@ func emLeverageAxis() -> some AxisContent {
             if let v = value.as(Double.self) {
                 Text("\(v, specifier: "%.1f")x")
                     .font(.caption2)
-                    .foregroundColor(.green)
+                    .foregroundStyle(.green)
             }
         }
     }

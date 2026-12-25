@@ -1,0 +1,301 @@
+import SwiftUI
+import XCTest
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+@testable import EscapeMint
+
+/// Verifies WCAG 2.2 Level AA contrast ratios for all semantic color tokens in
+/// `Theme.swift` across light, dark, and Increase Contrast traits on both iOS
+/// and macOS.
+@MainActor
+final class ThemeContrastTests: XCTestCase {
+
+    // MARK: - Trait Modes & Color Resolution
+
+    private enum AppearanceMode: CaseIterable, CustomStringConvertible {
+        case light
+        case dark
+        case lightHighContrast
+        case darkHighContrast
+
+        var isDark: Bool {
+            switch self {
+            case .dark, .darkHighContrast: return true
+            case .light, .lightHighContrast: return false
+            }
+        }
+
+        var isHighContrast: Bool {
+            switch self {
+            case .lightHighContrast, .darkHighContrast: return true
+            case .light, .dark: return false
+            }
+        }
+
+        var description: String {
+            switch self {
+            case .light: return "light"
+            case .dark: return "dark"
+            case .lightHighContrast: return "lightHighContrast"
+            case .darkHighContrast: return "darkHighContrast"
+            }
+        }
+    }
+
+    private struct RGBA {
+        let r: Double
+        let g: Double
+        let b: Double
+        let a: Double
+    }
+
+    private func resolveSRGB(_ color: Color, mode: AppearanceMode) -> RGBA {
+        #if os(macOS)
+        let appearanceName: NSAppearance.Name
+        switch mode {
+        case .light:             appearanceName = .aqua
+        case .dark:              appearanceName = .darkAqua
+        case .lightHighContrast: appearanceName = .accessibilityHighContrastAqua
+        case .darkHighContrast:  appearanceName = .accessibilityHighContrastDarkAqua
+        }
+        guard let appearance = NSAppearance(named: appearanceName) else {
+            XCTFail("Failed to create NSAppearance(\(appearanceName.rawValue))")
+            return RGBA(r: 0, g: 0, b: 0, a: 1)
+        }
+        var resolved: NSColor?
+        Color.setHighContrastOverrideForTesting(mode.isHighContrast)
+        defer { Color.setHighContrastOverrideForTesting(nil) }
+        appearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor(color).usingColorSpace(.sRGB)
+        }
+        guard let srgb = resolved else {
+            XCTFail("Failed to convert NSColor to sRGB for \(appearanceName.rawValue)")
+            return RGBA(r: 0, g: 0, b: 0, a: 1)
+        }
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        srgb.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return RGBA(r: Double(r), g: Double(g), b: Double(b), a: Double(a))
+        #else
+        let traits = UITraitCollection { mutableTraits in
+            mutableTraits.userInterfaceStyle = mode.isDark ? .dark : .light
+            mutableTraits.accessibilityContrast = mode.isHighContrast ? .high : .normal
+        }
+        let resolved = UIColor(color).resolvedColor(with: traits)
+        guard let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let converted = resolved.cgColor.converted(
+                  to: srgbSpace,
+                  intent: .defaultIntent,
+                  options: nil
+              ),
+              let components = converted.components,
+              components.count >= 3 else {
+            XCTFail("Failed to convert UIColor to sRGB for \(mode)")
+            return RGBA(r: 0, g: 0, b: 0, a: 1)
+        }
+        let alpha = components.count >= 4 ? Double(components[3]) : Double(converted.alpha)
+        return RGBA(
+            r: Double(components[0]),
+            g: Double(components[1]),
+            b: Double(components[2]),
+            a: alpha
+        )
+        #endif
+    }
+
+    /// WCAG 2.2 relative luminance from linearized sRGB channels.
+    private func relativeLuminance(_ c: RGBA) -> Double {
+        func linearize(_ channel: Double) -> Double {
+            let clamped = min(max(channel, 0), 1)
+            return clamped <= 0.04045
+                ? clamped / 12.92
+                : pow((clamped + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linearize(c.r)
+             + 0.7152 * linearize(c.g)
+             + 0.0722 * linearize(c.b)
+    }
+
+    /// Composites a potentially translucent foreground over an opaque background in sRGB.
+    private func composite(_ fg: RGBA, over bg: RGBA) -> RGBA {
+        let alpha = min(max(fg.a, 0), 1)
+        return RGBA(
+            r: fg.r * alpha + bg.r * (1 - alpha),
+            g: fg.g * alpha + bg.g * (1 - alpha),
+            b: fg.b * alpha + bg.b * (1 - alpha),
+            a: 1
+        )
+    }
+
+    private func contrastRatio(foreground: Color, background: Color, mode: AppearanceMode) -> Double {
+        let bg = resolveSRGB(background, mode: mode)
+        let fgRaw = resolveSRGB(foreground, mode: mode)
+        let fg = fgRaw.a < 1.0 ? composite(fgRaw, over: bg) : fgRaw
+        let l1 = relativeLuminance(fg)
+        let l2 = relativeLuminance(bg)
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    // MARK: - WCAG 2.2 SC 1.4.3 (Normal Text >= 4.5:1)
+
+    func testTextPairingsPassWCAGAAInLightAndDarkModes() {
+        let foregrounds: [(String, Color)] = [
+            ("textPrimary", .textPrimary),
+            ("textSecondary", .textSecondary),
+            ("textMuted", .textMuted),
+            ("mint", .brandMint)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard),
+            ("bgInput", .bgInput)
+        ]
+
+        for mode in [AppearanceMode.light, .dark] {
+            for (fgName, fg) in foregrounds {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: fg, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        4.5,
+                        "\(mode): \(fgName) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG AA (4.5:1)"
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - Solid Accent Surfaces (6.44:1 Standard, 6.99:1 High Contrast)
+
+    func testSolidAccentControlsPassWCAGAA() {
+        let surfaces: [(String, Color)] = [
+            ("accentFill", .accentFill),
+            ("mintDark", .mintDark),
+            ("backgroundForAction(.BUY)", Color.backgroundForAction(.BUY)),
+            ("backgroundForAction(.DEPOSIT)", Color.backgroundForAction(.DEPOSIT))
+        ]
+
+        for (name, surface) in surfaces {
+            for mode in [AppearanceMode.light, .dark] {
+                let ratio = contrastRatio(foreground: .onAccentFill, background: surface, mode: mode)
+                XCTAssertEqual(
+                    ratio,
+                    6.44,
+                    accuracy: 0.05,
+                    "\(mode): onAccentFill on \(name) expected ~6.44:1, got \(String(format: "%.2f", ratio)):1"
+                )
+            }
+
+            for mode in [AppearanceMode.lightHighContrast, .darkHighContrast] {
+                let ratio = contrastRatio(foreground: .onAccentFill, background: surface, mode: mode)
+                XCTAssertEqual(
+                    ratio,
+                    6.99,
+                    accuracy: 0.05,
+                    "\(mode): onAccentFill on \(name) expected ~6.99:1, got \(String(format: "%.2f", ratio)):1"
+                )
+            }
+        }
+    }
+
+    // MARK: - WCAG 2.2 SC 1.4.11 (Non-Text Graphics & Borders >= 3.0:1)
+
+    func testNonTextGraphicsAndControlBordersPassWCAGSC1411() {
+        let graphics: [(String, Color)] = [
+            ("investedPurple", .investedPurple),
+            ("controlBorder", .controlBorder)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in [AppearanceMode.light, .dark] {
+            for (name, token) in graphics {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: token, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        3.0,
+                        "\(mode): \(name) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - System Increase Contrast Adaptation
+
+    func testIncreaseContrastStrengthensSemanticTokens() {
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+
+        for (standard, highContrast) in pairs {
+            // 1. accentFill strengthens under Increase Contrast
+            let standardAccent = contrastRatio(foreground: .onAccentFill, background: .accentFill, mode: standard)
+            let highAccent = contrastRatio(foreground: .onAccentFill, background: .accentFill, mode: highContrast)
+            XCTAssertGreaterThan(
+                highAccent,
+                standardAccent,
+                "\(highContrast): accentFill contrast (\(highAccent)) should exceed \(standard) (\(standardAccent))"
+            )
+
+            // 2. textMuted strengthens on all surfaces under Increase Contrast
+            for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard), ("bgInput", Color.bgInput)] {
+                let standardMuted = contrastRatio(foreground: .textMuted, background: bg, mode: standard)
+                let highMuted = contrastRatio(foreground: .textMuted, background: bg, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highMuted,
+                    standardMuted,
+                    "\(highContrast): textMuted on \(bgName) (\(highMuted)) should exceed \(standard) (\(standardMuted))"
+                )
+            }
+
+            // 3. cardBorder raises to match controlBorder and meets >= 3:1 under Increase Contrast
+            let highCardBorder = resolveSRGB(.cardBorder, mode: highContrast)
+            let controlBorder = resolveSRGB(.controlBorder, mode: highContrast)
+            XCTAssertEqual(highCardBorder.r, controlBorder.r, accuracy: 0.005, "\(highContrast): cardBorder.r should match controlBorder.r")
+            XCTAssertEqual(highCardBorder.g, controlBorder.g, accuracy: 0.005, "\(highContrast): cardBorder.g should match controlBorder.g")
+            XCTAssertEqual(highCardBorder.b, controlBorder.b, accuracy: 0.005, "\(highContrast): cardBorder.b should match controlBorder.b")
+            XCTAssertEqual(highCardBorder.a, controlBorder.a, accuracy: 0.005, "\(highContrast): cardBorder.a should match controlBorder.a")
+
+            for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard)] {
+                let standardBorder = contrastRatio(foreground: .cardBorder, background: bg, mode: standard)
+                let highBorder = contrastRatio(foreground: .cardBorder, background: bg, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highBorder,
+                    standardBorder,
+                    "\(highContrast): cardBorder on \(bgName) (\(highBorder)) should exceed \(standard) (\(standardBorder))"
+                )
+                XCTAssertGreaterThanOrEqual(
+                    highBorder,
+                    3.0,
+                    "\(highContrast): cardBorder on \(bgName) (\(highBorder)) must reach >= 3.0:1"
+                )
+            }
+        }
+    }
+
+    // MARK: - Color Equality (StatBox VoiceOver Guard)
+
+    func testColorEqualityPreservedForVoiceOverAnnouncements() {
+        XCTAssertEqual(Color.brandMint, .brandMint)
+        XCTAssertEqual(Color.gain(10), .brandMint)
+        XCTAssertEqual(Color.gain(0, includingZero: true), .brandMint)
+        XCTAssertEqual(Color.gain(-10), .red)
+        XCTAssertEqual(Color.forAction(.BUY), .brandMint)
+        XCTAssertEqual(Color.forAction(.DEPOSIT), .brandMint)
+        XCTAssertEqual(Color.mintDark, .accentFill)
+        XCTAssertEqual(Color.backgroundForAction(.BUY), .accentFill)
+        XCTAssertEqual(Color.backgroundForAction(.DEPOSIT), .accentFill)
+    }
+}

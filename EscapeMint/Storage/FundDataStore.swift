@@ -124,10 +124,13 @@ final class FundDataStore {
     }
 
     /// Set whenever a mutation's disk write fails. The root view observes this
-    /// and shows a toast so the user knows their change didn't persist, instead
-    /// of discovering it silently on next relaunch / iCloud reload.
+    /// and shows a persistent banner so the user knows their change didn't persist,
+    /// instead of discovering it silently on next relaunch / iCloud reload.
     /// Also used when a trade was saved but its cash entry needs checking by hand.
     var lastDiskWriteError: String?
+    /// Semantic severity for `lastDiskWriteError` (`.error` for data-loss disk failures,
+    /// `.warning` for creation conflicts and manual cash balance review notices).
+    var lastDiskWriteSeverity: BannerSeverity = .error
 
     /// Funds edited here and on another device whose changes couldn't be combined.
     /// The root view explains where both versions were saved, then clears this.
@@ -135,6 +138,7 @@ final class FundDataStore {
 
     private func recordDiskError(_ context: String, _ error: Error) {
         Self.logger.error("\(context, privacy: .public) disk op failed: \(error)")
+        lastDiskWriteSeverity = .error
         lastDiskWriteError = "Couldn't save changes (\(context)). Changes may be lost on next launch."
     }
 
@@ -466,6 +470,13 @@ final class FundDataStore {
     }
 
     func reload() async {
+        await reload(fundIds: nil)
+    }
+
+    /// Reload either a targeted set of fund IDs (O(k) off-actor reads) or the full
+    /// directory when `fundIds` is `nil`/empty, startup hasn't completed, or a prior
+    /// reload was interrupted mid-flight.
+    func reload(fundIds: Set<String>?) async {
         await startupTask?.value
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
@@ -481,6 +492,11 @@ final class FundDataStore {
                 activeReloadGeneration = nil
                 loadingPhase = .ready
             }
+        }
+
+        if let targetIds = fundIds, !targetIds.isEmpty, isLoaded, !interruptedReload {
+            await performTargetedReload(fundIds: targetIds, generation: generation)
+            return
         }
 
         // Include newly arrived and evicted configs, even when no JSON was
@@ -517,6 +533,96 @@ final class FundDataStore {
         isConfigLoaded = true
         isLoaded = true
         await recomputeWith(loaded, generation: generation)
+    }
+
+    private func performTargetedReload(fundIds targetIds: Set<String>, generation: Int) async {
+        let snapshots: [String: FundReadResult]
+        do {
+            snapshots = try await store.readFunds(ids: targetIds)
+        } catch {
+            if isCurrentMutation(generation) { recordReadError(error) }
+            return
+        }
+
+        var pendingOrUnavailable: Set<String> = []
+        for (id, result) in snapshots {
+            switch result {
+            case .pendingTSV, .unavailableConfig:
+                pendingOrUnavailable.insert(id)
+            case .loaded, .missing:
+                break
+            }
+        }
+        let downloadedForTargets = await downloadedIDs(among: pendingOrUnavailable)
+        guard isCurrentMutation(generation) else { return }
+
+        readError = nil
+        isICloud = store.isICloud
+
+        var nextFunds = funds
+        var nextPendingFunds = pendingFunds
+        var nextUnavailableConfigIDs = unavailableConfigIDs
+        var nextDownloadedPendingIDs = downloadedPendingIDs
+        var needsDownloads = false
+
+        for id in targetIds {
+            guard let result = snapshots[id] else { continue }
+            switch result {
+            case .loaded(let fund):
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.remove(id)
+                nextDownloadedPendingIDs.remove(id)
+                if let idx = nextFunds.firstIndex(where: { $0.id == id }) {
+                    nextFunds[idx] = fund
+                } else {
+                    nextFunds.append(fund)
+                }
+            case .pendingTSV(let configOnly):
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds[id] = configOnly
+                nextUnavailableConfigIDs.remove(id)
+                if downloadedForTargets.contains(id) {
+                    nextDownloadedPendingIDs.insert(id)
+                } else {
+                    nextDownloadedPendingIDs.remove(id)
+                }
+                needsDownloads = true
+            case .unavailableConfig:
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.insert(id)
+                if downloadedForTargets.contains(id) {
+                    nextDownloadedPendingIDs.insert(id)
+                } else {
+                    nextDownloadedPendingIDs.remove(id)
+                }
+                needsDownloads = true
+            case .missing:
+                nextFunds.removeAll { $0.id == id }
+                nextPendingFunds.removeValue(forKey: id)
+                nextUnavailableConfigIDs.remove(id)
+                nextDownloadedPendingIDs.remove(id)
+            }
+        }
+
+        if needsDownloads {
+            requestICloudDownloads()
+        }
+
+        pendingFunds = nextPendingFunds
+        unavailableConfigIDs = nextUnavailableConfigIDs
+        downloadedPendingIDs = nextDownloadedPendingIDs
+
+        let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
+        if changedIds.isEmpty { return }
+
+        funds = nextFunds
+        loadedFundCount = nextFunds.count
+        for id in changedIds {
+            fundMetricsCache.removeValue(forKey: id)
+            bumpFundVersion(id)
+        }
+        await recomputeWith(nextFunds, generation: generation)
     }
 
     /// Ids of funds added, removed, or changed between memory and a disk snapshot.
@@ -656,7 +762,7 @@ final class FundDataStore {
     // MARK: - Mutations (memory first for instant UI, then persist to disk)
 
     func addFund(_ fund: FundData) async {
-        await addFunds([fund])
+        _ = await addFunds([fund])
     }
 
     /// Include unreadable funds and case variants on case-insensitive volumes.
@@ -673,12 +779,15 @@ final class FundDataStore {
     /// Add multiple funds with one in-memory update and one recompute. Creating a
     /// trading fund plus its platform cash fund used to run the full portfolio
     /// recompute twice from one button tap.
-    func addFunds(_ newFunds: [FundData]) async {
-        guard !newFunds.isEmpty else { return }
+    /// Returns `true` when the disk write succeeded, or `false` on conflict or write failure.
+    @discardableResult
+    func addFunds(_ newFunds: [FundData]) async -> Bool {
+        guard !newFunds.isEmpty else { return true }
         await startupTask?.value
         if let conflict = creationConflict(for: newFunds.map(\.id)) {
+            lastDiskWriteSeverity = .warning
             lastDiskWriteError = conflict
-            return
+            return false
         }
         let generation = beginPersistedMutation()
         funds.append(contentsOf: newFunds)
@@ -699,11 +808,12 @@ final class FundDataStore {
             }
             finishPersistedMutation()
             await reload()
-            return
+            return false
         }
         defer { finishPersistedMutation() }
         ICloudSyncMonitor.shared.markLocalWrite()
         await recomputeCommittedState(generation: generation)
+        return true
     }
 
     func updateFund(_ fund: FundData) async {
@@ -733,7 +843,8 @@ final class FundDataStore {
 
     /// Atomic fund rename: single recompute + disk swap. Convenience wrapper
     /// around `renameFunds` for a single-fund rename.
-    func renameFund(from oldId: String, platform: String, ticker: String, config: FundConfig) async {
+    @discardableResult
+    func renameFund(from oldId: String, platform: String, ticker: String, config: FundConfig) async -> Bool {
         await renameFunds([FundRename(oldId: oldId, platform: platform, ticker: ticker, config: config)])
     }
 
@@ -741,14 +852,16 @@ final class FundDataStore {
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
     /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
-    func renameFunds(_ renames: [FundRename]) async {
+    /// Returns `true` when the disk write succeeded.
+    @discardableResult
+    func renameFunds(_ renames: [FundRename]) async -> Bool {
         // Resolve against live state with no suspension before the commit below.
         let edits = renames.compactMap { rename -> (oldId: String, newFund: FundData)? in
             guard let live = fund(byId: rename.oldId) else { return nil }
             return (rename.oldId, FundData(platform: rename.platform, ticker: rename.ticker,
                                            config: rename.config, entries: live.entries))
         }
-        guard !edits.isEmpty else { return }
+        guard !edits.isEmpty else { return false }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         let preparedEdits = Self.prepareRenameEdits(edits)
@@ -759,13 +872,16 @@ final class FundDataStore {
         }
         funds = snapshot
         loadedFundCount = funds.count
+        var wrote = false
         do {
             try await store.renameFunds(preparedEdits)
             ICloudSyncMonitor.shared.markLocalWrite()
+            wrote = true
         } catch {
             recordDiskError("renaming funds", error)
         }
         await recomputeCommittedState(generation: generation)
+        return wrote
     }
 
     private func forgetFund(id: String) {
@@ -881,15 +997,18 @@ final class FundDataStore {
         return funds.filter { $0.platform != cleanPlatform }
     }
 
-    func appendEntry(fundId: String, entry: FundEntry) async {
+    @discardableResult
+    func appendEntry(fundId: String, entry: FundEntry) async -> Bool {
         await appendEntries(writes: [(fundId, entry)])
     }
 
     /// Append multiple entries in one atomic recompute + one iCloud sync marker.
     /// The snapshot pattern keeps `funds` and derived state in sync within the
     /// same frame (no intermediate stale-summary render).
-    func appendEntries(writes: [(fundId: String, entry: FundEntry)]) async {
-        guard !writes.isEmpty else { return }
+    /// Returns `true` when the disk write succeeded.
+    @discardableResult
+    func appendEntries(writes: [(fundId: String, entry: FundEntry)]) async -> Bool {
+        guard !writes.isEmpty else { return true }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         var snapshot = funds
@@ -917,30 +1036,53 @@ final class FundDataStore {
         }
         revision += 1
 
+        var wrote = false
         do {
             // One store call is the ordering boundary for the complete logical
             // transaction. A primary+cash pair must not admit a replacement or
             // deletion between its two disk appends.
             try await store.appendEntries(writes)
             ICloudSyncMonitor.shared.markLocalWrite()
+            wrote = true
         } catch {
             recordDiskError("saving entries", error)
         }
         await recomputeCommittedState(generation: generation)
+        return wrote
     }
 
     /// `allowClearingEntries` is the explicit opt-in for writing an empty history over
     /// a non-empty one (deleting the last entry); without it the store refuses (#157).
     func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool = false) async {
-        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return }
+        await replaceEntries(writes: [(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)])
+    }
+
+    /// Replace entries across one or more funds in one storage batch, one iCloud write
+    /// marker, and one portfolio recompute pass.
+    func replaceEntries(writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async {
+        var resolvedWrites: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)] = []
+        resolvedWrites.reserveCapacity(writes.count)
+        for write in writes {
+            guard funds.contains(where: { $0.id == write.fundId }) else { continue }
+            // An edit can move an entry's date; keep the stored history in date order (#161).
+            resolvedWrites.append((
+                fundId: write.fundId,
+                entries: sortedChronologically(write.entries),
+                allowClearingEntries: write.allowClearingEntries
+            ))
+        }
+        guard !resolvedWrites.isEmpty else { return }
+
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
-        // An edit can move an entry's date; keep the stored history in date order (#161).
-        let entries = sortedChronologically(entries)
-        funds[idx].entries = entries
-        bumpFundVersion(fundId)
+        for write in resolvedWrites {
+            if let idx = funds.firstIndex(where: { $0.id == write.fundId }) {
+                funds[idx].entries = write.entries
+                bumpFundVersion(write.fundId)
+            }
+        }
         do {
-            try await store.replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)
+            try await store.replaceEntries(resolvedWrites)
             ICloudSyncMonitor.shared.markLocalWrite()
         } catch {
             recordDiskError("saving entries", error)
@@ -954,9 +1096,13 @@ final class FundDataStore {
     @discardableResult
     func replaceEntry(fundId: String, original: FundEntry, index: Int, with updated: FundEntry) async -> Bool {
         guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: { $0 = updated }) else { return false }
-        let cashEdit = cashEditForTrade(fundId: fundId, original: original, updated: updated)
-        await replaceEntries(fundId: fundId, entries: entries)
-        await applyCashEdit(cashEdit)
+        await replaceTradeEntries(
+            fundId: fundId,
+            entries: entries,
+            allowClearingEntries: false,
+            original: original,
+            updated: updated
+        )
         return true
     }
 
@@ -965,41 +1111,48 @@ final class FundDataStore {
     @discardableResult
     func deleteEntry(fundId: String, original: FundEntry, index: Int) async -> Bool {
         guard let entries = resolvedEntries(fundId: fundId, original: original, index: index, mutate: nil) else { return false }
-        let cashEdit = cashEditForTrade(fundId: fundId, original: original, updated: nil)
         // Deleting the only entry is an explicit, user-requested clear.
-        await replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: true)
-        await applyCashEdit(cashEdit)
+        await replaceTradeEntries(
+            fundId: fundId,
+            entries: entries,
+            allowClearingEntries: true,
+            original: original,
+            updated: nil
+        )
         return true
     }
 
-    private struct TradeCashEdit {
-        let source: FundData
-        let original: FundEntry
-        let updated: FundEntry?
-        let funds: [FundData]
-    }
-
-    /// The trade as it was before the edit, for updating its automatic cash entry afterwards.
-    private func cashEditForTrade(fundId: String, original: FundEntry, updated: FundEntry?) -> TradeCashEdit? {
-        fund(byId: fundId).map { TradeCashEdit(source: $0, original: original, updated: updated, funds: funds) }
-    }
-
-    /// Reads the cash fund when it runs, so a change made during the trade's write is kept.
-    private func applyCashEdit(_ edit: TradeCashEdit?) async {
-        guard let edit,
-              let cashFund = fund(byId: resolveCashFundId(config: edit.source.config, platform: edit.source.platform))
-        else { return }
-        switch cashEntriesAfterTradeEdit(
-            source: edit.source, original: edit.original, updated: edit.updated, cashFund: cashFund, funds: edit.funds
-        ) {
-        case .unchanged: break
-        case .updated(let entries):
-            await replaceEntries(fundId: cashFund.id, entries: entries, allowClearingEntries: true)
-        case .needsReview:
-            // Don't hide a failed write of the trade itself.
-            if lastDiskWriteError == nil {
-                lastDiskWriteError = "Your change was saved. \(cashFund.id) was left as it was, so check its cash balance."
+    /// Combines a trade replacement/deletion with its platform cash-fund update into one
+    /// storage batch and one recompute pass.
+    private func replaceTradeEntries(
+        fundId: String,
+        entries: [FundEntry],
+        allowClearingEntries: Bool,
+        original: FundEntry,
+        updated: FundEntry?
+    ) async {
+        var writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)] = [
+            (fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)
+        ]
+        var cashReviewFundId: String?
+        if let source = fund(byId: fundId),
+           let cashFund = fund(byId: resolveCashFundId(config: source.config, platform: source.platform)) {
+            switch cashEntriesAfterTradeEdit(
+                source: source, original: original, updated: updated, cashFund: cashFund, funds: funds
+            ) {
+            case .unchanged:
+                break
+            case .updated(let cashEntries):
+                writes.append((fundId: cashFund.id, entries: cashEntries, allowClearingEntries: true))
+            case .needsReview:
+                cashReviewFundId = cashFund.id
             }
+        }
+        await replaceEntries(writes: writes)
+        // Don't hide a failed write of the trade itself.
+        if let cashReviewFundId, lastDiskWriteError == nil {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Your change was saved. \(cashReviewFundId) was left as it was, so check its cash balance."
         }
     }
 
@@ -1020,12 +1173,14 @@ final class FundDataStore {
         return entries
     }
 
-    func updateConfig(fundId: String, config: FundConfig) async {
-        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return }
+    @discardableResult
+    func updateConfig(fundId: String, config: FundConfig) async -> Bool {
+        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         funds[idx].config = config
         bumpFundVersion(fundId)
+        var wroteSuccessfully = false
         do {
             // updateConfig returns false when the fund pair doesn't exist yet — this happens
             // when an updateConfig races ahead of addFund's initial writeFund. Without a
@@ -1036,18 +1191,21 @@ final class FundDataStore {
             let wrote = try await store.updateConfig(fundId: fundId, config: config)
             if wrote {
                 ICloudSyncMonitor.shared.markLocalWrite()
+                wroteSuccessfully = true
             } else {
                 // Re-read after the suspension: a concurrent delete must not be
                 // recreated, while a concurrent edit should be materialized whole.
                 if let committedFund = funds.first(where: { $0.id == fundId }) {
                     try await store.writeFund(committedFund)
                     ICloudSyncMonitor.shared.markLocalWrite()
+                    wroteSuccessfully = true
                 }
             }
         } catch {
             recordDiskError("updating config", error)
         }
         await recomputeCommittedState(generation: generation)
+        return wroteSuccessfully
     }
 
     // MARK: - Advanced Tools (Recalculate / Interpolate)

@@ -1,0 +1,639 @@
+import SwiftUI
+import Accessibility
+
+// MARK: - Value Formatting
+
+/// Sendable, Equatable value formatter specification for accessible chart axes and points.
+enum AccessibleChartValueFormat: Equatable, Sendable {
+    case currency(decimals: Int = 2)
+    case wholeDollar
+    case percent
+    case leverage
+    case number(decimals: Int = 1)
+
+    func format(_ value: Double) -> String {
+        let safe = value.isFinite ? value : 0
+        switch self {
+        case .currency(let decimals):
+            return formatCurrency(safe, decimals: decimals)
+        case .wholeDollar:
+            let rounded = Int(abs(safe).rounded())
+            return safe < 0 ? "-$\(rounded)" : "$\(rounded)"
+        case .percent:
+            return formatPercent(safe)
+        case .leverage:
+            return String(format: "%.2fx", safe)
+        case .number(let decimals):
+            return String(format: "%.\(decimals)f", safe)
+        }
+    }
+}
+
+// MARK: - Axis & Series Value Types
+
+enum AccessibleChartXAxis: Equatable, Sendable {
+    case date(title: String = "Date", range: ClosedRange<Double>)
+    case year(title: String = "Year", range: ClosedRange<Double>)
+    case numeric(title: String, range: ClosedRange<Double>, decimals: Int = 0)
+    case categorical(title: String, categories: [String])
+}
+
+struct AccessibleChartNumericAxis: Equatable, Sendable {
+    let title: String
+    let range: ClosedRange<Double>
+    let format: AccessibleChartValueFormat
+}
+
+struct AccessibleChartPoint: Equatable, Sendable {
+    let x: Double
+    let category: String?
+    let y: Double
+    let label: String?
+
+    init(x: Double, y: Double, label: String? = nil) {
+        self.x = x.isFinite ? x : 0
+        self.category = nil
+        self.y = y.isFinite ? y : 0
+        self.label = label
+    }
+
+    init(category: String, y: Double, label: String? = nil) {
+        self.x = 0
+        self.category = category
+        self.y = y.isFinite ? y : 0
+        self.label = label
+    }
+}
+
+struct AccessibleChartSeries: Equatable, Sendable {
+    let name: String
+    let isContinuous: Bool
+    let points: [AccessibleChartPoint]
+}
+
+// MARK: - Range & Downsampling Helpers
+
+/// Guarantees a non-degenerate finite `ClosedRange<Double>` with `lowerBound < upperBound`.
+func sanitizedChartRange(_ low: Double, _ high: Double, minimumSpan: Double = 1.0) -> ClosedRange<Double> {
+    let safeSpan = minimumSpan.isFinite && minimumSpan > 0 ? minimumSpan : 1.0
+    let a = low.isFinite ? low : 0
+    let b = high.isFinite ? high : a + safeSpan
+    let lo = min(a, b)
+    let hi = max(a, b)
+    if lo < hi { return lo...hi }
+    let pad = max(abs(lo) * 0.1, safeSpan)
+    return lo...(lo + pad)
+}
+
+/// Downsamples a high-density series for responsive Audio Graphs playback while always
+/// preserving the start point, end point, and the minimum and maximum points of every series.
+func downsampleForAudioGraph<T>(
+    _ items: [T],
+    maxPoints: Int = 60,
+    values: (T) -> [Double]
+) -> [T] {
+    guard maxPoints > 0 else { return [] }
+    guard items.count > maxPoints, items.count > 2 else { return items }
+
+    var pinned = Set<Int>()
+    pinned.insert(0)
+    if maxPoints >= 2 {
+        pinned.insert(items.count - 1)
+    }
+
+    let firstValues = values(items[0])
+    let seriesCount = firstValues.count
+
+    if seriesCount > 0 {
+        var minVals = Array(repeating: Double.infinity, count: seriesCount)
+        var maxVals = Array(repeating: -Double.infinity, count: seriesCount)
+        var minIdx = Array(repeating: -1, count: seriesCount)
+        var maxIdx = Array(repeating: -1, count: seriesCount)
+
+        for (i, item) in items.enumerated() {
+            let row = values(item)
+            for s in 0..<min(seriesCount, row.count) {
+                let v = row[s]
+                guard v.isFinite else { continue }
+                if v < minVals[s] {
+                    minVals[s] = v
+                    minIdx[s] = i
+                }
+                if v > maxVals[s] {
+                    maxVals[s] = v
+                    maxIdx[s] = i
+                }
+            }
+        }
+
+        for s in 0..<seriesCount {
+            if pinned.count < maxPoints, minIdx[s] >= 0 { pinned.insert(minIdx[s]) }
+            if pinned.count < maxPoints, maxIdx[s] >= 0 { pinned.insert(maxIdx[s]) }
+        }
+    }
+
+    let remaining = maxPoints - pinned.count
+    if remaining > 0 {
+        let interiorCount = items.count - 2
+        if interiorCount > 0 {
+            for slot in 1...remaining {
+                let frac = Double(slot) / Double(remaining + 1)
+                let idx = max(1, min(items.count - 2, Int((frac * Double(items.count - 1)).rounded())))
+                pinned.insert(idx)
+            }
+        }
+    }
+
+    return pinned.sorted().map { items[$0] }
+}
+
+// MARK: - AccessibleChartDescriptor
+
+/// Shared `AXChartDescriptorRepresentable` value type used across all Swift Charts views.
+/// Pure `Equatable` + `Sendable` struct with no stored closures so SwiftUI diffs cleanly
+/// and pointer hover state (`hoverIndex`) or animation frames do not reset VoiceOver focus.
+struct AccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable, Sendable {
+    let title: String
+    let summary: String
+    let xAxis: AccessibleChartXAxis
+    let yAxis: AccessibleChartNumericAxis
+    let additionalAxes: [AccessibleChartNumericAxis]
+    let series: [AccessibleChartSeries]
+
+    init(
+        title: String,
+        summary: String,
+        xAxis: AccessibleChartXAxis,
+        yAxis: AccessibleChartNumericAxis,
+        additionalAxes: [AccessibleChartNumericAxis] = [],
+        series: [AccessibleChartSeries]
+    ) {
+        self.title = title
+        self.summary = summary
+        self.xAxis = xAxis
+        self.yAxis = yAxis
+        self.additionalAxes = additionalAxes
+        self.series = series
+    }
+
+    var accessibilityLabel: String {
+        summary.isEmpty ? title : "\(title). \(summary)"
+    }
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let axXAxis: any AXDataAxisDescriptor
+        let isCategorical: Bool
+
+        switch xAxis {
+        case .date(let axisTitle, let range):
+            isCategorical = false
+            axXAxis = AXNumericDataAxisDescriptor(
+                title: axisTitle,
+                range: range,
+                gridlinePositions: []
+            ) { value in
+                Date(timeIntervalSinceReferenceDate: value).formatted(date: .abbreviated, time: .omitted)
+            }
+
+        case .year(let axisTitle, let range):
+            isCategorical = false
+            axXAxis = AXNumericDataAxisDescriptor(
+                title: axisTitle,
+                range: range,
+                gridlinePositions: []
+            ) { value in
+                "\(Int(value.rounded()))"
+            }
+
+        case .numeric(let axisTitle, let range, let decimals):
+            isCategorical = false
+            axXAxis = AXNumericDataAxisDescriptor(
+                title: axisTitle,
+                range: range,
+                gridlinePositions: []
+            ) { value in
+                String(format: "%.\(decimals)f", value)
+            }
+
+        case .categorical(let axisTitle, let categories):
+            isCategorical = true
+            axXAxis = AXCategoricalDataAxisDescriptor(
+                title: axisTitle,
+                categoryOrder: categories
+            )
+        }
+
+        let primaryFormat = yAxis.format
+        let axYAxis = AXNumericDataAxisDescriptor(
+            title: yAxis.title,
+            range: yAxis.range,
+            gridlinePositions: []
+        ) { value in
+            primaryFormat.format(value)
+        }
+
+        let axAdditionalAxes: [any AXDataAxisDescriptor] = additionalAxes.map { axis in
+            let fmt = axis.format
+            return AXNumericDataAxisDescriptor(
+                title: axis.title,
+                range: axis.range,
+                gridlinePositions: []
+            ) { value in
+                fmt.format(value)
+            }
+        }
+
+        let axSeries: [AXDataSeriesDescriptor] = series.map { s in
+            let dataPoints: [AXDataPoint] = s.points.map { pt in
+                if isCategorical {
+                    return AXDataPoint(x: pt.category ?? "", y: pt.y, label: pt.label)
+                } else {
+                    return AXDataPoint(x: pt.x, y: pt.y, label: pt.label)
+                }
+            }
+            return AXDataSeriesDescriptor(
+                name: s.name,
+                isContinuous: s.isContinuous,
+                dataPoints: dataPoints
+            )
+        }
+
+        return AXChartDescriptor(
+            title: title,
+            summary: summary,
+            xAxis: axXAxis,
+            yAxis: axYAxis,
+            additionalAxes: axAdditionalAxes,
+            series: axSeries
+        )
+    }
+}
+
+// MARK: - Descriptor Builders
+
+struct AccessibleSeriesSpec<T> {
+    let name: String
+    let isContinuous: Bool
+    let format: AccessibleChartValueFormat?
+    let usesPrimaryYAxis: Bool
+    let value: (T) -> Double
+
+    init(
+        name: String,
+        isContinuous: Bool = true,
+        format: AccessibleChartValueFormat? = nil,
+        usesPrimaryYAxis: Bool = true,
+        value: @escaping (T) -> Double
+    ) {
+        self.name = name
+        self.isContinuous = isContinuous
+        self.format = format
+        self.usesPrimaryYAxis = usesPrimaryYAxis
+        self.value = value
+    }
+}
+
+extension AccessibleChartDescriptor {
+    /// Builds a time-series `AccessibleChartDescriptor` with Date X-axis and automatic Audio Graphs downsampling.
+    static func timeSeries<T>(
+        title: String,
+        summary: String,
+        points: [T],
+        date: (T) -> Date,
+        dateLabel: (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        additionalAxes: [AccessibleChartNumericAxis] = [],
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, !specs.isEmpty else { return nil }
+
+        let sampled = downsampleForAudioGraph(points, maxPoints: maxPoints) { pt in
+            specs.map { $0.value(pt) }
+        }
+
+        let xValues = sampled.map { date($0).timeIntervalSinceReferenceDate }
+        let xRange = sanitizedChartRange(
+            xValues.min() ?? 0,
+            xValues.max() ?? 86_400,
+            minimumSpan: 86_400
+        )
+
+        let yRange: ClosedRange<Double>
+        if let explicit = yDomain {
+            yRange = sanitizedChartRange(explicit.lowerBound, explicit.upperBound, minimumSpan: defaultMinSpan(for: yFormat))
+        } else {
+            let primarySpecs = specs.filter(\.usesPrimaryYAxis)
+            let rangeSpecs = primarySpecs.isEmpty ? specs : primarySpecs
+            let allY = sampled.flatMap { pt in rangeSpecs.map { $0.value(pt) } }.filter(\.isFinite)
+            yRange = sanitizedChartRange(
+                allY.min() ?? 0,
+                allY.max() ?? defaultMinSpan(for: yFormat),
+                minimumSpan: defaultMinSpan(for: yFormat)
+            )
+        }
+
+        let builtSeries: [AccessibleChartSeries] = specs.map { spec in
+            let fmt = spec.format ?? yFormat
+            let pts = sampled.map { pt in
+                let xVal = date(pt).timeIntervalSinceReferenceDate
+                let yVal = spec.value(pt)
+                return AccessibleChartPoint(
+                    x: xVal,
+                    y: yVal,
+                    label: "\(dateLabel(pt)): \(fmt.format(yVal))"
+                )
+            }
+            return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
+        }
+
+        return AccessibleChartDescriptor(
+            title: title,
+            summary: summary,
+            xAxis: .date(title: "Date", range: xRange),
+            yAxis: AccessibleChartNumericAxis(title: yAxisTitle, range: yRange, format: yFormat),
+            additionalAxes: additionalAxes,
+            series: builtSeries
+        )
+    }
+
+    /// Builds a stacked-area `AccessibleChartDescriptor` with Date X-axis and Y-range spanning the stacked total.
+    static func stackedArea<T>(
+        title: String,
+        summary: String,
+        points: [T],
+        date: (T) -> Date,
+        dateLabel: (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, !specs.isEmpty else { return nil }
+
+        let resolvedDomain: ClosedRange<Double>
+        if let explicit = yDomain {
+            resolvedDomain = explicit
+        } else {
+            let totals = points.map { pt in
+                specs.reduce(0.0) { acc, spec in
+                    let v = spec.value(pt)
+                    return acc + (v.isFinite ? v : 0)
+                }
+            }
+            let minY = min(0, totals.min() ?? 0)
+            let maxY = totals.max() ?? defaultMinSpan(for: yFormat)
+            resolvedDomain = sanitizedChartRange(minY, maxY, minimumSpan: defaultMinSpan(for: yFormat))
+        }
+
+        return timeSeries(
+            title: title,
+            summary: summary,
+            points: points,
+            date: date,
+            dateLabel: dateLabel,
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
+            yDomain: resolvedDomain,
+            maxPoints: maxPoints,
+            series: specs
+        )
+    }
+
+    /// Builds a numeric or year X-axis `AccessibleChartDescriptor`, optionally appending discrete signal series.
+    static func numericSeries<T>(
+        title: String,
+        summary: String,
+        points: [T],
+        xAxisTitle: String,
+        xIsYear: Bool = false,
+        xDecimals: Int = 0,
+        x: (T) -> Double,
+        xLabel: (T) -> String,
+        xDomain: ClosedRange<Double>? = nil,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>],
+        discreteSeries: [AccessibleChartSeries] = []
+    ) -> AccessibleChartDescriptor? {
+        guard !points.isEmpty, !specs.isEmpty else { return nil }
+
+        let sampled = downsampleForAudioGraph(points, maxPoints: maxPoints) { pt in
+            specs.map { $0.value(pt) }
+        }
+
+        let xVals = sampled.map(x).filter(\.isFinite)
+        let xRange: ClosedRange<Double>
+        if let explicitX = xDomain {
+            xRange = sanitizedChartRange(explicitX.lowerBound, explicitX.upperBound, minimumSpan: 1)
+        } else {
+            xRange = sanitizedChartRange(xVals.min() ?? 0, xVals.max() ?? 1, minimumSpan: 1)
+        }
+
+        let yRange: ClosedRange<Double>
+        if let explicitY = yDomain {
+            yRange = sanitizedChartRange(explicitY.lowerBound, explicitY.upperBound, minimumSpan: defaultMinSpan(for: yFormat))
+        } else {
+            let allY = sampled.flatMap { pt in specs.map { $0.value(pt) } }.filter(\.isFinite)
+            yRange = sanitizedChartRange(
+                allY.min() ?? 0,
+                allY.max() ?? defaultMinSpan(for: yFormat),
+                minimumSpan: defaultMinSpan(for: yFormat)
+            )
+        }
+
+        var builtSeries: [AccessibleChartSeries] = specs.map { spec in
+            let fmt = spec.format ?? yFormat
+            let pts = sampled.map { pt in
+                let xVal = x(pt)
+                let yVal = spec.value(pt)
+                return AccessibleChartPoint(
+                    x: xVal,
+                    y: yVal,
+                    label: "\(xLabel(pt)): \(fmt.format(yVal))"
+                )
+            }
+            return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
+        }
+        builtSeries.append(contentsOf: discreteSeries.filter { !$0.points.isEmpty })
+
+        let xAxis: AccessibleChartXAxis = xIsYear
+            ? .year(title: xAxisTitle, range: xRange)
+            : .numeric(title: xAxisTitle, range: xRange, decimals: xDecimals)
+
+        return AccessibleChartDescriptor(
+            title: title,
+            summary: summary,
+            xAxis: xAxis,
+            yAxis: AccessibleChartNumericAxis(title: yAxisTitle, range: yRange, format: yFormat),
+            series: builtSeries
+        )
+    }
+
+    /// Builds a categorical sector/pie `AccessibleChartDescriptor` including every plotted slice.
+    static func categorical(
+        title: String,
+        summary: String? = nil,
+        categoryAxisTitle: String = "Category",
+        yAxisTitle: String = "Value",
+        yFormat: AccessibleChartValueFormat = .currency(decimals: 2),
+        slices: [(label: String, value: Double)]
+    ) -> AccessibleChartDescriptor? {
+        guard !slices.isEmpty else { return nil }
+
+        let total = slices.reduce(0.0) { $0 + ($1.value.isFinite ? $1.value : 0) }
+        var seen = Set<String>()
+        var categoryOrder: [String] = []
+        for slice in slices where seen.insert(slice.label).inserted {
+            categoryOrder.append(slice.label)
+        }
+
+        let maxVal = slices.map(\.value).filter(\.isFinite).max() ?? 1
+        let yRange = sanitizedChartRange(0, maxVal, minimumSpan: defaultMinSpan(for: yFormat))
+
+        let points: [AccessibleChartPoint] = slices.map { slice in
+            let pct = total > 0 ? slice.value / total : 0
+            let formattedVal = yFormat.format(slice.value)
+            return AccessibleChartPoint(
+                category: slice.label,
+                y: slice.value,
+                label: "\(slice.label): \(formattedVal) (\(formatPercent(pct)))"
+            )
+        }
+
+        let resolvedSummary: String
+        if let summary, !summary.isEmpty {
+            resolvedSummary = summary
+        } else {
+            let breakdown = slices.map { slice -> String in
+                let pct = total > 0 ? slice.value / total : 0
+                return "\(slice.label) \(yFormat.format(slice.value)) (\(formatPercent(pct)))"
+            }.joined(separator: ", ")
+            resolvedSummary = "\(slices.count) items totaling \(yFormat.format(total)): \(breakdown)."
+        }
+
+        return AccessibleChartDescriptor(
+            title: title,
+            summary: resolvedSummary,
+            xAxis: .categorical(title: categoryAxisTitle, categories: categoryOrder),
+            yAxis: AccessibleChartNumericAxis(title: yAxisTitle, range: yRange, format: yFormat),
+            series: [
+                AccessibleChartSeries(name: title, isContinuous: false, points: points)
+            ]
+        )
+    }
+
+    private static func defaultMinSpan(for format: AccessibleChartValueFormat) -> Double {
+        switch format {
+        case .percent: return 0.01
+        case .leverage: return 1.0
+        case .currency, .wholeDollar, .number: return 1.0
+        }
+    }
+}
+
+// MARK: - Price vs Target Zone Analysis (Intro Guide)
+
+struct PriceTargetZoneSummary: Equatable, Sendable {
+    let buyZones: [ClosedRange<Double>]
+    let sellZones: [ClosedRange<Double>]
+
+    func formattedIntervals(_ zones: [ClosedRange<Double>]) -> String {
+        zones.map { "\(Int($0.lowerBound.rounded())) to \(Int($0.upperBound.rounded()))" }
+            .joined(separator: ", ")
+    }
+}
+
+/// Computes contiguous buy zones (`price < target`) and sell zones (`price > target`)
+/// using linear crossing interpolation matching `zoneBackground`.
+func analyzePriceTargetZones(
+    points: [(x: Double, price: Double, target: Double)]
+) -> PriceTargetZoneSummary {
+    guard points.count >= 2 else {
+        return PriceTargetZoneSummary(buyZones: [], sellZones: [])
+    }
+
+    var buyZones: [ClosedRange<Double>] = []
+    var sellZones: [ClosedRange<Double>] = []
+
+    var activeIsBuy: Bool?
+    var activeStart: Double = points[0].x
+
+    func finishZone(endX: Double) {
+        guard let isBuy = activeIsBuy, endX > activeStart else { return }
+        if isBuy {
+            buyZones.append(activeStart...endX)
+        } else {
+            sellZones.append(activeStart...endX)
+        }
+    }
+
+    for i in 0..<(points.count - 1) {
+        let p0 = points[i]
+        let p1 = points[i + 1]
+        let d0 = p0.price - p0.target
+        let d1 = p1.price - p1.target
+
+        if d0 * d1 >= 0 {
+            let isBuy = (d0 < 0) || (d0 == 0 && d1 < 0)
+            if activeIsBuy == nil {
+                activeIsBuy = isBuy
+                activeStart = p0.x
+            } else if activeIsBuy != isBuy {
+                finishZone(endX: p0.x)
+                activeIsBuy = isBuy
+                activeStart = p0.x
+            }
+        } else {
+            let t = d0 / (d0 - d1)
+            let cx = p0.x + t * (p1.x - p0.x)
+            let firstIsBuy = d0 < 0
+            if activeIsBuy == nil {
+                activeIsBuy = firstIsBuy
+                activeStart = p0.x
+            } else if activeIsBuy != firstIsBuy {
+                finishZone(endX: p0.x)
+                activeIsBuy = firstIsBuy
+                activeStart = p0.x
+            }
+            finishZone(endX: cx)
+            activeIsBuy = !firstIsBuy
+            activeStart = cx
+        }
+    }
+
+    if let last = points.last {
+        finishZone(endX: last.x)
+    }
+
+    return PriceTargetZoneSummary(buyZones: buyZones, sellZones: sellZones)
+}
+
+// MARK: - View Modifier
+
+extension View {
+    /// Attaches an accessible label and Audio Graphs `AXChartDescriptor` to a chart view.
+    /// Collapses raw chart marks/overlays into a single focusable chart element when a descriptor is present.
+    @ViewBuilder
+    func accessibleChart(
+        label: String? = nil,
+        descriptor: AccessibleChartDescriptor?
+    ) -> some View {
+        if let descriptor {
+            let resolvedLabel = (label?.isEmpty == false) ? label! : descriptor.accessibilityLabel
+            self
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(resolvedLabel)
+                .accessibilityChartDescriptor(descriptor)
+        } else if let label, !label.isEmpty {
+            self.accessibilityLabel(label)
+        } else {
+            self
+        }
+    }
+}

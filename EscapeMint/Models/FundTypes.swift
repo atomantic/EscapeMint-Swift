@@ -232,7 +232,6 @@ struct FundSummary {
     let closedHistoryFingerprint: String?
 
     // Effective values — prefer closedMetrics for closed funds, fall back to state/metrics
-    var effectiveInvested: Double { closedMetrics?.totalInvestedUsd ?? state.startInputUsd }
     var effectiveRealized: Double { closedMetrics?.netGainUsd ?? state.realizedGainsUsd }
     var effectiveRealizedAPY: Double { closedMetrics?.apy ?? realizedAPY }
     var effectiveLiquidAPY: Double { closedMetrics?.apy ?? liquidAPY }

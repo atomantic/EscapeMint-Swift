@@ -3,6 +3,7 @@ import SwiftUI
 struct IntroGuideView: View {
     @Binding var isPresented: Bool
     @State private var currentStep = 1
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var modePreloader: ModeComparisonPreloader { .shared }
@@ -31,7 +32,9 @@ struct IntroGuideView: View {
                     }
 
                     Text(stepData.title)
-                        .font(.title2).fontWeight(.bold).foregroundColor(.textPrimary)
+                        .font(.title2).fontWeight(.bold).foregroundStyle(.textPrimary)
+                        .sectionHeading()
+                        .accessibilityFocused($isStepTitleFocused)
 
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(stepData.content.enumerated()), id: \.offset) { _, item in
@@ -55,6 +58,11 @@ struct IntroGuideView: View {
         .frame(minWidth: 700, idealWidth: 900, minHeight: 500, idealHeight: 700)
         #endif
         .task { ModeComparisonPreloader.shared.preload() }
+        .onChange(of: currentStep) { _, _ in
+            Task { @MainActor in
+                isStepTitleFocused = true
+            }
+        }
     }
 
     // MARK: - Header
@@ -64,15 +72,15 @@ struct IntroGuideView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Image(systemName: "leaf.fill").foregroundColor(.mint)
-                    Text("EscapeMint").font(.headline).fontWeight(.bold).foregroundColor(.textPrimary)
+                    Image(systemName: "leaf.fill").foregroundStyle(.mint)
+                    Text("EscapeMint").font(.headline).fontWeight(.bold).foregroundStyle(.textPrimary)
                 }
-                Text("Introduction Guide")
-                    .font(.caption).foregroundColor(.textMuted)
+                Text("Strategy Guide")
+                    .font(.caption).foregroundStyle(.textMuted)
             }
             Spacer()
             Text("Step \(currentStep) of \(totalSteps)")
-                .font(.caption).foregroundColor(.textSecondary)
+                .font(.caption).foregroundStyle(.textSecondary)
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(Color.bgCard.opacity(0.5))
@@ -113,6 +121,7 @@ struct IntroGuideView: View {
     private var progressButtons: some View {
         HStack(spacing: 4) {
             ForEach(1...totalSteps, id: \.self) { step in
+                let state = IntroStepState.state(for: step, currentStep: currentStep)
                 Button {
                     if reduceMotion {
                         currentStep = step
@@ -122,16 +131,30 @@ struct IntroGuideView: View {
                         }
                     }
                 } label: {
-                    Capsule()
-                        .fill(step == currentStep ? Color.mint : step < currentStep ? Color.mint.opacity(0.5) : Color.textMuted.opacity(0.3))
-                        .frame(width: step == currentStep ? 20 : 8, height: 8)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        switch state {
+                        case .current:
+                            Capsule()
+                                .fill(Color.mint)
+                                .overlay { Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1) }
+                                .frame(width: 20, height: 8)
+                        case .completed:
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.mint)
+                        case .upcoming:
+                            Circle()
+                                .stroke(Color.textMuted, lineWidth: 1.5)
+                                .frame(width: 8, height: 8)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Step \(step) of \(totalSteps)")
-                .accessibilityValue(step == currentStep ? "Current step" : "")
-                .accessibilityAddTraits(step == currentStep ? .isSelected : [])
+                .accessibilityValue(state.accessibilityValue)
+                .accessibilityAddTraits(state == .current ? .isSelected : [])
                 .id(step)
                 #if os(macOS)
                 .focusable()
@@ -147,7 +170,7 @@ struct IntroGuideView: View {
         switch item {
         case .text(let str):
             Text(str)
-                .font(.body).foregroundColor(.textSecondary)
+                .font(.body).foregroundStyle(.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .quote(let str):
@@ -156,7 +179,7 @@ struct IntroGuideView: View {
                     .fill(Color.blue)
                     .frame(width: 3)
                 Text(str)
-                    .font(.callout).italic().foregroundColor(.textMuted)
+                    .font(.callout).italic().foregroundStyle(.textMuted)
                     .padding(.leading, 12)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -164,9 +187,9 @@ struct IntroGuideView: View {
         case .bullet(let str):
             HStack(alignment: .top, spacing: 8) {
                 Text("\u{2022}")
-                    .font(.body).foregroundColor(.mint)
+                    .font(.body).foregroundStyle(.mint)
                 Text(str)
-                    .font(.body).foregroundColor(.textSecondary)
+                    .font(.body).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 16)
@@ -174,9 +197,9 @@ struct IntroGuideView: View {
         case .crossBullet(let str):
             HStack(alignment: .top, spacing: 8) {
                 Text("\u{2717}")
-                    .font(.body).foregroundColor(.red)
+                    .font(.body).foregroundStyle(.red)
                 Text(str)
-                    .font(.body).foregroundColor(.textSecondary)
+                    .font(.body).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 16)
@@ -184,31 +207,31 @@ struct IntroGuideView: View {
         case .boldLabel(let label, let color, let text):
             (Text(label)
                 .font(.body).fontWeight(.bold)
-                .foregroundColor(labelColor(color))
+                .foregroundStyle(labelColor(color))
             + Text(" " + text)
-                .font(.body).foregroundColor(.textSecondary))
+                .font(.body).foregroundStyle(.textSecondary))
             .fixedSize(horizontal: false, vertical: true)
 
         case .warning(let str):
             HStack(alignment: .top, spacing: 8) {
                 Text("!")
-                    .font(.callout).fontWeight(.bold).foregroundColor(.orange)
+                    .font(.callout).fontWeight(.bold).foregroundStyle(.orange)
                     .frame(width: 20, height: 20)
                     .background(Color.orange.opacity(0.2))
-                    .cornerRadius(4)
+                    .clipShape(.rect(cornerRadius: 4))
                 Text(str)
-                    .font(.callout).foregroundColor(.orange)
+                    .font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(12)
             .background(Color.orange.opacity(0.1))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-            .cornerRadius(8)
+            .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+            .clipShape(.rect(cornerRadius: 8))
 
         case .link(let text, let label):
             HStack(spacing: 4) {
-                Text(text).font(.body).foregroundColor(.textSecondary)
-                Text(label).font(.body).foregroundColor(.blue)
+                Text(text).font(.body).foregroundStyle(.textSecondary)
+                Text(label).font(.body).foregroundStyle(.blue)
             }
         }
     }
@@ -251,20 +274,20 @@ struct IntroGuideView: View {
     private var disclaimerBanner: some View {
         HStack(alignment: .top, spacing: 10) {
             Text("!")
-                .font(.title3).fontWeight(.bold).foregroundColor(.orange)
+                .font(.title3).fontWeight(.bold).foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Financial Disclaimer")
-                    .font(.callout).fontWeight(.semibold).foregroundColor(.orange)
+                    .font(.callout).fontWeight(.semibold).foregroundStyle(.orange)
                 Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
-                    .font(.caption).foregroundColor(.textSecondary)
+                    .font(.caption).foregroundStyle(.textSecondary)
                 Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
-                    .font(.caption).fontWeight(.medium).foregroundColor(.orange)
+                    .font(.caption).fontWeight(.medium).foregroundStyle(.orange)
             }
         }
         .padding(12)
         .background(Color.orange.opacity(0.1))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1))
-        .cornerRadius(8)
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - Footer Navigation
@@ -285,7 +308,8 @@ struct IntroGuideView: View {
                         }
                     } label: {
                         Text("\u{2190} Previous")
-                            .font(.callout).foregroundColor(.textSecondary)
+                            .font(.callout).foregroundStyle(.textSecondary)
+                            .minAccessibleTarget()
                     }
                     .buttonStyle(.plain)
                 }
@@ -298,7 +322,8 @@ struct IntroGuideView: View {
                     isPresented = false
                 } label: {
                     Text("Close")
-                        .font(.callout).foregroundColor(.textMuted)
+                        .font(.callout).foregroundStyle(.textMuted)
+                        .minAccessibleTarget()
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 12)
@@ -324,7 +349,19 @@ struct IntroGuideView: View {
                         isPresented = false
                         NotificationCenter.default.postSelectBacktest()
                     } label: {
-                        Text("Launch Backtest \u{2192}")
+                        Text("Open Backtest")
+                            .font(.callout).fontWeight(.medium)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.mint)
+                    .padding(.trailing, 4)
+
+                    Button {
+                        introCompleted = true
+                        isPresented = false
+                        NotificationCenter.default.postSelectDashboard()
+                    } label: {
+                        Text("Go to Dashboard \u{2192}")
                             .font(.callout).fontWeight(.medium)
                     }
                     .buttonStyle(.borderedProminent).tint(.mint)
@@ -334,7 +371,7 @@ struct IntroGuideView: View {
 
             // Footer disclaimer
             Text("Not financial advice. Use at your own risk.")
-                .font(.caption2).foregroundColor(.textMuted)
+                .font(.caption2).foregroundStyle(.textMuted)
                 .padding(.bottom, 8)
         }
         .background(Color.bgCard.opacity(0.5))

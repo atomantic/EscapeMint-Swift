@@ -58,6 +58,72 @@ func soldFraction(shares: Double?, remainingShares: Double, value: Double, amoun
 
 // MARK: - Core Computations
 
+/// Incremental expected-target accumulator using a discount-factor sum so each
+/// chronological trade updates state in O(1) and `target(asOf:)` evaluates in O(1).
+/// Trades must be applied in chronological order.
+struct ExpectedTargetAccumulator {
+    private let targetApy: Double
+    private let isAccumulateMode: Bool
+    private var epochDate: String?
+    private var discountedSum = 0.0
+    private var startInput = 0.0
+    private var totalBuys = 0.0
+    private var totalSells = 0.0
+    private var sumShares = 0.0
+
+    init(config: FundConfig) {
+        self.targetApy = config.target_apy ?? 0
+        self.isAccumulateMode = config.accumulate == true
+    }
+
+    mutating func apply(_ trade: Trade) {
+        sumShares = trackShares(trade: trade, currentShares: sumShares)
+
+        if trade.type == .buy {
+            totalBuys += trade.amountUsd
+            startInput += trade.amountUsd
+            if targetApy != 0 {
+                if let epoch = epochDate {
+                    let days = Double(daysBetween(epoch, trade.date))
+                    let contribution = days == 0
+                        ? trade.amountUsd
+                        : trade.amountUsd * pow(1.0 + targetApy, -days / FundMath.daysPerYear)
+                    discountedSum += contribution
+                } else {
+                    epochDate = trade.date
+                    discountedSum = trade.amountUsd
+                }
+            }
+        } else {
+            totalSells += trade.amountUsd
+            if detectFullLiquidation(trade: trade, sumShares: sumShares, totalBuys: totalBuys, totalSells: totalSells) {
+                epochDate = nil
+                discountedSum = 0
+                startInput = 0
+                totalBuys = 0
+                totalSells = 0
+                sumShares = 0
+            } else if isAccumulateMode {
+                totalSells = 0
+            } else if startInput > 0 {
+                let sellFraction = soldFraction(
+                    shares: trade.shares, remainingShares: sumShares,
+                    value: trade.value ?? 0, amount: trade.amountUsd, costBasis: startInput
+                )
+                discountedSum *= (1 - sellFraction)
+                startInput = max(0, startInput * (1 - sellFraction))
+            }
+        }
+    }
+
+    func target(asOf date: String) -> Double {
+        if targetApy == 0 { return startInput }
+        guard let epochDate, discountedSum != 0 else { return 0 }
+        let days = Double(daysBetween(epochDate, date))
+        return days == 0 ? discountedSum : discountedSum * pow(1.0 + targetApy, days / FundMath.daysPerYear)
+    }
+}
+
 func computeExpectedTarget(config: FundConfig, trades: [Trade], asOfDate: String) -> Double {
     let targetApy = config.target_apy ?? 0
     var startInput = 0.0
@@ -163,9 +229,9 @@ func computeCashInterest(config: FundConfig, trades: [Trade], cashflows: [CashFl
 
     for event in events {
         if daysBetween(event.date, asOfDate) < 0 { continue }
-        if daysBetween(lastDate, event.date) < 0 { continue }
-
         let periodDays = daysBetween(lastDate, event.date)
+        if periodDays < 0 { continue }
+
         if periodDays > 0 && currentCash > 0 {
             totalInterest += currentCash * (pow(1.0 + cashApy, Double(periodDays) / FundMath.daysPerYear) - 1.0)
         }
@@ -559,7 +625,7 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
 
 // MARK: - Per-Entry Computed Data (for entries table columns)
 
-struct ComputedEntryRow {
+struct ComputedEntryRow: Equatable {
     let extracted: Double
     let realized: Double
     let liquidPnl: Double
@@ -578,7 +644,7 @@ struct ComputedEntryRow {
 func computeEntryRows(entries: [FundEntry], config: FundConfig) -> [ComputedEntryRow] {
     // Derivatives funds use chart data for per-entry metrics
     if config.fund_type == .derivatives {
-        return computeDerivativesEntryRows(entries: entries, config: config)
+        return computeDerivativesEntryRows(entries: entries)
     }
 
     let isCash = isCashFund(config.fund_type)
