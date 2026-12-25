@@ -73,3 +73,40 @@ func formatWidgetCurrency(_ value: Double) -> String {
     let formatter = value >= 1000 ? _widgetCurrencyFormatterCompact : _widgetCurrencyFormatterFull
     return currencyString(value, using: formatter)
 }
+
+// MARK: - Widget Accessibility & Signed Value Formatters
+
+/// Format a percentage gain/loss with an explicit leading `+` or `-` sign
+/// (e.g. `"+15.2%"`, `"-2.1%"`, `"+0.0%"`) so direction is conveyed without relying
+/// solely on color or decorative arrows.
+func formatWidgetGainPct(_ pct: Double) -> String {
+    let normalized = abs(pct) < 0.05 ? 0.0 : pct
+    return String(format: "%+.1f%%", normalized)
+}
+
+/// Format a currency delta with an explicit leading `+` or `-` sign using compact
+/// widget currency formatting for the magnitude (e.g. `"+$1,235"`, `"-$800"`, `"+$42.50"`).
+func formatWidgetSignedCurrency(_ value: Double) -> String {
+    let magnitude = formatWidgetCurrency(abs(value))
+    if value < 0 && abs(value) >= 0.005 {
+        return "-\(magnitude)"
+    }
+    return "+\(magnitude)"
+}
+
+/// Build a concise VoiceOver label for a widget fund row covering ticker,
+/// platform (when present), value, signed gain percentage, and due action.
+func widgetFundAccessibilityLabel(_ fund: WidgetFundSnapshot) -> String {
+    var parts: [String] = [fund.ticker]
+    let platform = fund.platform.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !platform.isEmpty {
+        parts.append(platform)
+    }
+    parts.append(formatWidgetCurrency(fund.value))
+    parts.append(formatWidgetGainPct(fund.gainPct))
+    if fund.isDueForAction {
+        let action = fund.recommendedAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        parts.append(action.isEmpty ? "action due" : "\(action) due")
+    }
+    return parts.joined(separator: ", ")
+}

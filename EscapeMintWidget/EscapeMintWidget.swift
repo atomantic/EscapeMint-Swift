@@ -1,5 +1,10 @@
 import WidgetKit
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 // MARK: - Timeline Provider
 
@@ -87,6 +92,70 @@ struct PortfolioEntry: TimelineEntry {
 
 // WidgetSnapshot and WidgetFundSnapshot are defined in Shared/WidgetSnapshotModels.swift
 
+// MARK: - Adaptive AA Color Palette
+
+private enum WidgetPalette {
+    private static func adaptive(
+        light: (r: CGFloat, g: CGFloat, b: CGFloat),
+        dark: (r: CGFloat, g: CGFloat, b: CGFloat)
+    ) -> Color {
+        #if canImport(UIKit)
+        Color(uiColor: UIColor { traits in
+            let c = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1)
+        })
+        #elseif canImport(AppKit)
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let c = isDark ? dark : light
+            return NSColor(srgbRed: c.r / 255, green: c.g / 255, blue: c.b / 255, alpha: 1)
+        })
+        #else
+        Color(red: light.r / 255, green: light.g / 255, blue: light.b / 255)
+        #endif
+    }
+
+    // Foreground colors meeting WCAG 2.2 AA (>= 4.5:1) on light (#F2F2F7, #FFFFFF)
+    // and dark (#2C2C2E, #1C1C1E) widget surfaces.
+    static let positive = adaptive(light: (4, 120, 87), dark: (74, 222, 128))
+    static let negative = adaptive(light: (185, 28, 28), dark: (248, 113, 113))
+    static let due = adaptive(light: (194, 65, 12), dark: (251, 191, 36))
+
+    // High-contrast badge fills behind `.white` text (>= 4.5:1).
+    static let dueBadge = Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255)
+    static let buyBadge = Color(red: 4 / 255, green: 120 / 255, blue: 87 / 255)
+    static let sellBadge = Color(red: 185 / 255, green: 28 / 255, blue: 28 / 255)
+    static let neutralBadge = Color(red: 75 / 255, green: 85 / 255, blue: 99 / 255)
+
+    static func gain(_ value: Double) -> Color {
+        value >= 0 ? positive : negative
+    }
+
+    static func actionBadge(for action: String) -> Color {
+        switch action {
+        case "BUY": return buyBadge
+        case "SELL": return sellBadge
+        default: return neutralBadge
+        }
+    }
+}
+
+private extension View {
+    /// Group a fund row into a single VoiceOver element with a concise spoken label,
+    /// while preserving `.redacted(reason: .placeholder)` behavior so placeholder rows
+    /// do not leak unredacted custom labels.
+    @ViewBuilder
+    func widgetFundAccessibility(fund: WidgetFundSnapshot, isPlaceholder: Bool) -> some View {
+        if isPlaceholder {
+            self.accessibilityElement(children: .combine)
+        } else {
+            self
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(widgetFundAccessibilityLabel(fund))
+        }
+    }
+}
+
 // MARK: - Empty State View
 
 private struct WidgetEmptyState: View {
@@ -98,6 +167,7 @@ private struct WidgetEmptyState: View {
             Image(systemName: "leaf.fill")
                 .font(family == .systemSmall ? .title3 : .title2)
                 .foregroundColor(.mint)
+                .accessibilityHidden(true)
             Text("EscapeMint")
                 .font(family == .systemSmall ? .caption : .callout)
                 .fontWeight(.semibold)
@@ -107,6 +177,7 @@ private struct WidgetEmptyState: View {
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
         }
+        .accessibilityElement(children: .combine)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -120,6 +191,7 @@ private struct WidgetBranding: View {
             Image(systemName: "leaf.fill")
                 .foregroundColor(.mint)
                 .font(.subheadline)
+                .accessibilityHidden(true)
             Text("EscapeMint")
                 .font(font).fontWeight(.semibold)
                 .foregroundColor(.secondary)
@@ -134,10 +206,11 @@ private struct GainChangeView: View {
         HStack(spacing: 4) {
             Image(systemName: pct >= 0 ? "arrow.up.right" : "arrow.down.right")
                 .font(.caption)
-            Text(String(format: "%.1f%%", pct))
+                .accessibilityHidden(true)
+            Text(formatWidgetGainPct(pct))
                 .font(font).fontWeight(.medium)
         }
-        .foregroundColor(pct >= 0 ? .green : .red)
+        .foregroundColor(WidgetPalette.gain(pct))
     }
 }
 
@@ -159,30 +232,33 @@ struct SmallWidgetView: View {
                         Image(systemName: "leaf.fill")
                             .foregroundColor(.mint)
                             .font(.caption2)
+                            .accessibilityHidden(true)
                         if entry.actionableCount > 0 {
                             Spacer()
                             Text("\(entry.actionableCount) due")
                                 .font(.caption2).fontWeight(.semibold)
-                                .foregroundColor(.orange)
+                                .foregroundColor(WidgetPalette.due)
                         }
                     }
                     Spacer(minLength: 0)
                     Text(formatWidgetCurrency(entry.totalValue))
-                        .font(.system(size: 34, weight: .bold))
+                        .font(.largeTitle).fontWeight(.bold)
                         .minimumScaleFactor(0.5)
                         .lineLimit(1)
                     HStack(spacing: 3) {
                         Image(systemName: entry.totalGainPct >= 0 ? "arrow.up.right" : "arrow.down.right")
                             .font(.caption2)
-                        Text(String(format: "%.1f%%", entry.totalGainPct))
+                            .accessibilityHidden(true)
+                        Text(formatWidgetGainPct(entry.totalGainPct))
                             .font(.subheadline).fontWeight(.medium)
                     }
-                    .foregroundColor(entry.totalGainPct >= 0 ? .green : .red)
+                    .foregroundColor(WidgetPalette.gain(entry.totalGainPct))
                     Spacer(minLength: 0)
                     Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
+                .accessibilityElement(children: .combine)
                 .redacted(reason: entry.state == .placeholder ? .placeholder : [])
             }
         }
@@ -209,9 +285,10 @@ struct MediumWidgetView: View {
                         if entry.actionableCount > 0 {
                             Text("\(entry.actionableCount) action\(entry.actionableCount == 1 ? "" : "s") due")
                                 .font(.caption)
-                                .foregroundColor(.orange)
+                                .foregroundColor(WidgetPalette.due)
                         }
                     }
+                    .accessibilityElement(children: .combine)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                     Divider()
@@ -224,10 +301,11 @@ struct MediumWidgetView: View {
                                 Spacer()
                                 Text(formatWidgetCurrency(fund.value))
                                     .font(.caption)
-                                Text(String(format: "%+.1f%%", fund.gainPct))
+                                Text(formatWidgetGainPct(fund.gainPct))
                                     .font(.caption)
-                                    .foregroundColor(fund.gainPct >= 0 ? .green : .red)
+                                    .foregroundColor(WidgetPalette.gain(fund.gainPct))
                             }
+                            .widgetFundAccessibility(fund: fund, isPlaceholder: entry.state == .placeholder)
                         }
                         if entry.topFunds.isEmpty {
                             Text("No funds yet")
@@ -252,31 +330,35 @@ struct LargeWidgetView: View {
                 WidgetEmptyState(message: entry.emptyMessage)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        WidgetBranding(font: .subheadline)
-                        Spacer()
-                        if entry.actionableCount > 0 {
-                            Text("\(entry.actionableCount) due")
-                                .font(.subheadline).fontWeight(.medium)
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.orange).cornerRadius(8)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            WidgetBranding(font: .subheadline)
+                            Spacer()
+                            if entry.actionableCount > 0 {
+                                Text("\(entry.actionableCount) due")
+                                    .font(.subheadline).fontWeight(.medium)
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(WidgetPalette.dueBadge).cornerRadius(8)
+                            }
                         }
-                    }
 
-                    Text(formatWidgetCurrency(entry.totalValue))
-                        .font(.largeTitle).fontWeight(.bold)
-                        .minimumScaleFactor(0.7)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Image(systemName: entry.totalGainPct >= 0 ? "arrow.up.right" : "arrow.down.right")
-                            .font(.subheadline)
-                        Text(formatWidgetCurrency(abs(entry.totalGainUsd)))
-                            .font(.title3)
-                        Text(String(format: "(%+.1f%%)", entry.totalGainPct))
-                            .font(.title3)
+                        Text(formatWidgetCurrency(entry.totalValue))
+                            .font(.largeTitle).fontWeight(.bold)
+                            .minimumScaleFactor(0.7)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Image(systemName: entry.totalGainPct >= 0 ? "arrow.up.right" : "arrow.down.right")
+                                .font(.subheadline)
+                                .accessibilityHidden(true)
+                            Text(formatWidgetSignedCurrency(entry.totalGainUsd))
+                                .font(.title3)
+                            Text("(\(formatWidgetGainPct(entry.totalGainPct)))")
+                                .font(.title3)
+                        }
+                        .foregroundColor(WidgetPalette.gain(entry.totalGainPct))
                     }
-                    .foregroundColor(entry.totalGainPct >= 0 ? .green : .red)
+                    .accessibilityElement(children: .combine)
 
                     Divider()
 
@@ -292,19 +374,20 @@ struct LargeWidgetView: View {
                             VStack(alignment: .trailing, spacing: 1) {
                                 Text(formatWidgetCurrency(fund.value))
                                     .font(.body)
-                                Text(String(format: "%+.1f%%", fund.gainPct))
+                                Text(formatWidgetGainPct(fund.gainPct))
                                     .font(.caption)
-                                    .foregroundColor(fund.gainPct >= 0 ? .green : .red)
+                                    .foregroundColor(WidgetPalette.gain(fund.gainPct))
                             }
                             if fund.isDueForAction, let action = fund.recommendedAction {
                                 Text(action)
                                     .font(.caption).fontWeight(.bold)
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 6).padding(.vertical, 3)
-                                    .background(action == "BUY" ? Color.green : action == "SELL" ? Color.red : Color.gray)
+                                    .background(WidgetPalette.actionBadge(for: action))
                                     .cornerRadius(4)
                             }
                         }
+                        .widgetFundAccessibility(fund: fund, isPlaceholder: entry.state == .placeholder)
                     }
 
                     if entry.topFunds.isEmpty {
