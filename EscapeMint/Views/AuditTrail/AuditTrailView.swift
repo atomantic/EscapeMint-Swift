@@ -22,7 +22,8 @@ struct AuditTrailView: View {
     @State private var debouncedTickerSearch: String = ""
     @State private var dateFrom: Date? = nil
     @State private var dateTo: Date? = nil
-    @State private var report: Report = Report([])
+    @State private var reportState = ReportState()
+    @State private var recomputeNonce: Int = 0
 
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
@@ -31,7 +32,7 @@ struct AuditTrailView: View {
 
     static let tickerDebounceDelay: Duration = .milliseconds(200)
 
-    private struct FilterKey: Equatable {
+    struct FilterKey: Equatable, Sendable {
         let revision: Int
         let platform: String?
         let action: FundAction?
@@ -40,7 +41,60 @@ struct AuditTrailView: View {
         let dateTo: Date?
     }
 
-    private var filterKey: FilterKey {
+    private struct ComputeTaskID: Equatable {
+        let key: FilterKey
+        let nonce: Int
+    }
+
+    struct ReportState: Sendable {
+        private(set) var completedKey: FilterKey?
+        private(set) var completedReport: Report?
+
+        /// Returns the completed report only when it matches the currently visible
+        /// filter and store revision state.
+        func currentReport(for visibleKey: FilterKey) -> Report? {
+            guard completedKey == visibleKey else { return nil }
+            return completedReport
+        }
+
+        /// True while waiting for initial computation, ticker debounce, or off-main
+        /// recomputation to settle for `visibleKey`.
+        func isUpdating(for visibleKey: FilterKey) -> Bool {
+            currentReport(for: visibleKey) == nil
+        }
+
+        /// Distinguishes initial load from subsequent filter/revision updates.
+        var hasCompletedOnce: Bool {
+            completedReport != nil
+        }
+
+        /// Publishes a computed report only when its captured `key` still matches
+        /// `currentVisibleKey`. Returns `true` if published, `false` if discarded.
+        @discardableResult
+        mutating func publish(
+            _ report: Report,
+            for key: FilterKey,
+            currentVisibleKey: FilterKey
+        ) -> Bool {
+            guard key == currentVisibleKey else { return false }
+            completedKey = key
+            completedReport = report
+            return true
+        }
+    }
+
+    private var visibleFilterKey: FilterKey {
+        FilterKey(
+            revision: store.revision,
+            platform: platformFilter,
+            action: actionFilter,
+            ticker: tickerSearch,
+            dateFrom: dateFrom,
+            dateTo: dateTo
+        )
+    }
+
+    private var computeFilterKey: FilterKey {
         FilterKey(
             revision: store.revision,
             platform: platformFilter,
@@ -49,6 +103,10 @@ struct AuditTrailView: View {
             dateFrom: dateFrom,
             dateTo: dateTo
         )
+    }
+
+    private var computeTaskID: ComputeTaskID {
+        ComputeTaskID(key: computeFilterKey, nonce: recomputeNonce)
     }
 
     /// Rows and totals share the same complete filter result, even when the
@@ -113,6 +171,7 @@ struct AuditTrailView: View {
     }
 
     var body: some View {
+        let currentReport = reportState.currentReport(for: visibleFilterKey)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -132,11 +191,11 @@ struct AuditTrailView: View {
                 // Stats Cards
                 #if os(macOS)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
-                    statsCards(report)
+                    statsCards(currentReport)
                 }
                 #else
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
-                    statsCards(report)
+                    statsCards(currentReport)
                 }
                 #endif
 
@@ -148,27 +207,31 @@ struct AuditTrailView: View {
                 #endif
 
                 // Entries
-                if report.entries.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "list.clipboard")
-                            .font(.largeTitle).foregroundStyle(.mint)
-                            .accessibilityHidden(true)
-                        Text("No entries found")
-                            .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
-                            .sectionHeading()
-                        Text("Adjust your filters or add entries to your funds.")
-                            .font(.subheadline).foregroundStyle(.textSecondary)
-                            .multilineTextAlignment(.center)
+                if let report = currentReport {
+                    if report.entries.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "list.clipboard")
+                                .font(.largeTitle).foregroundStyle(.mint)
+                                .accessibilityHidden(true)
+                            Text("No entries found")
+                                .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                                .sectionHeading()
+                            Text("Adjust your filters or add entries to your funds.")
+                                .font(.subheadline).foregroundStyle(.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 200)
+                        .background(Color.bgCard)
+                        .clipShape(.rect(cornerRadius: 8))
+                    } else {
+                        #if os(macOS)
+                        macEntriesTable(report.entries)
+                        #else
+                        iosEntriesList(report.entries)
+                        #endif
                     }
-                    .frame(maxWidth: .infinity, minHeight: 200)
-                    .background(Color.bgCard)
-                    .clipShape(.rect(cornerRadius: 8))
                 } else {
-                    #if os(macOS)
-                    macEntriesTable(report.entries)
-                    #else
-                    iosEntriesList(report.entries)
-                    #endif
+                    loadingEntriesView
                 }
             }
             .padding()
@@ -178,22 +241,28 @@ struct AuditTrailView: View {
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
         }
         .task(id: tickerSearch) {
-            if let settled = await Self.debouncedQuery(for: tickerSearch) {
+            guard let settled = await Self.debouncedQuery(for: tickerSearch) else { return }
+            if debouncedTickerSearch == settled {
+                if reportState.isUpdating(for: visibleFilterKey) {
+                    recomputeNonce &+= 1
+                }
+            } else {
                 debouncedTickerSearch = settled
             }
         }
-        .task(id: filterKey) {
-            let fromStr = dateFrom.map { isoDateFormatter.string(from: $0) }
-            let toStr = dateTo.map { isoDateFormatter.string(from: $0) }
+        .task(id: computeTaskID) {
+            let capturedKey = computeFilterKey
+            let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
+            let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
             if let computed = await Self.computeReportOffMain(
                 entries: allEntries,
-                platform: platformFilter,
-                action: actionFilter,
-                ticker: debouncedTickerSearch,
+                platform: capturedKey.platform,
+                action: capturedKey.action,
+                ticker: capturedKey.ticker,
                 from: fromStr,
                 to: toStr
             ) {
-                report = computed
+                reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey)
             }
         }
         #if os(iOS)
@@ -205,13 +274,34 @@ struct AuditTrailView: View {
     // MARK: - Stats Cards Content
 
     @ViewBuilder
-    private func statsCards(_ s: Report) -> some View {
-        let netFlow = s.buys - s.sells
-        MetricCard(label: "Entries", value: "\(s.entries.count)")
-        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
-        MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
-        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
+    private func statsCards(_ s: Report?) -> some View {
+        if let s {
+            let netFlow = s.buys - s.sells
+            MetricCard(label: "Entries", value: "\(s.entries.count)")
+            MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
+            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+            MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
+            MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
+        } else {
+            let statusText = reportState.hasCompletedOnce ? "Updating" : "Loading"
+            MetricCard(label: "Entries", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Buys", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Sells", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Net Flow", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Dividends", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+        }
+    }
+
+    private var loadingEntriesView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text(reportState.hasCompletedOnce ? "Updating audit entries\u{2026}" : "Loading audit entries\u{2026}")
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 200)
+        .background(Color.bgCard)
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - macOS Filters

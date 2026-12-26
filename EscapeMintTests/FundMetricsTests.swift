@@ -1061,4 +1061,150 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(asyncReport?.sells ?? -1, syncReport.sells, accuracy: 0.001)
         XCTAssertEqual(asyncReport?.dividends ?? -1, syncReport.dividends, accuracy: 0.001)
     }
+
+    @MainActor func testAuditReportStateOpeningPopulatedAuditAndChangingFiltersBeforeSettlement() async throws {
+        let fund1 = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500, dividend: 5),
+                FundEntry(date: "2025-01-08", value: 1200, action: .SELL, amount: 250),
+            ]
+        )
+        let fund2 = FundData(
+            platform: "robinhood", ticker: "AAPL",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-05", value: 300, action: .BUY, amount: 300, dividend: 2),
+            ]
+        )
+        let rows = FundDataStore.buildAuditEntries(from: [fund1, fund2])
+
+        // 1. Opening a populated audit must not display an empty $0 report before computation settles.
+        var state = AuditTrailView.ReportState()
+        let initialKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNil(state.currentReport(for: initialKey), "initial open must show loading instead of an empty placeholder")
+        XCTAssertTrue(state.isUpdating(for: initialKey))
+        XCTAssertFalse(state.hasCompletedOnce)
+
+        let initialReport = try XCTUnwrap(await AuditTrailView.computeReportOffMain(entries: rows))
+        XCTAssertTrue(state.publish(initialReport, for: initialKey, currentVisibleKey: initialKey))
+        XCTAssertFalse(state.isUpdating(for: initialKey))
+        XCTAssertTrue(state.hasCompletedOnce)
+        XCTAssertEqual(state.currentReport(for: initialKey)?.entries.count, 3)
+        XCTAssertEqual(state.currentReport(for: initialKey)?.buys ?? -1, 800, accuracy: 0.001)
+
+        // 2. Changing platform/action/date/ticker filters immediately hides the prior report
+        //    so stale totals/rows are never rendered under the new filter selection.
+        let coinbaseKey = AuditTrailView.FilterKey(
+            revision: 1, platform: "coinbase", action: nil, ticker: "", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNil(state.currentReport(for: coinbaseKey), "prior unfiltered totals must not be shown under new platform filter")
+        XCTAssertTrue(state.isUpdating(for: coinbaseKey))
+
+        // 3. If the user changes filters again (action + ticker + date) before the in-flight
+        //    result for `coinbaseKey` settles, publishing the stale result must be rejected.
+        let coinbaseReport = try XCTUnwrap(
+            await AuditTrailView.computeReportOffMain(entries: rows, platform: "coinbase")
+        )
+        let fromDate = Date(timeIntervalSince1970: 1_735_689_600) // 2025-01-01
+        let toDate = Date(timeIntervalSince1970: 1_736_121_600)   // 2025-01-06
+        let robinhoodBuyKey = AuditTrailView.FilterKey(
+            revision: 1, platform: "robinhood", action: .BUY, ticker: "aa",
+            dateFrom: fromDate, dateTo: toDate
+        )
+        XCTAssertFalse(
+            state.publish(coinbaseReport, for: coinbaseKey, currentVisibleKey: robinhoodBuyKey),
+            "stale off-main report must not publish when visible filters have moved on"
+        )
+        XCTAssertNil(state.currentReport(for: robinhoodBuyKey))
+        XCTAssertTrue(state.isUpdating(for: robinhoodBuyKey))
+
+        // 4. Once the matching report settles, it publishes and becomes visible.
+        let robinhoodReport = try XCTUnwrap(
+            await AuditTrailView.computeReportOffMain(
+                entries: rows,
+                platform: "robinhood",
+                action: .BUY,
+                ticker: "aa",
+                from: "2025-01-01",
+                to: "2025-01-06"
+            )
+        )
+        XCTAssertTrue(state.publish(robinhoodReport, for: robinhoodBuyKey, currentVisibleKey: robinhoodBuyKey))
+        XCTAssertFalse(state.isUpdating(for: robinhoodBuyKey))
+        XCTAssertEqual(state.currentReport(for: robinhoodBuyKey)?.entries.count, 1)
+        XCTAssertEqual(state.currentReport(for: robinhoodBuyKey)?.buys ?? -1, 300, accuracy: 0.001)
+
+        // 5. A genuinely empty completed result is distinct from loading/updating.
+        let emptyFilterKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "ZZZZ", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNil(state.currentReport(for: emptyFilterKey))
+        let emptyReport = try XCTUnwrap(
+            await AuditTrailView.computeReportOffMain(entries: rows, ticker: "ZZZZ")
+        )
+        XCTAssertTrue(state.publish(emptyReport, for: emptyFilterKey, currentVisibleKey: emptyFilterKey))
+        let settledEmpty = try XCTUnwrap(state.currentReport(for: emptyFilterKey))
+        XCTAssertTrue(settledEmpty.entries.isEmpty)
+        XCTAssertEqual(settledEmpty.buys, 0)
+
+        // 6. Store revision bump invalidates the visible match until recomputed.
+        let rev2Key = AuditTrailView.FilterKey(
+            revision: 2, platform: nil, action: nil, ticker: "ZZZZ", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNil(state.currentReport(for: rev2Key))
+        XCTAssertTrue(state.isUpdating(for: rev2Key))
+    }
+
+    @MainActor func testAuditTickerDebounceHidesPriorReportUntilSettled() async throws {
+        let rows = FundDataStore.buildAuditEntries(from: [
+            FundData(
+                platform: "coinbase", ticker: "BTC", config: FundConfig(),
+                entries: [FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500)]
+            ),
+            FundData(
+                platform: "robinhood", ticker: "AAPL", config: FundConfig(),
+                entries: [FundEntry(date: "2025-01-02", value: 400, action: .BUY, amount: 400)]
+            ),
+        ])
+
+        var state = AuditTrailView.ReportState()
+        let baseKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "", dateFrom: nil, dateTo: nil
+        )
+        let baseReport = try XCTUnwrap(await AuditTrailView.computeReportOffMain(entries: rows))
+        XCTAssertTrue(state.publish(baseReport, for: baseKey, currentVisibleKey: baseKey))
+        XCTAssertEqual(state.currentReport(for: baseKey)?.entries.count, 2)
+
+        // User types "B" — while debounce is still pending, visible key immediately switches to updating.
+        let typingBKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "B", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNil(state.currentReport(for: typingBKey))
+        XCTAssertTrue(state.isUpdating(for: typingBKey))
+
+        // Debounce for "B" is superseded by "BTC".
+        let supersededDebounce = Task { @MainActor in
+            await AuditTrailView.debouncedQuery(for: "B", delay: .seconds(5))
+        }
+        supersededDebounce.cancel()
+        let cancelledValue = await supersededDebounce.value
+        XCTAssertNil(cancelledValue)
+
+        let settledTicker = try XCTUnwrap(
+            await AuditTrailView.debouncedQuery(for: "BTC", delay: .milliseconds(25))
+        )
+        let settledKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: settledTicker, dateFrom: nil, dateTo: nil
+        )
+        let btcReport = try XCTUnwrap(
+            await AuditTrailView.computeReportOffMain(entries: rows, ticker: settledTicker)
+        )
+        XCTAssertTrue(state.publish(btcReport, for: settledKey, currentVisibleKey: settledKey))
+        XCTAssertEqual(state.currentReport(for: settledKey)?.entries.count, 1)
+        XCTAssertEqual(state.currentReport(for: settledKey)?.buys ?? -1, 500, accuracy: 0.001)
+    }
 }
