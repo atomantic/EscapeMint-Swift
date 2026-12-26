@@ -139,29 +139,51 @@ final class DashboardStateTests: XCTestCase {
 
     // MARK: - CollapsedPlatformsStore
 
-    func testCollapsedPlatformsDefersSeedingUntilStoreFinishesLoading() {
+    func testCollapsedPlatformsSnapshotCompletenessRejectsRecoveryAndPendingStates() {
+        // Recovery reload sets isLoaded before summaries publish.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 3, summaryCount: 0
+        ))
+        // iCloud startup can finish initial pass while funds are still pending download.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 2, fundCount: 3, summaryCount: 3
+        ))
+        // Read error must not seed empty defaults.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: "Couldn't read", pendingFundCount: 0, fundCount: 0, summaryCount: 0
+        ))
+        // Complete snapshot (loaded, no error, no pending funds, summaries matching funds).
+        XCTAssertTrue(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 3, summaryCount: 3
+        ))
+        XCTAssertTrue(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 0, summaryCount: 0
+        ))
+    }
+
+    func testCollapsedPlatformsDefersSeedingUntilPortfolioSnapshotIsComplete() {
         let key = AppStorageKeys.dashboardCollapsed
 
-        // Early onAppear while store.isLoaded is false must not persist an empty default.
-        let beforeLoad = CollapsedPlatformsStore.loadOrSeedDefault(
+        // Incomplete snapshot (recovery reload or pending downloads) must not persist empty defaults.
+        let beforeComplete = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: key,
             closedPlatforms: [],
-            isStoreLoaded: false,
+            isCompleteSnapshot: false,
             defaults: defaults
         )
-        XCTAssertTrue(beforeLoad.keys.isEmpty)
-        XCTAssertFalse(beforeLoad.didResolve)
+        XCTAssertTrue(beforeComplete.keys.isEmpty)
+        XCTAssertFalse(beforeComplete.didResolve)
         XCTAssertNil(defaults.stringArray(forKey: key))
 
-        // Once store.isLoaded becomes true, closed platforms seed as collapsed and persist.
-        let afterLoad = CollapsedPlatformsStore.loadOrSeedDefault(
+        // Once the complete snapshot arrives, closed platforms seed as collapsed and persist.
+        let afterComplete = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: key,
             closedPlatforms: ["robinhood", "coinbase"],
-            isStoreLoaded: true,
+            isCompleteSnapshot: true,
             defaults: defaults
         )
-        XCTAssertEqual(afterLoad.keys, ["closed:robinhood", "closed:coinbase"])
-        XCTAssertTrue(afterLoad.didResolve)
+        XCTAssertEqual(afterComplete.keys, ["closed:robinhood", "closed:coinbase"])
+        XCTAssertTrue(afterComplete.didResolve)
         XCTAssertEqual(Set(defaults.stringArray(forKey: key) ?? []), ["closed:robinhood", "closed:coinbase"])
     }
 
@@ -169,11 +191,11 @@ final class DashboardStateTests: XCTestCase {
         let key = AppStorageKeys.sidebarCollapsed
         CollapsedPlatformsStore.save([], forKey: key, defaults: defaults)
 
-        // An existing saved preference resolves immediately even before store.isLoaded is true.
+        // An existing saved preference resolves immediately even before snapshot completion.
         let loaded = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: key,
             closedPlatforms: ["robinhood"],
-            isStoreLoaded: false,
+            isCompleteSnapshot: false,
             defaults: defaults
         )
         XCTAssertTrue(loaded.keys.isEmpty)

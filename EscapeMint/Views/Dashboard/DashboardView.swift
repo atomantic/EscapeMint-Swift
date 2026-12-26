@@ -102,24 +102,35 @@ private struct MetricsGridWidthKey: PreferenceKey {
 }
 
 /// Loads and persists collapsed platform section keys (`active:<platform>` / `closed:<platform>`).
-/// When no preference is saved yet, waits until `isStoreLoaded` is true before seeding
-/// default-collapsed closed platforms so an early `.onAppear` during progressive load
-/// never persists an empty array and disables the default closed-section collapse.
+/// When no preference is saved yet, waits for a complete portfolio snapshot (loaded, no read
+/// error, no pending iCloud funds, and published summaries matching funds) before seeding
+/// default-collapsed closed platforms so progressive load or recovery reloads never persist an
+/// incomplete default.
 enum CollapsedPlatformsStore {
     static func sectionKey(platform: String, closed: Bool) -> String {
         "\(closed ? "closed" : "active"):\(platform)"
     }
 
+    static func isCompletePortfolioSnapshot(
+        isLoaded: Bool,
+        readError: String?,
+        pendingFundCount: Int,
+        fundCount: Int,
+        summaryCount: Int
+    ) -> Bool {
+        isLoaded && readError == nil && pendingFundCount == 0 && summaryCount == fundCount
+    }
+
     static func loadOrSeedDefault(
         forKey key: String,
         closedPlatforms: some Sequence<String>,
-        isStoreLoaded: Bool,
+        isCompleteSnapshot: Bool,
         defaults: UserDefaults = .standard
     ) -> (keys: Set<String>, didResolve: Bool) {
         if let saved = defaults.stringArray(forKey: key) {
             return (Set(saved), true)
         }
-        guard isStoreLoaded else {
+        guard isCompleteSnapshot else {
             return ([], false)
         }
         let initial = Set(closedPlatforms.map { sectionKey(platform: $0, closed: true) })
@@ -292,8 +303,8 @@ struct DashboardView: View, SizeClassAware {
                 dismissedAlertIds = loaded
             }
         }
-        .onChange(of: store.isLoaded, initial: true) { _, loaded in
-            if loaded { loadDashCollapsedState() }
+        .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
+            if complete { loadDashCollapsedState() }
         }
         .portfolioImportPresenter(coordinator: importCoordinator)
         .sheet(isPresented: $showStrategyGuide) {
@@ -1000,6 +1011,16 @@ struct DashboardView: View, SizeClassAware {
         CollapsedPlatformsStore.save(collapsedDashPlatforms, forKey: AppStorageKeys.dashboardCollapsed)
     }
 
+    private var hasCompleteCollapsedSnapshot: Bool {
+        CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: store.isLoaded,
+            readError: store.readError,
+            pendingFundCount: store.pendingFundCount,
+            fundCount: store.funds.count,
+            summaryCount: store.summaries.count
+        )
+    }
+
     private func loadDashCollapsedState() {
         guard !didLoadCollapsedState else { return }
         let result = CollapsedPlatformsStore.loadOrSeedDefault(
@@ -1007,7 +1028,7 @@ struct DashboardView: View, SizeClassAware {
             closedPlatforms: store.summaries
                 .filter { $0.fund.config.status == .closed }
                 .map(\.fund.platform),
-            isStoreLoaded: store.isLoaded
+            isCompleteSnapshot: hasCompleteCollapsedSnapshot
         )
         collapsedDashPlatforms = result.keys
         didLoadCollapsedState = result.didResolve

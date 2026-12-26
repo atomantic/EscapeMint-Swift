@@ -83,6 +83,23 @@ final class OnboardingAndImportTests: XCTestCase {
             introCompleted: false,
             showIntroOnLaunch: true
         ))
+        // If locking interrupted an open welcome sheet, unlocking in the same session reopens it.
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: true,
+            welcomeDismissedByLock: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: true,
+            hasHandledLaunchWelcome: true,
+            welcomeDismissedByLock: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
         XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
             isLocked: false,
             hasHandledLaunchWelcome: false,
@@ -307,5 +324,42 @@ final class OnboardingAndImportTests: XCTestCase {
 
         await failingCoordinator.performDirectoryImport(from: folderURL)
         XCTAssertEqual(failingCoordinator.directoryImportErrorMessage, "No fund files found")
+    }
+
+    func testSuppressionBlocksPickerCallbacksAndDefersInFlightImportErrorsUntilUnlock() async {
+        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-locked.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 2 },
+                importFromBackupJSON: { _, _ in 2 },
+                importFromDirectory: { _ in throw MockImportError.directoryFailed },
+                currentFundCount: { 1 }
+            )
+        )
+
+        // Locking suppresses presentation and invalidates pending preflight backup state.
+        coordinator.pendingBackupImportURL = backupURL
+        await coordinator.validateBackupImport(from: backupURL)
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+
+        // Late picker callbacks arriving while locked must not start an import or show alerts.
+        coordinator.handlePickedURL(backupURL)
+        coordinator.prepareBackupImport(from: backupURL)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // An import already underway that fails while locked keeps its error hidden until unlock.
+        await coordinator.performDirectoryImport(from: folderURL)
+        XCTAssertEqual(coordinator.directoryImportErrorMessage, "No fund files found")
+        XCTAssertFalse(coordinator.isShowingDirectoryImportError)
+
+        // Unlocking unsuppresses presentation so the deferred error surfaces.
+        coordinator.setPresentationSuppressed(false)
+        XCTAssertTrue(coordinator.isShowingDirectoryImportError)
     }
 }

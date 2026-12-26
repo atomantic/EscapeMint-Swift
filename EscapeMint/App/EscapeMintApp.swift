@@ -265,6 +265,7 @@ struct ContentView: View {
     @State private var showIntroGuide = false
     @State private var showStrategyGuide = false
     @State private var hasHandledLaunchWelcome = false
+    @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
     @State private var welcomeToastMessage: String?
@@ -284,11 +285,14 @@ struct ContentView: View {
     nonisolated static func shouldAutoPresentWelcome(
         isLocked: Bool,
         hasHandledLaunchWelcome: Bool,
+        welcomeDismissedByLock: Bool = false,
         isLoadingTestData: Bool,
         introCompleted: Bool,
         showIntroOnLaunch: Bool
     ) -> Bool {
-        guard !isLocked, !hasHandledLaunchWelcome, !isLoadingTestData else { return false }
+        guard !isLocked, !isLoadingTestData else { return false }
+        if welcomeDismissedByLock { return true }
+        guard !hasHandledLaunchWelcome else { return false }
         return !introCompleted || showIntroOnLaunch
     }
 
@@ -332,7 +336,7 @@ struct ContentView: View {
             isPresented: Binding(
                 get: { !isLocked && store.lastDiskWriteError != nil },
                 set: {
-                    if !$0 {
+                    if !$0 && !isLocked {
                         store.lastDiskWriteError = nil
                         store.lastDiskWriteSeverity = .error
                     }
@@ -346,7 +350,7 @@ struct ContentView: View {
         .banner(
             isPresented: Binding(
                 get: { !isLocked && ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
-                set: { if !$0 { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
+                set: { if !$0 && !isLocked { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
             ),
             message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
             severity: store.readError != nil
@@ -357,7 +361,7 @@ struct ContentView: View {
             "Changed on Two Devices",
             isPresented: Binding(
                 get: { !store.syncConflicts.isEmpty && !isLocked },
-                set: { if !$0 { store.syncConflicts = [] } }
+                set: { if !$0 && !isLocked { store.syncConflicts = [] } }
             )
         ) {
             Button("OK", role: .cancel) {}
@@ -390,12 +394,13 @@ struct ContentView: View {
         .banner(
             isPresented: Binding(
                 get: { !isLocked && (welcomeToastMessage != nil || importCoordinator.statusMessage != nil) },
-                set: { if !$0 { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
+                set: { if !$0 && !isLocked { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
             ),
             message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
             severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
         )
         .onChange(of: isLocked, initial: true) { _, locked in
+            importCoordinator.setPresentationSuppressed(locked)
             if locked {
                 dismissOverlaysForLock()
             } else {
@@ -430,29 +435,31 @@ struct ContentView: View {
     }
 
     private func dismissOverlaysForLock() {
+        if showIntroGuide {
+            welcomeDismissedByLock = true
+        }
         showIntroGuide = false
         showStrategyGuide = false
         showNewFund = false
         pendingWelcomeAction = nil
-        importCoordinator.cancelPendingBackupImport()
-        importCoordinator.isPresentingFileImporter = false
-        importCoordinator.directoryImportErrorMessage = nil
     }
 
     private func presentLaunchWelcomeIfNeeded() {
         guard Self.shouldAutoPresentWelcome(
             isLocked: isLocked,
             hasHandledLaunchWelcome: hasHandledLaunchWelcome,
+            welcomeDismissedByLock: welcomeDismissedByLock,
             isLoadingTestData: CommandLine.arguments.contains("-loadTestData"),
             introCompleted: introCompleted,
             showIntroOnLaunch: showIntroOnLaunch
         ) else { return }
+        welcomeDismissedByLock = false
         hasHandledLaunchWelcome = true
         showIntroGuide = true
     }
 
     private func handleWelcomeDismiss() {
-        guard !isLocked else {
+        guard !isLocked, !welcomeDismissedByLock else {
             pendingWelcomeAction = nil
             return
         }
@@ -739,12 +746,22 @@ struct MacContentView: View {
         CollapsedPlatformsStore.save(collapsedPlatforms, forKey: AppStorageKeys.sidebarCollapsed)
     }
 
+    private var hasCompleteCollapsedSnapshot: Bool {
+        CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: store.isLoaded,
+            readError: store.readError,
+            pendingFundCount: store.pendingFundCount,
+            fundCount: store.funds.count,
+            summaryCount: store.summaries.count
+        )
+    }
+
     private func loadSidebarCollapsedState() {
         guard !didLoadCollapsedState else { return }
         let result = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: AppStorageKeys.sidebarCollapsed,
             closedPlatforms: groupedClosed.map(\.0),
-            isStoreLoaded: store.isLoaded
+            isCompleteSnapshot: hasCompleteCollapsedSnapshot
         )
         collapsedPlatforms = result.keys
         didLoadCollapsedState = result.didResolve
@@ -893,8 +910,8 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
-        .onChange(of: store.isLoaded, initial: true) { _, loaded in
-            if loaded { loadSidebarCollapsedState() }
+        .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
+            if complete { loadSidebarCollapsedState() }
         }
     }
 

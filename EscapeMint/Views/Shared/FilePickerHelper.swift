@@ -3,6 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 @MainActor
+@discardableResult
 func showOpenPanel(
     title: String,
     message: String,
@@ -11,8 +12,9 @@ func showOpenPanel(
     allowedContentTypes: [UTType],
     canCreateDirectories: Bool = false,
     treatsFilePackagesAsDirectories: Bool = false,
+    onDismiss: (() -> Void)? = nil,
     completion: @escaping (URL) -> Void
-) {
+) -> NSOpenPanel {
     let panel = NSOpenPanel()
     panel.title = title
     panel.message = message
@@ -25,12 +27,18 @@ func showOpenPanel(
 
     if let window = NSApp.keyWindow {
         panel.beginSheetModal(for: window) { response in
+            onDismiss?()
             if response == .OK, let url = panel.url {
                 completion(url)
             }
         }
-    } else if panel.runModal() == .OK, let url = panel.url {
-        completion(url)
+    } else {
+        let response = panel.runModal()
+        onDismiss?()
+        if response == .OK, let url = panel.url {
+            completion(url)
+        }
     }
+    return panel
 }
 #endif
