@@ -986,7 +986,7 @@ struct DashboardView: View, SizeClassAware {
 
     private var emptyState: some View {
         PortfolioEmptyStateView(
-            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isImporting,
+            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isDataBusy,
             isLoadingSampleData: isLoadingSampleData,
             onCreateFund: { showCreateFund = true },
             onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },

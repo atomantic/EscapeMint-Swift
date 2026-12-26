@@ -532,8 +532,7 @@ struct SettingsView: View {
     /// Runs one data operation at a time, ignoring requests made while another is in flight.
     /// Busy state is set synchronously so a double tap can't start a second task.
     private func runDataOperation(_ operation: @escaping @MainActor () async -> Void) {
-        guard !isDataBusy else { return }
-        activity.begin()
+        guard !importCoordinator.isCheckingBackup, activity.begin() else { return }
         Task {
             defer { activity.end() }
             await operation()

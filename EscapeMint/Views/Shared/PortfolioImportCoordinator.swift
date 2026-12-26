@@ -24,19 +24,23 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
     }
 }
 
-/// Counts in-flight portfolio data operations. Shared app-wide so a recreated view
-/// (tab switch, or the macOS Settings window) still sees work another instance started.
+/// Admits one portfolio data operation at a time. Shared app-wide so other screens, and a
+/// recreated view (tab switch, or the macOS Settings window), see work already running.
 @MainActor
 @Observable
 final class DataActivityTracker {
     static let shared = DataActivityTracker()
 
-    private var activeCount = 0
+    private(set) var isBusy = false
 
-    var isBusy: Bool { activeCount > 0 }
+    /// Claims the operation slot. Returns `false` if another operation holds it.
+    func begin() -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        return true
+    }
 
-    func begin() { activeCount += 1 }
-    func end() { activeCount -= 1 }
+    func end() { isBusy = false }
 }
 
 /// Reusable coordinator for JSON backup validation, Merge vs. Replace confirmation,
@@ -99,6 +103,9 @@ final class PortfolioImportCoordinator {
     var allowedContentTypes: [UTType] {
         pickerMode.allowedContentTypes
     }
+
+    /// True while any screen is running a data operation.
+    var isDataBusy: Bool { activity.isBusy }
 
     var isCheckingBackup: Bool {
         pendingBackupImportURL != nil && pendingBackupFundCount == nil && !pendingBackupCountFailed
@@ -174,7 +181,7 @@ final class PortfolioImportCoordinator {
     }
 
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
-        guard !isPresentationSuppressed, !isImporting else { return }
+        guard !isPresentationSuppressed, !isDataBusy else { return }
         pickerMode = mode
         #if os(macOS)
         pickerGeneration &+= 1
@@ -288,11 +295,15 @@ final class PortfolioImportCoordinator {
         pendingBackupCountFailed = result == nil
     }
 
-    /// Marks an import as running. Returns `false` if one already is.
+    /// Claims the shared operation slot for an import. A repeat request from this coordinator
+    /// is ignored silently; one blocked by another operation says so.
     private func beginImport() -> Bool {
         guard !isImporting else { return false }
+        guard activity.begin() else {
+            statusMessage = "Couldn’t import while another data operation is running. Try again when it finishes."
+            return false
+        }
         isImporting = true
-        activity.begin()
         return true
     }
 

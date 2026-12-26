@@ -356,7 +356,8 @@ final class OnboardingAndImportTests: XCTestCase {
                 backupJSONFundCount: { _ in 3 },
                 importFromBackupJSON: { url, replacing in
                     await recorder.recordBackupImport(url: url, replacingExisting: replacing)
-                    await gate.wait()
+                    // Hold only the first import, so a lost guard fails the count instead of hanging.
+                    if await recorder.backupImportCount == 1 { await gate.wait() }
                     return 3
                 },
                 importFromDirectory: { url in
@@ -401,6 +402,41 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertEqual(backupImports, 1)
         XCTAssertNil(directoryURL)
         XCTAssertFalse(coordinator.isImporting)
+        XCTAssertFalse(activity.isBusy)
+    }
+
+    func testImportIsRefusedWhileAnotherOperationHoldsTheSharedSlot() async {
+        let recorder = MockImportRecorder()
+        let activity = DataActivityTracker()
+        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 1 },
+                importFromBackupJSON: { _, _ in 1 },
+                importFromDirectory: { url in
+                    await recorder.recordDirectoryImport(url: url)
+                    return 1
+                },
+                currentFundCount: { 0 }
+            ),
+            activity: activity
+        )
+
+        XCTAssertTrue(activity.begin())
+        coordinator.pickImport(mode: .backupOrFolder)
+        XCTAssertFalse(coordinator.isPresentingFileImporter)
+        await coordinator.performDirectoryImport(from: folderURL)
+
+        let refusedURL = await recorder.lastDirectoryURL
+        XCTAssertNil(refusedURL)
+        XCTAssertFalse(coordinator.isImporting)
+        XCTAssertTrue(activity.isBusy)
+        XCTAssertNotNil(coordinator.statusMessage)
+
+        activity.end()
+        await coordinator.performDirectoryImport(from: folderURL)
+        let importedURL = await recorder.lastDirectoryURL
+        XCTAssertEqual(importedURL, folderURL)
         XCTAssertFalse(activity.isBusy)
     }
 
