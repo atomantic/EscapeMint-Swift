@@ -94,6 +94,21 @@ struct JSONNull: Codable {
     }
 }
 
+/// A single validated fund ready to be written to disk without re-parsing or re-encoding.
+struct StagedBackupFund: Sendable, Equatable {
+    let id: String
+    let configData: Data
+    let tsvData: Data
+}
+
+/// Validated backup payload staged once during preflight and reused on commit.
+struct PreparedBackupImport: Sendable, Equatable {
+    let sourceURL: URL
+    let funds: [StagedBackupFund]
+
+    var fundCount: Int { funds.count }
+}
+
 /// The disk-I/O surface `FundDataStore` depends on, extracted so the in-memory
 /// store can be unit-tested against a fake instead of the real `FundStore.shared`
 /// singleton (issue #72, complements the directory-resolver seam from #47).
@@ -156,6 +171,9 @@ protocol FundStoreProtocol: Sendable {
     func testFundCount() async -> Int
     func importFromDirectory(_ sourceDir: URL) async throws -> Int
     func backupJSONFundCount(_ jsonURL: URL) async throws -> Int
+    func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport
+    func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int
+    func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int
     func importFromBackupJSON(_ jsonURL: URL) async throws -> Int
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int
     func exportToBackupJSON() async throws -> URL
@@ -239,6 +257,24 @@ extension FundStoreProtocol {
             }
         }
         return results
+    }
+
+    /// Default implementations keep existing `FundStoreProtocol` fakes source-compatible.
+    /// `FundStore` overrides these to stage once and commit directly from memory.
+    func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
+        let count = try await backupJSONFundCount(jsonURL)
+        let placeholderFunds = (0..<count).map { index in
+            StagedBackupFund(id: "fund-\(index)", configData: Data(), tsvData: Data())
+        }
+        return PreparedBackupImport(sourceURL: jsonURL, funds: placeholderFunds)
+    }
+
+    func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int {
+        try await importFromBackupJSON(prepared.sourceURL)
+    }
+
+    func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
+        try await replaceAllFundsFromBackupJSON(prepared.sourceURL)
     }
 }
 
@@ -803,13 +839,17 @@ actor FundStore {
     }
 
     /// The local copy and iCloud were just written with the same funds.
-    private func recordAllFundsSynced(ids: [String]) {
-        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory() else { return }
+    private func recordAllFundsSynced(_ funds: [StagedBackupFund]) {
+        guard isICloud, let synced = syncedCopyDirectory() else { return }
         do {
             if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) { try fileManager.removeItem(at: synced) }
             try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
-            for id in ids {
-                try recordSyncedCopy(id: id, from: FundFiles(id: id, in: localFunds), in: synced)
+            for fund in funds {
+                let copy = FundFiles(id: fund.id, in: synced)
+                try fund.configData.write(to: copy.config)
+                try fund.tsvData.write(to: copy.tsv)
+                applyCompleteProtection(to: copy.config)
+                applyCompleteProtection(to: copy.tsv)
             }
             try accountMarker.write(to: synced.appending(path: "account", directoryHint: .notDirectory), options: .atomic)
         } catch {
@@ -1202,6 +1242,54 @@ actor FundStore {
         applyCompleteProtection(to: stagedTSV)
         _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: stagedConfig))
         guard readableTSV(try String(contentsOf: stagedTSV, encoding: .utf8)) != nil else { throw Self.incompletePortfolio }
+
+        do {
+            try configData.write(to: configURL, options: .atomic)
+            try tsvData.write(to: tsvURL, options: .atomic)
+        } catch {
+            // Best-effort rollback is still preferable to leaving a known partial
+            // update. If rollback itself fails, report that explicitly rather than
+            // pretending the prior pair survived.
+            do {
+                if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
+                else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
+                if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
+                else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
+            } catch {
+                throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
+            }
+            throw error
+        }
+    }
+
+    /// Commit a pre-validated fund pair directly to its live files without writing
+    /// intermediate `.stage` files inside `fundsDirectory`. Preserves iCloud placeholder
+    /// checks, prior-bytes capture, atomic live writes, rollback, and file protection.
+    private func replaceValidatedFundPair(id: String, configData: Data, tsvData: Data) throws {
+        try requireSafeFundID(id)
+        let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
+        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
+            throw Self.incompletePortfolio
+        }
+        // Absence is a valid "new pair" state; unreadable existing data is not.
+        // Capture both prior files before touching either live member.
+        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
+            try Data(contentsOf: configURL)
+        } else {
+            nil
+        }
+        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
+            try Data(contentsOf: tsvURL)
+        } else {
+            nil
+        }
+
+        defer {
+            // Rollback writes also replace file objects and must retain protection.
+            applyCompleteProtection(to: configURL)
+            applyCompleteProtection(to: tsvURL)
+        }
 
         do {
             try configData.write(to: configURL, options: .atomic)
@@ -1683,8 +1771,17 @@ actor FundStore {
 
     // MARK: - Backup JSON Import
 
+    func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
+        try prepareBackupImportSync(from: jsonURL)
+    }
+
+    private func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
+        let staged = try stageBackupFunds(from: jsonURL, allowEmpty: true)
+        return PreparedBackupImport(sourceURL: jsonURL, funds: staged)
+    }
+
     func backupJSONFundCount(_ jsonURL: URL) throws -> Int {
-        try stageBackupFunds(from: jsonURL, allowEmpty: true).count
+        try prepareBackupImportSync(from: jsonURL).fundCount
     }
 
     /// Decode a backup file into the type-safe `BackupDocument`, mapping any decoding
@@ -1697,10 +1794,19 @@ actor FundStore {
         }
     }
 
-    private struct StagedBackupFund {
-        let id: String
-        let configData: Data
-        let tsvData: Data
+    /// Validate backup entries directly in memory before serializing TSV, matching
+    /// `readableTSV` rejection rules without a redundant encode→parse→sort round-trip.
+    private static func hasReadableBackupEntries(_ entries: [FundEntry]) -> Bool {
+        for entry in entries {
+            let trimmedDate = entry.date.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedDate.isEmpty,
+                  !entry.date.contains(where: { $0 == "\t" || $0 == "\n" || $0 == "\r" }),
+                  entry.value.isFinite,
+                  roundCurrency(entry.value).isFinite else {
+                return false
+            }
+        }
+        return true
     }
 
     /// Decode and semantically validate the complete import set before writing a
@@ -1709,12 +1815,18 @@ actor FundStore {
     private func stageBackupFunds(from jsonURL: URL, allowEmpty: Bool = false) throws -> [StagedBackupFund] {
         let backup = try Self.decodeBackup(Data(contentsOf: jsonURL))
         var staged: [StagedBackupFund] = []
+        staged.reserveCapacity(backup.funds.count)
         var seen = Set<String>()
         for fund in backup.funds {
             guard Self.isSafeFundID(fund.id), !isTestPlatform(fund.platform) else { continue }
             guard !fund.platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !fund.ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   seen.insert(fund.id).inserted else { continue }
+            guard Self.hasReadableBackupEntries(fund.entries) else {
+                throw NSError(domain: "FundStore", code: 8, userInfo: [
+                    NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
+                ])
+            }
             let config = Self.configByStampingDiskIdentity(
                 fund.config,
                 id: fund.id,
@@ -1723,13 +1835,6 @@ actor FundStore {
             )
             let configData = try JSONEncoder.pretty.encode(config)
             let tsvData = Data(buildTSV(fund.entries).utf8)
-            // Decode and parse now, while no live data has been touched.
-            _ = try JSONDecoder().decode(FundConfig.self, from: configData)
-            guard readableTSV(String(decoding: tsvData, as: UTF8.self))?.count == fund.entries.count else {
-                throw NSError(domain: "FundStore", code: 8, userInfo: [
-                    NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
-                ])
-            }
             staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData))
         }
         guard allowEmpty || !staged.isEmpty else {
@@ -1738,14 +1843,20 @@ actor FundStore {
         return staged
     }
 
-    func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
+    func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int {
+        try importPreparedBackupSync(prepared)
+    }
+
+    private func importPreparedBackupSync(_ prepared: PreparedBackupImport) throws -> Int {
         resolveStorageLocation()
         try fileManager.createDirectory(at: fundsDirectory, withIntermediateDirectories: true)
-        let staged = try stageBackupFunds(from: jsonURL)
+        guard !prepared.funds.isEmpty else {
+            throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
+        }
         var imported = 0
-        for fund in staged {
+        for fund in prepared.funds {
             do {
-                try replaceFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
+                try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
                 imported += 1
             } catch {
                 Self.logger.warning("skipping backup fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
@@ -1758,12 +1869,26 @@ actor FundStore {
         return imported
     }
 
+    func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
+        try importPreparedBackupSync(prepareBackupImportSync(from: jsonURL))
+    }
+
     /// Replace both the active and fallback roots. Keep every original directory
     /// until all replacements commit, so neither fallback nor a later migration can
     /// resurrect removed funds. Roll back every changed root on any commit failure.
-    func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
+    func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
+        try replaceAllFundsSync(from: prepared)
+    }
+
+    private func replaceAllFundsSync(from prepared: PreparedBackupImport) throws -> Int {
         resolveStorageLocation()
-        let staged = try stageBackupFunds(from: jsonURL)
+        let staged = prepared.funds
+        guard !staged.isEmpty else {
+            throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
+        }
+        for fund in staged {
+            try requireSafeFundID(fund.id)
+        }
         let transactionID = UUID().uuidString
         let replacements = deletionDirectories().map { live in
             let parent = live.deletingLastPathComponent()
@@ -1779,17 +1904,17 @@ actor FundStore {
             }
         }
         // Complete all preparation before moving either live root.
+        // Each staging directory is private until atomically moved into place, so
+        // direct writes avoid per-file temp-and-rename overhead inside the container.
         for replacement in replacements {
             try fileManager.createDirectory(at: replacement.staging, withIntermediateDirectories: true)
             for fund in staged {
                 let configURL = replacement.staging.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
                 let tsvURL = replacement.staging.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
-                try fund.configData.write(to: configURL, options: .atomic)
-                try fund.tsvData.write(to: tsvURL, options: .atomic)
+                try fund.configData.write(to: configURL)
+                try fund.tsvData.write(to: tsvURL)
                 applyCompleteProtection(to: configURL)
                 applyCompleteProtection(to: tsvURL)
-                _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: configURL))
-                guard try Data(contentsOf: tsvURL) == fund.tsvData else { throw Self.incompletePortfolio }
             }
         }
 
@@ -1835,8 +1960,12 @@ actor FundStore {
                 Self.logger.warning("committed fund rollback cleanup failed at \(replacement.rollback.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
         }
-        recordAllFundsSynced(ids: staged.map(\.id))
+        recordAllFundsSynced(staged)
         return staged.count
+    }
+
+    func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
+        try replaceAllFundsSync(from: prepareBackupImportSync(from: jsonURL))
     }
 
     private static var incompletePortfolio: NSError {

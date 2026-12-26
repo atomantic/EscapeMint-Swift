@@ -30,14 +30,57 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
 @Observable
 final class PortfolioImportCoordinator {
     struct Operations: Sendable {
-        var backupJSONFundCount: @Sendable (URL) async throws -> Int
+        var prepareBackupImport: @Sendable (URL) async throws -> PreparedBackupImport
+        var importPreparedBackup: @Sendable (PreparedBackupImport, Bool) async throws -> Int
         var importFromBackupJSON: @Sendable (URL, Bool) async throws -> Int
         var importFromDirectory: @Sendable (URL) async throws -> Int
         var currentFundCount: @Sendable () async -> Int
 
+        init(
+            prepareBackupImport: @escaping @Sendable (URL) async throws -> PreparedBackupImport,
+            importPreparedBackup: @escaping @Sendable (PreparedBackupImport, Bool) async throws -> Int,
+            importFromBackupJSON: (@Sendable (URL, Bool) async throws -> Int)? = nil,
+            importFromDirectory: @escaping @Sendable (URL) async throws -> Int,
+            currentFundCount: @escaping @Sendable () async -> Int
+        ) {
+            self.prepareBackupImport = prepareBackupImport
+            self.importPreparedBackup = importPreparedBackup
+            self.importFromBackupJSON = importFromBackupJSON ?? { url, replacingExisting in
+                let prepared = try await prepareBackupImport(url)
+                return try await importPreparedBackup(prepared, replacingExisting)
+            }
+            self.importFromDirectory = importFromDirectory
+            self.currentFundCount = currentFundCount
+        }
+
+        /// Compatibility initializer for tests injecting count/URL backup closures.
+        init(
+            backupJSONFundCount: @escaping @Sendable (URL) async throws -> Int,
+            importFromBackupJSON: @escaping @Sendable (URL, Bool) async throws -> Int,
+            importFromDirectory: @escaping @Sendable (URL) async throws -> Int,
+            currentFundCount: @escaping @Sendable () async -> Int
+        ) {
+            self.prepareBackupImport = { url in
+                let count = try await backupJSONFundCount(url)
+                let funds = (0..<count).map { index in
+                    StagedBackupFund(id: "fund-\(index)", configData: Data(), tsvData: Data())
+                }
+                return PreparedBackupImport(sourceURL: url, funds: funds)
+            }
+            self.importPreparedBackup = { prepared, replacingExisting in
+                try await importFromBackupJSON(prepared.sourceURL, replacingExisting)
+            }
+            self.importFromBackupJSON = importFromBackupJSON
+            self.importFromDirectory = importFromDirectory
+            self.currentFundCount = currentFundCount
+        }
+
         static let live = Operations(
-            backupJSONFundCount: { url in
-                try await FundDataStore.shared.backupJSONFundCount(url)
+            prepareBackupImport: { url in
+                try await FundDataStore.shared.prepareBackupImport(url)
+            },
+            importPreparedBackup: { prepared, replacingExisting in
+                try await FundDataStore.shared.importPreparedBackup(prepared, replacingExisting: replacingExisting)
             },
             importFromBackupJSON: { url, replacingExisting in
                 try await FundDataStore.shared.importFromBackupJSON(url, replacingExisting: replacingExisting)
@@ -54,6 +97,7 @@ final class PortfolioImportCoordinator {
     var isPresentingFileImporter = false
     var pickerMode: PortfolioImportPickerMode = .backupOrFolder
     var pendingBackupImportURL: URL?
+    private(set) var pendingPreparedBackup: PreparedBackupImport?
     var pendingBackupFundCount: Int?
     var pendingBackupCountFailed = false
     var existingFundCount = 0
@@ -219,17 +263,14 @@ final class PortfolioImportCoordinator {
     func cancelPendingBackupImport() {
         validationToken = nil
         pendingBackupImportURL = nil
+        pendingPreparedBackup = nil
         pendingBackupFundCount = nil
         pendingBackupCountFailed = false
     }
 
     func prepareBackupImport(from url: URL) {
         guard !isPresentationSuppressed else { return }
-        let token = UUID()
-        validationToken = token
-        pendingBackupFundCount = nil
-        pendingBackupCountFailed = false
-        pendingBackupImportURL = url
+        let token = beginBackupValidation(for: url)
         Task {
             await validateBackupImport(from: url, token: token)
         }
@@ -239,6 +280,7 @@ final class PortfolioImportCoordinator {
     func beginBackupValidation(for url: URL) -> UUID {
         let token = UUID()
         validationToken = token
+        pendingPreparedBackup = nil
         pendingBackupFundCount = nil
         pendingBackupCountFailed = false
         pendingBackupImportURL = url
@@ -252,11 +294,11 @@ final class PortfolioImportCoordinator {
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
         let currentCount = await operations.currentFundCount()
-        let result: Int?
+        let prepared: PreparedBackupImport?
         do {
-            result = try await operations.backupJSONFundCount(url)
+            prepared = try await operations.prepareBackupImport(url)
         } catch {
-            result = nil
+            prepared = nil
         }
 
         // Ignore the result if the user already dismissed, locked, or picked another file (even at the same URL).
@@ -265,20 +307,46 @@ final class PortfolioImportCoordinator {
         }
         guard pendingBackupImportURL == url else { return }
         existingFundCount = currentCount
-        pendingBackupFundCount = result
-        pendingBackupCountFailed = result == nil
+        pendingPreparedBackup = prepared.flatMap { $0.fundCount > 0 ? $0 : nil }
+        pendingBackupFundCount = prepared?.fundCount
+        pendingBackupCountFailed = prepared == nil
     }
 
     func confirmBackupImport(mode: BackupImportMode) {
-        guard let url = pendingBackupImportURL, (pendingBackupFundCount ?? 0) > 0 else { return }
+        guard let prepared = pendingPreparedBackup, prepared.fundCount > 0 else { return }
         pendingBackupImportURL = nil
+        pendingPreparedBackup = nil
+        pendingBackupFundCount = nil
+        pendingBackupCountFailed = false
         Task {
-            await performBackupImport(from: url, mode: mode)
+            await performBackupImport(prepared, mode: mode)
         }
     }
 
-    /// Performs the confirmed backup JSON import. Exposed internally for direct async testing.
+    /// Commits a previously staged backup payload without re-reading the backup URL.
+    /// Exposed internally for direct async testing.
+    func performBackupImport(_ prepared: PreparedBackupImport, mode: BackupImportMode) async {
+        do {
+            let count = try await operations.importPreparedBackup(prepared, mode == .replace)
+            let action = mode == .replace ? "Replaced data with" : "Merged"
+            statusMessage = "\(action) \(count) fund(s) from backup"
+        } catch {
+            statusMessage = "Import failed: \(error.localizedDescription)"
+        }
+        await onImportCompleted?()
+    }
+
+    /// Performs the confirmed backup JSON import from a URL. Exposed internally for direct async testing.
     func performBackupImport(from url: URL, mode: BackupImportMode) async {
+        if let prepared = pendingPreparedBackup, prepared.sourceURL == url {
+            pendingBackupImportURL = nil
+            pendingPreparedBackup = nil
+            pendingBackupFundCount = nil
+            pendingBackupCountFailed = false
+            await performBackupImport(prepared, mode: mode)
+            return
+        }
+
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 

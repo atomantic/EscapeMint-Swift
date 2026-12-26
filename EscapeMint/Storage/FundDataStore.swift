@@ -699,23 +699,21 @@ final class FundDataStore {
         return count
     }
 
+    /// Inspect and stage a backup JSON once during preflight so confirmation can
+    /// commit the validated payload without re-reading or re-parsing the file.
+    func prepareBackupImport(_ url: URL) async throws -> PreparedBackupImport {
+        try await store.prepareBackupImport(from: url)
+    }
+
     /// Inspect a backup JSON without importing — used to validate the file before a replace/merge.
     func backupJSONFundCount(_ url: URL) async throws -> Int {
         try await store.backupJSONFundCount(url)
     }
 
-    /// Import funds from a backup JSON. Replacement is performed inside the storage
-    /// actor as one staged transaction, so a malformed/empty backup cannot erase the
-    /// current portfolio before its usable records are known.
-    /// Returns the imported fund count.
-    func importFromBackupJSON(_ url: URL, replacingExisting: Bool) async throws -> Int {
+    private func commitBackupImport(_ operation: () async throws -> Int) async throws -> Int {
         let count: Int
         do {
-            if replacingExisting {
-                count = try await store.replaceAllFundsFromBackupJSON(url)
-            } else {
-                count = try await store.importFromBackupJSON(url)
-            }
+            count = try await operation()
         } catch {
             // A failed rollback can still change disk state; reconcile before the
             // caller reports the error rather than leaving a stale portfolio visible.
@@ -726,6 +724,31 @@ final class FundDataStore {
         ICloudSyncMonitor.shared.markLocalWrite()
         await reload()
         return count
+    }
+
+    /// Commit a previously staged backup payload, reloading in-memory state after disk writes.
+    func importPreparedBackup(_ prepared: PreparedBackupImport, replacingExisting: Bool) async throws -> Int {
+        try await commitBackupImport {
+            if replacingExisting {
+                try await store.replaceAllFunds(from: prepared)
+            } else {
+                try await store.importPreparedBackup(prepared)
+            }
+        }
+    }
+
+    /// Import funds from a backup JSON. Replacement is performed inside the storage
+    /// actor as one staged transaction, so a malformed/empty backup cannot erase the
+    /// current portfolio before its usable records are known.
+    /// Returns the imported fund count.
+    func importFromBackupJSON(_ url: URL, replacingExisting: Bool) async throws -> Int {
+        try await commitBackupImport {
+            if replacingExisting {
+                try await store.replaceAllFundsFromBackupJSON(url)
+            } else {
+                try await store.importFromBackupJSON(url)
+            }
+        }
     }
 
     /// Export all funds to a single backup JSON file, returning its URL.

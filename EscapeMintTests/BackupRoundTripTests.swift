@@ -208,4 +208,255 @@ final class BackupRoundTripTests: XCTestCase {
         XCTAssertEqual(sorted[2].action, .SELL)
         XCTAssertEqual(sorted[2].amount, 200)
     }
+
+    /// Preflight stages the validated payload once; both Merge and Replace All must
+    /// commit from `PreparedBackupImport` without re-reading the original backup URL.
+    func testPreparedBackupMergeAndReplaceCommitWithoutReReadingSourceFile() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-prepared-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let backupFunds = (1...5).map { idx in
+            BackupFund(
+                id: "\(platform!)-fund\(idx)",
+                platform: platform,
+                ticker: "fund\(idx)",
+                config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.12),
+                entries: [
+                    FundEntry(date: "2025-01-01", value: Double(idx * 100), action: .BUY, amount: Double(idx * 100)),
+                    FundEntry(date: "2025-01-08", value: Double(idx * 110), action: .HOLD),
+                ]
+            )
+        }
+        let backupURL = dir.appending(path: "backup.json", directoryHint: .notDirectory)
+        let document = BackupDocument(funds: backupFunds, backupDate: "2025-01-08T00:00:00Z")
+        try JSONEncoder.pretty.encode(document).write(to: backupURL)
+
+        let prepared = try await store.prepareBackupImport(from: backupURL)
+        XCTAssertEqual(prepared.sourceURL, backupURL)
+        XCTAssertEqual(prepared.fundCount, 5)
+
+        // Remove the source file before commit to prove neither Merge nor Replace All re-reads it.
+        try FileManager.default.removeItem(at: backupURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupURL.path(percentEncoded: false)))
+
+        let mergedCount = try await store.importPreparedBackup(prepared)
+        XCTAssertEqual(mergedCount, 5)
+        let mergedFund3 = await store.readFundById("\(platform!)-fund3")
+        XCTAssertEqual(mergedFund3?.entries.last?.value, 330)
+
+        // Seed an extra fund, then Replace All from the same prepared payload without the source file.
+        try await store.writeFund(FundData(
+            platform: platform,
+            ticker: "obsolete",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 999)]
+        ))
+        let replacedCount = try await store.replaceAllFunds(from: prepared)
+        XCTAssertEqual(replacedCount, 5)
+        let obsoleteFund = await store.readFundById("\(platform!)-obsolete")
+        XCTAssertNil(obsoleteFund)
+        let replacedFund5 = await store.readFundById("\(platform!)-fund5")
+        XCTAssertEqual(replacedFund5?.entries.last?.value, 550)
+    }
+
+    /// Direct in-memory entry validation in `stageBackupFunds` must match `readableTSV`
+    /// rejection rules and preserve exact error codes and messages.
+    func testInMemoryBackupValidationRejectsInvalidDatesAndValues() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-validate-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let invalidPayloads: [(name: String, json: String)] = [
+            ("empty-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"","value":100}]}]}"#),
+            ("whitespace-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"   ","value":100}]}]}"#),
+            ("tab-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\textra","value":100}]}]}"#),
+            ("newline-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\n2025-01-02","value":100}]}]}"#),
+            ("overflow-value", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01","value":1e307}]}]}"#),
+        ]
+
+        for sample in invalidPayloads {
+            let url = dir.appending(path: "\(sample.name).json", directoryHint: .notDirectory)
+            try Data(sample.json.utf8).write(to: url)
+            do {
+                _ = try await store.prepareBackupImport(from: url)
+                XCTFail("Expected \(sample.name) to be rejected during staging")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore", sample.name)
+                XCTAssertEqual(error.code, 8, sample.name)
+                XCTAssertEqual(
+                    error.localizedDescription,
+                    "Backup contains an unreadable transaction history for real-btc.",
+                    sample.name
+                )
+            }
+        }
+
+        // Unsafe IDs and test/demo platforms are filtered out; committing an empty prepared payload fails with code 8.
+        let filteredURL = dir.appending(path: "filtered.json", directoryHint: .notDirectory)
+        let filteredJSON = #"{"funds":[{"id":"../escape","platform":"real","ticker":"btc","config":{},"entries":[]},{"id":"coinbasetest-btc","platform":"coinbasetest","ticker":"btc","config":{},"entries":[]},{"id":"demo-eth","platform":"demoacct","ticker":"eth","config":{},"entries":[]}]}"#
+        try Data(filteredJSON.utf8).write(to: filteredURL)
+        let emptyPrepared = try await store.prepareBackupImport(from: filteredURL)
+        XCTAssertEqual(emptyPrepared.fundCount, 0)
+
+        for action in ["merge", "replace"] {
+            do {
+                if action == "merge" {
+                    _ = try await store.importPreparedBackup(emptyPrepared)
+                } else {
+                    _ = try await store.replaceAllFunds(from: emptyPrepared)
+                }
+                XCTFail("Empty prepared backup must throw on \(action)")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore", action)
+                XCTAssertEqual(error.code, 8, action)
+                XCTAssertEqual(error.localizedDescription, "Backup contains no usable funds", action)
+            }
+        }
+    }
+
+    /// Merge commit writes directly to live files without leaving `.stage` files in `fundsDirectory`
+    /// and rolls back the live config if the TSV write fails.
+    func testMergeBackupSkipsStageFilesAndRollsBackLiveFilesOnSecondWriteFailure() async throws {
+        let fundsDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-merge-rollback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fundsDir) }
+
+        let isolated = FundStore(fundsDirectory: fundsDir)
+        let existing = FundData(
+            platform: platform,
+            ticker: "stable",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await isolated.writeFund(existing)
+
+        let updated = BackupFund(
+            id: existing.id,
+            platform: platform,
+            ticker: "stable",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.25),
+            entries: [FundEntry(date: "2025-01-02", value: 250)]
+        )
+        let backupURL = fundsDir.deletingLastPathComponent()
+            .appending(path: "merge-check-\(UUID().uuidString).json", directoryHint: .notDirectory)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [updated], backupDate: "2025-01-02T00:00:00Z"))
+            .write(to: backupURL)
+
+        let prepared = try await isolated.prepareBackupImport(from: backupURL)
+        let merged = try await isolated.importPreparedBackup(prepared)
+        XCTAssertEqual(merged, 1)
+
+        let contents = try FileManager.default.contentsOfDirectory(atPath: fundsDir.path(percentEncoded: false))
+        XCTAssertTrue(contents.filter { $0.hasSuffix(".stage") }.isEmpty, "Merge must not create .stage files")
+        XCTAssertEqual(Set(contents), Set(["\(existing.id).json", "\(existing.id).tsv"]))
+        let reloaded = await isolated.readFundById(existing.id)
+        XCTAssertEqual(reloaded?.config.target_apy, 0.25)
+        XCTAssertEqual(reloaded?.entries.first?.value, 250)
+
+        // Force the second write (TSV) to fail after the first write (config) succeeds,
+        // verifying that `replaceValidatedFundPair` rolls back the live config bytes.
+        final class HideBlockedTSVFileManager: FileManager, @unchecked Sendable {
+            let blockedSuffix: String
+            init(blockedSuffix: String) {
+                self.blockedSuffix = blockedSuffix
+                super.init()
+            }
+            override func fileExists(atPath path: String) -> Bool {
+                if path.hasSuffix(blockedSuffix) { return false }
+                return super.fileExists(atPath: path)
+            }
+        }
+
+        let rollbackDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-merge-rb2-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rollbackDir) }
+
+        let seedStore = FundStore(fundsDirectory: rollbackDir)
+        try await seedStore.writeFund(existing)
+        let configURL = rollbackDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory)
+        let tsvURL = rollbackDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory)
+        let originalConfigBytes = try Data(contentsOf: configURL)
+        // Replace TSV with a directory while hiding it from `fileExists` so prior-bytes capture
+        // succeeds, configData.write succeeds, and tsvData.write fails -> triggering config rollback.
+        try FileManager.default.removeItem(at: tsvURL)
+        try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
+
+        let rollbackStore = FundStore(
+            fundsDirectory: rollbackDir,
+            fileManager: HideBlockedTSVFileManager(blockedSuffix: "\(existing.id).tsv")
+        )
+        do {
+            _ = try await rollbackStore.importPreparedBackup(prepared)
+            XCTFail("Expected merge to fail when TSV target is blocked by a directory")
+        } catch {
+            // expected
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), originalConfigBytes, "Failed TSV write must roll back live config")
+    }
+
+    /// Multi-fund benchmark & regression test for single-pass preflight + commit.
+    func testPreparedBackupPreflightAndCommitBenchmarkRegression() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-bench-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fundCount = 40
+        let entriesPerFund = 25
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        var backupFunds: [BackupFund] = []
+        backupFunds.reserveCapacity(fundCount)
+        for fundIdx in 0..<fundCount {
+            var entries: [FundEntry] = []
+            entries.reserveCapacity(entriesPerFund)
+            let baseValue = Double((fundIdx + 1) * 100)
+            for entryIdx in 0..<entriesPerFund {
+                let month = (entryIdx / 28) + 1
+                let day = (entryIdx % 28) + 1
+                let date = String(format: "2025-%02d-%02d", month, day)
+                let value = baseValue + Double(entryIdx * 10)
+                let action: FundAction = entryIdx == 0 ? .BUY : .HOLD
+                let amount: Double? = entryIdx == 0 ? baseValue : nil
+                entries.append(FundEntry(date: date, value: value, action: action, amount: amount))
+            }
+            backupFunds.append(BackupFund(
+                id: "\(platform!)-bench\(fundIdx)",
+                platform: platform,
+                ticker: "bench\(fundIdx)",
+                config: config,
+                entries: entries
+            ))
+        }
+
+        let backupURL = dir.appending(path: "bench-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: backupFunds, backupDate: "2025-02-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let fundsDir = dir.appending(path: "funds", directoryHint: .isDirectory)
+        let benchStore = FundStore(fundsDirectory: fundsDir)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let prepared = try await benchStore.prepareBackupImport(from: backupURL)
+        // Deleting the source URL guarantees commit never re-parses or re-reads the backup JSON.
+        try FileManager.default.removeItem(at: backupURL)
+        let merged = try await benchStore.importPreparedBackup(prepared)
+        let replaced = try await benchStore.replaceAllFunds(from: prepared)
+        let elapsed = start.duration(to: clock.now)
+
+        XCTAssertEqual(prepared.fundCount, fundCount)
+        XCTAssertEqual(merged, fundCount)
+        XCTAssertEqual(replaced, fundCount)
+
+        let diskFiles = try FileManager.default.contentsOfDirectory(atPath: fundsDir.path(percentEncoded: false))
+        XCTAssertEqual(diskFiles.count, fundCount * 2, "Only 2 files per fund (.json + .tsv) should exist on disk")
+        XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
+        XCTAssertLessThan(elapsed, .seconds(10), "40-fund preflight + merge + replace took too long: \(elapsed)")
+    }
 }
