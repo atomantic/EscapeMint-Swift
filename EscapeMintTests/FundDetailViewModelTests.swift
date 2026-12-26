@@ -190,7 +190,7 @@ final class FundDetailViewModelTests: XCTestCase {
         EntryColumnPreferences.save(visible: ["date"], order: ["notes", "date"], fundId: "old-id", defaults: defaults)
         EntryColumnPreferences.save(visible: ["value"], order: ["value"], fundId: "new-id", defaults: defaults)
 
-        EntryColumnPreferences.migrate(from: "old-id", to: "new-id", defaults: defaults)
+        EntryColumnPreferences.migrate([(from: "old-id", to: "new-id")], defaults: defaults)
 
         let moved = EntryColumnPreferences.load(fundId: "new-id", fundType: .stock, defaults: defaults)
         XCTAssertEqual(moved.visible, ["date"])
@@ -206,7 +206,7 @@ final class FundDetailViewModelTests: XCTestCase {
 
         EntryColumnPreferences.save(visible: ["value"], order: ["value"], fundId: "new-id", defaults: defaults)
 
-        EntryColumnPreferences.migrate(from: "old-id", to: "new-id", defaults: defaults)
+        EntryColumnPreferences.migrate([(from: "old-id", to: "new-id")], defaults: defaults)
 
         let loaded = EntryColumnPreferences.load(fundId: "new-id", fundType: .stock, defaults: defaults)
         XCTAssertEqual(loaded.visible, EntryColumnPreferences.defaultVisibleColumns(for: .stock))
@@ -220,11 +220,26 @@ final class FundDetailViewModelTests: XCTestCase {
 
         EntryColumnPreferences.save(visible: ["date"], order: ["date"], fundId: "same-id", defaults: defaults)
 
-        EntryColumnPreferences.migrate(from: "same-id", to: "same-id", defaults: defaults)
+        EntryColumnPreferences.migrate([(from: "same-id", to: "same-id")], defaults: defaults)
 
         let loaded = EntryColumnPreferences.load(fundId: "same-id", fundType: .stock, defaults: defaults)
         XCTAssertEqual(loaded.visible, ["date"])
         XCTAssertEqual(loaded.order, ["date"])
+    }
+
+    func testMigrateOverlappingRenamesMovesEachFundsOwnPreferences() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        EntryColumnPreferences.save(visible: ["date"], order: ["date"], fundId: "a", defaults: defaults)
+        EntryColumnPreferences.save(visible: ["value"], order: ["value"], fundId: "b", defaults: defaults)
+
+        EntryColumnPreferences.migrate([(from: "a", to: "b"), (from: "b", to: "c")], defaults: defaults)
+
+        XCTAssertEqual(EntryColumnPreferences.load(fundId: "b", fundType: .stock, defaults: defaults).visible, ["date"])
+        XCTAssertEqual(EntryColumnPreferences.load(fundId: "c", fundType: .stock, defaults: defaults).visible, ["value"])
+        XCTAssertNil(defaults.object(forKey: EntryColumnPreferences.prefsKey(fundId: "a", suffix: "visible")))
     }
 
     // MARK: - Helpers

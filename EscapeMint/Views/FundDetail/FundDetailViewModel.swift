@@ -110,14 +110,19 @@ enum EntryColumnPreferences {
         defaults.set(order, forKey: prefsKey(fundId: fundId, suffix: "order"))
     }
 
-    /// Moves saved preferences to a fund's new ID after a rename. Anything already
-    /// stored under the new ID is stale, so it is replaced or cleared.
-    static func migrate(from oldId: String, to newId: String, defaults: UserDefaults = .standard) {
-        guard oldId != newId else { return }
+    /// Moves saved preferences to funds' new IDs after a rename. Anything already
+    /// stored under a new ID is stale, so it is replaced or cleared. Every source
+    /// is read before any write, so a batch may reuse an old ID as a new one.
+    static func migrate(_ renames: [(from: String, to: String)], defaults: UserDefaults = .standard) {
+        let moves = renames.filter { $0.from != $0.to }
         for suffix in ["visible", "order"] {
-            let oldKey = prefsKey(fundId: oldId, suffix: suffix)
-            defaults.set(defaults.stringArray(forKey: oldKey), forKey: prefsKey(fundId: newId, suffix: suffix))
-            defaults.removeObject(forKey: oldKey)
+            let saved = moves.map { defaults.stringArray(forKey: prefsKey(fundId: $0.from, suffix: suffix)) }
+            for move in moves {
+                defaults.removeObject(forKey: prefsKey(fundId: move.from, suffix: suffix))
+            }
+            for (move, value) in zip(moves, saved) {
+                defaults.set(value, forKey: prefsKey(fundId: move.to, suffix: suffix))
+            }
         }
     }
 

@@ -884,9 +884,7 @@ final class FundDataStore {
             try await store.renameFunds(preparedEdits)
             ICloudSyncMonitor.shared.markLocalWrite()
             wrote = true
-            for (oldId, newFund) in preparedEdits {
-                EntryColumnPreferences.migrate(from: oldId, to: newFund.id)
-            }
+            EntryColumnPreferences.migrate(preparedEdits.map { (from: $0.oldId, to: $0.newFund.id) })
         } catch {
             recordDiskError("renaming funds", error)
         }
