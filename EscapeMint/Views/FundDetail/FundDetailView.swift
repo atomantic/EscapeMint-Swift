@@ -9,11 +9,12 @@ private struct EditTarget: Identifiable {
 struct FundDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let fundId: String
-    var autoShowAddEntry: Bool = false
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
     @State private var activeFundId: String
     @State private var showAddEntry = false
+    /// One-shot: cleared once the entry sheet has been auto-presented.
+    @State private var pendingAutoShowAddEntry: Bool
     @State private var showEditFund = false
     @State private var wasDeleted = false
     @State private var editTarget: EditTarget?
@@ -28,8 +29,8 @@ struct FundDetailView: View {
 
     init(fundId: String, autoShowAddEntry: Bool = false) {
         self.fundId = fundId
-        self.autoShowAddEntry = autoShowAddEntry
         _activeFundId = State(initialValue: fundId)
+        _pendingAutoShowAddEntry = State(initialValue: autoShowAddEntry)
     }
 
     private var fund: FundData? { store.fund(byId: activeFundId) }
@@ -82,9 +83,13 @@ struct FundDetailView: View {
         }
         .onChange(of: fundId) { _, newId in
             activeFundId = newId
+            // A still-pending auto-open belonged to the previous fund.
+            pendingAutoShowAddEntry = false
         }
-        .onAppear {
-            if autoShowAddEntry {
+        // Waits for the fund to load so the sheet is never blank.
+        .onChange(of: fund != nil, initial: true) { _, hasFund in
+            if hasFund && pendingAutoShowAddEntry {
+                pendingAutoShowAddEntry = false
                 showAddEntry = true
             }
         }
@@ -502,12 +507,10 @@ struct FundDetailView: View {
         EntryColumnPreferences.save(visible: visibleColumns, order: columnOrder, fundId: activeFundId)
     }
 
-    private func initVisibleColumnsIfNeeded(for fund: FundData) {
-        if visibleColumns.isEmpty {
-            let loaded = EntryColumnPreferences.load(fundId: activeFundId, fundType: fund.config.fund_type)
-            visibleColumns = loaded.visible
-            columnOrder = loaded.order
-        }
+    private func loadColumnPrefs(for fund: FundData) {
+        let loaded = EntryColumnPreferences.load(fundId: fund.id, fundType: fund.config.fund_type)
+        visibleColumns = loaded.visible
+        columnOrder = loaded.order
     }
 
     private func resetColumns(for fundType: FundType?) {
@@ -609,7 +612,7 @@ struct FundDetailView: View {
         .padding(12)
         .background(Color.bgCard)
         .clipShape(.rect(cornerRadius: 12))
-        .onAppear { initVisibleColumnsIfNeeded(for: fund) }
+        .onChange(of: fund.id, initial: true) { loadColumnPrefs(for: fund) }
     }
 
     private func presentAdvancedBanner(success: Bool, message: String) {

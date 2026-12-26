@@ -1,30 +1,119 @@
 import SwiftUI
 
+struct PlatformDetailSnapshot {
+    let activeSummaries: [FundSummary]
+    let closedSummaries: [FundSummary]
+    let orderedSummaries: [FundSummary]
+    let totalFundSize: Double
+    let totalValue: Double
+    let totalInvested: Double
+    let totalCash: Double
+    let totalUnrealized: Double
+    let totalRealized: Double
+    let totalDividends: Double
+    let totalExpenses: Double
+    let totalInterest: Double
+
+    var isEmpty: Bool { orderedSummaries.isEmpty }
+    var liquidPL: Double { totalUnrealized + totalRealized }
+    var liquidPct: Double { totalInvested > 0 ? liquidPL / totalInvested : 0 }
+
+    static func build(from summaries: [FundSummary], platform: String) -> PlatformDetailSnapshot {
+        var active: [FundSummary] = []
+        var closed: [FundSummary] = []
+        // Match web app: fundSize/value/invested/cash only from active funds;
+        // realized/unrealized/dividends/expenses/interest from all.
+        // In-fund cash (see FundMetrics.cash) so shared platform cash is counted once.
+        var totalFundSize = 0.0
+        var totalValue = 0.0
+        var totalInvested = 0.0
+        var totalCash = 0.0
+        var totalUnrealized = 0.0
+        var totalRealized = 0.0
+        var totalDividends = 0.0
+        var totalExpenses = 0.0
+        var totalInterest = 0.0
+
+        for summary in summaries where summary.fund.platform == platform {
+            totalUnrealized += summary.unrealizedGains
+            totalRealized += summary.effectiveRealized
+            totalDividends += summary.metrics.totalDividends
+            totalExpenses += summary.metrics.totalExpenses
+            totalInterest += summary.metrics.totalCashInterest
+
+            if summary.fund.config.status == .closed {
+                closed.append(summary)
+            } else {
+                active.append(summary)
+                totalFundSize += summary.metrics.fundSize
+                totalValue += summary.currentValue
+                totalInvested += summary.metrics.startInput
+                totalCash += summary.metrics.cash
+            }
+        }
+
+        active.sort { $0.currentValue > $1.currentValue }
+        closed.sort { $0.currentValue > $1.currentValue }
+
+        var ordered: [FundSummary] = []
+        ordered.reserveCapacity(active.count + closed.count)
+        ordered.append(contentsOf: active)
+        ordered.append(contentsOf: closed)
+
+        return PlatformDetailSnapshot(
+            activeSummaries: active,
+            closedSummaries: closed,
+            orderedSummaries: ordered,
+            totalFundSize: totalFundSize,
+            totalValue: totalValue,
+            totalInvested: totalInvested,
+            totalCash: totalCash,
+            totalUnrealized: totalUnrealized,
+            totalRealized: totalRealized,
+            totalDividends: totalDividends,
+            totalExpenses: totalExpenses,
+            totalInterest: totalInterest
+        )
+    }
+}
+
 struct PlatformDetailView: View {
     let platform: String
     private var store: FundDataStore { .shared }
     @State private var showCreateFund = false
+    @State private var cachedSnapshot: PlatformDetailSnapshot? = nil
+    @State private var cachedKey: SnapshotKey? = nil
 
-    var platformSummaries: [FundSummary] {
-        store.summaries.filter { $0.fund.platform == platform }
-            .sorted { $0.currentValue > $1.currentValue }
+    private struct SnapshotKey: Equatable {
+        let revision: Int
+        let platform: String
     }
-    var activeSummaries: [FundSummary] { platformSummaries.filter { $0.fund.config.status != .closed } }
-    var closedSummaries: [FundSummary] { platformSummaries.filter { $0.fund.config.status == .closed } }
+
+    private var currentKey: SnapshotKey {
+        SnapshotKey(revision: store.revision, platform: platform)
+    }
+
+    private var currentSnapshot: PlatformDetailSnapshot {
+        if cachedKey == currentKey, let cachedSnapshot {
+            return cachedSnapshot
+        }
+        return PlatformDetailSnapshot.build(from: store.summaries, platform: platform)
+    }
 
     var body: some View {
+        let snapshot = currentSnapshot
         ScrollView {
             VStack(spacing: 16) {
                 #if os(macOS)
-                header
+                header(snapshot)
                 #endif
-                if !platformSummaries.isEmpty {
-                    metricsPanel
-                    breakdownPanel
+                if !snapshot.isEmpty {
+                    metricsPanel(snapshot)
+                    breakdownPanel(snapshot)
                     #if os(macOS)
-                    fundsTable
+                    fundsTable(snapshot)
                     #else
-                    iosFundsList
+                    iosFundsList(snapshot)
                     #endif
                 } else {
                     emptyState
@@ -44,6 +133,10 @@ struct PlatformDetailView: View {
             .accessibilityLabel("Add Fund")
         }
         #endif
+        .onChange(of: currentKey, initial: true) { _, key in
+            cachedSnapshot = PlatformDetailSnapshot.build(from: store.summaries, platform: key.platform)
+            cachedKey = key
+        }
         .sheet(isPresented: $showCreateFund) {
             CreateFundView(initialPlatform: platform) {}
         }
@@ -52,7 +145,7 @@ struct PlatformDetailView: View {
     // MARK: - Header (macOS)
 
     @ViewBuilder
-    private var header: some View {
+    private func header(_ snapshot: PlatformDetailSnapshot) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -68,7 +161,7 @@ struct PlatformDetailView: View {
                 Text(platform.capitalized)
                     .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                     .sectionHeading()
-                Text("\(activeSummaries.count) active \u{2022} \(closedSummaries.count) closed")
+                Text("\(snapshot.activeSummaries.count) active \u{2022} \(snapshot.closedSummaries.count) closed")
                     .font(.subheadline).foregroundStyle(.textSecondary)
             }
             Spacer()
@@ -109,16 +202,7 @@ struct PlatformDetailView: View {
     // MARK: - P&L Summary
 
     @ViewBuilder
-    private var metricsPanel: some View {
-        // Match web app: fundSize/value/invested only from active funds; realized/unrealized from all
-        let totalFundSize = activeSummaries.reduce(0.0) { $0 + $1.metrics.fundSize }
-        let totalValue = activeSummaries.reduce(0.0) { $0 + $1.currentValue }
-        let totalInvested = activeSummaries.reduce(0.0) { $0 + $1.metrics.startInput }
-        let totalUnrealized = platformSummaries.reduce(0.0) { $0 + $1.unrealizedGains }
-        let totalRealized = platformSummaries.reduce(0.0) { $0 + $1.effectiveRealized }
-        let liquidPL = totalUnrealized + totalRealized
-        let liquidPct = totalInvested > 0 ? liquidPL / totalInvested : 0
-
+    private func metricsPanel(_ snapshot: PlatformDetailSnapshot) -> some View {
         let cols = platformAdaptiveColumns()
         VStack(alignment: .leading, spacing: 8) {
             Text("P&L Summary")
@@ -126,12 +210,12 @@ struct PlatformDetailView: View {
                 .sectionHeading()
 
             LazyVGrid(columns: cols, spacing: 10) {
-                StatBox(label: "Total Fund Size", value: formatCurrency(totalFundSize))
-                StatBox(label: "Current Value", value: formatCurrency(totalValue), color: .mint)
-                StatBox(label: "Total Invested", value: formatCurrency(totalInvested))
-                StatBox(label: "Unrealized", value: formatCurrencySigned(totalUnrealized), color: Color.gain(totalUnrealized), trend: MetricTrend.forValue(totalUnrealized))
-                StatBox(label: "Realized", value: formatCurrencySigned(totalRealized), color: Color.gain(totalRealized, includingZero: false), trend: MetricTrend.forValue(totalRealized))
-                StatBox(label: "Liquid P&L", value: "\(formatCurrencySigned(liquidPL)) (\(formatPercentSigned(liquidPct)))", color: Color.gain(liquidPL), trend: MetricTrend.forValue(liquidPL))
+                StatBox(label: "Total Fund Size", value: formatCurrency(snapshot.totalFundSize))
+                StatBox(label: "Current Value", value: formatCurrency(snapshot.totalValue), color: .mint)
+                StatBox(label: "Total Invested", value: formatCurrency(snapshot.totalInvested))
+                StatBox(label: "Unrealized", value: formatCurrencySigned(snapshot.totalUnrealized), color: Color.gain(snapshot.totalUnrealized), trend: MetricTrend.forValue(snapshot.totalUnrealized))
+                StatBox(label: "Realized", value: formatCurrencySigned(snapshot.totalRealized), color: Color.gain(snapshot.totalRealized, includingZero: false), trend: MetricTrend.forValue(snapshot.totalRealized))
+                StatBox(label: "Liquid P&L", value: "\(formatCurrencySigned(snapshot.liquidPL)) (\(formatPercentSigned(snapshot.liquidPct)))", color: Color.gain(snapshot.liquidPL), trend: MetricTrend.forValue(snapshot.liquidPL))
             }
         }
         .padding(12)
@@ -142,28 +226,21 @@ struct PlatformDetailView: View {
     // MARK: - Breakdown
 
     @ViewBuilder
-    private var breakdownPanel: some View {
-        // Cash only from active funds; dividends/expenses/interest from all.
-        // In-fund cash (see FundMetrics.cash) so shared platform cash is counted once.
-        let totalCash = activeSummaries.reduce(0.0) { $0 + $1.metrics.cash }
-        let totalDividends = platformSummaries.reduce(0.0) { $0 + $1.metrics.totalDividends }
-        let totalExpenses = platformSummaries.reduce(0.0) { $0 + $1.metrics.totalExpenses }
-        let totalInterest = platformSummaries.reduce(0.0) { $0 + $1.metrics.totalCashInterest }
-
+    private func breakdownPanel(_ snapshot: PlatformDetailSnapshot) -> some View {
         let cols = platformAdaptiveColumns()
         LazyVGrid(columns: cols, spacing: 10) {
-            StatBox(label: "Cash", value: formatCurrency(totalCash))
-            StatBox(label: "Dividends", value: formatCurrency(totalDividends), color: totalDividends > 0 ? .mint : .textMuted, trend: totalDividends > 0 ? .inflow : .neutral)
-            StatBox(label: "Expenses", value: formatCurrency(totalExpenses), color: totalExpenses > 0 ? .red : .textMuted, trend: totalExpenses > 0 ? .outflow : .neutral)
-            StatBox(label: "Interest", value: formatCurrency(totalInterest), color: totalInterest > 0 ? .mint : .textMuted, trend: totalInterest > 0 ? .inflow : .neutral)
-            StatBox(label: "Funds", value: "\(activeSummaries.count) / \(closedSummaries.count)")
+            StatBox(label: "Cash", value: formatCurrency(snapshot.totalCash))
+            StatBox(label: "Dividends", value: formatCurrency(snapshot.totalDividends), color: snapshot.totalDividends > 0 ? .mint : .textMuted, trend: snapshot.totalDividends > 0 ? .inflow : .neutral)
+            StatBox(label: "Expenses", value: formatCurrency(snapshot.totalExpenses), color: snapshot.totalExpenses > 0 ? .red : .textMuted, trend: snapshot.totalExpenses > 0 ? .outflow : .neutral)
+            StatBox(label: "Interest", value: formatCurrency(snapshot.totalInterest), color: snapshot.totalInterest > 0 ? .mint : .textMuted, trend: snapshot.totalInterest > 0 ? .inflow : .neutral)
+            StatBox(label: "Funds", value: "\(snapshot.activeSummaries.count) / \(snapshot.closedSummaries.count)")
         }
     }
 
     // MARK: - macOS Funds Table
 
     @ViewBuilder
-    private var fundsTable: some View {
+    private func fundsTable(_ snapshot: PlatformDetailSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
                 .font(.headline).foregroundStyle(.textPrimary)
@@ -191,7 +268,7 @@ struct PlatformDetailView: View {
                 .background(Color.bgInput.opacity(0.5))
                 .accessibilityHidden(true)
 
-                ForEach(activeSummaries + closedSummaries, id: \.fund.id) { s in
+                ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
                     Button {
                         NotificationCenter.default.postSelectFund(id: s.fund.id)
                     } label: {
@@ -287,13 +364,13 @@ struct PlatformDetailView: View {
     // MARK: - iOS Funds List (card-based)
 
     @ViewBuilder
-    private var iosFundsList: some View {
+    private func iosFundsList(_ snapshot: PlatformDetailSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
                 .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
-            ForEach(activeSummaries + closedSummaries, id: \.fund.id) { s in
+            ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
                 NavigationLink(destination: FundDetailView(fundId: s.fund.id)) {
                     VStack(spacing: 6) {
                         HStack {
