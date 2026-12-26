@@ -175,7 +175,7 @@ final class AuthManager {
         isEnabled: Bool,
         contextFactory: any AuthenticationContextFactory,
         persistEnabled: ((Bool) throws -> Void)? = { _ in },
-        externalAccessChanged: ((Bool) -> Void)? = nil
+        externalAccessChanged: ((Bool) -> Void)? = { _ in }
     ) {
         self.contextFactory = contextFactory
         self.isEnabled = isEnabled

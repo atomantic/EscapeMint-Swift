@@ -1550,6 +1550,63 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetDataProviderStaleUnlockedPublicationCannotUndoAuthoritativeLock() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-stale-unlock-pub-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+        try Data("existing sensitive snapshot".utf8).write(to: fileURL)
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let redactionCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(
+            onDiskWrite: {
+                diskWriteCount.withLock { $0 += 1 }
+            },
+            onRedaction: {
+                redactionCount.withLock { $0 += 1 }
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 30_000, action: .BUY, amount: 30_000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+
+        // Authoritatively lock, then simulate a stale caller publishing with externalAccessIsLocked: false.
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: true)
+        await provider.flush()
+
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 0,
+                       "A stale unlocked snapshot request must not schedule a write after an authoritative lock")
+        XCTAssertEqual(redactionCount.withLock { $0 }, 1,
+                       "A stale unlocked snapshot request must not clear locked/redacted worker state")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+                       "Snapshot file must remain redacted after a stale unlocked publication")
+        XCTAssertTrue(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+
+        // After an authoritative unlock, snapshot publication succeeds again.
+        provider.setExternalPortfolioAccessLocked(false, containerURL: dir, defaults: defaults)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "An authoritative unlock must allow subsequent snapshot writes")
+        XCTAssertFalse(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+        XCTAssertNotNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
     func testPostRecomputeEntryOnlyEditBenchmark50Funds() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "widget-bench-50-\(UUID().uuidString)", directoryHint: .isDirectory)

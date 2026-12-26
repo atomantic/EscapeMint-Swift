@@ -40,7 +40,7 @@ final class WidgetDataProvider {
             label: "net.shadowpuppet.EscapeMint.widget-snapshot",
             qos: .utility
         )
-        /// Protects `generation`, `lockRevision`, `isLocked`,
+        /// Protects `generation`, `lockRevision`, `isLocked`, `authoritativelyLocked`,
         /// `defaultsUnavailableFailClosed`, `lastWritten`, and `redactedContainer`.
         /// Filesystem writes and lock redactions are serialized by `writeQueue`.
         private let stateLock = NSLock()
@@ -48,6 +48,7 @@ final class WidgetDataProvider {
         private var generation: UInt64 = 0
         private var lockRevision: UInt64 = 0
         private var isLocked = false
+        private var authoritativelyLocked = false
         private var defaultsUnavailableFailClosed = false
         private var lastWritten: (containerKey: URL?, snapshot: WidgetSnapshot)?
         private var redactedContainer: ContainerKey?
@@ -94,6 +95,7 @@ final class WidgetDataProvider {
                 let containerKey = ContainerKey(containerURL)
                 let shouldRemove: Bool = stateLock.withLock {
                     lockRevision &+= 1
+                    authoritativelyLocked = true
                     resolvedDefaults?.set(true, forKey: AppStorageKeys.externalPortfolioLocked)
                     if isLocked && redactedContainer == containerKey {
                         return false
@@ -117,6 +119,7 @@ final class WidgetDataProvider {
 
             let revision: UInt64 = stateLock.withLock {
                 lockRevision &+= 1
+                authoritativelyLocked = false
                 return lockRevision
             }
 
@@ -184,7 +187,7 @@ final class WidgetDataProvider {
 
         func scheduleWrite(snapshot: WidgetSnapshot, containerURL: URL?) {
             let jobGeneration: UInt64? = stateLock.withLock {
-                if defaultsUnavailableFailClosed {
+                if authoritativelyLocked || defaultsUnavailableFailClosed {
                     return nil
                 }
                 if let last = lastWritten,
@@ -219,7 +222,7 @@ final class WidgetDataProvider {
 
         private func isCurrent(_ jobGeneration: UInt64) -> Bool {
             stateLock.withLock {
-                !isLocked && !defaultsUnavailableFailClosed && generation == jobGeneration
+                !isLocked && !authoritativelyLocked && !defaultsUnavailableFailClosed && generation == jobGeneration
             }
         }
 
@@ -275,7 +278,7 @@ final class WidgetDataProvider {
                 #endif
                 onDiskWrite?()
                 stateLock.withLock {
-                    if !isLocked && !defaultsUnavailableFailClosed && generation == jobGeneration {
+                    if !isLocked && !authoritativelyLocked && !defaultsUnavailableFailClosed && generation == jobGeneration {
                         lastWritten = (containerKey: containerURL, snapshot: snapshot)
                     }
                 }

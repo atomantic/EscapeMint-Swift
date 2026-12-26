@@ -42,7 +42,7 @@ final class StoreSideEffects {
             // "would like to access data from other apps" TCC prompt for no
             // benefit, since nothing on macOS reads the snapshot.
             #if os(iOS)
-            WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: isLocked)
+            WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: AuthManager.shared.isEnabled)
             #endif
         }
     }
