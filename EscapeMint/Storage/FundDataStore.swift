@@ -58,6 +58,9 @@ final class FundDataStore {
     /// so the UI must not present them as an iCloud download.
     var unreadableFundIds: Set<String> { pendingFundIds.intersection(downloadedPendingIDs) }
     private(set) var readError: String?
+    /// Pre-rename funds whose rename is still being written. Their identities stay
+    /// reserved, because a failed write restores them.
+    private var renamingFrom: [UUID: [FundData]] = [:]
     private var startupTask: Task<Void, Never>?
 
     private(set) var isLoaded = false
@@ -777,7 +780,7 @@ final class FundDataStore {
         if readError != nil { return "Refresh the portfolio before creating a fund." }
         var reserved = Set(funds.map { $0.id.lowercased() })
         // A renamed fund keeps its old ID, so reserve its current identity too.
-        reserved.formUnion(funds.map { "\($0.platform)-\($0.ticker)".lowercased() })
+        reserved.formUnion((funds + renamingFrom.values.joined()).map { "\($0.platform)-\($0.ticker)".lowercased() })
         reserved.formUnion(pendingFundIds.map { $0.lowercased() })
         for id in ids where !reserved.insert(id.lowercased()).inserted {
             return "A fund named \(id) already exists or is waiting to sync."
@@ -789,23 +792,25 @@ final class FundDataStore {
     /// and still-pending funds, ignoring `excluding` (by default, the fund being renamed).
     /// Keeping the current identity is always allowed.
     func renameConflict(oldId: String, platform: String, ticker: String, excluding: Set<String>? = nil) -> String? {
-        // Imported metadata can carry padding, so normalize stored values too.
-        func clean(_ value: String) -> String {
-            value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-        let cleanPlatform = clean(platform)
-        let cleanTicker = clean(ticker)
+        let cleanPlatform = Self.normalizedName(platform)
+        let cleanTicker = Self.normalizedName(ticker)
         func matches(_ other: FundData) -> Bool {
-            clean(other.platform) == cleanPlatform && clean(other.ticker) == cleanTicker
+            Self.normalizedName(other.platform) == cleanPlatform && Self.normalizedName(other.ticker) == cleanTicker
         }
         if let current = fund(byId: oldId), matches(current) { return nil }
         let excluded = excluding ?? [oldId]
         let identity = "\(cleanPlatform)-\(cleanTicker)"
         let taken = funds.contains { !excluded.contains($0.id) && matches($0) }
+            || renamingFrom.values.joined().contains { !excluded.contains($0.id) && matches($0) }
             || pendingFunds.values.contains { !excluded.contains($0.id) && matches($0) }
             // An unreadable config has no platform or ticker; its filename is all we know.
             || unavailableConfigIDs.contains { $0 != oldId && $0.lowercased() == identity }
         return taken ? "A fund named \(identity) already exists or is waiting to sync." : nil
+    }
+
+    /// Imported metadata can carry padding, so stored names need this too.
+    private nonisolated static func normalizedName(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
     /// Conflict for a whole rename batch: against funds outside it, and between its members.
@@ -822,8 +827,9 @@ final class FundDataStore {
                 return "A fund with the ID \(newFund.id) already exists or is waiting to sync."
             }
             guard let live = fund(byId: oldId) else { continue }
-            let source = "\(live.platform)\n\(live.ticker)".lowercased()
-            let target = "\(newFund.platform)\n\(newFund.ticker)".lowercased()
+            // Funds already sharing a name may move together; that adds no duplicate.
+            let source = Self.normalizedName(live.platform) + "\n" + Self.normalizedName(live.ticker)
+            let target = Self.normalizedName(newFund.platform) + "\n" + Self.normalizedName(newFund.ticker)
             if let other = targets.updateValue(source, forKey: target), other != source {
                 return "Two funds can't be renamed to \(newFund.platform)-\(newFund.ticker)."
             }
@@ -928,6 +934,9 @@ final class FundDataStore {
             fund(byId: edit.oldId).map { (oldId: edit.newFund.id, newFund: $0) }
         }
         let generation = beginPersistedMutation()
+        let renameToken = UUID()
+        renamingFrom[renameToken] = originals.map(\.newFund)
+        defer { renamingFrom[renameToken] = nil }
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
             forgetFund(id: oldId)

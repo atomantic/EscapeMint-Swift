@@ -116,6 +116,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let rename = Task { await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: config) }
         await gate.waitUntilHeld()
         await store.addFund(FundData(platform: "p", ticker: "other", config: config, entries: []))
+        // The source name stays taken until the rename is known to have been saved.
+        let reused = await store.addFunds([FundData(platform: "p", ticker: "old", config: config, entries: [])])
+        XCTAssertFalse(reused)
+        XCTAssertNotNil(store.renameConflict(oldId: "p-other", platform: "p", ticker: "old"))
         await gate.release()
         let renamed = await rename.value
 
