@@ -83,6 +83,8 @@ struct FundDetailView: View {
         }
         .onChange(of: fundId) { _, newId in
             activeFundId = newId
+            // A still-pending auto-open belonged to the previous fund.
+            pendingAutoShowAddEntry = false
         }
         // Waits for the fund to load so the sheet is never blank.
         .onChange(of: fund != nil, initial: true) { _, hasFund in
