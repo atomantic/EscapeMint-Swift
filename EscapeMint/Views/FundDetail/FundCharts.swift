@@ -293,7 +293,7 @@ struct ValueChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let d = config.dollarDec
                     return [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
@@ -435,7 +435,7 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: title, entries: points, descriptor: descriptor) { pt in
+                .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
                     [
                         ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
                         ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue),
@@ -655,7 +655,7 @@ struct CapturedProfitChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: descriptor) { pt in
+                .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                     let dd = config.dollarDec
                     var lines: [ChartReadoutLine] = []
                     if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }

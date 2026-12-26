@@ -301,7 +301,7 @@ private struct DerivativesDualLineChart: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: title, entries: points, descriptor: makeChartDescriptor(domain: domain)) { pt in
+                .accessibleChartInspection(title: title, entries: points, lazyDescriptor: makeChartDescriptor(domain: domain)) { pt in
                     [
                         ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .orange),
                         ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
@@ -440,7 +440,7 @@ struct DerivativesValueChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Notional", value: formatCurrency(pt.currentNotional, decimals: dd), color: .purple),
@@ -573,7 +573,7 @@ struct DerivativesPriceChart: View {
                     .accessibleChartInspection(
                         title: "Price & Liquidation",
                         entries: prepared.withPosition,
-                        descriptor: makeChartDescriptor(prepared: prepared)
+                        lazyDescriptor: makeChartDescriptor(prepared: prepared)
                     ) { pt in
                         let dd = dollarDecimals
                         return [
@@ -719,7 +719,7 @@ struct DerivativesMarginChart: View {
                     .accessibleChartInspection(
                         title: "Capital & Leverage",
                         entries: points,
-                        descriptor: chartDescriptor,
+                        lazyDescriptor: chartDescriptor,
                         usesChartXSelection: false
                     ) { pt in
                         let dd = dollarDecimals
@@ -835,7 +835,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green),

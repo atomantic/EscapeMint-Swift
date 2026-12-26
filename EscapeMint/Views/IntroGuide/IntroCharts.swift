@@ -817,7 +817,7 @@ struct LeverageComparisonChart: View {
             .frame(height: 220)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? "Leverage Comparison. Loading historical data.",
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             )
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
@@ -1031,7 +1031,7 @@ struct ModeComparisonChart: View {
             .frame(minHeight: chartMinHeight)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? title,
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             )
         }
     }
@@ -1132,7 +1132,7 @@ struct PathRiskChart: View {
                 .frame(height: 220)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? summary,
-                    descriptor: descriptor
+                    lazyDescriptor: descriptor
                 )
 
                 FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {

@@ -228,7 +228,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .accessibleChartInspection(
                 title: "Value & Allocation",
                 entries: entries,
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
@@ -315,7 +315,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .accessibleChartInspection(
                 title: "Captured Profit",
                 entries: entries,
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
@@ -450,7 +450,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .accessibleChartInspection(
                 title: title,
                 entries: entries,
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             ) { entry in
                 [
                     ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple),

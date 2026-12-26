@@ -243,14 +243,14 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     init(
         title: String,
         entries: [T],
-        descriptor: LazyAccessibleChartDescriptor?,
+        lazyDescriptor: LazyAccessibleChartDescriptor?,
         usesChartXSelection: Bool = true,
         readoutLines: @escaping (T) -> [ChartReadoutLine]
     ) {
         self.title = title
         self.entries = entries
         self.descriptor = nil
-        self.lazyDescriptor = descriptor
+        self.lazyDescriptor = lazyDescriptor
         self.usesChartXSelection = usesChartXSelection
         self.readoutLines = readoutLines
     }
@@ -528,7 +528,7 @@ extension View {
     func accessibleChartInspection<T: DateIdentifiable>(
         title: String,
         entries: [T],
-        descriptor: LazyAccessibleChartDescriptor?,
+        lazyDescriptor: LazyAccessibleChartDescriptor?,
         usesChartXSelection: Bool = true,
         readoutLines: @escaping (T) -> [ChartReadoutLine]
     ) -> some View {
@@ -536,7 +536,7 @@ extension View {
             AccessibleChartInspectionModifier(
                 title: title,
                 entries: entries,
-                descriptor: descriptor,
+                lazyDescriptor: lazyDescriptor,
                 usesChartXSelection: usesChartXSelection,
                 readoutLines: readoutLines
             )

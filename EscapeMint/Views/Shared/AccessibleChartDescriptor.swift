@@ -856,14 +856,14 @@ extension View {
     @ViewBuilder
     func accessibleChart(
         label: String? = nil,
-        descriptor: LazyAccessibleChartDescriptor?
+        lazyDescriptor: LazyAccessibleChartDescriptor?
     ) -> some View {
-        if let descriptor {
-            let resolvedLabel = (label?.isEmpty == false) ? label! : descriptor.accessibilityLabel
+        if let lazyDescriptor {
+            let resolvedLabel = (label?.isEmpty == false) ? label! : lazyDescriptor.accessibilityLabel
             self
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(resolvedLabel)
-                .accessibilityChartDescriptor(descriptor)
+                .accessibilityChartDescriptor(lazyDescriptor)
         } else if let label, !label.isEmpty {
             self.accessibilityLabel(label)
         } else {

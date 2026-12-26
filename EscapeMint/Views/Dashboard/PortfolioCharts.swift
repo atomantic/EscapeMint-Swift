@@ -251,7 +251,7 @@ private struct AllocationPieChart: View {
                 .frame(width: 80, height: 80)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? "\(title). No allocation data.",
-                    descriptor: descriptor
+                    lazyDescriptor: descriptor
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -412,7 +412,7 @@ private struct DashboardPerformanceChart: View {
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
                 .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: inspectionTitle, entries: data, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
                     var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
                     if let unrealized {
                         lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange))
@@ -538,7 +538,7 @@ struct DashboardValueChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: data, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
                         ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
@@ -641,7 +641,7 @@ struct DashboardFundSizeChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Total Fund Size", entries: data, descriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
+                .accessibleChartInspection(title: "Total Fund Size", entries: data, lazyDescriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
                     tickers.prefix(5).enumerated().map { i, ticker in
                         ChartReadoutLine(
                             label: ticker,
@@ -717,7 +717,7 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                         chartView
                     }
                 }
-                .accessibleChartInspection(title: title, entries: data, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: title, entries: data, lazyDescriptor: chartDescriptor) { pt in
                     let pair = values(pt)
                     return [
                         ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint),
@@ -870,7 +870,7 @@ struct DashboardMarginChart: View {
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
                     .frame(height: Layout.dashboardChartHeight)
-                    .accessibleChartInspection(title: "Margin", entries: marginData, descriptor: makeChartDescriptor(data: marginData)) { pt in
+                    .accessibleChartInspection(title: "Margin", entries: marginData, lazyDescriptor: makeChartDescriptor(data: marginData)) { pt in
                         [
                             ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
                             ChartReadoutLine(label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
@@ -977,14 +977,14 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
     init(
         title: String,
         accessibilityLabel: String? = nil,
-        chartDescriptor: LazyAccessibleChartDescriptor?,
+        lazyChartDescriptor: LazyAccessibleChartDescriptor?,
         @ViewBuilder legend: @escaping () -> Legend,
         @ViewBuilder chart: @escaping () -> ChartContent
     ) {
         self.title = title
         self.accessibilityLabel = accessibilityLabel
         self.chartDescriptor = nil
-        self.lazyChartDescriptor = chartDescriptor
+        self.lazyChartDescriptor = lazyChartDescriptor
         self.legend = legend
         self.chart = chart
     }
@@ -1012,7 +1012,7 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
             }
             if let lazyChartDescriptor {
                 chart()
-                    .accessibleChart(label: accessibilityLabel, descriptor: lazyChartDescriptor)
+                    .accessibleChart(label: accessibilityLabel, lazyDescriptor: lazyChartDescriptor)
             } else {
                 chart()
                     .accessibleChart(label: accessibilityLabel, descriptor: chartDescriptor)
