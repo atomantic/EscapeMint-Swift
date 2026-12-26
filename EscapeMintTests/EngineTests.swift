@@ -1520,6 +1520,13 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(chartYDomain(ChartBounds(yMin: 0, yMax: 5), points: [1, 2]), 0...5)
     }
 
+    func testChartYDomainKeepsSingleFixedBoundBeyondData() {
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 10), points: [1, 2]), 10...11)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMax: -10), points: [1, 2]), -11 ... -10)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 1000), points: [1, 2]), 1000...1100)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMax: 0), points: []), -1...0)
+    }
+
     // MARK: - ChartBounds
 
     func testChartBoundsIsEmpty() {

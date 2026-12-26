@@ -219,8 +219,14 @@ struct ChartBoundsButton: View {
 
 /// Compute a Y-axis domain from optional bounds, falling back to auto-range from data values
 func chartYDomain(_ bounds: ChartBounds?, points values: [Double]) -> ClosedRange<Double> {
-    let yMin = bounds?.yMin ?? (values.min() ?? 0)
-    let yMax = bounds?.yMax ?? (values.max() ?? 1)
+    var yMin = bounds?.yMin ?? (values.min() ?? 0)
+    var yMax = bounds?.yMax ?? (values.max() ?? 1)
+    // A single fixed bound past the data keeps its value; move the automatic end instead.
+    if let fixed = bounds?.yMin, bounds?.yMax == nil, yMax <= fixed {
+        yMax = fixed + max(abs(fixed) * 0.1, 1)
+    } else if let fixed = bounds?.yMax, bounds?.yMin == nil, yMin >= fixed {
+        yMin = fixed - max(abs(fixed) * 0.1, 1)
+    }
     guard yMin.isFinite, yMax.isFinite, yMin < yMax else { return 0...1 }
     return yMin...yMax
 }
