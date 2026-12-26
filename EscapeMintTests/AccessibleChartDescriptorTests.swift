@@ -525,8 +525,8 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         let axBefore = lazyOriginal.makeChartDescriptor()
         let axAfter = lazyCorrectedValue.makeChartDescriptor()
         XCTAssertEqual(builderCalls.withLock { $0 }, 2)
-        let yBefore = try XCTUnwrap(axBefore.series[0].dataPoints[5].yValue)
-        let yAfter = try XCTUnwrap(axAfter.series[0].dataPoints[5].yValue)
+        let yBefore = try XCTUnwrap(axBefore.series[0].dataPoints[5].yValue).number
+        let yAfter = try XCTUnwrap(axAfter.series[0].dataPoints[5].yValue).number
         XCTAssertEqual(yBefore, 12_500, accuracy: 0.001)
         XCTAssertEqual(yAfter, 18_750, accuracy: 0.001)
         XCTAssertTrue(axBefore.series[0].dataPoints[5].label?.contains("12,500") == true)
