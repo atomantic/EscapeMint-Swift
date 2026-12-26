@@ -146,13 +146,24 @@ struct BacktestChartsGrid: View, SizeClassAware {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
+            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: entries,
+                date: \.dateValue,
+                seriesNames: ["Value", "Invested", "Cash", "Target"]
+            ) { pt, hasher in
+                hasher.combine(pt.equity)
+                hasher.combine(pt.invested)
+                hasher.combine(pt.cash)
+                hasher.combine(pt.expectedTarget)
+            }
             let key = AccessibleChartDescriptorKey(
                 title: "Value & Allocation",
                 summary: summary,
                 pointCount: entries.count,
                 firstDate: first.dateValue,
                 lastDate: last.dateValue,
-                seriesCount: 4
+                seriesCount: 4,
+                contentFingerprint: contentFingerprint
             )
             return LazyAccessibleChartDescriptor(key: key) {
                 let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
@@ -237,13 +248,23 @@ struct BacktestChartsGrid: View, SizeClassAware {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
+            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: entries,
+                date: \.dateValue,
+                seriesNames: ["Extracted", "Interest", "Dividends"]
+            ) { pt, hasher in
+                hasher.combine(pt.totalExtracted)
+                hasher.combine(pt.sumCashInterest)
+                hasher.combine(pt.sumDividends)
+            }
             let key = AccessibleChartDescriptorKey(
                 title: "Captured Profit",
                 summary: summary,
                 pointCount: entries.count,
                 firstDate: first.dateValue,
                 lastDate: last.dateValue,
-                seriesCount: 3
+                seriesCount: 3,
+                contentFingerprint: contentFingerprint
             )
             return LazyAccessibleChartDescriptor(key: key) {
                 AccessibleChartDescriptor.timeSeries(
@@ -356,6 +377,19 @@ struct BacktestChartsGrid: View, SizeClassAware {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid\(seriesSuffix) \(formatValue(liquid(last))), Unrealized\(seriesSuffix) \(formatValue(unrealized(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
+            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: entries,
+                date: \.dateValue,
+                seriesNames: [
+                    "Liquid\(seriesSuffix)",
+                    "Unrealized\(seriesSuffix)",
+                    "Realized\(seriesSuffix)",
+                ]
+            ) { pt, hasher in
+                hasher.combine(liquid(pt))
+                hasher.combine(unrealized(pt))
+                hasher.combine(realized(pt))
+            }
             let key = AccessibleChartDescriptorKey(
                 title: title,
                 summary: summary,
@@ -363,7 +397,8 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 firstDate: first.dateValue,
                 lastDate: last.dateValue,
                 seriesCount: 3,
-                mode: isPercent ? "percent" : "currency"
+                mode: isPercent ? "percent" : "currency",
+                contentFingerprint: contentFingerprint
             )
             return LazyAccessibleChartDescriptor(key: key) {
                 AccessibleChartDescriptor.timeSeries(

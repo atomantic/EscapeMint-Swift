@@ -104,8 +104,10 @@ private struct BuySellBadge: Identifiable {
 private struct LeveragePoint: DateIdentifiable {
     let id: Int
     let date: String
+    let parsedDate: Date
     let brgnx: Double
     let spxl: Double
+    var dateValue: Date { parsedDate }
 }
 
 private let yearFormatter: DateFormatter = {
@@ -761,6 +763,14 @@ struct LeverageComparisonChart: View {
                 let chartTitle = mode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
                 let axisTitle = mode == .price ? "Normalized Price" : "Portfolio Value"
                 let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final BRGNX \(yFmt.format(last.brgnx)), SPXL \(yFmt.format(last.spxl))."
+                let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                    points: sampled,
+                    date: \.dateValue,
+                    seriesNames: ["BRGNX (Russell 1000)", "SPXL (3x leveraged)"]
+                ) { pt, hasher in
+                    hasher.combine(pt.brgnx)
+                    hasher.combine(pt.spxl)
+                }
                 let key = AccessibleChartDescriptorKey(
                     title: chartTitle,
                     summary: summary,
@@ -769,7 +779,8 @@ struct LeverageComparisonChart: View {
                     lastDate: last.dateValue,
                     seriesCount: 2,
                     yDomain: fullRange,
-                    mode: mode.rawValue
+                    mode: mode.rawValue,
+                    contentFingerprint: contentFingerprint
                 )
                 return LazyAccessibleChartDescriptor(key: key) {
                     AccessibleChartDescriptor.timeSeries(
@@ -852,11 +863,12 @@ struct LeverageComparisonChart: View {
 
         for (i, bp) in brgnx.prices.enumerated() {
             guard let sv = spxlByDate[bp.date] else { continue }
-            pricePoints.append(LeveragePoint(id: i, date: bp.date,
+            let parsed = parseISODate(bp.date, fallback: .distantPast)
+            pricePoints.append(LeveragePoint(id: i, date: bp.date, parsedDate: parsed,
                 brgnx: (bp.value / brgnxStart) * 100, spxl: (sv / spxlStart) * 100))
             brgnxShares += weekly / bp.value
             spxlShares += weekly / sv
-            dcaPoints.append(LeveragePoint(id: i, date: bp.date,
+            dcaPoints.append(LeveragePoint(id: i, date: bp.date, parsedDate: parsed,
                 brgnx: brgnxShares * bp.value, spxl: spxlShares * sv))
         }
         cachedPriceData = pricePoints
@@ -923,6 +935,16 @@ struct ModeComparisonChart: View {
             guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
             let yDomain = sanitizedChartRange(0, yMax)
             let summary = "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity, decimals: 0)), Invested \(formatCurrency(last.invested, decimals: 0)), Cash \(formatCurrency(last.cash, decimals: 0)), Target \(formatCurrency(last.expectedTarget, decimals: 0))."
+            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: sampled,
+                date: \.dateValue,
+                seriesNames: ["Value", "Invested", "Cash", "Target"]
+            ) { pt, hasher in
+                hasher.combine(pt.equity)
+                hasher.combine(pt.invested)
+                hasher.combine(pt.cash)
+                hasher.combine(pt.expectedTarget)
+            }
             let key = AccessibleChartDescriptorKey(
                 title: title,
                 summary: summary,
@@ -931,7 +953,8 @@ struct ModeComparisonChart: View {
                 lastDate: last.dateValue,
                 seriesCount: 4,
                 yDomain: yDomain,
-                mode: "targetAPY=\(targetAPY)"
+                mode: "targetAPY=\(targetAPY)",
+                contentFingerprint: contentFingerprint
             )
             return LazyAccessibleChartDescriptor(key: key) {
                 AccessibleChartDescriptor.timeSeries(
@@ -1050,6 +1073,15 @@ struct PathRiskChart: View {
                 let chartSummary = summary
                 let yDomain = sanitizedChartRange(0, yMax)
                 let descriptor: LazyAccessibleChartDescriptor? = {
+                    let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                        points: chartPoints,
+                        date: \.date,
+                        seriesNames: ["3x only", "1x fallback", "VTI"]
+                    ) { pt, hasher in
+                        hasher.combine(pt.leveraged)
+                        hasher.combine(pt.fallback)
+                        hasher.combine(pt.benchmark)
+                    }
                     let key = AccessibleChartDescriptorKey(
                         title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
                         summary: chartSummary,
@@ -1057,7 +1089,8 @@ struct PathRiskChart: View {
                         firstDate: chartPoints.first?.date,
                         lastDate: chartPoints.last?.date,
                         seriesCount: 3,
-                        yDomain: yDomain
+                        yDomain: yDomain,
+                        contentFingerprint: contentFingerprint
                     )
                     return LazyAccessibleChartDescriptor(key: key) {
                         AccessibleChartDescriptor.timeSeries(

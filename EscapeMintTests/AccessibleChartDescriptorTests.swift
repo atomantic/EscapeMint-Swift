@@ -309,13 +309,23 @@ final class AccessibleChartDescriptorTests: XCTestCase {
             )
         }
         let summary = "Realized and Liquid APY."
+        let fingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: points,
+            date: { $0.date },
+            seriesNames: ["Realized APY", "Liquid APY"],
+            feedValues: { pt, hasher in
+                hasher.combine(pt.realized)
+                hasher.combine(pt.liquid)
+            }
+        )
         let key = AccessibleChartDescriptorKey(
             title: "APY Over Time",
             summary: summary,
             pointCount: points.count,
             firstDate: points.first?.date,
             lastDate: points.last?.date,
-            seriesCount: 2
+            seriesCount: 2,
+            contentFingerprint: fingerprint
         )
 
         let buildCount1 = OSAllocatedUnfairLock(initialState: 0)
@@ -428,6 +438,196 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: -0.5, yMax: 1), mode: "percent")))
         XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "currency")))
         XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
+    func testLazyDescriptorDetectsInteriorPointChangeWithoutInvokingBuilder() throws {
+        struct HistoricalPoint: Sendable {
+            let date: Date
+            let label: String
+            let value: Double
+            let invested: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        func makePoints(interiorValue: Double, interiorDateOffset: TimeInterval) -> [HistoricalPoint] {
+            (0..<10).map { i in
+                let offset = i == 5 ? interiorDateOffset : Double(i) * 86_400
+                let d = baseDate.addingTimeInterval(offset)
+                let val = i == 5 ? interiorValue : Double(10_000 + i * 500)
+                return HistoricalPoint(
+                    date: d,
+                    label: "2025-01-\(String(format: "%02d", i + 1))",
+                    value: val,
+                    invested: Double(9_000 + i * 400)
+                )
+            }
+        }
+
+        let originalPoints = makePoints(interiorValue: 12_500, interiorDateOffset: 5 * 86_400)
+        // In-place historical correction to interior point index 5: same count, first/last dates, latest values, summary, and series count.
+        let correctedValuePoints = makePoints(interiorValue: 18_750, interiorDateOffset: 5 * 86_400)
+        // In-place interior timestamp shift with identical first/last dates and identical values.
+        let shiftedInteriorDatePoints = makePoints(interiorValue: 12_500, interiorDateOffset: 5 * 86_400 + 3_600)
+
+        let summary = "From Jan 1, 2025 to Jan 10, 2025. Latest Value $14,500.00, Invested $12,600.00."
+        let builderCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let makeLazy: ([HistoricalPoint]) -> LazyAccessibleChartDescriptor = { pts in
+            let fingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: pts,
+                date: \.date,
+                seriesNames: ["Value", "Invested"]
+            ) { pt, hasher in
+                hasher.combine(pt.value)
+                hasher.combine(pt.invested)
+            }
+            let key = AccessibleChartDescriptorKey(
+                title: "Value & Allocation",
+                summary: summary,
+                pointCount: pts.count,
+                firstDate: pts.first?.date,
+                lastDate: pts.last?.date,
+                seriesCount: 2,
+                contentFingerprint: fingerprint
+            )
+            return LazyAccessibleChartDescriptor(key: key) {
+                builderCalls.withLock { $0 += 1 }
+                return AccessibleChartDescriptor.timeSeries(
+                    title: "Value & Allocation",
+                    summary: summary,
+                    points: pts,
+                    date: \.date,
+                    dateLabel: { $0.label },
+                    yAxisTitle: "Value",
+                    yFormat: .currency(decimals: 2),
+                    series: [
+                        AccessibleSeriesSpec(name: "Value", value: \.value),
+                        AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    ]
+                )
+            }
+        }
+
+        let lazyOriginal = makeLazy(originalPoints)
+        let lazyHoverDuplicate = makeLazy(originalPoints)
+        let lazyCorrectedValue = makeLazy(correctedValuePoints)
+        let lazyShiftedInteriorDate = makeLazy(shiftedInteriorDatePoints)
+
+        // Same underlying data (e.g. hover/animation re-render) stays equal without invoking builder.
+        XCTAssertEqual(lazyOriginal, lazyHoverDuplicate)
+        // Interior point value correction must invalidate equality even when title/summary/count/boundaries match.
+        XCTAssertNotEqual(lazyOriginal, lazyCorrectedValue)
+        // Interior point date shift must also invalidate equality.
+        XCTAssertNotEqual(lazyOriginal, lazyShiftedInteriorDate)
+        XCTAssertEqual(builderCalls.withLock { $0 }, 0, "Equality checks must never invoke the descriptor builder")
+
+        // Verify the updated descriptor reflects the corrected interior financial value when realized.
+        let axBefore = lazyOriginal.makeChartDescriptor()
+        let axAfter = lazyCorrectedValue.makeChartDescriptor()
+        XCTAssertEqual(builderCalls.withLock { $0 }, 2)
+        let yBefore = try XCTUnwrap(axBefore.series[0].dataPoints[5].yValue)
+        let yAfter = try XCTUnwrap(axAfter.series[0].dataPoints[5].yValue)
+        XCTAssertEqual(yBefore, 12_500, accuracy: 0.001)
+        XCTAssertEqual(yAfter, 18_750, accuracy: 0.001)
+        XCTAssertTrue(axBefore.series[0].dataPoints[5].label?.contains("12,500") == true)
+        XCTAssertTrue(axAfter.series[0].dataPoints[5].label?.contains("18,750") == true)
+        XCTAssertNotEqual(axBefore.series[0].dataPoints[5].label, axAfter.series[0].dataPoints[5].label)
+    }
+
+    func testLazyDescriptorDetectsSeriesIdentityChangeWithoutInvokingBuilder() throws {
+        struct TwoSeriesPoint: Sendable {
+            let date: Date
+            let label: String
+            let firstValue: Double
+            let secondValue: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let points: [TwoSeriesPoint] = (0..<8).map { (i: Int) -> TwoSeriesPoint in
+            let dayOffset = Double(i) * 86_400
+            let firstVal = 1_000.0 + Double(i) * 100.0
+            let secondVal = 2_000.0 + Double(i) * 100.0
+            return TwoSeriesPoint(
+                date: baseDate.addingTimeInterval(dayOffset),
+                label: "Day \(i)",
+                firstValue: firstVal,
+                secondValue: secondVal
+            )
+        }
+        let summary = "Same summary despite series identity change."
+        let builderCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let makeLazy: ([String]) -> LazyAccessibleChartDescriptor = { names in
+            let fingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points,
+                date: \.date,
+                seriesNames: names
+            ) { pt, hasher in
+                hasher.combine(pt.firstValue)
+                hasher.combine(pt.secondValue)
+            }
+            let key = AccessibleChartDescriptorKey(
+                title: "Total Fund Size",
+                summary: summary,
+                pointCount: points.count,
+                firstDate: points.first?.date,
+                lastDate: points.last?.date,
+                seriesCount: names.count,
+                contentFingerprint: fingerprint
+            )
+            return LazyAccessibleChartDescriptor(key: key) {
+                builderCalls.withLock { $0 += 1 }
+                return AccessibleChartDescriptor.stackedArea(
+                    title: "Total Fund Size",
+                    summary: summary,
+                    points: points,
+                    date: \.date,
+                    dateLabel: { $0.label },
+                    yAxisTitle: "Fund Size",
+                    yFormat: .currency(decimals: 2),
+                    series: [
+                        AccessibleSeriesSpec(name: names[0], value: \.firstValue),
+                        AccessibleSeriesSpec(name: names[1], value: \.secondValue),
+                    ]
+                )
+            }
+        }
+
+        let lazyOriginal = makeLazy(["VTI", "QQQ"])
+        let lazyRenamed = makeLazy(["VTI", "SPY"])
+        let lazySwapped = makeLazy(["QQQ", "VTI"])
+
+        XCTAssertNotEqual(lazyOriginal, lazyRenamed)
+        XCTAssertNotEqual(lazyOriginal, lazySwapped)
+        XCTAssertEqual(builderCalls.withLock { $0 }, 0, "Series identity equality checks must not invoke the builder")
+
+        let axRenamed = lazyRenamed.makeChartDescriptor()
+        XCTAssertEqual(axRenamed.series.map(\.name), ["VTI", "SPY"])
+    }
+
+    func testCategoricalFingerprintDetectsSliceLabelAndValueChanges() {
+        let base = [(label: "VTI", value: 10_000.001), (label: "Cash", value: 2_000.0)]
+        let same = [(label: "VTI", value: 10_000.001), (label: "Cash", value: 2_000.0)]
+        let valueEdited = [(label: "VTI", value: 10_000.004), (label: "Cash", value: 2_000.0)]
+        let labelEdited = [(label: "SPY", value: 10_000.001), (label: "Cash", value: 2_000.0)]
+        let reordered = [(label: "Cash", value: 2_000.0), (label: "VTI", value: 10_000.001)]
+
+        XCTAssertEqual(
+            AccessibleChartContentFingerprint.categorical(slices: base),
+            AccessibleChartContentFingerprint.categorical(slices: same)
+        )
+        XCTAssertNotEqual(
+            AccessibleChartContentFingerprint.categorical(slices: base),
+            AccessibleChartContentFingerprint.categorical(slices: valueEdited)
+        )
+        XCTAssertNotEqual(
+            AccessibleChartContentFingerprint.categorical(slices: base),
+            AccessibleChartContentFingerprint.categorical(slices: labelEdited)
+        )
+        XCTAssertNotEqual(
+            AccessibleChartContentFingerprint.categorical(slices: base),
+            AccessibleChartContentFingerprint.categorical(slices: reordered)
+        )
     }
 
     func testLazyDescriptorNilBuilderFallsBackToValidMinimalDescriptor() throws {
@@ -580,18 +780,64 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                 }
             }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date))."
-            let baseKey: (String, Int) -> AccessibleChartDescriptorKey = { title, seriesCount in
+            let baseKey: (String, Int, AccessibleChartContentFingerprint) -> AccessibleChartDescriptorKey = { title, seriesCount, fingerprint in
                 AccessibleChartDescriptorKey(
                     title: title,
                     summary: summary,
                     pointCount: points.count,
                     firstDate: first.parsedDate,
                     lastDate: last.parsedDate,
-                    seriesCount: seriesCount
+                    seriesCount: seriesCount,
+                    contentFingerprint: fingerprint
                 )
             }
+            let apyFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Realized APY", "Liquid APY"]
+            ) { pt, hasher in
+                hasher.combine(pt.realizedAPY)
+                hasher.combine(pt.liquidAPY)
+            }
+            let gainFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Realized", "Unrealized", "Liquid"]
+            ) { pt, hasher in
+                hasher.combine(pt.realized)
+                hasher.combine(pt.unrealized)
+                hasher.combine(pt.liquid)
+            }
+            let valueFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Value", "Invested"]
+            ) { pt, hasher in
+                hasher.combine(pt.totalValue)
+                hasher.combine(pt.totalInvested)
+            }
+            let fundSizeFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: tickers
+            ) { pt, hasher in
+                for ticker in tickers {
+                    hasher.combine(pt.perFundValues[ticker] ?? 0)
+                }
+            }
+            let liquidFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Cash", "Assets"]
+            ) { pt, hasher in
+                hasher.combine(pt.cashBalance)
+                hasher.combine(pt.assetValue)
+            }
+            let marginFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Available", "Borrowed"]
+            ) { pt, hasher in
+                hasher.combine(pt.marginAccess)
+                hasher.combine(pt.marginBorrowed)
+            }
+            let ratioFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points, date: \.parsedDate, seriesNames: ["Cash", "Asset"]
+            ) { pt, hasher in
+                let total = max(1, pt.cashBalance + pt.assetValue)
+                hasher.combine(pt.cashBalance / total)
+                hasher.combine(pt.assetValue / total)
+            }
             return [
-                LazyAccessibleChartDescriptor(key: baseKey("APY", 2)) {
+                LazyAccessibleChartDescriptor(key: baseKey("APY", 2, apyFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.timeSeries(
                         title: "APY", summary: summary, points: points, date: \.parsedDate,
@@ -602,7 +848,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         ]
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Gain ($)", 3)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Gain ($)", 3, gainFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.timeSeries(
                         title: "Gain ($)", summary: summary, points: points, date: \.parsedDate,
@@ -614,7 +860,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         ]
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Value & Allocation", 2)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Value & Allocation", 2, valueFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.timeSeries(
                         title: "Value & Allocation", summary: summary, points: points, date: \.parsedDate,
@@ -625,7 +871,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         ]
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Total Fund Size", tickers.count)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Total Fund Size", tickers.count, fundSizeFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.stackedArea(
                         title: "Total Fund Size", summary: summary, points: points, date: \.parsedDate,
@@ -633,7 +879,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         series: fundSpecs()
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Liquid Value", 2)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Liquid Value", 2, liquidFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.stackedArea(
                         title: "Liquid Value", summary: summary, points: points, date: \.parsedDate,
@@ -644,7 +890,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         ]
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Margin", 2)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Margin", 2, marginFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.timeSeries(
                         title: "Margin", summary: summary, points: points, date: \.parsedDate,
@@ -655,7 +901,7 @@ final class AccessibleChartDescriptorTests: XCTestCase {
                         ]
                     )
                 },
-                LazyAccessibleChartDescriptor(key: baseKey("Cash vs Asset", 2)) {
+                LazyAccessibleChartDescriptor(key: baseKey("Cash vs Asset", 2, ratioFingerprint)) {
                     builderCalls.withLock { $0 += 1 }
                     return AccessibleChartDescriptor.stackedArea(
                         title: "Cash vs Asset", summary: summary, points: points, date: \.parsedDate,

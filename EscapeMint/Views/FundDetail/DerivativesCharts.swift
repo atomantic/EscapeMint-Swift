@@ -234,6 +234,14 @@ private struct DerivativesDualLineChart: View {
         let liquidFn = liquid
         let realizedFn = realized
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid\(suffix) \(formatValue(liquidFn(last))), Realized\(suffix) \(formatValue(realizedFn(last)))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: data,
+            date: \.dateValue,
+            seriesNames: ["Liquid\(suffix)", "Realized\(suffix)"]
+        ) { pt, hasher in
+            hasher.combine(liquidFn(pt))
+            hasher.combine(realizedFn(pt))
+        }
         let key = AccessibleChartDescriptorKey(
             title: chartTitle,
             summary: summary,
@@ -242,7 +250,8 @@ private struct DerivativesDualLineChart: View {
             lastDate: last.dateValue,
             seriesCount: 2,
             yDomain: domain,
-            bounds: bounds
+            bounds: bounds,
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -362,6 +371,15 @@ struct DerivativesValueChart: View {
         let data = points
         let dd = dollarDecimals
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.currentNotional, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: data,
+            date: \.dateValue,
+            seriesNames: ["Notional", "Cost Basis", "Position Value"]
+        ) { pt, hasher in
+            hasher.combine(pt.currentNotional)
+            hasher.combine(pt.costBasis)
+            hasher.combine(pt.positionValue)
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Value & Allocation",
             summary: summary,
@@ -369,7 +387,8 @@ struct DerivativesValueChart: View {
             firstDate: first.dateValue,
             lastDate: last.dateValue,
             seriesCount: 3,
-            mode: "d=\(dd)"
+            mode: "d=\(dd)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -486,6 +505,14 @@ struct DerivativesPriceChart: View {
         let dd = dollarDecimals
         let domain = prepared.domain
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Average Entry \(formatCurrency(last.avgEntry, decimals: dd)), Liquidation Price \(formatCurrency(last.liqPrice, decimals: dd))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: clampedPoints,
+            date: \.dateValue,
+            seriesNames: ["Avg Entry", "Liq Price"]
+        ) { pt, hasher in
+            hasher.combine(pt.avgEntry)
+            hasher.combine(pt.liqPrice)
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Price & Liquidation",
             summary: summary,
@@ -495,7 +522,8 @@ struct DerivativesPriceChart: View {
             seriesCount: 2,
             yDomain: domain,
             bounds: bounds,
-            mode: "d=\(dd)"
+            mode: "d=\(dd)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -629,6 +657,15 @@ struct DerivativesMarginChart: View {
         let dd = dollarDecimals
         let leverageRange = sanitizedChartRange(0, maxLev)
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.marginBalance, decimals: dd)), Margin Locked \(formatCurrency(last.marginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", last.leverage))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: data,
+            date: \.dateValue,
+            seriesNames: ["Cash", "Margin Locked", "Leverage"]
+        ) { pt, hasher in
+            hasher.combine(pt.marginBalance)
+            hasher.combine(pt.marginLocked)
+            hasher.combine(pt.leverage)
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Capital & Leverage",
             summary: summary,
@@ -637,7 +674,8 @@ struct DerivativesMarginChart: View {
             lastDate: last.dateValue,
             seriesCount: 3,
             secondaryYDomain: leverageRange,
-            mode: "d=\(dd)"
+            mode: "d=\(dd)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -712,6 +750,17 @@ struct DerivativesCapturedProfitChart: View {
         let data = points
         let dd = dollarDecimals
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.sumRealized, decimals: dd)), Funding \(formatCurrency(last.sumFunding, decimals: dd)), Interest \(formatCurrency(last.sumInterest, decimals: dd)), Rebates \(formatCurrency(last.sumRebates, decimals: dd)), Fees \(formatCurrency(-last.sumFees, decimals: dd))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: data,
+            date: \.dateValue,
+            seriesNames: ["Realized", "Funding", "Interest", "Rebates", "Fees"]
+        ) { pt, hasher in
+            hasher.combine(pt.sumRealized)
+            hasher.combine(pt.sumFunding)
+            hasher.combine(pt.sumInterest)
+            hasher.combine(pt.sumRebates)
+            hasher.combine(-pt.sumFees)
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Captured Profit",
             summary: summary,
@@ -719,7 +768,8 @@ struct DerivativesCapturedProfitChart: View {
             firstDate: first.dateValue,
             lastDate: last.dateValue,
             seriesCount: 5,
-            mode: "d=\(dd)"
+            mode: "d=\(dd)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(

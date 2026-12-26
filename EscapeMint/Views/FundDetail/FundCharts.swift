@@ -216,6 +216,15 @@ struct ValueChartView: View {
         guard let points, !points.isEmpty, let first = points.first, let last = points.last else { return nil }
         let d = config.dollarDec
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: points,
+            date: \.dateValue,
+            seriesNames: ["Value", "Invested", "Target"]
+        ) { pt, hasher in
+            hasher.combine(pt.value)
+            hasher.combine(pt.invested)
+            hasher.combine(pt.target)
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Value & Allocation",
             summary: summary,
@@ -223,7 +232,8 @@ struct ValueChartView: View {
             firstDate: first.dateValue,
             lastDate: last.dateValue,
             seriesCount: 3,
-            mode: "d=\(d)"
+            mode: "d=\(d)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -341,6 +351,14 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
         let realizedFn = realized
         let liquidFn = liquid
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized\(suffix) \(formatValue(realizedFn(last))), Liquid\(suffix) \(formatValue(liquidFn(last)))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: points,
+            date: \.dateValue,
+            seriesNames: ["Realized\(suffix)", "Liquid\(suffix)"]
+        ) { pt, hasher in
+            hasher.combine(realizedFn(pt))
+            hasher.combine(liquidFn(pt))
+        }
         let key = AccessibleChartDescriptorKey(
             title: chartTitle,
             summary: summary,
@@ -349,7 +367,8 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
             lastDate: last.dateValue,
             seriesCount: 2,
             yDomain: domain,
-            bounds: bounds
+            bounds: bounds,
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             AccessibleChartDescriptor.timeSeries(
@@ -526,6 +545,26 @@ struct CapturedProfitChartView: View {
             seriesCount += 1
         }
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        var seriesNames = ["Total"]
+        if hasExtracted {
+            seriesNames.append("Extracted")
+        }
+        if hasDividends {
+            seriesNames.append("Dividends")
+        }
+        if hasInterest {
+            seriesNames.append("Interest")
+        }
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: points,
+            date: \.dateValue,
+            seriesNames: seriesNames
+        ) { pt, hasher in
+            hasher.combine(pt.total)
+            if hasExtracted { hasher.combine(pt.cumExtracted) }
+            if hasDividends { hasher.combine(pt.cumDividend) }
+            if hasInterest { hasher.combine(pt.cumInterest) }
+        }
         let key = AccessibleChartDescriptorKey(
             title: "Captured Profit",
             summary: summary,
@@ -533,7 +572,8 @@ struct CapturedProfitChartView: View {
             firstDate: first.dateValue,
             lastDate: last.dateValue,
             seriesCount: seriesCount,
-            mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)"
+            mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)",
+            contentFingerprint: contentFingerprint
         )
         return LazyAccessibleChartDescriptor(key: key) {
             var specs: [AccessibleSeriesSpec<ProfitPoint>] = [

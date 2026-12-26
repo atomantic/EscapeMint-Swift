@@ -631,9 +631,93 @@ func analyzePriceTargetZones(
 
 // MARK: - LazyAccessibleChartDescriptor
 
+/// Zero-allocation deterministic 128-bit hasher for raw chart series identities and values.
+/// Used to fingerprint chart point contents without formatting date or currency labels in SwiftUI `body`.
+struct AccessibleChartContentHasher {
+    private var low: UInt64 = 0xcbf2_9ce4_8422_2325
+    private var high: UInt64 = 0x8422_2325_cbf2_9ce4
+
+    mutating func combine(_ value: UInt64) {
+        low ^= value
+        low &*= 0x0000_0100_0000_01b3
+        high ^= value &+ 0x9e37_79b9_7f4a_7c15
+        high = (high << 27) | (high >> 37)
+        high &*= 0x94d0_49bb_1331_11eb
+    }
+
+    mutating func combine(_ value: Int) {
+        combine(UInt64(bitPattern: Int64(value)))
+    }
+
+    mutating func combine(_ value: Bool) {
+        combine(value ? 1 as UInt64 : 0 as UInt64)
+    }
+
+    mutating func combine(_ value: Double) {
+        let canonical = value.isFinite ? (value == 0 ? 0.0 : value) : 0.0
+        combine(canonical.bitPattern)
+    }
+
+    mutating func combine(_ value: String) {
+        combine(value.utf8.count)
+        for byte in value.utf8 {
+            low ^= UInt64(byte)
+            low &*= 0x0000_0100_0000_01b3
+            high ^= UInt64(byte) &+ 0x9e37_79b9_7f4a_7c15
+            high = (high << 7) | (high >> 57)
+            high &*= 0xbf58_476d_1ce4_e5b9
+        }
+    }
+
+    func finalize() -> AccessibleChartContentFingerprint {
+        AccessibleChartContentFingerprint(low: low, high: high)
+    }
+}
+
+/// Deterministic 128-bit content fingerprint capturing raw chart series names and point values.
+/// Ensures `LazyAccessibleChartDescriptor` equality detects in-place edits to interior points
+/// or series identity changes without eagerly formatting point labels during SwiftUI `body` evaluation.
+struct AccessibleChartContentFingerprint: Equatable, Hashable, Sendable {
+    let low: UInt64
+    let high: UInt64
+
+    /// Computes a content fingerprint over time-series series names, timestamps, and raw numeric values.
+    static func timeSeries<T>(
+        points: [T],
+        date: (T) -> Date,
+        seriesNames: [String],
+        feedValues: (T, inout AccessibleChartContentHasher) -> Void
+    ) -> AccessibleChartContentFingerprint {
+        var hasher = AccessibleChartContentHasher()
+        hasher.combine(seriesNames.count)
+        for name in seriesNames {
+            hasher.combine(name)
+        }
+        hasher.combine(points.count)
+        for point in points {
+            hasher.combine(date(point).timeIntervalSinceReferenceDate)
+            feedValues(point, &hasher)
+        }
+        return hasher.finalize()
+    }
+
+    /// Computes a content fingerprint over categorical slice labels and raw numeric values.
+    static func categorical(
+        slices: [(label: String, value: Double)]
+    ) -> AccessibleChartContentFingerprint {
+        var hasher = AccessibleChartContentHasher()
+        hasher.combine(slices.count)
+        for slice in slices {
+            hasher.combine(slice.label)
+            hasher.combine(slice.value)
+        }
+        return hasher.finalize()
+    }
+}
+
 /// Lightweight `Equatable` + `Sendable` identity key for `LazyAccessibleChartDescriptor`.
-/// Captures chart metadata and boundary inputs that affect descriptor content while
-/// excluding transient UI state (such as `hoverIndex` or intro animation progress)
+/// Captures chart metadata, boundary inputs, and raw content fingerprint that affect descriptor
+/// output while excluding transient UI state (such as `hoverIndex` or intro animation progress)
 /// so SwiftUI diffs cleanly without invoking the descriptor builder or resetting VoiceOver focus.
 struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
     let title: String
@@ -649,6 +733,7 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
     let boundsMin: Double?
     let boundsMax: Double?
     let mode: String?
+    let contentFingerprint: AccessibleChartContentFingerprint?
 
     init(
         title: String,
@@ -660,7 +745,8 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
         yDomain: ClosedRange<Double>? = nil,
         secondaryYDomain: ClosedRange<Double>? = nil,
         bounds: ChartBounds? = nil,
-        mode: String? = nil
+        mode: String? = nil,
+        contentFingerprint: AccessibleChartContentFingerprint? = nil
     ) {
         self.title = title
         self.summary = summary
@@ -675,6 +761,7 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
         self.boundsMin = bounds?.yMin
         self.boundsMax = bounds?.yMax
         self.mode = mode
+        self.contentFingerprint = contentFingerprint
     }
 }
 
