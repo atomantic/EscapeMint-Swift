@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct AuditEntry: Identifiable {
+struct AuditEntry: Identifiable, Sendable {
     let id: String
     let date: String
     let ticker: String
@@ -19,17 +19,41 @@ struct AuditTrailView: View {
     @State private var platformFilter: String? = nil
     @State private var actionFilter: FundAction? = nil
     @State private var tickerSearch: String = ""
+    @State private var debouncedTickerSearch: String = ""
     @State private var dateFrom: Date? = nil
     @State private var dateTo: Date? = nil
+    @State private var report: Report = Report([])
 
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    static let tickerDebounceDelay: Duration = .milliseconds(200)
+
+    private struct FilterKey: Equatable {
+        let revision: Int
+        let platform: String?
+        let action: FundAction?
+        let ticker: String
+        let dateFrom: Date?
+        let dateTo: Date?
+    }
+
+    private var filterKey: FilterKey {
+        FilterKey(
+            revision: store.revision,
+            platform: platformFilter,
+            action: actionFilter,
+            ticker: debouncedTickerSearch,
+            dateFrom: dateFrom,
+            dateTo: dateTo
+        )
+    }
+
     /// Rows and totals share the same complete filter result, even when the
     /// history is longer than the number of rows rendered on screen.
-    struct Report {
+    struct Report: Sendable {
         var entries: [AuditEntry] = []
         var buys = 0.0
         var sells = 0.0
@@ -55,10 +79,40 @@ struct AuditTrailView: View {
         platformFilter != nil || actionFilter != nil || !tickerSearch.isEmpty || dateFrom != nil || dateTo != nil
     }
 
+    /// Debounces a ticker query by `delay`, returning immediately for empty strings
+    /// so clearing filters has no lag, and returning `nil` if cancelled while waiting.
+    static func debouncedQuery(
+        for query: String,
+        delay: Duration = tickerDebounceDelay
+    ) async -> String? {
+        if query.isEmpty { return "" }
+        do {
+            try await Task.sleep(for: delay)
+        } catch {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        return query
+    }
+
+    /// Filters and aggregates audit entries off the main actor, discarding stale
+    /// results if the calling task was cancelled before completion.
+    static func computeReportOffMain(
+        entries: [AuditEntry],
+        platform: String? = nil,
+        action: FundAction? = nil,
+        ticker: String = "",
+        from: String? = nil,
+        to: String? = nil
+    ) async -> Report? {
+        let computed = await Task.detached(priority: .userInitiated) {
+            Report(entries, platform: platform, action: action, ticker: ticker, from: from, to: to)
+        }.value
+        guard !Task.isCancelled else { return nil }
+        return computed
+    }
+
     var body: some View {
-        let report = Report(allEntries, platform: platformFilter, action: actionFilter, ticker: tickerSearch,
-                            from: dateFrom.map { isoDateFormatter.string(from: $0) },
-                            to: dateTo.map { isoDateFormatter.string(from: $0) })
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -122,6 +176,25 @@ struct AuditTrailView: View {
         .background(Color.bg)
         .onChange(of: platforms) { _, available in
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
+        }
+        .task(id: tickerSearch) {
+            if let settled = await Self.debouncedQuery(for: tickerSearch) {
+                debouncedTickerSearch = settled
+            }
+        }
+        .task(id: filterKey) {
+            let fromStr = dateFrom.map { isoDateFormatter.string(from: $0) }
+            let toStr = dateTo.map { isoDateFormatter.string(from: $0) }
+            if let computed = await Self.computeReportOffMain(
+                entries: allEntries,
+                platform: platformFilter,
+                action: actionFilter,
+                ticker: debouncedTickerSearch,
+                from: fromStr,
+                to: toStr
+            ) {
+                report = computed
+            }
         }
         #if os(iOS)
         .navigationTitle("Audit Trail")
@@ -420,6 +493,7 @@ struct AuditTrailView: View {
         platformFilter = nil
         actionFilter = nil
         tickerSearch = ""
+        debouncedTickerSearch = ""
         dateFrom = nil
         dateTo = nil
     }

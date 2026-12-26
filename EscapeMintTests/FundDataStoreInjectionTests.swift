@@ -1036,4 +1036,65 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(interruptedFake.readAllCount, 1, "interrupted targeted reload must fall back to a full directory scan")
         XCTAssertEqual(interruptedStore.summary(byId: a.id)?.currentValue ?? 0, 1600, accuracy: 0.01)
     }
+
+    func testRecomputePrepopulatesAuditEntriesOffMain() async {
+        let fund = makeFund(platform: "audit", ticker: "pre", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+            FundEntry(date: "2025-01-10", value: 1150, action: .HOLD, dividend: 12),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let store = FundDataStore(store: fake)
+
+        XCTAssertFalse(store.hasCachedAuditEntries, "cache should start empty before first recompute")
+
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.hasCachedAuditEntries, "recomputeWith must pre-populate _auditEntries off-main")
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
+
+        await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-01-20", value: 1300, action: .BUY, amount: 150)
+        )
+        XCTAssertTrue(store.hasCachedAuditEntries, "mutation recompute must pre-populate _auditEntries off-main")
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-20", "2025-01-10", "2025-01-01"])
+
+        #if DEBUG
+        store.seedForPreview([fund], asOfDate: "2025-01-20")
+        XCTAssertFalse(store.hasCachedAuditEntries, "seedForPreview leaves _auditEntries nil for lazy fallback")
+        XCTAssertEqual(store.auditEntries.count, 2)
+        XCTAssertTrue(store.hasCachedAuditEntries, "accessing auditEntries after seedForPreview populates fallback cache")
+        #endif
+    }
+
+    func testStaleRecomputeDoesNotOverwriteNewerAuditEntries() async {
+        let fund = makeFund(platform: "audit", ticker: "race", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let shouldPause = OSAllocatedUnfairLock(initialState: false)
+        let gate = RecomputeGate()
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPause.withLock({ $0 }) { await gate.pauseOnce() }
+        })
+        await store.loadIfNeeded()
+
+        shouldPause.withLock { $0 = true }
+        let older = Task {
+            await store.appendEntry(
+                fundId: fund.id,
+                entry: FundEntry(date: "2025-01-05", value: 1100, action: .BUY, amount: 100)
+            )
+        }
+        await gate.waitForCalls(1)
+
+        await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-01-10", value: 1200, action: .BUY, amount: 100)
+        )
+        await gate.release()
+        await older.value
+
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-05", "2025-01-01"])
+    }
 }
