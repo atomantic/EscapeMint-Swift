@@ -1092,7 +1092,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             entry: FundEntry(date: "2025-01-10", value: 1200, action: .BUY, amount: 100)
         )
         await gate.release()
-        await older.value
+        _ = await older.value
 
         XCTAssertTrue(store.hasCachedAuditEntries)
         XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-05", "2025-01-01"])

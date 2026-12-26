@@ -1089,7 +1089,8 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertTrue(state.isUpdating(for: initialKey))
         XCTAssertFalse(state.hasCompletedOnce)
 
-        let initialReport = try XCTUnwrap(await AuditTrailView.computeReportOffMain(entries: rows))
+        let computedInitial = await AuditTrailView.computeReportOffMain(entries: rows)
+        let initialReport = try XCTUnwrap(computedInitial)
         XCTAssertTrue(state.publish(initialReport, for: initialKey, currentVisibleKey: initialKey))
         XCTAssertFalse(state.isUpdating(for: initialKey))
         XCTAssertTrue(state.hasCompletedOnce)
@@ -1106,9 +1107,8 @@ final class FundMetricsTests: XCTestCase {
 
         // 3. If the user changes filters again (action + ticker + date) before the in-flight
         //    result for `coinbaseKey` settles, publishing the stale result must be rejected.
-        let coinbaseReport = try XCTUnwrap(
-            await AuditTrailView.computeReportOffMain(entries: rows, platform: "coinbase")
-        )
+        let computedCoinbase = await AuditTrailView.computeReportOffMain(entries: rows, platform: "coinbase")
+        let coinbaseReport = try XCTUnwrap(computedCoinbase)
         let fromDate = Date(timeIntervalSince1970: 1_735_689_600) // 2025-01-01
         let toDate = Date(timeIntervalSince1970: 1_736_121_600)   // 2025-01-06
         let robinhoodBuyKey = AuditTrailView.FilterKey(
@@ -1123,16 +1123,15 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertTrue(state.isUpdating(for: robinhoodBuyKey))
 
         // 4. Once the matching report settles, it publishes and becomes visible.
-        let robinhoodReport = try XCTUnwrap(
-            await AuditTrailView.computeReportOffMain(
-                entries: rows,
-                platform: "robinhood",
-                action: .BUY,
-                ticker: "aa",
-                from: "2025-01-01",
-                to: "2025-01-06"
-            )
+        let computedRobinhood = await AuditTrailView.computeReportOffMain(
+            entries: rows,
+            platform: "robinhood",
+            action: .BUY,
+            ticker: "aa",
+            from: "2025-01-01",
+            to: "2025-01-06"
         )
+        let robinhoodReport = try XCTUnwrap(computedRobinhood)
         XCTAssertTrue(state.publish(robinhoodReport, for: robinhoodBuyKey, currentVisibleKey: robinhoodBuyKey))
         XCTAssertFalse(state.isUpdating(for: robinhoodBuyKey))
         XCTAssertEqual(state.currentReport(for: robinhoodBuyKey)?.entries.count, 1)
@@ -1143,9 +1142,8 @@ final class FundMetricsTests: XCTestCase {
             revision: 1, platform: nil, action: nil, ticker: "ZZZZ", dateFrom: nil, dateTo: nil
         )
         XCTAssertNil(state.currentReport(for: emptyFilterKey))
-        let emptyReport = try XCTUnwrap(
-            await AuditTrailView.computeReportOffMain(entries: rows, ticker: "ZZZZ")
-        )
+        let computedEmpty = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "ZZZZ")
+        let emptyReport = try XCTUnwrap(computedEmpty)
         XCTAssertTrue(state.publish(emptyReport, for: emptyFilterKey, currentVisibleKey: emptyFilterKey))
         let settledEmpty = try XCTUnwrap(state.currentReport(for: emptyFilterKey))
         XCTAssertTrue(settledEmpty.entries.isEmpty)
@@ -1175,7 +1173,8 @@ final class FundMetricsTests: XCTestCase {
         let baseKey = AuditTrailView.FilterKey(
             revision: 1, platform: nil, action: nil, ticker: "", dateFrom: nil, dateTo: nil
         )
-        let baseReport = try XCTUnwrap(await AuditTrailView.computeReportOffMain(entries: rows))
+        let computedBase = await AuditTrailView.computeReportOffMain(entries: rows)
+        let baseReport = try XCTUnwrap(computedBase)
         XCTAssertTrue(state.publish(baseReport, for: baseKey, currentVisibleKey: baseKey))
         XCTAssertEqual(state.currentReport(for: baseKey)?.entries.count, 2)
 
@@ -1194,15 +1193,13 @@ final class FundMetricsTests: XCTestCase {
         let cancelledValue = await supersededDebounce.value
         XCTAssertNil(cancelledValue)
 
-        let settledTicker = try XCTUnwrap(
-            await AuditTrailView.debouncedQuery(for: "BTC", delay: .milliseconds(25))
-        )
+        let debouncedTicker = await AuditTrailView.debouncedQuery(for: "BTC", delay: .milliseconds(25))
+        let settledTicker = try XCTUnwrap(debouncedTicker)
         let settledKey = AuditTrailView.FilterKey(
             revision: 1, platform: nil, action: nil, ticker: settledTicker, dateFrom: nil, dateTo: nil
         )
-        let btcReport = try XCTUnwrap(
-            await AuditTrailView.computeReportOffMain(entries: rows, ticker: settledTicker)
-        )
+        let computedBTC = await AuditTrailView.computeReportOffMain(entries: rows, ticker: settledTicker)
+        let btcReport = try XCTUnwrap(computedBTC)
         XCTAssertTrue(state.publish(btcReport, for: settledKey, currentVisibleKey: settledKey))
         XCTAssertEqual(state.currentReport(for: settledKey)?.entries.count, 1)
         XCTAssertEqual(state.currentReport(for: settledKey)?.buys ?? -1, 500, accuracy: 0.001)
