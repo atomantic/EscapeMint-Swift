@@ -249,7 +249,7 @@ final class AuthManager {
                     await DCANotificationManager.shared.rescheduleAll(locked: false)
                 }
                 #if os(iOS)
-                WidgetDataProvider.shared.updateSnapshot()
+                WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: false)
                 #endif
             }
         }
@@ -308,7 +308,7 @@ final class AuthManager {
             }
             #if os(iOS)
             if !enabled {
-                WidgetDataProvider.shared.updateSnapshot()
+                WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: false)
             }
             #endif
         }
