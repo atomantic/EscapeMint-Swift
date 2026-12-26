@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var fundCount = 0
     @State private var dataSize = "..."
     @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var activity = DataActivityTracker.shared
     @State private var activeBanner: BannerMessage?
     @State private var showClearConfirm = false
     @State private var showLoadTestConfirm = false
@@ -334,11 +335,13 @@ struct SettingsView: View {
                     Label("Import from Backup (.json)", systemImage: "square.and.arrow.down")
                 }
             }
+            .disabled(isDataBusy)
             Button {
                 exportBackup()
             } label: {
                 Label("Export Backup (.json)", systemImage: "square.and.arrow.up")
             }
+            .disabled(isDataBusy)
         }
 
         Section("Actions") {
@@ -347,19 +350,21 @@ struct SettingsView: View {
             } label: {
                 Label("Load Test Data", systemImage: "flask.fill")
             }
+            .disabled(isDataBusy)
             if testFundCount > 0 {
                 Button(role: .destructive) {
                     showRemoveTestConfirm = true
                 } label: {
                     Label("Remove Test Data", systemImage: "trash")
                 }
+                .disabled(isDataBusy)
             }
             Button(role: .destructive) {
                 showClearConfirm = true
             } label: {
                 Label("Clear All Data", systemImage: "xmark.bin.fill")
             }
-            .disabled(fundCount == 0)
+            .disabled(fundCount == 0 || isDataBusy)
         }
 
         Section {
@@ -511,6 +516,7 @@ struct SettingsView: View {
         case .createFund:
             showCreateFund = true
         case .importBackup:
+            guard !isDataBusy else { return }
             importCoordinator.pickImport(mode: .backupOrFolder)
         case .exploreSampleData:
             loadTestData()
@@ -519,8 +525,23 @@ struct SettingsView: View {
         }
     }
 
-    private func exportBackup() {
+    private var isDataBusy: Bool {
+        activity.isBusy || importCoordinator.isCheckingBackup
+    }
+
+    /// Runs one data operation at a time, ignoring requests made while another is in flight.
+    /// Busy state is set synchronously so a double tap can't start a second task.
+    private func runDataOperation(_ operation: @escaping @MainActor () async -> Void) {
+        guard !isDataBusy else { return }
+        activity.begin()
         Task {
+            defer { activity.end() }
+            await operation()
+        }
+    }
+
+    private func exportBackup() {
+        runDataOperation {
             do {
                 let url = try await FundDataStore.shared.exportToBackupJSON()
                 #if os(macOS)
@@ -556,7 +577,7 @@ struct SettingsView: View {
     }
 
     private func loadTestData() {
-        Task {
+        runDataOperation {
             do {
                 let count = try await FundDataStore.shared.loadTestData()
                 UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
@@ -576,7 +597,7 @@ struct SettingsView: View {
     }
 
     private func removeTestData() {
-        Task {
+        runDataOperation {
             do {
                 let count = try await FundDataStore.shared.deleteTestFunds()
                 await refreshStats()
@@ -603,7 +624,7 @@ struct SettingsView: View {
     }
 
     private func clearDataWithBackup() {
-        Task {
+        runDataOperation {
             do {
                 let result = try await FundDataStore.shared.clearAllDataWithBackup()
                 await refreshStats()

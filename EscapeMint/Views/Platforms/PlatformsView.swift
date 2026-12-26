@@ -276,7 +276,7 @@ struct PlatformsView: View {
     @ViewBuilder
     private var emptyState: some View {
         PortfolioEmptyStateView(
-            isImporting: importCoordinator.isCheckingBackup,
+            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isImporting,
             isLoadingSampleData: isLoadingSampleData,
             onCreateFund: { showCreateFund = true },
             onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },

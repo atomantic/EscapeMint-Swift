@@ -6,14 +6,33 @@ private actor MockImportRecorder {
     var lastBackupURL: URL?
     var lastReplacingExisting: Bool?
     var lastDirectoryURL: URL?
+    var backupImportCount = 0
 
     func recordBackupImport(url: URL, replacingExisting: Bool) {
         lastBackupURL = url
         lastReplacingExisting = replacingExisting
+        backupImportCount += 1
     }
 
     func recordDirectoryImport(url: URL) {
         lastDirectoryURL = url
+    }
+}
+
+/// Holds a mock import open until the test releases it.
+private actor ImportGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }
 
@@ -324,6 +343,65 @@ final class OnboardingAndImportTests: XCTestCase {
 
         await failingCoordinator.performDirectoryImport(from: folderURL)
         XCTAssertEqual(failingCoordinator.directoryImportErrorMessage, "No fund files found")
+    }
+
+    func testReentrantImportRequestsAreIgnoredWhileImporting() async {
+        let recorder = MockImportRecorder()
+        let gate = ImportGate()
+        let activity = DataActivityTracker()
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-busy.json")
+        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 3 },
+                importFromBackupJSON: { url, replacing in
+                    await recorder.recordBackupImport(url: url, replacingExisting: replacing)
+                    await gate.wait()
+                    return 3
+                },
+                importFromDirectory: { url in
+                    await recorder.recordDirectoryImport(url: url)
+                    return 1
+                },
+                currentFundCount: { 1 }
+            ),
+            activity: activity
+        )
+        let finished = expectation(description: "import completed")
+        coordinator.onImportCompleted = { finished.fulfill() }
+
+        coordinator.pendingBackupImportURL = backupURL
+        await coordinator.validateBackupImport(from: backupURL)
+        coordinator.confirmBackupImport(mode: .replace)
+
+        // Busy and reset synchronously, before the import task has had a chance to run.
+        XCTAssertTrue(coordinator.isImporting)
+        XCTAssertTrue(activity.isBusy)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        XCTAssertNil(coordinator.pendingBackupFundCount)
+        XCTAssertFalse(coordinator.pendingBackupCountFailed)
+
+        coordinator.pickImport(mode: .backupOrFolder)
+        XCTAssertFalse(coordinator.isPresentingFileImporter)
+        coordinator.prepareBackupImport(from: backupURL)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        coordinator.pendingBackupImportURL = backupURL
+        coordinator.pendingBackupFundCount = 3
+        coordinator.confirmBackupImport(mode: .merge)
+        await coordinator.performBackupImport(from: backupURL, mode: .merge)
+        coordinator.importDirectory(from: folderURL)
+        await coordinator.performDirectoryImport(from: folderURL)
+
+        await gate.open()
+        await fulfillment(of: [finished], timeout: 5)
+        await Task.yield()
+
+        let backupImports = await recorder.backupImportCount
+        let directoryURL = await recorder.lastDirectoryURL
+        XCTAssertEqual(backupImports, 1)
+        XCTAssertNil(directoryURL)
+        XCTAssertFalse(coordinator.isImporting)
+        XCTAssertFalse(activity.isBusy)
     }
 
     func testSuppressionBlocksPickerCallbacksAndDefersInFlightImportErrorsUntilUnlock() async {

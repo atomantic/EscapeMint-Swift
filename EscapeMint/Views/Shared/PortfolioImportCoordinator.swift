@@ -24,6 +24,21 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
     }
 }
 
+/// Counts in-flight portfolio data operations. Shared app-wide so a recreated view
+/// (tab switch, or the macOS Settings window) still sees work another instance started.
+@MainActor
+@Observable
+final class DataActivityTracker {
+    static let shared = DataActivityTracker()
+
+    private var activeCount = 0
+
+    var isBusy: Bool { activeCount > 0 }
+
+    func begin() { activeCount += 1 }
+    func end() { activeCount -= 1 }
+}
+
 /// Reusable coordinator for JSON backup validation, Merge vs. Replace confirmation,
 /// and folder-based fund imports across Welcome, Dashboard, Platforms, and Settings.
 @MainActor
@@ -59,6 +74,8 @@ final class PortfolioImportCoordinator {
     var existingFundCount = 0
     var statusMessage: String?
     var directoryImportErrorMessage: String?
+    /// True from the moment an import is accepted until its completion handler returns.
+    private(set) var isImporting = false
     /// True while a lock screen or parent suppression gate blocks modal/alert presentation.
     /// Results from already-running imports stay stored and surface once unsuppressed.
     private(set) var isPresentationSuppressed = false
@@ -72,9 +89,11 @@ final class PortfolioImportCoordinator {
     var onImportCompleted: (@MainActor () async -> Void)?
 
     private let operations: Operations
+    private let activity: DataActivityTracker
 
-    init(operations: Operations = .live) {
+    init(operations: Operations = .live, activity: DataActivityTracker = .shared) {
         self.operations = operations
+        self.activity = activity
     }
 
     var allowedContentTypes: [UTType] {
@@ -155,7 +174,7 @@ final class PortfolioImportCoordinator {
     }
 
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
-        guard !isPresentationSuppressed else { return }
+        guard !isPresentationSuppressed, !isImporting else { return }
         pickerMode = mode
         #if os(macOS)
         pickerGeneration &+= 1
@@ -224,7 +243,7 @@ final class PortfolioImportCoordinator {
     }
 
     func prepareBackupImport(from url: URL) {
-        guard !isPresentationSuppressed else { return }
+        guard !isPresentationSuppressed, !isImporting else { return }
         let token = UUID()
         validationToken = token
         pendingBackupFundCount = nil
@@ -269,16 +288,35 @@ final class PortfolioImportCoordinator {
         pendingBackupCountFailed = result == nil
     }
 
+    /// Marks an import as running. Returns `false` if one already is.
+    private func beginImport() -> Bool {
+        guard !isImporting else { return false }
+        isImporting = true
+        activity.begin()
+        return true
+    }
+
+    private func endImport() {
+        isImporting = false
+        activity.end()
+    }
+
     func confirmBackupImport(mode: BackupImportMode) {
-        guard let url = pendingBackupImportURL, (pendingBackupFundCount ?? 0) > 0 else { return }
-        pendingBackupImportURL = nil
+        guard let url = pendingBackupImportURL, canConfirmRestore, beginImport() else { return }
+        cancelPendingBackupImport()
         Task {
-            await performBackupImport(from: url, mode: mode)
+            await runBackupImport(from: url, mode: mode)
         }
     }
 
     /// Performs the confirmed backup JSON import. Exposed internally for direct async testing.
     func performBackupImport(from url: URL, mode: BackupImportMode) async {
+        guard beginImport() else { return }
+        await runBackupImport(from: url, mode: mode)
+    }
+
+    private func runBackupImport(from url: URL, mode: BackupImportMode) async {
+        defer { endImport() }
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
@@ -293,13 +331,20 @@ final class PortfolioImportCoordinator {
     }
 
     func importDirectory(from url: URL) {
+        guard beginImport() else { return }
         Task {
-            await performDirectoryImport(from: url)
+            await runDirectoryImport(from: url)
         }
     }
 
     /// Performs a folder-based fund import. Exposed internally for direct async testing.
     func performDirectoryImport(from url: URL) async {
+        guard beginImport() else { return }
+        await runDirectoryImport(from: url)
+    }
+
+    private func runDirectoryImport(from url: URL) async {
+        defer { endImport() }
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
