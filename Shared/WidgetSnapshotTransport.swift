@@ -9,12 +9,17 @@ enum WidgetSnapshotTransport {
     static let externalPortfolioLockedKey = "escapemint-external-portfolio-locked"
 
     /// Missing cross-process authorization fails closed, including legacy snapshots.
-    static var externalPortfolioAccessIsLocked: Bool {
-        guard let defaults = UserDefaults(suiteName: appGroupIdentifier),
+    static func externalPortfolioAccessIsLocked(in defaults: UserDefaults?) -> Bool {
+        guard let defaults,
               let locked = defaults.object(forKey: externalPortfolioLockedKey) as? Bool else {
             return true
         }
         return locked
+    }
+
+    /// Missing cross-process authorization fails closed, including legacy snapshots.
+    static var externalPortfolioAccessIsLocked: Bool {
+        externalPortfolioAccessIsLocked(in: UserDefaults(suiteName: appGroupIdentifier))
     }
 
     /// Read the snapshot from the App Group container used in production.
