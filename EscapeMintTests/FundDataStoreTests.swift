@@ -421,6 +421,14 @@ final class FundDataStoreTests: XCTestCase {
 
         var renamedConfig = startConfig
         let newId = "\(platform!)-rrr-new"
+        EntryColumnPreferences.save(visible: ["date"], order: ["date"], fundId: oldId)
+        defer {
+            for id in [oldId, newId] {
+                for suffix in ["visible", "order"] {
+                    UserDefaults.standard.removeObject(forKey: EntryColumnPreferences.prefsKey(fundId: id, suffix: suffix))
+                }
+            }
+        }
         renamedConfig.fund_id = newId
         let renamed = FundData(platform: platform, ticker: "rrr", config: renamedConfig, entries: fund.entries)
         track(renamed)
@@ -435,6 +443,8 @@ final class FundDataStoreTests: XCTestCase {
         let newOnDisk = await disk.readFundById(newId)
         XCTAssertNil(oldOnDisk, "old file should be deleted when fund_id changes")
         XCTAssertNotNil(newOnDisk, "new file should exist after rename")
+        XCTAssertEqual(EntryColumnPreferences.load(fundId: newId, fundType: .stock).visible, ["date"],
+                       "column preferences should follow the fund to its new id")
     }
 
     // MARK: - filteredPortfolio

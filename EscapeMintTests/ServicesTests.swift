@@ -1009,7 +1009,7 @@ final class ServicesTests: XCTestCase {
     // MARK: - WidgetSnapshotTransport
 
     @MainActor
-    func testLockedSnapshotPublicationRedactsSavedFileEvenBeforeLoading() throws {
+    func testLockedSnapshotPublicationRedactsSavedFileEvenBeforeLoading() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "widget-redaction-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1020,6 +1020,7 @@ final class ServicesTests: XCTestCase {
         WidgetDataProvider.shared.updateSnapshot(
             store: FundDataStore(store: makeIsolatedFundStore()), containerURL: dir, externalAccessIsLocked: true
         )
+        await WidgetDataProvider.shared.flush()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
     }
@@ -1281,10 +1282,16 @@ final class ServicesTests: XCTestCase {
         }
         XCTAssertEqual(waitResult, .success)
 
-        // Lock while the earlier write is still in flight.
-        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: makeScratchDefaults())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
-                       "Locking must immediately redact the saved widget snapshot")
+        // Lock while the earlier write is still in flight. This must return immediately
+        // on MainActor without waiting for the blocked background worker, while still
+        // revoking extension-visible authorization before returning.
+        let scratchDefaults = makeScratchDefaults()
+        scratchDefaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: scratchDefaults)
+        XCTAssertTrue(
+            WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: scratchDefaults),
+            "Locking must revoke cross-process authorization before returning"
+        )
 
         // Release the older background write and verify it cannot restore the file.
         allowWorkerToFinish.signal()
@@ -1293,6 +1300,310 @@ final class ServicesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
                        "An earlier pending write must never overwrite a lock redaction")
         XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertTrue(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: scratchDefaults))
+    }
+
+    @MainActor
+    func testWidgetDataProviderRedactionRunsOffMainActorAndSkipsDuplicateRedactions() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-redaction-dedup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+        try Data("sensitive snapshot".utf8).write(to: fileURL)
+
+        let redactionRanOnMainThread = OSAllocatedUnfairLock(initialState: true)
+        let redactionCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let provider = WidgetDataProvider(
+            onRedaction: {
+                let isMain = Thread.isMainThread
+                redactionRanOnMainThread.withLock { $0 = isMain }
+                redactionCount.withLock { $0 += 1 }
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        let defaults = makeScratchDefaults()
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+        // Repeated locked recomputes must skip duplicate disk redactions and timeline reloads.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: true)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: true)
+        await provider.flush()
+
+        XCTAssertFalse(redactionRanOnMainThread.withLock { $0 },
+                       "Widget lock redaction must run off MainActor")
+        XCTAssertEqual(redactionCount.withLock { $0 }, 1,
+                       "Repeated locked updates for an already-redacted container must skip duplicate redactions")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
+        XCTAssertTrue(defaults.bool(forKey: AppStorageKeys.externalPortfolioLocked))
+
+        // Unlocking and writing a new snapshot clears the redacted state so a future lock redacts again.
+        provider.setExternalPortfolioAccessLocked(false, containerURL: dir, defaults: defaults)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.externalPortfolioLocked))
+
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+        await provider.flush()
+        XCTAssertEqual(redactionCount.withLock { $0 }, 2,
+                       "Locking after a new snapshot write must redact again")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
+    }
+
+    @MainActor
+    func testWidgetDataProviderUnlockFailsClosedWhenDefaultsUnavailable() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-fail-closed-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(
+            onDiskWrite: {
+                diskWriteCount.withLock { $0 += 1 }
+            },
+            defaultsProvider: { nil }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Attempting to unlock when App Group defaults are unavailable must fail closed.
+        provider.setExternalPortfolioAccessLocked(false, containerURL: dir)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 0,
+                       "Failed unlock must reject immediately queued writes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
+
+        // Subsequent writes must also remain rejected until unlock succeeds.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 0,
+                       "Failed unlock must continue rejecting subsequent writes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
+    }
+
+    @MainActor
+    func testWidgetDataProviderLockDoesNotBlockMainActorDuringInFlightWrite() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-lock-latency-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+
+        let writeInProgress = DispatchSemaphore(value: 0)
+        let allowWriteToFinish = DispatchSemaphore(value: 0)
+
+        let provider = WidgetDataProvider(
+            onDiskWrite: {
+                writeInProgress.signal()
+                allowWriteToFinish.wait()
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 25000, action: .BUY, amount: 25000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeInProgress.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(entered, .success)
+
+        // While performWrite is stalled mid-I/O on writeQueue, locking on MainActor must
+        // return without blocking on the in-flight disk write, yet still revoke
+        // cross-process authorization before returning.
+        let clock = ContinuousClock()
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+        let lockDuration = clock.measure {
+            provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+        }
+        XCTAssertLessThan(lockDuration, .milliseconds(50),
+                          "MainActor lock call must not block on in-flight background disk write")
+        XCTAssertTrue(
+            WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults),
+            "Extension-visible authorization must deny access before the write queue drains"
+        )
+
+        // Release the stalled write; serial writeQueue FIFO guarantees the queued redaction
+        // deletes the just-written snapshot afterwards.
+        allowWriteToFinish.signal()
+        await provider.flush()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+                       "Queued redaction must delete a snapshot written by an in-flight worker")
+        XCTAssertTrue(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+    }
+
+    @MainActor
+    func testWidgetDataProviderLockRevokesExtensionAccessBeforeWriteQueueDrainsAndBlocksStaleUnlock() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-privacy-window-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+
+        // Seed a valid, extension-readable snapshot and pre-existing unlocked flag.
+        let initialSnapshot = WidgetSnapshot(
+            totalValue: 42_000,
+            totalGainUsd: 5_000,
+            totalGainPct: 13.5,
+            activeFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        try JSONEncoder().encode(initialSnapshot).write(to: fileURL, options: .atomic)
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+
+        XCTAssertFalse(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+        XCTAssertNotNil(
+            WidgetSnapshotTransport.readSnapshot(
+                from: dir,
+                externalAccessIsLocked: WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults)
+            ),
+            "Precondition: extension must be able to read the valid snapshot while unlocked"
+        )
+
+        let writeInProgress = DispatchSemaphore(value: 0)
+        let allowWriteToFinish = DispatchSemaphore(value: 0)
+
+        let provider = WidgetDataProvider(
+            onWorkerStart: {
+                writeInProgress.signal()
+                allowWriteToFinish.wait()
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 42_000, action: .BUY, amount: 37_000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Pause an in-flight write on writeQueue.
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        let entered = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeInProgress.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(entered, .success)
+
+        // Queue an older unlock behind the paused write, then immediately lock.
+        provider.setExternalPortfolioAccessLocked(false, containerURL: dir, defaults: defaults)
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+
+        // BEFORE releasing writeQueue: extension-visible authorization must already deny access
+        // even though the snapshot file has not yet been removed by the stalled worker queue.
+        let lockedBeforeDrain = WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults)
+        XCTAssertTrue(
+            lockedBeforeDrain,
+            "Locking must revoke extension-visible authorization before returning, independent of a stalled writer"
+        )
+        XCTAssertNil(
+            WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: lockedBeforeDrain),
+            "WidgetSnapshotTransport must deny snapshot access immediately after lock returns"
+        )
+
+        // Release the paused write and flush the queue. The stale queued unlock must NOT
+        // overwrite the newer lock state, and the queued redaction must remove the file.
+        allowWriteToFinish.signal()
+        await provider.flush()
+
+        XCTAssertTrue(
+            WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults),
+            "A queued older unlock must never overwrite a newer lock state"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+            "Deferred redaction must remove the snapshot file once the write queue drains"
+        )
+    }
+
+    @MainActor
+    func testWidgetDataProviderStaleUnlockedPublicationCannotUndoAuthoritativeLock() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-stale-unlock-pub-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
+        try Data("existing sensitive snapshot".utf8).write(to: fileURL)
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let redactionCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(
+            onDiskWrite: {
+                diskWriteCount.withLock { $0 += 1 }
+            },
+            onRedaction: {
+                redactionCount.withLock { $0 += 1 }
+            }
+        )
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [FundEntry(date: "2026-01-01", value: 30_000, action: .BUY, amount: 30_000)]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        let defaults = makeScratchDefaults()
+        defaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+
+        // Authoritatively lock, then simulate a stale caller publishing with externalAccessIsLocked: false.
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: defaults)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: true)
+        await provider.flush()
+
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 0,
+                       "A stale unlocked snapshot request must not schedule a write after an authoritative lock")
+        XCTAssertEqual(redactionCount.withLock { $0 }, 1,
+                       "A stale unlocked snapshot request must not clear locked/redacted worker state")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)),
+                       "Snapshot file must remain redacted after a stale unlocked publication")
+        XCTAssertTrue(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+
+        // After an authoritative unlock, snapshot publication succeeds again.
+        provider.setExternalPortfolioAccessLocked(false, containerURL: dir, defaults: defaults)
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "An authoritative unlock must allow subsequent snapshot writes")
+        XCTAssertFalse(WidgetSnapshotTransport.externalPortfolioAccessIsLocked(in: defaults))
+        XCTAssertNotNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
     }
 
     @MainActor

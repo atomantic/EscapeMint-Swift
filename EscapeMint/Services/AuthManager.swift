@@ -175,7 +175,7 @@ final class AuthManager {
         isEnabled: Bool,
         contextFactory: any AuthenticationContextFactory,
         persistEnabled: ((Bool) throws -> Void)? = { _ in },
-        externalAccessChanged: ((Bool) -> Void)? = nil
+        externalAccessChanged: ((Bool) -> Void)? = { _ in }
     ) {
         self.contextFactory = contextFactory
         self.isEnabled = isEnabled
@@ -249,7 +249,7 @@ final class AuthManager {
                     await DCANotificationManager.shared.rescheduleAll(locked: false)
                 }
                 #if os(iOS)
-                WidgetDataProvider.shared.updateSnapshot()
+                WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: false)
                 #endif
             }
         }
@@ -308,7 +308,7 @@ final class AuthManager {
             }
             #if os(iOS)
             if !enabled {
-                WidgetDataProvider.shared.updateSnapshot()
+                WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: false)
             }
             #endif
         }
