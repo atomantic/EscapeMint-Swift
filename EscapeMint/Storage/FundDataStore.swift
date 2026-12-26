@@ -1446,6 +1446,31 @@ final class FundDataStore {
         // older snapshot (and never schedule persistence from it).
         guard isCurrentMutation(expectedGeneration) else { return }
 
+        // Carry forward any `history_cache` patched into `funds` by an earlier
+        // `persistHistoryCachesIfNeeded` task while `Task.detached` was running, so
+        // published summaries, `fundMetricsCache`, and `funds` remain consistent and
+        // we don't schedule a redundant disk write for an already-persisted cache.
+        var publishedSummaries = result.summaries
+        var publishedSummaryMap = result.summaryMap
+        let liveHistoryCaches = Dictionary(
+            funds.compactMap { fund -> (String, FundHistoryCache)? in
+                guard let cache = fund.config.history_cache else { return nil }
+                return (fund.id, cache)
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+        if !liveHistoryCaches.isEmpty {
+            for idx in publishedSummaries.indices {
+                let summary = publishedSummaries[idx]
+                guard let liveCache = liveHistoryCaches[summary.fund.id],
+                      summary.closedHistoryFingerprint == liveCache.entryFingerprint,
+                      summary.fund.config.history_cache != liveCache else { continue }
+                let patched = summaryWithPatchedHistoryCache(summary, cache: liveCache)
+                publishedSummaries[idx] = patched
+                publishedSummaryMap[summary.fund.id] = patched
+            }
+        }
+
         // Update per-fund cache with fresh metrics, summaries, and date bounds;
         // refresh reused cached summaries (platform cash, share weights, history_cache patches);
         // drop entries for vanished funds.
@@ -1455,7 +1480,7 @@ final class FundDataStore {
             let (m, s) = result.freshMetrics[j]
             let bounds = result.freshDateBounds[j]
             staleIds.insert(entry.fundId)
-            if let summary = result.summaryMap[entry.fundId] {
+            if let summary = publishedSummaryMap[entry.fundId] {
                 fundMetricsCache[entry.fundId] = CachedFundMetrics(
                     version: entry.version,
                     asOfDate: today,
@@ -1467,7 +1492,7 @@ final class FundDataStore {
                 )
             }
         }
-        for (id, summary) in result.summaryMap where !staleIds.contains(id) {
+        for (id, summary) in publishedSummaryMap where !staleIds.contains(id) {
             fundMetricsCache[id]?.summary = summary
         }
         let liveIds = Set(snapshot.map(\.id))
@@ -1479,8 +1504,8 @@ final class FundDataStore {
         // install derived state here; assigning the captured snapshot would make
         // recompute another authoritative mutation path.
         portfolio = result.portfolio
-        summaries = result.summaries
-        summaryMap = result.summaryMap
+        summaries = publishedSummaries
+        summaryMap = publishedSummaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
         publishedSummariesGeneration = expectedGeneration
@@ -1493,7 +1518,7 @@ final class FundDataStore {
         historyCacheTask?.cancel()
         historyCacheTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.persistHistoryCachesIfNeeded(from: result.summaries)
+            await self.persistHistoryCachesIfNeeded(from: publishedSummaries)
         }
 
         // Hand the new derived state to registered observers (chart precompute, the
@@ -1524,6 +1549,42 @@ final class FundDataStore {
                 store.requestPendingICloudDownloads()
             }.value
             downloadRequestTask = nil
+        }
+    }
+
+    /// Waits for any in-flight `persistHistoryCachesIfNeeded` task to finish.
+    func waitForHistoryCachePersistence() async {
+        await historyCacheTask?.value
+    }
+
+    private func summaryWithPatchedHistoryCache(_ summary: FundSummary, cache: FundHistoryCache) -> FundSummary {
+        var updatedFund = summary.fund
+        updatedFund.config.history_cache = cache
+        return FundSummary(
+            reusing: summary,
+            fund: updatedFund,
+            metrics: summary.metrics,
+            state: summary.state
+        )
+    }
+
+    private func patchSummaryHistoryCache(fundId: String, cache: FundHistoryCache) {
+        if let idx = summaries.firstIndex(where: { $0.fund.id == fundId }),
+           summaries[idx].closedHistoryFingerprint == cache.entryFingerprint,
+           summaries[idx].fund.config.history_cache != cache {
+            let patched = summaryWithPatchedHistoryCache(summaries[idx], cache: cache)
+            summaries[idx] = patched
+            summaryMap[fundId] = patched
+        } else if let existing = summaryMap[fundId],
+                  existing.closedHistoryFingerprint == cache.entryFingerprint,
+                  existing.fund.config.history_cache != cache {
+            summaryMap[fundId] = summaryWithPatchedHistoryCache(existing, cache: cache)
+        }
+        if var cached = fundMetricsCache[fundId],
+           cached.summary.closedHistoryFingerprint == cache.entryFingerprint,
+           cached.summary.fund.config.history_cache != cache {
+            cached.summary = summaryWithPatchedHistoryCache(cached.summary, cache: cache)
+            fundMetricsCache[fundId] = cached
         }
     }
 
@@ -1560,6 +1621,7 @@ final class FundDataStore {
                     if let idx = funds.firstIndex(where: { $0.id == item.id }) {
                         funds[idx].config.history_cache = item.cache
                     }
+                    patchSummaryHistoryCache(fundId: item.id, cache: item.cache)
                 }
             } catch {
                 recordDiskError("persisting history cache", error)

@@ -609,6 +609,80 @@ final class FundDataStoreTests: XCTestCase {
             store.fund(byId: closed.id)?.config.history_cache,
             "reused summary must carry latest in-memory FundData snapshot"
         )
+
+        // Deterministically await the async history_cache persistence boundary and verify
+        // both the published summary and a subsequent cached-summary reuse preserve it.
+        await store.waitForHistoryCachePersistence()
+        let persistedCache = try XCTUnwrap(
+            store.fund(byId: closed.id)?.config.history_cache,
+            "closed fund should have persisted history_cache after persistence completes"
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(store.summary(byId: closed.id)).fund.config.history_cache,
+            persistedCache,
+            "published summary must reflect persisted history_cache"
+        )
+        XCTAssertEqual(
+            store.summaries.first(where: { $0.fund.id == closed.id })?.fund.config.history_cache,
+            persistedCache,
+            "summaries array must reflect persisted history_cache"
+        )
+
+        await store.appendEntry(
+            fundId: activeA.id,
+            entry: FundEntry(date: "2025-02-08", value: 4200, cash: 0, action: .HOLD, shares: 35)
+        )
+        let reusedAfterPersist = try XCTUnwrap(store.summary(byId: closed.id))
+        XCTAssertEqual(
+            reusedAfterPersist.fund.config.history_cache,
+            persistedCache,
+            "reused summary must preserve persisted history_cache across subsequent recomputes"
+        )
+        XCTAssertEqual(reusedAfterPersist.closedMetrics, persistedCache.closedMetrics)
+    }
+
+    func testHistoryCachePatchDuringRecomputeStaysConsistentWithPublishedSummaries() async throws {
+        let active = makeTradingFund(ticker: "race-active", entries: sampleEntries())
+        let closed = makeClosedFund(ticker: "race-closed", entryCount: 25)
+        track(active)
+        track(closed)
+
+        @MainActor
+        final class RaceBox {
+            var recomputeCount = 0
+            weak var store: FundDataStore?
+        }
+        let box = RaceBox()
+        let isolatedStore = FundDataStore(store: disk, beforeApplyingRecompute: {
+            box.recomputeCount += 1
+            if box.recomputeCount == 2 {
+                // Force the first recompute's async history_cache persistence to complete
+                // while the second recompute is suspended between Task.detached and apply.
+                await box.store?.waitForHistoryCachePersistence()
+            }
+        })
+        box.store = isolatedStore
+
+        await isolatedStore.addFunds([active, closed])
+        await isolatedStore.appendEntry(
+            fundId: active.id,
+            entry: FundEntry(date: "2025-02-01", value: 1800, cash: 0, action: .HOLD, shares: 10)
+        )
+
+        let persistedCache = try XCTUnwrap(
+            isolatedStore.fund(byId: closed.id)?.config.history_cache,
+            "closed fund should have persisted history_cache in memory"
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(isolatedStore.summary(byId: closed.id)).fund.config.history_cache,
+            persistedCache,
+            "recomputeWith must carry live history_cache patch into summaryMap"
+        )
+        XCTAssertEqual(
+            isolatedStore.summaries.first(where: { $0.fund.id == closed.id })?.fund.config.history_cache,
+            persistedCache,
+            "recomputeWith must carry live history_cache patch into summaries"
+        )
     }
 
     func testPlatformCashUpdateRecomputesRecommendationOnUnchangedSharedCashFund() async throws {
