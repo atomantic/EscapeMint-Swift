@@ -146,52 +146,52 @@ func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> 
         return (entries, InterpolateResult(column: column, interpolated: 0, totalEntries: 0, knownValues: 0))
     }
 
-    // Pair each entry with its original index, then sort by date
-    var indexed = entries.enumerated().map { (origIdx: $0.offset, entry: $0.element) }
-    indexed.sort { $0.entry.date < $1.entry.date }
-
-    // Find entries with known values
-    let knownIndices: [Int] = indexed.enumerated().compactMap { i, item in
-        getValue(item.entry, column: column) != nil ? i : nil
+    // Pair each entry with its original index and pre-parsed day ordinal, then sort monotonically
+    var indexed = entries.enumerated().map {
+        (origIdx: $0.offset, day: gregorianDayOrdinal($0.element.date) ?? 0, entry: $0.element)
+    }
+    indexed.sort { lhs, rhs in
+        if lhs.day != rhs.day {
+            return lhs.day < rhs.day
+        }
+        return lhs.origIdx < rhs.origIdx
     }
 
-    guard !knownIndices.isEmpty else {
+    // Collect known points in monotonic day order
+    let knownPoints: [(day: Double, value: Double)] = indexed.compactMap { item in
+        guard let value = getValue(item.entry, column: column) else { return nil }
+        return (day: Double(item.day), value: value)
+    }
+
+    guard !knownPoints.isEmpty else {
         return (entries, InterpolateResult(column: column, interpolated: 0, totalEntries: entries.count, knownValues: 0))
     }
 
     var interpolated = 0
+    var knownCursor = 0
 
     for i in 0..<indexed.count {
         if getValue(indexed[i].entry, column: column) != nil {
             continue
         }
 
-        let entryTime = isoDateFormatter.date(from: indexed[i].entry.date)?.timeIntervalSince1970 ?? 0
+        let entryDay = Double(indexed[i].day)
 
-        // Find surrounding known values
-        var prevKnown: (time: Double, value: Double)?
-        var nextKnown: (time: Double, value: Double)?
-
-        for ki in knownIndices {
-            let knownTime = isoDateFormatter.date(from: indexed[ki].entry.date)?.timeIntervalSince1970 ?? 0
-            let knownValue = getValue(indexed[ki].entry, column: column) ?? 0
-
-            if knownTime <= entryTime {
-                prevKnown = (time: knownTime, value: knownValue)
-            }
-            if knownTime > entryTime && nextKnown == nil {
-                nextKnown = (time: knownTime, value: knownValue)
-                break
-            }
+        // Advance cursor past all known points on or before entryDay
+        while knownCursor < knownPoints.count && knownPoints[knownCursor].day <= entryDay {
+            knownCursor += 1
         }
+
+        let prevKnown = knownCursor > 0 ? knownPoints[knownCursor - 1] : nil
+        let nextKnown = knownCursor < knownPoints.count ? knownPoints[knownCursor] : nil
 
         var interpolatedValue: Double?
         if let prev = prevKnown, let next = nextKnown {
-            let timeDiff = next.time - prev.time
+            let dayDiff = next.day - prev.day
             let valueDiff = next.value - prev.value
-            let entryTimeDiff = entryTime - prev.time
-            interpolatedValue = timeDiff > 0
-                ? prev.value + (valueDiff * entryTimeDiff / timeDiff)
+            let entryDayDiff = entryDay - prev.day
+            interpolatedValue = dayDiff > 0
+                ? prev.value + (valueDiff * entryDayDiff / dayDiff)
                 : prev.value
         } else if let prev = prevKnown {
             interpolatedValue = prev.value
@@ -214,7 +214,7 @@ func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> 
         }
     }
 
-    return (result, InterpolateResult(column: column, interpolated: interpolated, totalEntries: entries.count, knownValues: knownIndices.count))
+    return (result, InterpolateResult(column: column, interpolated: interpolated, totalEntries: entries.count, knownValues: knownPoints.count))
 }
 
 // MARK: - Column Accessors
