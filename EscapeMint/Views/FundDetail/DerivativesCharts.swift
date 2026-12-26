@@ -221,28 +221,45 @@ private struct DerivativesDualLineChart: View {
     let points: [DerivativesChartPoint]
     let fundId: String
     let bounds: ChartBounds?
-    let liquid: (DerivativesChartPoint) -> Double
-    let realized: (DerivativesChartPoint) -> Double
-    let formatValue: (Double) -> String
+    let liquid: @Sendable (DerivativesChartPoint) -> Double
+    let realized: @Sendable (DerivativesChartPoint) -> Double
+    let formatValue: @Sendable (Double) -> String
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
+    private func makeChartDescriptor(domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let domain = chartYDomain(bounds, points: points.flatMap { [liquid($0), realized($0)] })
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid\(seriesSuffix) \(formatValue(liquid(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: title,
+        let chartTitle = title
+        let format = yFormat
+        let suffix = seriesSuffix
+        let data = points
+        let liquidFn = liquid
+        let realizedFn = realized
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid\(suffix) \(formatValue(liquidFn(last))), Realized\(suffix) \(formatValue(realizedFn(last)))."
+        let key = AccessibleChartDescriptorKey(
+            title: chartTitle,
             summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: title,
-            yFormat: yFormat,
+            pointCount: data.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 2,
             yDomain: domain,
-            series: [
-                AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
-                AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
-            ]
+            bounds: bounds
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: chartTitle,
+                summary: summary,
+                points: data,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: chartTitle,
+                yFormat: format,
+                yDomain: domain,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid\(suffix)", value: liquidFn),
+                    AccessibleSeriesSpec(name: "Realized\(suffix)", value: realizedFn),
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -275,7 +292,7 @@ private struct DerivativesDualLineChart: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: title, entries: points, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: title, entries: points, descriptor: makeChartDescriptor(domain: domain)) { pt in
                     [
                         ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .orange),
                         ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
@@ -340,24 +357,36 @@ struct DerivativesValueChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
+    private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let data = points
         let dd = dollarDecimals
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.currentNotional, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
-        return AccessibleChartDescriptor.timeSeries(
+        let key = AccessibleChartDescriptorKey(
             title: "Value & Allocation",
             summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Value",
-            yFormat: .currency(decimals: dd),
-            series: [
-                AccessibleSeriesSpec(name: "Notional", value: \.currentNotional),
-                AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
-                AccessibleSeriesSpec(name: "Position Value", value: \.positionValue),
-            ]
+            pointCount: data.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 3,
+            mode: "d=\(dd)"
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: "Value & Allocation",
+                summary: summary,
+                points: data,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: dd),
+                series: [
+                    AccessibleSeriesSpec(name: "Notional", value: \.currentNotional),
+                    AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
+                    AccessibleSeriesSpec(name: "Position Value", value: \.positionValue),
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -451,25 +480,39 @@ struct DerivativesPriceChart: View {
     var dollarDecimals: Int = 2
     @State private var prepared: DerivativesPriceChartData?
 
-    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> AccessibleChartDescriptor? {
+    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> LazyAccessibleChartDescriptor? {
         let clampedPoints = prepared.clampedPoints
         guard clampedPoints.count >= 2, let first = clampedPoints.first, let last = clampedPoints.last else { return nil }
         let dd = dollarDecimals
+        let domain = prepared.domain
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Average Entry \(formatCurrency(last.avgEntry, decimals: dd)), Liquidation Price \(formatCurrency(last.liqPrice, decimals: dd))."
-        return AccessibleChartDescriptor.timeSeries(
+        let key = AccessibleChartDescriptorKey(
             title: "Price & Liquidation",
             summary: summary,
-            points: clampedPoints,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Price",
-            yFormat: .currency(decimals: dd),
-            yDomain: prepared.domain,
-            series: [
-                AccessibleSeriesSpec(name: "Avg Entry") { $0.avgEntry },
-                AccessibleSeriesSpec(name: "Liq Price") { $0.liqPrice },
-            ]
+            pointCount: clampedPoints.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 2,
+            yDomain: domain,
+            bounds: bounds,
+            mode: "d=\(dd)"
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: "Price & Liquidation",
+                summary: summary,
+                points: clampedPoints,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Price",
+                yFormat: .currency(decimals: dd),
+                yDomain: domain,
+                series: [
+                    AccessibleSeriesSpec(name: "Avg Entry") { $0.avgEntry },
+                    AccessibleSeriesSpec(name: "Liq Price") { $0.liqPrice },
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -580,36 +623,50 @@ struct DerivativesMarginChart: View {
         .accessibilityHidden(true)
     }
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
+    private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let data = points
         let dd = dollarDecimals
+        let leverageRange = sanitizedChartRange(0, maxLev)
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.marginBalance, decimals: dd)), Margin Locked \(formatCurrency(last.marginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", last.leverage))."
-        return AccessibleChartDescriptor.timeSeries(
+        let key = AccessibleChartDescriptorKey(
             title: "Capital & Leverage",
             summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Capital",
-            yFormat: .currency(decimals: dd),
-            additionalAxes: [
-                AccessibleChartNumericAxis(
-                    title: "Leverage",
-                    range: sanitizedChartRange(0, maxLev),
-                    format: .leverage
-                )
-            ],
-            series: [
-                AccessibleSeriesSpec(name: "Cash", value: \.marginBalance),
-                AccessibleSeriesSpec(name: "Margin Locked", value: \.marginLocked),
-                AccessibleSeriesSpec(
-                    name: "Leverage",
-                    format: .leverage,
-                    usesPrimaryYAxis: false,
-                    value: \.leverage
-                ),
-            ]
+            pointCount: data.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 3,
+            secondaryYDomain: leverageRange,
+            mode: "d=\(dd)"
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: "Capital & Leverage",
+                summary: summary,
+                points: data,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Capital",
+                yFormat: .currency(decimals: dd),
+                additionalAxes: [
+                    AccessibleChartNumericAxis(
+                        title: "Leverage",
+                        range: leverageRange,
+                        format: .leverage
+                    )
+                ],
+                series: [
+                    AccessibleSeriesSpec(name: "Cash", value: \.marginBalance),
+                    AccessibleSeriesSpec(name: "Margin Locked", value: \.marginLocked),
+                    AccessibleSeriesSpec(
+                        name: "Leverage",
+                        format: .leverage,
+                        usesPrimaryYAxis: false,
+                        value: \.leverage
+                    ),
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -650,26 +707,38 @@ struct DerivativesCapturedProfitChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
+    private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        let data = points
         let dd = dollarDecimals
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.sumRealized, decimals: dd)), Funding \(formatCurrency(last.sumFunding, decimals: dd)), Interest \(formatCurrency(last.sumInterest, decimals: dd)), Rebates \(formatCurrency(last.sumRebates, decimals: dd)), Fees \(formatCurrency(-last.sumFees, decimals: dd))."
-        return AccessibleChartDescriptor.timeSeries(
+        let key = AccessibleChartDescriptorKey(
             title: "Captured Profit",
             summary: summary,
-            points: points,
-            date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Captured Profit",
-            yFormat: .currency(decimals: dd),
-            series: [
-                AccessibleSeriesSpec(name: "Realized", value: \.sumRealized),
-                AccessibleSeriesSpec(name: "Funding", value: \.sumFunding),
-                AccessibleSeriesSpec(name: "Interest", value: \.sumInterest),
-                AccessibleSeriesSpec(name: "Rebates", value: \.sumRebates),
-                AccessibleSeriesSpec(name: "Fees") { -$0.sumFees },
-            ]
+            pointCount: data.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 5,
+            mode: "d=\(dd)"
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: "Captured Profit",
+                summary: summary,
+                points: data,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Captured Profit",
+                yFormat: .currency(decimals: dd),
+                series: [
+                    AccessibleSeriesSpec(name: "Realized", value: \.sumRealized),
+                    AccessibleSeriesSpec(name: "Funding", value: \.sumFunding),
+                    AccessibleSeriesSpec(name: "Interest", value: \.sumInterest),
+                    AccessibleSeriesSpec(name: "Rebates", value: \.sumRebates),
+                    AccessibleSeriesSpec(name: "Fees") { -$0.sumFees },
+                ]
+            )
+        }
     }
 
     var body: some View {

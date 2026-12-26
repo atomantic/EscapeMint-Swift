@@ -1,5 +1,6 @@
 import XCTest
 import Accessibility
+import os
 @testable import EscapeMint
 
 final class AccessibleChartDescriptorTests: XCTestCase {
@@ -292,5 +293,412 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         XCTAssertTrue(nanRange.lowerBound.isFinite)
         XCTAssertTrue(nanRange.upperBound.isFinite)
         XCTAssertLessThan(nanRange.lowerBound, nanRange.upperBound)
+    }
+
+    // MARK: - LazyAccessibleChartDescriptor
+
+    func testLazyDescriptorDefersBuilderAndMatchesEagerOutput() throws {
+        let baseDate = parseISODate("2025-01-01")
+        let points: [(date: Date, label: String, realized: Double, liquid: Double)] = (0..<10).map { i in
+            let offset = Double(i)
+            return (
+                date: baseDate.addingTimeInterval(offset * 86_400),
+                label: "2025-01-\(String(format: "%02d", i + 1))",
+                realized: offset * 0.02,
+                liquid: offset * 0.03 - 0.05
+            )
+        }
+        let summary = "Realized and Liquid APY."
+        let key = AccessibleChartDescriptorKey(
+            title: "APY Over Time",
+            summary: summary,
+            pointCount: points.count,
+            firstDate: points.first?.date,
+            lastDate: points.last?.date,
+            seriesCount: 2
+        )
+
+        let buildCount1 = OSAllocatedUnfairLock(initialState: 0)
+        let buildCount2 = OSAllocatedUnfairLock(initialState: 0)
+
+        let makeSpecs: @Sendable () -> [AccessibleSeriesSpec<(date: Date, label: String, realized: Double, liquid: Double)>] = {
+            [
+                AccessibleSeriesSpec(name: "Realized APY") { $0.realized },
+                AccessibleSeriesSpec(name: "Liquid APY") { $0.liquid },
+            ]
+        }
+
+        let lazy1 = LazyAccessibleChartDescriptor(key: key) {
+            buildCount1.withLock { $0 += 1 }
+            return AccessibleChartDescriptor.timeSeries(
+                title: "APY Over Time",
+                summary: summary,
+                points: points,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: makeSpecs()
+            )
+        }
+        let lazy2 = LazyAccessibleChartDescriptor(key: key) {
+            buildCount2.withLock { $0 += 1 }
+            return AccessibleChartDescriptor.timeSeries(
+                title: "APY Over Time",
+                summary: summary,
+                points: points,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: makeSpecs()
+            )
+        }
+
+        // Construction and Equatable diffing must never invoke the builder closure
+        XCTAssertEqual(lazy1, lazy2)
+        XCTAssertEqual(lazy1.accessibilityLabel, "APY Over Time. Realized and Liquid APY.")
+        XCTAssertEqual(buildCount1.withLock { $0 }, 0, "Builder must not run during init or == comparison")
+        XCTAssertEqual(buildCount2.withLock { $0 }, 0, "Builder must not run during init or == comparison")
+
+        let eager = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "APY Over Time",
+                summary: summary,
+                points: points,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: makeSpecs()
+            )
+        )
+
+        let lazyAX = lazy1.makeChartDescriptor()
+        let eagerAX = eager.makeChartDescriptor()
+
+        XCTAssertEqual(buildCount1.withLock { $0 }, 1, "Builder must run once when makeChartDescriptor() is called")
+        XCTAssertEqual(lazyAX.title, eagerAX.title)
+        XCTAssertEqual(lazyAX.summary, eagerAX.summary)
+        XCTAssertEqual(lazyAX.series.count, eagerAX.series.count)
+        let lazyX = try XCTUnwrap(lazyAX.xAxis as? AXNumericDataAxisDescriptor)
+        let eagerX = try XCTUnwrap(eagerAX.xAxis as? AXNumericDataAxisDescriptor)
+        XCTAssertEqual(lazyX.range, eagerX.range)
+        let lazyY = try XCTUnwrap(lazyAX.yAxis)
+        let eagerY = try XCTUnwrap(eagerAX.yAxis)
+        XCTAssertEqual(lazyY.range, eagerY.range)
+
+        for (ls, es) in zip(lazyAX.series, eagerAX.series) {
+            XCTAssertEqual(ls.name, es.name)
+            XCTAssertEqual(ls.isContinuous, es.isContinuous)
+            XCTAssertEqual(ls.dataPoints.count, es.dataPoints.count)
+            XCTAssertEqual(ls.dataPoints.map(\.label), es.dataPoints.map(\.label))
+        }
+    }
+
+    func testLazyDescriptorEqualityReflectsDataChangesWithoutInvokingBuilder() {
+        let d1 = parseISODate("2025-01-01")
+        let d2 = parseISODate("2025-02-01")
+        let d3 = parseISODate("2025-03-01")
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+
+        let baseKey = AccessibleChartDescriptorKey(
+            title: "APY",
+            summary: "Summary",
+            pointCount: 10,
+            firstDate: d1,
+            lastDate: d2,
+            seriesCount: 2,
+            yDomain: 0...1,
+            bounds: ChartBounds(yMin: 0, yMax: 1),
+            mode: "percent"
+        )
+        let makeLazy: (AccessibleChartDescriptorKey) -> LazyAccessibleChartDescriptor = { key in
+            LazyAccessibleChartDescriptor(key: key) {
+                calls.withLock { $0 += 1 }
+                return nil
+            }
+        }
+
+        let base = makeLazy(baseKey)
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 11, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "percent")))
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d3, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "percent")))
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 3, yDomain: 0...1, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "percent")))
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...2, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "percent")))
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: -0.5, yMax: 1), mode: "percent")))
+        XCTAssertNotEqual(base, makeLazy(AccessibleChartDescriptorKey(title: "APY", summary: "Summary", pointCount: 10, firstDate: d1, lastDate: d2, seriesCount: 2, yDomain: 0...1, bounds: ChartBounds(yMin: 0, yMax: 1), mode: "currency")))
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+    }
+
+    func testLazyDescriptorNilBuilderFallsBackToValidMinimalDescriptor() throws {
+        let key = AccessibleChartDescriptorKey(title: "Empty Chart", summary: "No points.", pointCount: 0)
+        let lazy = LazyAccessibleChartDescriptor(key: key) { nil }
+        let ax = lazy.makeChartDescriptor()
+
+        XCTAssertEqual(ax.title, "Empty Chart")
+        XCTAssertEqual(ax.summary, "No points.")
+        XCTAssertTrue(ax.series.isEmpty)
+        let xAxis = try XCTUnwrap(ax.xAxis as? AXNumericDataAxisDescriptor)
+        let yAxis = try XCTUnwrap(ax.yAxis)
+        XCTAssertLessThan(xAxis.range.lowerBound, xAxis.range.upperBound)
+        XCTAssertLessThan(yAxis.range.lowerBound, yAxis.range.upperBound)
+    }
+
+    // MARK: - Hoisted Label Formatting Regression Tests
+
+    func testTimeSeriesHoistsDateLabelFormattingOncePerSampledPoint() throws {
+        let baseDate = parseISODate("2025-01-01")
+        let tickers = (1...15).map { "FUND\($0)" }
+        let points: [(date: Date, label: String, values: [Double])] = (0..<100).map { i in
+            (
+                date: baseDate.addingTimeInterval(Double(i) * 86_400),
+                label: "Day \(i)",
+                values: (0..<15).map { s in Double(i * 10 + s) }
+            )
+        }
+        let specs = tickers.enumerated().map { idx, ticker in
+            AccessibleSeriesSpec<(date: Date, label: String, values: [Double])>(name: ticker) { $0.values[idx] }
+        }
+
+        let dateLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let descriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "Multi-Series",
+                summary: "15 series",
+                points: points,
+                date: { $0.date },
+                dateLabel: { pt in
+                    dateLabelCalls.withLock { $0 += 1 }
+                    return pt.label
+                },
+                yAxisTitle: "Value",
+                yFormat: .wholeDollar,
+                maxPoints: 60,
+                series: specs
+            )
+        )
+
+        let sampledCount = descriptor.series[0].points.count
+        XCTAssertLessThanOrEqual(sampledCount, 60)
+        XCTAssertEqual(
+            dateLabelCalls.withLock { $0 },
+            sampledCount,
+            "dateLabel must be called once per sampled point (M), not once per series (M * S)"
+        )
+    }
+
+    func testNumericSeriesHoistsXLabelFormattingOncePerSampledPoint() throws {
+        let points: [(x: Double, values: [Double])] = (0..<100).map { i in
+            (x: Double(i), values: (0..<5).map { s in Double(i + s * 10) })
+        }
+        let specs = (0..<5).map { idx in
+            AccessibleSeriesSpec<(x: Double, values: [Double])>(name: "Series \(idx)") { $0.values[idx] }
+        }
+
+        let xLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let descriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.numericSeries(
+                title: "Numeric Multi-Series",
+                summary: "5 series",
+                points: points,
+                xAxisTitle: "Period",
+                x: { $0.x },
+                xLabel: { pt in
+                    xLabelCalls.withLock { $0 += 1 }
+                    return "P\(Int(pt.x))"
+                },
+                yAxisTitle: "Value",
+                yFormat: .wholeDollar,
+                maxPoints: 60,
+                series: specs
+            )
+        )
+
+        let sampledCount = descriptor.series[0].points.count
+        XCTAssertLessThanOrEqual(sampledCount, 60)
+        XCTAssertEqual(
+            xLabelCalls.withLock { $0 },
+            sampledCount,
+            "xLabel must be called once per sampled point (M), not once per series (M * S)"
+        )
+    }
+
+    // MARK: - 15-Fund 60-Point Dashboard Fixture Regression & Latency
+
+    func testFifteenFundSixtyPointDashboardLazyVsEagerLatency() throws {
+        let baseDate = parseISODate("2025-01-01")
+        let tickers = (1...15).map { "FUND\($0)" }
+        let isoFormatter = DateFormatter()
+        isoFormatter.dateFormat = "yyyy-MM-dd"
+        isoFormatter.locale = Locale(identifier: "en_US_POSIX")
+
+        let points: [PortfolioTimeSeriesPoint] = (0..<60).map { i in
+            let d = baseDate.addingTimeInterval(Double(i) * 86_400)
+            let dateStr = isoFormatter.string(from: d)
+            var perFund: [String: Double] = [:]
+            var totalFund = 0.0
+            for (s, ticker) in tickers.enumerated() {
+                let val = Double((s + 1) * 1000 + i * 25)
+                perFund[ticker] = val
+                totalFund += val
+            }
+            return PortfolioTimeSeriesPoint(
+                id: dateStr,
+                date: dateStr,
+                parsedDate: d,
+                realizedAPY: 0.12 + Double(i) * 0.001,
+                liquidAPY: 0.15 + Double(i) * 0.001,
+                realized: 500 + Double(i) * 10,
+                unrealized: 200 + Double(i) * 5,
+                liquid: 700 + Double(i) * 15,
+                totalValue: totalFund,
+                totalInvested: totalFund * 0.85,
+                totalFundSize: totalFund,
+                cashBalance: totalFund * 0.2,
+                assetValue: totalFund * 0.8,
+                marginAccess: 5000 + Double(i) * 10,
+                marginBorrowed: 1000 + Double(i) * 5,
+                perFundValues: perFund,
+                sortedTickers: tickers
+            )
+        }
+
+        let first = try XCTUnwrap(points.first)
+        let last = try XCTUnwrap(points.last)
+        let dateFormatterCalls = OSAllocatedUnfairLock(initialState: 0)
+        let builderCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let trackedDateLabel: @Sendable (PortfolioTimeSeriesPoint) -> String = { pt in
+            dateFormatterCalls.withLock { $0 += 1 }
+            return formatTooltipDate(pt.date)
+        }
+
+        func buildLazyDashboardDescriptors() -> [LazyAccessibleChartDescriptor] {
+            let fundSpecs: @Sendable () -> [AccessibleSeriesSpec<PortfolioTimeSeriesPoint>] = {
+                tickers.map { ticker in
+                    AccessibleSeriesSpec<PortfolioTimeSeriesPoint>(name: ticker) { $0.perFundValues[ticker] ?? 0 }
+                }
+            }
+            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date))."
+            let baseKey: (String, Int) -> AccessibleChartDescriptorKey = { title, seriesCount in
+                AccessibleChartDescriptorKey(
+                    title: title,
+                    summary: summary,
+                    pointCount: points.count,
+                    firstDate: first.parsedDate,
+                    lastDate: last.parsedDate,
+                    seriesCount: seriesCount
+                )
+            }
+            return [
+                LazyAccessibleChartDescriptor(key: baseKey("APY", 2)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.timeSeries(
+                        title: "APY", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "APY", yFormat: .percent,
+                        series: [
+                            AccessibleSeriesSpec(name: "Realized APY", value: \.realizedAPY),
+                            AccessibleSeriesSpec(name: "Liquid APY", value: \.liquidAPY),
+                        ]
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Gain ($)", 3)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.timeSeries(
+                        title: "Gain ($)", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Gain", yFormat: .currency(decimals: 2),
+                        series: [
+                            AccessibleSeriesSpec(name: "Realized", value: \.realized),
+                            AccessibleSeriesSpec(name: "Unrealized", value: \.unrealized),
+                            AccessibleSeriesSpec(name: "Liquid", value: \.liquid),
+                        ]
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Value & Allocation", 2)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.timeSeries(
+                        title: "Value & Allocation", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Value", yFormat: .currency(decimals: 2),
+                        series: [
+                            AccessibleSeriesSpec(name: "Value", value: \.totalValue),
+                            AccessibleSeriesSpec(name: "Invested", value: \.totalInvested),
+                        ]
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Total Fund Size", tickers.count)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.stackedArea(
+                        title: "Total Fund Size", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Fund Size", yFormat: .currency(decimals: 2),
+                        series: fundSpecs()
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Liquid Value", 2)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.stackedArea(
+                        title: "Liquid Value", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Liquid Value", yFormat: .currency(decimals: 2),
+                        series: [
+                            AccessibleSeriesSpec(name: "Cash", value: \.cashBalance),
+                            AccessibleSeriesSpec(name: "Assets", value: \.assetValue),
+                        ]
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Margin", 2)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.timeSeries(
+                        title: "Margin", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Margin", yFormat: .currency(decimals: 2),
+                        series: [
+                            AccessibleSeriesSpec(name: "Available", value: \.marginAccess),
+                            AccessibleSeriesSpec(name: "Borrowed", value: \.marginBorrowed),
+                        ]
+                    )
+                },
+                LazyAccessibleChartDescriptor(key: baseKey("Cash vs Asset", 2)) {
+                    builderCalls.withLock { $0 += 1 }
+                    return AccessibleChartDescriptor.stackedArea(
+                        title: "Cash vs Asset", summary: summary, points: points, date: \.parsedDate,
+                        dateLabel: trackedDateLabel, yAxisTitle: "Allocation", yFormat: .percent,
+                        yDomain: 0.0...1.0,
+                        series: [
+                            AccessibleSeriesSpec(name: "Cash") { $0.cashBalance / max(1, $0.cashBalance + $0.assetValue) },
+                            AccessibleSeriesSpec(name: "Asset") { $0.assetValue / max(1, $0.cashBalance + $0.assetValue) },
+                        ]
+                    )
+                },
+            ]
+        }
+
+        // Verify zero eager builder or point-label date formatter calls during dashboard body evaluation
+        let lazyDescriptors = buildLazyDashboardDescriptors()
+        XCTAssertEqual(lazyDescriptors.count, 7)
+        XCTAssertEqual(builderCalls.withLock { $0 }, 0, "Lazy dashboard render must invoke zero descriptor builders")
+        XCTAssertEqual(dateFormatterCalls.withLock { $0 }, 0, "Lazy dashboard render must invoke zero point-label formatTooltipDate calls")
+
+        // Measure before (eager) vs after (lazy) across 20 dashboard renders
+        let iterations = 20
+        let clock = ContinuousClock()
+        let lazyElapsed = clock.measure {
+            for _ in 0..<iterations {
+                _ = buildLazyDashboardDescriptors()
+            }
+        }
+        XCTAssertEqual(builderCalls.withLock { $0 }, 0)
+        XCTAssertEqual(dateFormatterCalls.withLock { $0 }, 0)
+
+        let eagerElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let descriptors = buildLazyDashboardDescriptors()
+                for descriptor in descriptors {
+                    _ = descriptor.makeChartDescriptor()
+                }
+            }
+        }
+        XCTAssertEqual(builderCalls.withLock { $0 }, 7 * iterations)
+        // With dateLabel hoisting, 7 charts x 60 points x 20 iterations = 8,400 (instead of 28 series x 60 x 20 = 33,600)
+        XCTAssertEqual(dateFormatterCalls.withLock { $0 }, 7 * 60 * iterations)
+        XCTAssertLessThan(lazyElapsed, eagerElapsed, "Lazy dashboard descriptor creation must be faster than eager construction")
+        print("Dashboard 15-fund 60-point fixture (\(iterations) renders): eager=\(eagerElapsed), lazy=\(lazyElapsed)")
     }
 }

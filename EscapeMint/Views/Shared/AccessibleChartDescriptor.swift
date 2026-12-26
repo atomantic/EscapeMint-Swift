@@ -335,15 +335,17 @@ extension AccessibleChartDescriptor {
             )
         }
 
+        let dateLabels = sampled.map(dateLabel)
+
         let builtSeries: [AccessibleChartSeries] = specs.map { spec in
             let fmt = spec.format ?? yFormat
-            let pts = sampled.map { pt in
-                let xVal = date(pt).timeIntervalSinceReferenceDate
+            let pts = sampled.indices.map { i in
+                let pt = sampled[i]
                 let yVal = spec.value(pt)
                 return AccessibleChartPoint(
-                    x: xVal,
+                    x: xValues[i],
                     y: yVal,
-                    label: "\(dateLabel(pt)): \(fmt.format(yVal))"
+                    label: "\(dateLabels[i]): \(fmt.format(yVal))"
                 )
             }
             return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
@@ -427,7 +429,8 @@ extension AccessibleChartDescriptor {
             specs.map { $0.value(pt) }
         }
 
-        let xVals = sampled.map(x).filter(\.isFinite)
+        let sampledX = sampled.map(x)
+        let xVals = sampledX.filter(\.isFinite)
         let xRange: ClosedRange<Double>
         if let explicitX = xDomain {
             xRange = sanitizedChartRange(explicitX.lowerBound, explicitX.upperBound, minimumSpan: 1)
@@ -447,15 +450,17 @@ extension AccessibleChartDescriptor {
             )
         }
 
+        let xLabels = sampled.map(xLabel)
+
         var builtSeries: [AccessibleChartSeries] = specs.map { spec in
             let fmt = spec.format ?? yFormat
-            let pts = sampled.map { pt in
-                let xVal = x(pt)
+            let pts = sampled.indices.map { i in
+                let pt = sampled[i]
                 let yVal = spec.value(pt)
                 return AccessibleChartPoint(
-                    x: xVal,
+                    x: sampledX[i],
                     y: yVal,
-                    label: "\(xLabel(pt)): \(fmt.format(yVal))"
+                    label: "\(xLabels[i]): \(fmt.format(yVal))"
                 )
             }
             return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
@@ -473,6 +478,20 @@ extension AccessibleChartDescriptor {
             yAxis: AccessibleChartNumericAxis(title: yAxisTitle, range: yRange, format: yFormat),
             series: builtSeries
         )
+    }
+
+    /// Formats the default categorical summary string for VoiceOver announcements
+    /// without building per-slice `AccessibleChartPoint` values.
+    static func categoricalSummary(
+        slices: [(label: String, value: Double)],
+        yFormat: AccessibleChartValueFormat = .currency(decimals: 2)
+    ) -> String {
+        let total = slices.reduce(0.0) { $0 + ($1.value.isFinite ? $1.value : 0) }
+        let breakdown = slices.map { slice -> String in
+            let pct = total > 0 ? slice.value / total : 0
+            return "\(slice.label) \(yFormat.format(slice.value)) (\(formatPercent(pct)))"
+        }.joined(separator: ", ")
+        return "\(slices.count) items totaling \(yFormat.format(total)): \(breakdown)."
     }
 
     /// Builds a categorical sector/pie `AccessibleChartDescriptor` including every plotted slice.
@@ -510,11 +529,7 @@ extension AccessibleChartDescriptor {
         if let summary, !summary.isEmpty {
             resolvedSummary = summary
         } else {
-            let breakdown = slices.map { slice -> String in
-                let pct = total > 0 ? slice.value / total : 0
-                return "\(slice.label) \(yFormat.format(slice.value)) (\(formatPercent(pct)))"
-            }.joined(separator: ", ")
-            resolvedSummary = "\(slices.count) items totaling \(yFormat.format(total)): \(breakdown)."
+            resolvedSummary = categoricalSummary(slices: slices, yFormat: yFormat)
         }
 
         return AccessibleChartDescriptor(
@@ -614,6 +629,118 @@ func analyzePriceTargetZones(
     return PriceTargetZoneSummary(buyZones: buyZones, sellZones: sellZones)
 }
 
+// MARK: - LazyAccessibleChartDescriptor
+
+/// Lightweight `Equatable` + `Sendable` identity key for `LazyAccessibleChartDescriptor`.
+/// Captures chart metadata and boundary inputs that affect descriptor content while
+/// excluding transient UI state (such as `hoverIndex` or intro animation progress)
+/// so SwiftUI diffs cleanly without invoking the descriptor builder or resetting VoiceOver focus.
+struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
+    let title: String
+    let summary: String
+    let pointCount: Int
+    let firstTimestamp: TimeInterval?
+    let lastTimestamp: TimeInterval?
+    let seriesCount: Int
+    let yDomainLower: Double?
+    let yDomainUpper: Double?
+    let secondaryYDomainLower: Double?
+    let secondaryYDomainUpper: Double?
+    let boundsMin: Double?
+    let boundsMax: Double?
+    let mode: String?
+
+    init(
+        title: String,
+        summary: String,
+        pointCount: Int,
+        firstDate: Date? = nil,
+        lastDate: Date? = nil,
+        seriesCount: Int = 0,
+        yDomain: ClosedRange<Double>? = nil,
+        secondaryYDomain: ClosedRange<Double>? = nil,
+        bounds: ChartBounds? = nil,
+        mode: String? = nil
+    ) {
+        self.title = title
+        self.summary = summary
+        self.pointCount = pointCount
+        self.firstTimestamp = firstDate?.timeIntervalSinceReferenceDate
+        self.lastTimestamp = lastDate?.timeIntervalSinceReferenceDate
+        self.seriesCount = seriesCount
+        self.yDomainLower = yDomain?.lowerBound
+        self.yDomainUpper = yDomain?.upperBound
+        self.secondaryYDomainLower = secondaryYDomain?.lowerBound
+        self.secondaryYDomainUpper = secondaryYDomain?.upperBound
+        self.boundsMin = bounds?.yMin
+        self.boundsMax = bounds?.yMax
+        self.mode = mode
+    }
+}
+
+/// Lazy `AXChartDescriptorRepresentable` wrapper that defers `AccessibleChartDescriptor`
+/// construction (downsampling and point-label formatting) until VoiceOver or Audio Graphs
+/// invokes `makeChartDescriptor()`.
+///
+/// Conforms to `Equatable` by comparing only its lightweight `key` and `accessibilityLabel`
+/// so SwiftUI view diffing never invokes the builder closure and pointer hover or animation
+/// updates do not reset VoiceOver focus.
+struct LazyAccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable, Sendable {
+    let key: AccessibleChartDescriptorKey
+    let accessibilityLabel: String
+    private let builder: @Sendable () -> AccessibleChartDescriptor?
+
+    init(
+        key: AccessibleChartDescriptorKey,
+        accessibilityLabel: String? = nil,
+        builder: @escaping @Sendable () -> AccessibleChartDescriptor?
+    ) {
+        self.key = key
+        if let accessibilityLabel, !accessibilityLabel.isEmpty {
+            self.accessibilityLabel = accessibilityLabel
+        } else {
+            self.accessibilityLabel = key.summary.isEmpty ? key.title : "\(key.title). \(key.summary)"
+        }
+        self.builder = builder
+    }
+
+    static func == (lhs: LazyAccessibleChartDescriptor, rhs: LazyAccessibleChartDescriptor) -> Bool {
+        lhs.key == rhs.key && lhs.accessibilityLabel == rhs.accessibilityLabel
+    }
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        if let descriptor = builder() {
+            return descriptor.makeChartDescriptor()
+        }
+        return Self.fallbackChartDescriptor(title: key.title, summary: key.summary)
+    }
+
+    private static func fallbackChartDescriptor(title: String, summary: String) -> AXChartDescriptor {
+        let xAxis = AXNumericDataAxisDescriptor(
+            title: "X",
+            range: 0...1,
+            gridlinePositions: []
+        ) { value in
+            String(format: "%.0f", value)
+        }
+        let yAxis = AXNumericDataAxisDescriptor(
+            title: "Y",
+            range: 0...1,
+            gridlinePositions: []
+        ) { value in
+            String(format: "%.0f", value)
+        }
+        return AXChartDescriptor(
+            title: title,
+            summary: summary,
+            xAxis: xAxis,
+            yAxis: yAxis,
+            additionalAxes: [],
+            series: []
+        )
+    }
+}
+
 // MARK: - View Modifier
 
 extension View {
@@ -623,6 +750,26 @@ extension View {
     func accessibleChart(
         label: String? = nil,
         descriptor: AccessibleChartDescriptor?
+    ) -> some View {
+        if let descriptor {
+            let resolvedLabel = (label?.isEmpty == false) ? label! : descriptor.accessibilityLabel
+            self
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(resolvedLabel)
+                .accessibilityChartDescriptor(descriptor)
+        } else if let label, !label.isEmpty {
+            self.accessibilityLabel(label)
+        } else {
+            self
+        }
+    }
+
+    /// Attaches an accessible label and lazily constructed Audio Graphs `AXChartDescriptor` to a chart view.
+    /// Collapses raw chart marks/overlays into a single focusable chart element when a descriptor is present.
+    @ViewBuilder
+    func accessibleChart(
+        label: String? = nil,
+        descriptor: LazyAccessibleChartDescriptor?
     ) -> some View {
         if let descriptor {
             let resolvedLabel = (label?.isEmpty == false) ? label! : descriptor.accessibilityLabel

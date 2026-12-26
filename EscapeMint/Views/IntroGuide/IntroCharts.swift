@@ -754,25 +754,39 @@ struct LeverageComparisonChart: View {
                 return minDate...maxDate
             }()
 
-            let descriptor: AccessibleChartDescriptor? = {
+            let descriptor: LazyAccessibleChartDescriptor? = {
                 guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
-                let yFmt: AccessibleChartValueFormat = viewMode == .price ? .number(decimals: 1) : .wholeDollar
-                let chartTitle = viewMode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+                let mode = viewMode
+                let yFmt: AccessibleChartValueFormat = mode == .price ? .number(decimals: 1) : .wholeDollar
+                let chartTitle = mode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+                let axisTitle = mode == .price ? "Normalized Price" : "Portfolio Value"
                 let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final BRGNX \(yFmt.format(last.brgnx)), SPXL \(yFmt.format(last.spxl))."
-                return AccessibleChartDescriptor.timeSeries(
+                let key = AccessibleChartDescriptorKey(
                     title: chartTitle,
                     summary: summary,
-                    points: sampled,
-                    date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: viewMode == .price ? "Normalized Price" : "Portfolio Value",
-                    yFormat: yFmt,
+                    pointCount: sampled.count,
+                    firstDate: first.dateValue,
+                    lastDate: last.dateValue,
+                    seriesCount: 2,
                     yDomain: fullRange,
-                    series: [
-                        AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
-                        AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
-                    ]
+                    mode: mode.rawValue
                 )
+                return LazyAccessibleChartDescriptor(key: key) {
+                    AccessibleChartDescriptor.timeSeries(
+                        title: chartTitle,
+                        summary: summary,
+                        points: sampled,
+                        date: \.dateValue,
+                        dateLabel: { formatTooltipDate($0.date) },
+                        yAxisTitle: axisTitle,
+                        yFormat: yFmt,
+                        yDomain: fullRange,
+                        series: [
+                            AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
+                            AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
+                        ]
+                    )
+                }
             }()
 
             Chart {
@@ -905,25 +919,38 @@ struct ModeComparisonChart: View {
             return m * 1.1
         }()
 
-        let descriptor: AccessibleChartDescriptor? = {
+        let descriptor: LazyAccessibleChartDescriptor? = {
             guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
+            let yDomain = sanitizedChartRange(0, yMax)
             let summary = "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity, decimals: 0)), Invested \(formatCurrency(last.invested, decimals: 0)), Cash \(formatCurrency(last.cash, decimals: 0)), Target \(formatCurrency(last.expectedTarget, decimals: 0))."
-            return AccessibleChartDescriptor.timeSeries(
+            let key = AccessibleChartDescriptorKey(
                 title: title,
                 summary: summary,
-                points: sampled,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Value",
-                yFormat: .currency(decimals: 0),
-                yDomain: sanitizedChartRange(0, yMax),
-                series: [
-                    AccessibleSeriesSpec(name: "Value", value: \.equity),
-                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
-                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
-                ]
+                pointCount: sampled.count,
+                firstDate: first.dateValue,
+                lastDate: last.dateValue,
+                seriesCount: 4,
+                yDomain: yDomain,
+                mode: "targetAPY=\(targetAPY)"
             )
+            return LazyAccessibleChartDescriptor(key: key) {
+                AccessibleChartDescriptor.timeSeries(
+                    title: title,
+                    summary: summary,
+                    points: sampled,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: "Value",
+                    yFormat: .currency(decimals: 0),
+                    yDomain: yDomain,
+                    series: [
+                        AccessibleSeriesSpec(name: "Value", value: \.equity),
+                        AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                        AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                        AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                    ]
+                )
+            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -1019,21 +1046,37 @@ struct PathRiskChart: View {
                 let visible = Array(points.prefix(visibleCount))
                 let yMax = (points.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
                 let xDomain = (points.first?.date ?? Date())...(points.last?.date ?? Date())
-                let descriptor = AccessibleChartDescriptor.timeSeries(
-                    title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
-                    summary: summary,
-                    points: points,
-                    date: \.date,
-                    dateLabel: { $0.date.formatted(date: .abbreviated, time: .omitted) },
-                    yAxisTitle: "Portfolio Value",
-                    yFormat: .currency(decimals: 0),
-                    yDomain: sanitizedChartRange(0, yMax),
-                    series: [
-                        AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
-                        AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),
-                        AccessibleSeriesSpec(name: "VTI", value: \.benchmark),
-                    ]
-                )
+                let chartPoints = points
+                let chartSummary = summary
+                let yDomain = sanitizedChartRange(0, yMax)
+                let descriptor: LazyAccessibleChartDescriptor? = {
+                    let key = AccessibleChartDescriptorKey(
+                        title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
+                        summary: chartSummary,
+                        pointCount: chartPoints.count,
+                        firstDate: chartPoints.first?.date,
+                        lastDate: chartPoints.last?.date,
+                        seriesCount: 3,
+                        yDomain: yDomain
+                    )
+                    return LazyAccessibleChartDescriptor(key: key) {
+                        AccessibleChartDescriptor.timeSeries(
+                            title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
+                            summary: chartSummary,
+                            points: chartPoints,
+                            date: \.date,
+                            dateLabel: { $0.date.formatted(date: .abbreviated, time: .omitted) },
+                            yAxisTitle: "Portfolio Value",
+                            yFormat: .currency(decimals: 0),
+                            yDomain: yDomain,
+                            series: [
+                                AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
+                                AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),
+                                AccessibleSeriesSpec(name: "VTI", value: \.benchmark),
+                            ]
+                        )
+                    }
+                }()
 
                 Chart {
                     ForEach(visible) { point in

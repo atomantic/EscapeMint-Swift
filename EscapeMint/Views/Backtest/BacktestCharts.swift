@@ -143,26 +143,36 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
-        let descriptor: AccessibleChartDescriptor? = {
+        let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
-            let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
-            return AccessibleChartDescriptor.timeSeries(
+            let key = AccessibleChartDescriptorKey(
                 title: "Value & Allocation",
                 summary: summary,
-                points: entries,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Value",
-                yFormat: .currency(decimals: 2),
-                yDomain: sanitizedChartRange(0, maxY),
-                series: [
-                    AccessibleSeriesSpec(name: "Value", value: \.equity),
-                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
-                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
-                ]
+                pointCount: entries.count,
+                firstDate: first.dateValue,
+                lastDate: last.dateValue,
+                seriesCount: 4
             )
+            return LazyAccessibleChartDescriptor(key: key) {
+                let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
+                return AccessibleChartDescriptor.timeSeries(
+                    title: "Value & Allocation",
+                    summary: summary,
+                    points: entries,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: "Value",
+                    yFormat: .currency(decimals: 2),
+                    yDomain: sanitizedChartRange(0, maxY),
+                    series: [
+                        AccessibleSeriesSpec(name: "Value", value: \.equity),
+                        AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                        AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                        AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                    ]
+                )
+            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -224,23 +234,33 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
     @ViewBuilder
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
-        let descriptor: AccessibleChartDescriptor? = {
+        let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
-            return AccessibleChartDescriptor.timeSeries(
+            let key = AccessibleChartDescriptorKey(
                 title: "Captured Profit",
                 summary: summary,
-                points: entries,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Captured Profit",
-                yFormat: .currency(decimals: 2),
-                series: [
-                    AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
-                    AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
-                    AccessibleSeriesSpec(name: "Dividends", value: \.sumDividends),
-                ]
+                pointCount: entries.count,
+                firstDate: first.dateValue,
+                lastDate: last.dateValue,
+                seriesCount: 3
             )
+            return LazyAccessibleChartDescriptor(key: key) {
+                AccessibleChartDescriptor.timeSeries(
+                    title: "Captured Profit",
+                    summary: summary,
+                    points: entries,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: "Captured Profit",
+                    yFormat: .currency(decimals: 2),
+                    series: [
+                        AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
+                        AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
+                        AccessibleSeriesSpec(name: "Dividends", value: \.sumDividends),
+                    ]
+                )
+            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -321,35 +341,46 @@ struct BacktestChartsGrid: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func breakdownChart<Entry: DateIdentifiable>(
+    private func breakdownChart<Entry: DateIdentifiable & Sendable>(
         title: String,
         yAxisTitle: String,
         entries: [Entry],
         isPercent: Bool,
         hasNegative: Bool,
         seriesSuffix: String,
-        liquid: @escaping (Entry) -> Double,
-        unrealized: @escaping (Entry) -> Double,
-        realized: @escaping (Entry) -> Double,
-        formatValue: @escaping (Double) -> String
+        liquid: @escaping @Sendable (Entry) -> Double,
+        unrealized: @escaping @Sendable (Entry) -> Double,
+        realized: @escaping @Sendable (Entry) -> Double,
+        formatValue: @escaping @Sendable (Double) -> String
     ) -> some View {
-        let descriptor: AccessibleChartDescriptor? = {
+        let descriptor: LazyAccessibleChartDescriptor? = {
             guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid\(seriesSuffix) \(formatValue(liquid(last))), Unrealized\(seriesSuffix) \(formatValue(unrealized(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
-            return AccessibleChartDescriptor.timeSeries(
+            let key = AccessibleChartDescriptorKey(
                 title: title,
                 summary: summary,
-                points: entries,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: yAxisTitle,
-                yFormat: isPercent ? .percent : .currency(decimals: 2),
-                series: [
-                    AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
-                    AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),
-                    AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
-                ]
+                pointCount: entries.count,
+                firstDate: first.dateValue,
+                lastDate: last.dateValue,
+                seriesCount: 3,
+                mode: isPercent ? "percent" : "currency"
             )
+            return LazyAccessibleChartDescriptor(key: key) {
+                AccessibleChartDescriptor.timeSeries(
+                    title: title,
+                    summary: summary,
+                    points: entries,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: yAxisTitle,
+                    yFormat: isPercent ? .percent : .currency(decimals: 2),
+                    series: [
+                        AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
+                        AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),
+                        AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
+                    ]
+                )
+            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
