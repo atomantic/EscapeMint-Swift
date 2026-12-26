@@ -117,6 +117,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let writePersistenceGate: BatchPersistenceGate?
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
+        let failRenames: Bool
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
 
@@ -124,7 +125,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
-             downloadRequested: XCTestExpectation? = nil) {
+             downloadRequested: XCTestExpectation? = nil,
+             failRenames: Bool = false) {
+            self.failRenames = failRenames
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -226,6 +229,15 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 return state.writeCount == 1 && writePersistenceGate != nil
             }
             if shouldHold { await writePersistenceGate?.hold() }
+        }
+        func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
+            if failRenames { throw CocoaError(.fileWriteUnknown) }
+            for edit in edits {
+                lock.withLock { state in
+                    state.funds.removeValue(forKey: edit.oldId)
+                    state.funds[edit.newFund.id] = edit.newFund
+                }
+            }
         }
         func writeFunds(_ funds: [FundData]) async throws {
             lock.withLock { $0.batchWriteCount += 1 }
@@ -400,6 +412,46 @@ final class FundDataStoreInjectionTests: XCTestCase {
             FundEntry(date: "2025-01-08", value: 1100, cash: 0, action: .HOLD, shares: 10),
             FundEntry(date: "2025-01-15", value: 1200, cash: 0, action: .HOLD, shares: 10),
         ]
+    }
+
+    func testFailedRenameReportsFailureAndRestoresDiskState() async {
+        let fund = makeFund(platform: "fakestore", ticker: "btc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failRenames: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let renamed = await store.renameFunds([
+            FundDataStore.FundRename(oldId: fund.id, platform: "renamed", ticker: fund.ticker, config: fund.config)
+        ])
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.platform), ["fakestore"], "memory must not keep the unsaved platform name")
+        XCTAssertNotNil(store.lastDiskWriteError)
+    }
+
+    func testPlatformRenameValidation() {
+        let pending = makeFund(platform: "Pending-Co", ticker: "eth", entries: [])
+        func problem(_ newName: String, from oldName: String = "fakestore",
+                     existing: [String] = ["fakestore", "Other"]) -> String? {
+            PlatformsView.renameProblem(
+                from: oldName,
+                to: newName,
+                existingPlatforms: existing,
+                pendingFunds: [pending.id: pending],
+                pendingFundIds: [pending.id, "evicted-sol"]
+            )
+        }
+
+        for unsafe in [".", "..", "a/b", "a\\b", "../x", "a\0b"] {
+            XCTAssertNotNil(problem(unsafe), "\(unsafe) must be rejected")
+        }
+        XCTAssertNil(problem("fresh name"))
+        XCTAssertNotNil(problem("other"))
+        XCTAssertNotNil(problem("pending-co"), "a platform with a pending fund already exists")
+        XCTAssertNotNil(problem("evicted"), "a platform known only by a pending id already exists")
+        XCTAssertNotNil(problem("fresh", from: "pending-co"))
+        XCTAssertNotNil(problem("fresh", from: "evicted"))
+        XCTAssertNil(problem("fakestore", from: "FakeStore", existing: ["FakeStore"]), "a case-only rename is not a collision")
     }
 
     /// An empty initial load must also refresh snapshots saved by a prior launch.

@@ -14,6 +14,7 @@ struct PlatformsView: View {
     @State private var showRenameError = false
     @State private var renameErrorMessage = ""
     @State private var isDeletingPlatform = false
+    @State private var isRenamingPlatform = false
 
     struct PlatformInfo: Identifiable {
         var id: String { name }
@@ -165,11 +166,13 @@ struct PlatformsView: View {
                     TextField("Platform name", text: $editName)
                         .textFieldStyle(.roundedBorder)
                         .font(.headline)
+                        .disabled(isRenamingPlatform)
                     Button("Save") { renamePlatform(from: info.name, to: editName) }
                         .buttonStyle(.borderedProminent).tint(.mint)
-                        .disabled(editName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(isRenamingPlatform || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") { editingPlatform = nil }
                         .buttonStyle(.bordered)
+                        .disabled(isRenamingPlatform)
                 }
             }
             .padding(14)
@@ -263,12 +266,13 @@ struct PlatformsView: View {
         } label: {
             Label("Rename Platform", systemImage: "pencil")
         }
+        .disabled(isRenamingPlatform)
         Button(role: .destructive) {
             attemptDelete(info)
         } label: {
             Label("Delete Platform", systemImage: "trash")
         }
-        .disabled(isDeletingPlatform)
+        .disabled(isDeletingPlatform || isRenamingPlatform)
     }
 
     // MARK: - Empty State
@@ -317,7 +321,8 @@ struct PlatformsView: View {
     }
 
     private func renamePlatform(from oldName: String, to newName: String) {
-        let cleanName = newName.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !isRenamingPlatform else { return }
+        let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanName.isEmpty else { return }
 
         guard cleanName != oldName else {
@@ -325,28 +330,69 @@ struct PlatformsView: View {
             return
         }
 
-        if platformInfos.contains(where: { $0.name == cleanName })
-            || store.pendingFunds.values.contains(where: { $0.platform == cleanName }) {
-            renameErrorMessage = "A platform named '\(cleanName)' already exists."
-            showRenameError = true
+        if let problem = Self.renameProblem(
+            from: oldName,
+            to: cleanName,
+            existingPlatforms: platformInfos.map(\.name),
+            pendingFunds: store.pendingFunds,
+            pendingFundIds: store.pendingFundIds
+        ) {
+            showRenameFailure(problem)
             return
+        }
+
+        isRenamingPlatform = true
+        Task {
+            defer { isRenamingPlatform = false }
+            let renames = store.funds
+                .filter { $0.platform == oldName }
+                .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
+            if await store.renameFunds(renames) {
+                editingPlatform = nil
+            } else {
+                showRenameFailure("Couldn't rename '\(oldName)' to '\(cleanName)'. Check the platform and try again.")
+            }
+        }
+    }
+
+    private func showRenameFailure(_ message: String) {
+        renameErrorMessage = message
+        showRenameError = true
+    }
+
+    /// Why `oldName` can't be renamed to the already-normalized `cleanName`, or `nil` when it can.
+    nonisolated static func renameProblem(
+        from oldName: String,
+        to cleanName: String,
+        existingPlatforms: [String],
+        pendingFunds: [String: FundData],
+        pendingFundIds: Set<String>
+    ) -> String? {
+        // Platform names become part of fund file names.
+        guard FundStore.isSafeFundID(cleanName) else {
+            return "Platform names can't be '.' or '..', or contain slashes or null characters."
+        }
+
+        // A pending fund with no readable config is only identifiable by its
+        // "{platform}-{ticker}" id.
+        let unreadIds = pendingFundIds.subtracting(pendingFunds.keys).map { $0.lowercased() }
+        func hasPendingFunds(on platform: String) -> Bool {
+            let platform = platform.lowercased()
+            return pendingFunds.values.contains { $0.platform.lowercased() == platform }
+                || unreadIds.contains { $0.hasPrefix("\(platform)-") }
         }
 
         // A fund still downloading from iCloud can't be renamed yet; renaming the rest
         // would split the platform once it arrives.
-        if store.pendingFunds.values.contains(where: { $0.platform == oldName }) {
-            renameErrorMessage = "Some funds on '\(oldName)' are still downloading from iCloud. Try again once they finish."
-            showRenameError = true
-            return
+        if hasPendingFunds(on: oldName) {
+            return "Some funds on '\(oldName)' are still downloading from iCloud. Try again once they finish."
         }
-
-        Task {
-            let renames = store.funds
-                .filter { $0.platform == oldName }
-                .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
-            await store.renameFunds(renames)
-            editingPlatform = nil
+        // A case-only rename stays on the same platform, so it isn't a collision.
+        if existingPlatforms.contains(where: { $0 != oldName && $0.lowercased() == cleanName })
+            || (cleanName != oldName.lowercased() && hasPendingFunds(on: cleanName)) {
+            return "A platform named '\(cleanName)' already exists."
         }
+        return nil
     }
 }
 
