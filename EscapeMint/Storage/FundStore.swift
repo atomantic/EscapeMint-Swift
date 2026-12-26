@@ -1282,19 +1282,19 @@ actor FundStore {
     /// can be retried instead of leaving the platform split across two names.
     func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) throws {
         resolveStorageLocation()
+        // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
         var originals: [URL: Data?] = [:]
-        for edit in edits {
-            for id in [edit.oldId, edit.newFund.id] {
-                try requireSafeFundID(id)
-                for ext in ["json", "tsv"] {
-                    let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
-                    let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
-                    originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
-                }
-            }
-        }
         do {
             for edit in edits {
+                for id in [edit.oldId, edit.newFund.id] {
+                    try requireSafeFundID(id)
+                    for ext in ["json", "tsv"] {
+                        let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                        guard originals[url] == nil else { continue }
+                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                    }
+                }
                 try renameFund(from: edit.oldId, to: edit.newFund)
             }
         } catch {

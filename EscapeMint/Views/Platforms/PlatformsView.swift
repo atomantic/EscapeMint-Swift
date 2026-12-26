@@ -351,8 +351,11 @@ struct PlatformsView: View {
                 .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
             if await store.renameFunds(renames) {
                 editingPlatform = nil
+            } else if store.funds.contains(where: { $0.platform == cleanName }) {
+                // The rollback couldn't finish, and the reload shows funds under both names.
+                showRenameFailure("Some funds moved to '\(cleanName)' and could not be moved back to '\(oldName)'. Check both platforms.")
             } else {
-                showRenameFailure("Couldn't rename '\(oldName)' to '\(cleanName)'. Check the platform and try again.")
+                showRenameFailure("Couldn't rename '\(oldName)' to '\(cleanName)'. Check available storage and try again.")
             }
         }
     }
@@ -381,19 +384,24 @@ struct PlatformsView: View {
         func hasPendingFunds(on platform: String) -> Bool {
             let platform = platform.lowercased()
             return pendingFunds.values.contains { $0.platform.lowercased() == platform }
-                || unreadIds.contains { $0.hasPrefix("\(platform)-") }
+        }
+        func mayHaveUnreadFunds(on platform: String) -> Bool {
+            unreadIds.contains { $0.hasPrefix("\(platform.lowercased())-") }
         }
 
         // A fund still downloading from iCloud can't be renamed yet; renaming the rest
         // would split the platform once it arrives.
         // An id alone can't separate "a-b" + "c" from "a" + "b-c", so block on either.
-        if hasPendingFunds(on: oldName) {
+        if hasPendingFunds(on: oldName) || mayHaveUnreadFunds(on: oldName) {
             return "Some funds that may be on '\(oldName)' are still downloading from iCloud. Try again once they finish."
         }
         // A case-only rename stays on the same platform, so it isn't a collision.
         if existingPlatforms.contains(where: { $0 != oldName && $0.lowercased() == cleanName })
             || (cleanName != oldName.lowercased() && hasPendingFunds(on: cleanName)) {
             return "A platform named '\(cleanName)' already exists."
+        }
+        if cleanName != oldName.lowercased() && mayHaveUnreadFunds(on: cleanName) {
+            return "Funds that may be on '\(cleanName)' are still downloading from iCloud. Try again once they finish."
         }
         return nil
     }

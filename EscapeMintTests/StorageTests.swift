@@ -921,6 +921,7 @@ final class StorageTests: XCTestCase {
 
         var movedFirst = first
         movedFirst.platform = "new"
+        movedFirst.config.fund_id = "new-aaa"
         // An empty history is refused, which fails the batch after the first pair moved.
         var failingSecond = second
         failingSecond.platform = "new"
@@ -937,6 +938,11 @@ final class StorageTests: XCTestCase {
         let restored = await store.readFundById(first.id)
         XCTAssertEqual(restored?.platform, "old")
         XCTAssertEqual(restored?.entries.count, 1)
+        let destination = await store.readFundById("new-aaa")
+        XCTAssertNil(destination, "the renamed copy must be removed")
+        let untouched = await store.readFundById(second.id)
+        XCTAssertEqual(untouched?.platform, "old")
+        XCTAssertEqual(untouched?.entries.count, 1)
     }
 }
 

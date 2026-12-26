@@ -448,7 +448,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertNil(problem("fresh name"))
         XCTAssertNotNil(problem("other"))
         XCTAssertNotNil(problem("pending-co"), "a platform with a pending fund already exists")
-        XCTAssertNotNil(problem("evicted"), "a platform known only by a pending id already exists")
+        XCTAssertEqual(problem("evicted")?.contains("still downloading"), true, "an id match alone isn't a confirmed platform")
         XCTAssertNotNil(problem("fresh", from: "pending-co"))
         XCTAssertNotNil(problem("fresh", from: "evicted"))
         XCTAssertNil(problem("fakestore", from: "FakeStore", existing: ["FakeStore"]), "a case-only rename is not a collision")
