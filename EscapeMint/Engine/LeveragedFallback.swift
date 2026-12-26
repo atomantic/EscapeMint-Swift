@@ -108,10 +108,37 @@ func fallbackRoutePoints(
     var peak = 0.0
     var trendIsUp = false
     let bars = rule.movingAverageBars
+    var windowSum = 0.0
+    var stepsSinceResum = 0
     for index in 0..<count {
         let price = leveragedPrices[index]
         let underlying = underlyingCloses[index]
-        let average = trailingMovingAverage(underlyingCloses, endIndex: index, length: bars)
+        let average: Double?
+        if bars <= 0 {
+            average = nil
+        } else if index < bars {
+            windowSum += underlying
+            if index + 1 == bars {
+                average = windowSum / Double(bars)
+                stepsSinceResum = 0
+            } else {
+                average = nil
+            }
+        } else {
+            let leaving = underlyingCloses[index - bars]
+            stepsSinceResum += 1
+            if stepsSinceResum >= bars || !leaving.isFinite || !windowSum.isFinite {
+                var total = 0.0
+                for windowIndex in (index + 1 - bars)...index {
+                    total += underlyingCloses[windowIndex]
+                }
+                windowSum = total
+                stepsSinceResum = 0
+            } else {
+                windowSum += underlying - leaving
+            }
+            average = windowSum / Double(bars)
+        }
         let above = average.map { underlying >= $0 } ?? false
         if average == nil {
             peak = max(peak, price)
@@ -253,7 +280,7 @@ struct PathRiskPoint: Identifiable, DateIdentifiable {
     }
 }
 
-struct PathRiskAssumptions: Codable, Equatable {
+struct PathRiskAssumptions: Codable, Equatable, Sendable {
     var initialCash: Double
     var weeklyDeposit: Double
     var buyEveryTradingDays: Int
@@ -276,7 +303,7 @@ struct PathRiskBar {
     let benchmark: Double
 }
 
-struct PathRiskScenario: Codable {
+struct PathRiskScenario: Codable, Sendable {
     let id: String
     let title: String
     let underlyingName: String
@@ -301,7 +328,7 @@ struct PathRiskScenario: Codable {
     }
 }
 
-struct PathRiskLibrary: Codable {
+struct PathRiskLibrary: Codable, Sendable {
     let source: String
     let assumptions: PathRiskAssumptions
     let scenarios: [PathRiskScenario]
@@ -383,7 +410,12 @@ func annualizedIRR(contributions: [(date: String, amount: Double)], finalValue: 
     return (low + high) / 2
 }
 
-func compareLeveragedPath(bars: [PathRiskBar], assumptions: PathRiskAssumptions) -> PathComparison? {
+func compareLeveragedPath(
+    bars: [PathRiskBar],
+    assumptions: PathRiskAssumptions,
+    includeIRR: Bool = true,
+    parseDates: Bool = true
+) -> PathComparison? {
     guard bars.count >= 2 else { return nil }
     let underlying = bars.map(\.underlying)
     let oneX = bars.map(\.oneX)
@@ -409,7 +441,9 @@ func compareLeveragedPath(bars: [PathRiskBar], assumptions: PathRiskAssumptions)
         oneXPrices: oneX,
         routes: Array(repeating: false, count: bars.count),
         buySchedule: nil,
-        assumptions: assumptions
+        assumptions: assumptions,
+        includeIRR: includeIRR,
+        parseDates: parseDates
     )
     var schedule: [String: Double] = [:]
     schedule.reserveCapacity(only.buys.count)
@@ -422,7 +456,9 @@ func compareLeveragedPath(bars: [PathRiskBar], assumptions: PathRiskAssumptions)
         oneXPrices: oneX,
         routes: routes.map { $0.route == .underlying },
         buySchedule: schedule,
-        assumptions: assumptions
+        assumptions: assumptions,
+        includeIRR: includeIRR,
+        parseDates: parseDates
     )
     let held = runPathPortfolio(
         bars: bars,
@@ -430,7 +466,9 @@ func compareLeveragedPath(bars: [PathRiskBar], assumptions: PathRiskAssumptions)
         oneXPrices: benchmark,
         routes: Array(repeating: true, count: bars.count),
         buySchedule: schedule,
-        assumptions: assumptions
+        assumptions: assumptions,
+        includeIRR: includeIRR,
+        parseDates: parseDates
     ).result
     return PathComparison(
         leveragedOnly: only.result,
@@ -458,7 +496,9 @@ private func runPathPortfolio(
     oneXPrices: [Double],
     routes: [Bool],
     buySchedule: [String: Double]?,
-    assumptions: PathRiskAssumptions
+    assumptions: PathRiskAssumptions,
+    includeIRR: Bool = true,
+    parseDates: Bool = true
 ) -> PathPortfolioDraft {
     let every = max(1, assumptions.buyEveryTradingDays)
     var cash = 0.0
@@ -531,16 +571,24 @@ private func runPathPortfolio(
         if peakValue > 0 {
             maxDrawdown = max(maxDrawdown, (peakValue - value) / peakValue)
         }
-        points.append(PathRiskPoint(id: index, date: bar.date, value: value))
+        points.append(PathRiskPoint(
+            id: index,
+            date: bar.date,
+            parsedDate: parseDates ? nil : .distantPast,
+            value: value
+        ))
     }
 
     let finalValue = points.last?.value ?? cash
     let contributed = contributions.reduce(0) { $0 + $1.amount }
     let finalDate = bars.last?.date ?? ""
+    let irr = includeIRR
+        ? annualizedIRR(contributions: contributions, finalValue: finalValue, finalDate: finalDate)
+        : .nan
     let result = PathRiskResult(
         finalValue: finalValue,
         totalContributed: contributed,
-        annualizedIRR: annualizedIRR(contributions: contributions, finalValue: finalValue, finalDate: finalDate),
+        annualizedIRR: irr,
         maxDrawdown: maxDrawdown,
         minimumValue: minimumValue == .greatestFiniteMagnitude ? finalValue : minimumValue,
         minimumCash: minimumCash == .greatestFiniteMagnitude ? cash : minimumCash,
