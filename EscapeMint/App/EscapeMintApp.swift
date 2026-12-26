@@ -705,6 +705,7 @@ struct MacContentView: View {
     }
 
     @State private var collapsedPlatforms: Set<String> = []
+    @State private var pendingCollapseOverrides: [String: Bool] = [:]
     @State private var didLoadCollapsedState = false
 
     private func sidebarPlatformKey(_ platform: String, closed: Bool) -> String {
@@ -717,14 +718,15 @@ struct MacContentView: View {
 
     private func toggleSidebarPlatform(_ platform: String, closed: Bool) {
         let key = sidebarPlatformKey(platform, closed: closed)
+        let isNowCollapsed = !collapsedPlatforms.contains(key)
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            if collapsedPlatforms.contains(key) {
-                collapsedPlatforms.remove(key)
-            } else {
+            if isNowCollapsed {
                 collapsedPlatforms.insert(key)
+            } else {
+                collapsedPlatforms.remove(key)
             }
         }
-        saveSidebarCollapsedState()
+        recordSidebarCollapseChange(key: key, isCollapsed: isNowCollapsed)
     }
 
     private func showFund(_ id: String) {
@@ -736,14 +738,17 @@ struct MacContentView: View {
             let key = sidebarPlatformKey(fund.platform, closed: closed)
             if collapsedPlatforms.contains(key) {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { _ = collapsedPlatforms.remove(key) }
-                saveSidebarCollapsedState()
+                recordSidebarCollapseChange(key: key, isCollapsed: false)
             }
         }
     }
 
-    private func saveSidebarCollapsedState() {
-        didLoadCollapsedState = true
-        CollapsedPlatformsStore.save(collapsedPlatforms, forKey: AppStorageKeys.sidebarCollapsed)
+    private func recordSidebarCollapseChange(key: String, isCollapsed: Bool) {
+        if didLoadCollapsedState {
+            CollapsedPlatformsStore.save(collapsedPlatforms, forKey: AppStorageKeys.sidebarCollapsed)
+        } else {
+            pendingCollapseOverrides[key] = isCollapsed
+        }
     }
 
     private var hasCompleteCollapsedSnapshot: Bool {
@@ -751,8 +756,7 @@ struct MacContentView: View {
             isLoaded: store.isLoaded,
             readError: store.readError,
             pendingFundCount: store.pendingFundCount,
-            fundCount: store.funds.count,
-            summaryCount: store.summaries.count
+            hasSyncedSummaries: store.hasSyncedSummaries
         )
     }
 
@@ -761,10 +765,14 @@ struct MacContentView: View {
         let result = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: AppStorageKeys.sidebarCollapsed,
             closedPlatforms: groupedClosed.map(\.0),
-            isCompleteSnapshot: hasCompleteCollapsedSnapshot
+            isCompleteSnapshot: hasCompleteCollapsedSnapshot,
+            pendingOverrides: pendingCollapseOverrides
         )
         collapsedPlatforms = result.keys
         didLoadCollapsedState = result.didResolve
+        if result.didResolve {
+            pendingCollapseOverrides.removeAll()
+        }
     }
 
     var body: some View {

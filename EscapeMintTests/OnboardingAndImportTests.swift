@@ -362,4 +362,45 @@ final class OnboardingAndImportTests: XCTestCase {
         coordinator.setPresentationSuppressed(false)
         XCTAssertTrue(coordinator.isShowingDirectoryImportError)
     }
+
+    func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-same-url.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 5 },
+                importFromBackupJSON: { _, _ in 5 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 1 }
+            )
+        )
+
+        // Start an iOS file importer presentation, lock, then unlock before the cancelled picker fires.
+        coordinator.beginFileImporterPresentation()
+        XCTAssertTrue(coordinator.isPresentingFileImporter)
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertFalse(coordinator.isPresentingFileImporter)
+        coordinator.setPresentationSuppressed(false)
+
+        // Stale callback from the invalidated presentation must be ignored even after unlock.
+        coordinator.handleFileImporterResult(.success(backupURL))
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // Start backup validation, lock, unlock, and pick the exact same URL again.
+        let staleToken = coordinator.beginBackupValidation(for: backupURL)
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        let freshToken = coordinator.beginBackupValidation(for: backupURL)
+        XCTAssertNotEqual(staleToken, freshToken)
+
+        // Earlier validation finishing for the same URL must NOT publish into the new request.
+        await coordinator.validateBackupImport(from: backupURL, token: staleToken)
+        XCTAssertNil(coordinator.pendingBackupFundCount)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // Current validation publishes cleanly.
+        await coordinator.validateBackupImport(from: backupURL, token: freshToken)
+        XCTAssertEqual(coordinator.pendingBackupFundCount, 5)
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+    }
 }

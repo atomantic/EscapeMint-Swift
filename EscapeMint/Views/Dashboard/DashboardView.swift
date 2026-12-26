@@ -103,9 +103,8 @@ private struct MetricsGridWidthKey: PreferenceKey {
 
 /// Loads and persists collapsed platform section keys (`active:<platform>` / `closed:<platform>`).
 /// When no preference is saved yet, waits for a complete portfolio snapshot (loaded, no read
-/// error, no pending iCloud funds, and published summaries matching funds) before seeding
-/// default-collapsed closed platforms so progressive load or recovery reloads never persist an
-/// incomplete default.
+/// error, no pending iCloud funds, and summaries synchronized with the current fund generation)
+/// before seeding default-collapsed closed platforms, merging any pre-seed user toggles.
 enum CollapsedPlatformsStore {
     static func sectionKey(platform: String, closed: Bool) -> String {
         "\(closed ? "closed" : "active"):\(platform)"
@@ -115,25 +114,32 @@ enum CollapsedPlatformsStore {
         isLoaded: Bool,
         readError: String?,
         pendingFundCount: Int,
-        fundCount: Int,
-        summaryCount: Int
+        hasSyncedSummaries: Bool
     ) -> Bool {
-        isLoaded && readError == nil && pendingFundCount == 0 && summaryCount == fundCount
+        isLoaded && readError == nil && pendingFundCount == 0 && hasSyncedSummaries
     }
 
     static func loadOrSeedDefault(
         forKey key: String,
         closedPlatforms: some Sequence<String>,
         isCompleteSnapshot: Bool,
+        pendingOverrides: [String: Bool] = [:],
         defaults: UserDefaults = .standard
     ) -> (keys: Set<String>, didResolve: Bool) {
         if let saved = defaults.stringArray(forKey: key) {
             return (Set(saved), true)
         }
         guard isCompleteSnapshot else {
-            return ([], false)
+            return (Set(pendingOverrides.compactMap { $0.value ? $0.key : nil }), false)
         }
-        let initial = Set(closedPlatforms.map { sectionKey(platform: $0, closed: true) })
+        var initial = Set(closedPlatforms.map { sectionKey(platform: $0, closed: true) })
+        for (overrideKey, isCollapsed) in pendingOverrides {
+            if isCollapsed {
+                initial.insert(overrideKey)
+            } else {
+                initial.remove(overrideKey)
+            }
+        }
         defaults.set(Array(initial), forKey: key)
         return (initial, true)
     }
@@ -158,6 +164,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var viewMode: ViewMode = .grid
     @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
     @State private var collapsedDashPlatforms: Set<String> = []
+    @State private var pendingCollapseOverrides: [String: Bool] = [:]
     @State private var didLoadCollapsedState = false
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
@@ -1000,15 +1007,19 @@ struct DashboardView: View, SizeClassAware {
 
     private func toggleDashPlatform(_ platform: String, closed: Bool) {
         let key = dashPlatformKey(platform, closed: closed)
+        let isNowCollapsed = !collapsedDashPlatforms.contains(key)
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            if collapsedDashPlatforms.contains(key) {
-                collapsedDashPlatforms.remove(key)
-            } else {
+            if isNowCollapsed {
                 collapsedDashPlatforms.insert(key)
+            } else {
+                collapsedDashPlatforms.remove(key)
             }
         }
-        didLoadCollapsedState = true
-        CollapsedPlatformsStore.save(collapsedDashPlatforms, forKey: AppStorageKeys.dashboardCollapsed)
+        if didLoadCollapsedState {
+            CollapsedPlatformsStore.save(collapsedDashPlatforms, forKey: AppStorageKeys.dashboardCollapsed)
+        } else {
+            pendingCollapseOverrides[key] = isNowCollapsed
+        }
     }
 
     private var hasCompleteCollapsedSnapshot: Bool {
@@ -1016,8 +1027,7 @@ struct DashboardView: View, SizeClassAware {
             isLoaded: store.isLoaded,
             readError: store.readError,
             pendingFundCount: store.pendingFundCount,
-            fundCount: store.funds.count,
-            summaryCount: store.summaries.count
+            hasSyncedSummaries: store.hasSyncedSummaries
         )
     }
 
@@ -1028,10 +1038,14 @@ struct DashboardView: View, SizeClassAware {
             closedPlatforms: store.summaries
                 .filter { $0.fund.config.status == .closed }
                 .map(\.fund.platform),
-            isCompleteSnapshot: hasCompleteCollapsedSnapshot
+            isCompleteSnapshot: hasCompleteCollapsedSnapshot,
+            pendingOverrides: pendingCollapseOverrides
         )
         collapsedDashPlatforms = result.keys
         didLoadCollapsedState = result.didResolve
+        if result.didResolve {
+            pendingCollapseOverrides.removeAll()
+        }
     }
 
     // MARK: - Actions

@@ -12,6 +12,7 @@ func showOpenPanel(
     allowedContentTypes: [UTType],
     canCreateDirectories: Bool = false,
     treatsFilePackagesAsDirectories: Bool = false,
+    onCreate: ((NSOpenPanel) -> Void)? = nil,
     onDismiss: (() -> Void)? = nil,
     completion: @escaping (URL) -> Void
 ) -> NSOpenPanel {
@@ -25,19 +26,19 @@ func showOpenPanel(
     panel.canCreateDirectories = canCreateDirectories
     panel.treatsFilePackagesAsDirectories = treatsFilePackagesAsDirectories
 
-    if let window = NSApp.keyWindow {
-        panel.beginSheetModal(for: window) { response in
-            onDismiss?()
-            if response == .OK, let url = panel.url {
-                completion(url)
-            }
-        }
-    } else {
-        let response = panel.runModal()
+    onCreate?(panel)
+
+    let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
         onDismiss?()
         if response == .OK, let url = panel.url {
             completion(url)
         }
+    }
+
+    if let window = NSApp.keyWindow {
+        panel.beginSheetModal(for: window, completionHandler: handleResponse)
+    } else {
+        panel.begin(completionHandler: handleResponse)
     }
     return panel
 }

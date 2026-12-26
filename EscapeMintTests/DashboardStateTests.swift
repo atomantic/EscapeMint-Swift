@@ -140,51 +140,57 @@ final class DashboardStateTests: XCTestCase {
     // MARK: - CollapsedPlatformsStore
 
     func testCollapsedPlatformsSnapshotCompletenessRejectsRecoveryAndPendingStates() {
-        // Recovery reload sets isLoaded before summaries publish.
+        // Recovery reload sets isLoaded before summaries match the current fund generation.
         XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
-            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 3, summaryCount: 0
+            isLoaded: true, readError: nil, pendingFundCount: 0, hasSyncedSummaries: false
         ))
         // iCloud startup can finish initial pass while funds are still pending download.
         XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
-            isLoaded: true, readError: nil, pendingFundCount: 2, fundCount: 3, summaryCount: 3
+            isLoaded: true, readError: nil, pendingFundCount: 2, hasSyncedSummaries: true
         ))
         // Read error must not seed empty defaults.
         XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
-            isLoaded: true, readError: "Couldn't read", pendingFundCount: 0, fundCount: 0, summaryCount: 0
+            isLoaded: true, readError: "Couldn't read", pendingFundCount: 0, hasSyncedSummaries: true
         ))
-        // Complete snapshot (loaded, no error, no pending funds, summaries matching funds).
+        // Complete snapshot (loaded, no error, no pending funds, synced summaries).
         XCTAssertTrue(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
-            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 3, summaryCount: 3
-        ))
-        XCTAssertTrue(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
-            isLoaded: true, readError: nil, pendingFundCount: 0, fundCount: 0, summaryCount: 0
+            isLoaded: true, readError: nil, pendingFundCount: 0, hasSyncedSummaries: true
         ))
     }
 
-    func testCollapsedPlatformsDefersSeedingUntilPortfolioSnapshotIsComplete() {
+    func testCollapsedPlatformsDefersSeedingAndMergesPreSeedUserOverrides() {
         let key = AppStorageKeys.dashboardCollapsed
 
-        // Incomplete snapshot (recovery reload or pending downloads) must not persist empty defaults.
+        // User toggles sections while snapshot is incomplete: keep overrides in memory without persisting.
+        let pendingOverrides: [String: Bool] = [
+            "active:fidelity": true,
+            "closed:coinbase": false
+        ]
         let beforeComplete = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: key,
             closedPlatforms: [],
             isCompleteSnapshot: false,
+            pendingOverrides: pendingOverrides,
             defaults: defaults
         )
-        XCTAssertTrue(beforeComplete.keys.isEmpty)
+        XCTAssertEqual(beforeComplete.keys, ["active:fidelity"])
         XCTAssertFalse(beforeComplete.didResolve)
         XCTAssertNil(defaults.stringArray(forKey: key))
 
-        // Once the complete snapshot arrives, closed platforms seed as collapsed and persist.
+        // Once the complete snapshot arrives, closed defaults merge with the user's pre-seed overrides.
         let afterComplete = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: key,
             closedPlatforms: ["robinhood", "coinbase"],
             isCompleteSnapshot: true,
+            pendingOverrides: pendingOverrides,
             defaults: defaults
         )
-        XCTAssertEqual(afterComplete.keys, ["closed:robinhood", "closed:coinbase"])
+        XCTAssertEqual(afterComplete.keys, ["active:fidelity", "closed:robinhood"])
         XCTAssertTrue(afterComplete.didResolve)
-        XCTAssertEqual(Set(defaults.stringArray(forKey: key) ?? []), ["closed:robinhood", "closed:coinbase"])
+        XCTAssertEqual(
+            Set(defaults.stringArray(forKey: key) ?? []),
+            ["active:fidelity", "closed:robinhood"]
+        )
     }
 
     func testCollapsedPlatformsHonorsExplicitEmptySavedPreference() {
