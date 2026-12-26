@@ -895,7 +895,7 @@ actor FundStore {
             return FundDirectorySnapshot(unavailableIDs: listing.unavailableIDs)
         }
         let limit = max(1, min(maxConcurrency, listing.configs.count))
-        var results = Array<[FundEntry]?>(repeating: nil, count: listing.configs.count)
+        var results: [[FundEntry]?] = Array(repeating: nil, count: listing.configs.count)
 
         await withTaskGroup(of: (Int, [FundEntry]?).self) { group in
             var nextIndex = 0

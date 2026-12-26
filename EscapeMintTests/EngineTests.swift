@@ -2053,10 +2053,8 @@ final class EngineTests: XCTestCase {
                 let points = dates.map { PLPoint(id: $0, date: $0, realized: 10, liquid: 20) }
                 var ok = true
                 for _ in 0..<400 {
-                    for (idx, point) in points.enumerated() {
-                        if point.dateValue != expectedDates[idx] {
-                            ok = false
-                        }
+                    for (idx, point) in points.enumerated() where point.dateValue != expectedDates[idx] {
+                        ok = false
                     }
                 }
                 return ok

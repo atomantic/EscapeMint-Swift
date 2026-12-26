@@ -665,11 +665,12 @@ struct DashboardLiquidValueChart: View {
             points: points,
             chartDescriptor: chartDescriptor,
             values: { ($0.cashBalance, $0.assetValue) },
-            formatValue: { formatCurrency($0) }
-        ) {
-            LegendLine(color: .mint, style: .solid, label: "Cash")
-            LegendLine(color: .purple, style: .dashed, label: "Assets")
-        }
+            formatValue: { formatCurrency($0) },
+            legend: {
+                LegendLine(color: .mint, style: .solid, label: "Cash")
+                LegendLine(color: .purple, style: .dashed, label: "Assets")
+            }
+        )
     }
 }
 
@@ -779,14 +780,15 @@ struct DashboardCashVsAssetChart: View {
             points: points,
             chartDescriptor: chartDescriptor,
             values: cashAssetRatios(for:),
-            formatValue: { formatPercent($0) }
-        ) {
-            if let last = points.last {
-                let pair = cashAssetRatios(for: last)
-                LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(pair.cash))")
-                LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
+            formatValue: { formatPercent($0) },
+            legend: {
+                if let last = points.last {
+                    let pair = cashAssetRatios(for: last)
+                    LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(pair.cash))")
+                    LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
+                }
             }
-        }
+        )
     }
 }
 
