@@ -170,6 +170,14 @@ final class BackupRoundTripTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("unreadable transaction history"))
         }
+        let crlfDate = #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\r\n2025-01-02","value":100}]}]}"#
+        try Data(crlfDate.utf8).write(to: invalidBackup)
+        do {
+            _ = try await store.replaceAllFundsFromBackupJSON(invalidBackup)
+            XCTFail("A CRLF-containing date must fail before replacement")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("unreadable transaction history"))
+        }
         let retainedFund = await store.readFundById(fundId)
         let retained = try XCTUnwrap(retainedFund)
         XCTAssertEqual(retained.entries.last?.value, 321)
@@ -217,16 +225,26 @@ final class BackupRoundTripTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let backupFunds = (1...5).map { idx in
-            BackupFund(
-                id: "\(platform!)-fund\(idx)",
-                platform: platform,
-                ticker: "fund\(idx)",
-                config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.12),
-                entries: [
-                    FundEntry(date: "2025-01-01", value: Double(idx * 100), action: .BUY, amount: Double(idx * 100)),
-                    FundEntry(date: "2025-01-08", value: Double(idx * 110), action: .HOLD),
-                ]
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        var backupFunds: [BackupFund] = []
+        backupFunds.reserveCapacity(5)
+        for idx in 1...5 {
+            let ticker = "fund\(idx)"
+            let fundId = "\(platform!)-\(ticker)"
+            let initialValue = Double(idx * 100)
+            let updatedValue = Double(idx * 110)
+            let entries: [FundEntry] = [
+                FundEntry(date: "2025-01-01", value: initialValue, action: .BUY, amount: initialValue),
+                FundEntry(date: "2025-01-08", value: updatedValue, action: .HOLD),
+            ]
+            backupFunds.append(
+                BackupFund(
+                    id: fundId,
+                    platform: platform,
+                    ticker: ticker,
+                    config: config,
+                    entries: entries
+                )
             )
         }
         let backupURL = dir.appending(path: "backup.json", directoryHint: .notDirectory)
@@ -274,6 +292,8 @@ final class BackupRoundTripTests: XCTestCase {
             ("whitespace-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"   ","value":100}]}]}"#),
             ("tab-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\textra","value":100}]}]}"#),
             ("newline-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\n2025-01-02","value":100}]}]}"#),
+            ("cr-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\r2025-01-02","value":100}]}]}"#),
+            ("crlf-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\r\n2025-01-02","value":100}]}]}"#),
             ("overflow-value", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01","value":1e307}]}]}"#),
         ]
 

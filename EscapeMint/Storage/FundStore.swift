@@ -1794,13 +1794,22 @@ actor FundStore {
         }
     }
 
-    /// Validate backup entries directly in memory before serializing TSV, matching
-    /// `readableTSV` rejection rules without a redundant encode→parse→sort round-trip.
+    /// Unicode scalars that can break TSV column or row framing when present in a date field.
+    /// Checked at the scalar level because Swift `Character` combines `"\r\n"` into a single
+    /// grapheme cluster that does not match `"\r"` or `"\n"`.
+    private static let invalidTSVDateScalars: CharacterSet = {
+        var set = CharacterSet.newlines
+        set.insert(charactersIn: "\t\r\n")
+        return set
+    }()
+
+    /// Validate backup entries before serializing TSV so malformed dates, control scalars
+    /// (including CRLF), or non-finite values fail fast during preflight.
     private static func hasReadableBackupEntries(_ entries: [FundEntry]) -> Bool {
         for entry in entries {
             let trimmedDate = entry.date.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedDate.isEmpty,
-                  !entry.date.contains(where: { $0 == "\t" || $0 == "\n" || $0 == "\r" }),
+                  !entry.date.unicodeScalars.contains(where: { invalidTSVDateScalars.contains($0) }),
                   entry.value.isFinite,
                   roundCurrency(entry.value).isFinite else {
                 return false
@@ -1834,7 +1843,15 @@ actor FundStore {
                 ticker: fund.ticker
             )
             let configData = try JSONEncoder.pretty.encode(config)
-            let tsvData = Data(buildTSV(fund.entries).utf8)
+            let tsv = buildTSV(fund.entries)
+            // Verify once during preflight that the encoded TSV parses back with full row parity
+            // before any live data is touched; commit reuses these bytes without re-validating.
+            guard readableTSV(tsv)?.count == fund.entries.count else {
+                throw NSError(domain: "FundStore", code: 8, userInfo: [
+                    NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
+                ])
+            }
+            let tsvData = Data(tsv.utf8)
             staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData))
         }
         guard allowEmpty || !staged.isEmpty else {
