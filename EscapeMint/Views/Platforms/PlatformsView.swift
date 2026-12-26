@@ -330,20 +330,22 @@ struct PlatformsView: View {
             return
         }
 
-        if let problem = Self.renameProblem(
-            from: oldName,
-            to: cleanName,
-            existingPlatforms: platformInfos.map(\.name),
-            pendingFunds: store.pendingFunds,
-            pendingFundIds: store.pendingFundIds
-        ) {
-            showRenameFailure(problem)
-            return
-        }
-
         isRenamingPlatform = true
         Task {
             defer { isRenamingPlatform = false }
+            // Validate here, with no suspension before the batch is applied, so an
+            // iCloud update can't change the portfolio in between.
+            if let problem = Self.renameProblem(
+                from: oldName,
+                to: cleanName,
+                existingPlatforms: platformInfos.map(\.name),
+                pendingFunds: store.pendingFunds,
+                pendingFundIds: store.pendingFundIds
+            ) {
+                showRenameFailure(problem)
+                return
+            }
+
             let renames = store.funds
                 .filter { $0.platform == oldName }
                 .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
@@ -384,8 +386,9 @@ struct PlatformsView: View {
 
         // A fund still downloading from iCloud can't be renamed yet; renaming the rest
         // would split the platform once it arrives.
+        // An id alone can't separate "a-b" + "c" from "a" + "b-c", so block on either.
         if hasPendingFunds(on: oldName) {
-            return "Some funds on '\(oldName)' are still downloading from iCloud. Try again once they finish."
+            return "Some funds that may be on '\(oldName)' are still downloading from iCloud. Try again once they finish."
         }
         // A case-only rename stays on the same platform, so it isn't a collision.
         if existingPlatforms.contains(where: { $0 != oldName && $0.lowercased() == cleanName })

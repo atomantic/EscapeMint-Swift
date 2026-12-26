@@ -908,6 +908,36 @@ final class StorageTests: XCTestCase {
         let large = FundStore.DataStats(fundCount: 20, totalBytes: 2_621_440)
         XCTAssertEqual(large.formattedSize, "2.5 MB")
     }
+
+    func testFailedBatchRenameRestoresAlreadyMovedFunds() async throws {
+        let store = makeIsolatedFundStore()
+        var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10, interval_days: 7)
+        let entries = [FundEntry(date: "2025-01-01", value: 100, action: .BUY, amount: 100)]
+        config.fund_id = "old-aaa"
+        let first = FundData(platform: "old", ticker: "aaa", config: config, entries: entries)
+        config.fund_id = "old-bbb"
+        let second = FundData(platform: "old", ticker: "bbb", config: config, entries: entries)
+        try await store.writeFunds([first, second])
+
+        var movedFirst = first
+        movedFirst.platform = "new"
+        // An empty history is refused, which fails the batch after the first pair moved.
+        var failingSecond = second
+        failingSecond.platform = "new"
+        failingSecond.entries = []
+
+        // Call through the protocol, as `FundDataStore` does; a concrete call resolves
+        // to the protocol's default implementation instead of the actor's batch.
+        let batch: any FundStoreProtocol = store
+        do {
+            try await batch.renameFunds([(first.id, movedFirst), (second.id, failingSecond)])
+            XCTFail("the batch must fail")
+        } catch {}
+
+        let restored = await store.readFundById(first.id)
+        XCTAssertEqual(restored?.platform, "old")
+        XCTAssertEqual(restored?.entries.count, 1)
+    }
 }
 
 // MARK: - Test Helpers
