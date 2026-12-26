@@ -38,12 +38,13 @@ final class AccessibleChartDescriptorTests: XCTestCase {
 
     func testTimeSeriesDescriptorAxisBoundsSeriesAndFormatting() throws {
         let baseDate = parseISODate("2025-01-01")
-        let points = (0..<10).map { i in
-            (
-                date: baseDate.addingTimeInterval(Double(i) * 86_400),
+        let points: [(date: Date, label: String, realized: Double, liquid: Double)] = (0..<10).map { i in
+            let offset = Double(i)
+            return (
+                date: baseDate.addingTimeInterval(offset * 86_400),
                 label: "2025-01-\(String(format: "%02d", i + 1))",
-                realized: Double(i) * 0.02,
-                liquid: Double(i) * 0.03 - 0.05
+                realized: offset * 0.02,
+                liquid: offset * 0.03 - 0.05
             )
         }
 
