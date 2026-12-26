@@ -32,6 +32,14 @@ final class DataActivityTracker {
     static let shared = DataActivityTracker()
 
     private(set) var isBusy = false
+    /// Backup validations still reading. They don't hold the slot, since the user can cancel
+    /// and pick again, but destructive actions wait for them.
+    private var backupCheckCount = 0
+
+    var isCheckingBackup: Bool { backupCheckCount > 0 }
+
+    func beginBackupCheck() { backupCheckCount += 1 }
+    func endBackupCheck() { backupCheckCount -= 1 }
 
     /// Claims the operation slot. Returns `false` if another operation holds it.
     func begin() -> Bool {
@@ -256,7 +264,9 @@ final class PortfolioImportCoordinator {
         pendingBackupFundCount = nil
         pendingBackupCountFailed = false
         pendingBackupImportURL = url
+        activity.beginBackupCheck()
         Task {
+            defer { activity.endBackupCheck() }
             await validateBackupImport(from: url, token: token)
         }
     }

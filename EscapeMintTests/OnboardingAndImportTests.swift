@@ -356,8 +356,9 @@ final class OnboardingAndImportTests: XCTestCase {
                 backupJSONFundCount: { _ in 3 },
                 importFromBackupJSON: { url, replacing in
                     await recorder.recordBackupImport(url: url, replacingExisting: replacing)
-                    // Hold only the first import, so a lost guard fails the count instead of hanging.
-                    if await recorder.backupImportCount == 1 { await gate.wait() }
+                    // Hold only the accepted replace; duplicates merge, so a lost guard fails
+                    // the count instead of hanging.
+                    if replacing { await gate.wait() }
                     return 3
                 },
                 importFromDirectory: { url in
@@ -438,6 +439,35 @@ final class OnboardingAndImportTests: XCTestCase {
         let importedURL = await recorder.lastDirectoryURL
         XCTAssertEqual(importedURL, folderURL)
         XCTAssertFalse(activity.isBusy)
+    }
+
+    func testBackupCheckIsVisibleThroughTheSharedTracker() async {
+        let gate = ImportGate()
+        let activity = DataActivityTracker()
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in
+                    await gate.wait()
+                    return 1
+                },
+                importFromBackupJSON: { _, _ in 1 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            ),
+            activity: activity
+        )
+
+        coordinator.prepareBackupImport(from: URL(fileURLWithPath: "/tmp/escapemint-backup-checking.json"))
+        XCTAssertTrue(activity.isCheckingBackup)
+        // Cancelling doesn't stop the read, so the tracker stays busy until it returns.
+        coordinator.cancelPendingBackupImport()
+        XCTAssertTrue(activity.isCheckingBackup)
+
+        await gate.open()
+        for _ in 0..<1000 where activity.isCheckingBackup {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(activity.isCheckingBackup)
     }
 
     func testSuppressionBlocksPickerCallbacksAndDefersInFlightImportErrorsUntilUnlock() async {
