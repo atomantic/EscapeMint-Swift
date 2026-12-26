@@ -496,6 +496,315 @@ final class FundDataStoreTests: XCTestCase {
                        "untouched fund's summary should be unchanged across the recompute")
     }
 
+    private func makeClosedFund(ticker: String, entryCount: Int, startYear: Int = 2023) -> FundData {
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(entryCount)
+        let baseDate = Calendar(identifier: .gregorian).date(from: DateComponents(year: startYear, month: 1, day: 1))!
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        fmt.dateFormat = "yyyy-MM-dd"
+        for i in 0..<entryCount {
+            let date = fmt.string(from: Calendar(identifier: .gregorian).date(byAdding: .day, value: i * 3, to: baseDate)!)
+            if i == 0 {
+                entries.append(FundEntry(date: date, value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100))
+            } else if i == entryCount - 1 {
+                entries.append(FundEntry(date: date, value: 0, cash: 1400, action: .SELL, amount: 1400, shares: 10, price: 140))
+            } else {
+                entries.append(FundEntry(date: date, value: 1000 + Double(i) * 2, cash: 0, action: .HOLD, shares: 10))
+            }
+        }
+        let config = FundConfig(
+            fund_type: .stock,
+            status: .closed,
+            target_apy: 0.12,
+            interval_days: 7,
+            cash_apy: 0.04,
+            manage_cash: true
+        )
+        return FundData(platform: platform, ticker: ticker, config: config, entries: entries)
+    }
+
+    private func assertPortfolioParity(
+        _ actual: PortfolioMetrics,
+        _ expected: PortfolioMetrics,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.totalFundSize, expected.totalFundSize, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.totalValue, expected.totalValue, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.totalStartInput, expected.totalStartInput, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.totalRealizedGains, expected.totalRealizedGains, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.totalUnrealizedGains, expected.totalUnrealizedGains, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.realizedAPY, expected.realizedAPY, accuracy: 1e-6, file: file, line: line)
+        XCTAssertEqual(actual.liquidAPY, expected.liquidAPY, accuracy: 1e-6, file: file, line: line)
+        XCTAssertEqual(actual.portfolioDays, expected.portfolioDays, file: file, line: line)
+        XCTAssertEqual(actual.activeFunds, expected.activeFunds, file: file, line: line)
+        XCTAssertEqual(actual.closedFunds, expected.closedFunds, file: file, line: line)
+        XCTAssertEqual(actual.cashBalance, expected.cashBalance, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.totalInterest, expected.totalInterest, accuracy: 0.01, file: file, line: line)
+    }
+
+    private func assertSummaryParity(
+        _ actual: FundSummary,
+        _ expected: FundSummary,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(actual.fund.id, expected.fund.id, file: file, line: line)
+        XCTAssertEqual(actual.currentValue, expected.currentValue, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.daysActive, expected.daysActive, file: file, line: line)
+        XCTAssertEqual(actual.metrics.fundShares, expected.metrics.fundShares, accuracy: 1e-6, file: file, line: line)
+        XCTAssertEqual(actual.fundSharesPct, expected.fundSharesPct, accuracy: 1e-6, file: file, line: line)
+        XCTAssertEqual(actual.state.cashAvailableUsd, expected.state.cashAvailableUsd, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.recommendation?.action, expected.recommendation?.action, file: file, line: line)
+        XCTAssertEqual(actual.recommendation?.amount ?? -1, expected.recommendation?.amount ?? -1, accuracy: 0.01, file: file, line: line)
+        XCTAssertEqual(actual.recommendation?.routeTicker, expected.recommendation?.routeTicker, file: file, line: line)
+        XCTAssertEqual(actual.closedMetrics, expected.closedMetrics, file: file, line: line)
+        XCTAssertEqual(actual.closedHistoryFingerprint, expected.closedHistoryFingerprint, file: file, line: line)
+        XCTAssertEqual(actual.isDueForAction, expected.isDueForAction, file: file, line: line)
+    }
+
+    func testSingleEntryEditMatchesUncachedRecomputeIncludingShareWeightsAndClosedFunds() async throws {
+        let activeA = makeTradingFund(ticker: "edit-a", entries: sampleEntries())
+        let activeB = makeTradingFund(ticker: "edit-b", entries: [
+            FundEntry(date: "2025-01-01", value: 2000, cash: 2000, action: .BUY, amount: 2000, shares: 20, price: 100),
+            FundEntry(date: "2025-01-15", value: 2400, cash: 0, action: .HOLD, shares: 20),
+        ])
+        let closed = makeClosedFund(ticker: "closed-a", entryCount: 25)
+        let empty = makeTradingFund(ticker: "empty-a", entries: [])
+        for f in [activeA, activeB, closed, empty] { track(f) }
+        await store.addFunds([activeA, activeB, closed, empty])
+
+        let sharePctBefore = try XCTUnwrap(store.summary(byId: activeB.id)).fundSharesPct
+
+        await store.appendEntry(
+            fundId: activeA.id,
+            entry: FundEntry(date: "2025-02-01", value: 4000, cash: 0, action: .BUY, amount: 2500, shares: 25, price: 100)
+        )
+
+        let today = todayString()
+        let uncachedPortfolio = computePortfolioMetrics(store.funds, asOfDate: today)
+        let uncachedSummaries = Dictionary(
+            uniqueKeysWithValues: computeSummariesFromPortfolio(
+                funds: store.funds,
+                portfolio: uncachedPortfolio,
+                asOfDate: today
+            ).map { ($0.fund.id, $0) }
+        )
+
+        assertPortfolioParity(store.portfolio, uncachedPortfolio)
+        for fund in store.funds {
+            let cachedSummary = try XCTUnwrap(store.summary(byId: fund.id))
+            let expectedSummary = try XCTUnwrap(uncachedSummaries[fund.id])
+            assertSummaryParity(cachedSummary, expectedSummary)
+        }
+        XCTAssertNotEqual(
+            try XCTUnwrap(store.summary(byId: activeB.id)).fundSharesPct,
+            sharePctBefore,
+            "reused summary must pick up recalculated portfolio share weights"
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(store.summary(byId: closed.id)).fund.config.history_cache,
+            store.fund(byId: closed.id)?.config.history_cache,
+            "reused summary must carry latest in-memory FundData snapshot"
+        )
+    }
+
+    func testPlatformCashUpdateRecomputesRecommendationOnUnchangedSharedCashFund() async throws {
+        let tradingConfig = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.20,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 250,
+            input_max_usd: 500,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: false,
+            accumulate: true
+        )
+        let trading = FundData(
+            platform: platform,
+            ticker: "shared-vti",
+            config: tradingConfig,
+            entries: [
+                FundEntry(date: "2024-06-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+                FundEntry(date: "2025-01-15", value: 800, cash: 0, action: .HOLD, shares: 10),
+            ]
+        )
+        let cash = makeCashFund(value: 50)
+        track(trading)
+        track(cash)
+        await store.addFunds([trading, cash])
+
+        let summaryBefore = try XCTUnwrap(store.summary(byId: trading.id))
+        XCTAssertEqual(summaryBefore.state.cashAvailableUsd, 50, accuracy: 0.01)
+
+        // Update only the platform cash fund; `trading` stays cached in fundMetricsCache.
+        await store.appendEntry(
+            fundId: cash.id,
+            entry: FundEntry(date: "2025-01-20", value: 5000, cash: 5000, action: .DEPOSIT, amount: 4950)
+        )
+
+        let today = todayString()
+        let uncachedPortfolio = computePortfolioMetrics(store.funds, asOfDate: today)
+        let uncachedSummaries = Dictionary(
+            uniqueKeysWithValues: computeSummariesFromPortfolio(
+                funds: store.funds,
+                portfolio: uncachedPortfolio,
+                asOfDate: today
+            ).map { ($0.fund.id, $0) }
+        )
+
+        let summaryAfter = try XCTUnwrap(store.summary(byId: trading.id))
+        let expectedSummary = try XCTUnwrap(uncachedSummaries[trading.id])
+        XCTAssertEqual(summaryAfter.state.cashAvailableUsd, 5000, accuracy: 0.01)
+        assertSummaryParity(summaryAfter, expectedSummary)
+        XCTAssertGreaterThan(
+            summaryAfter.recommendation?.amount ?? 0,
+            summaryBefore.recommendation?.amount ?? 0,
+            "increasing platform cash should recompute recommendation on unchanged manage_cash=false fund"
+        )
+    }
+
+    func testDayRolloverInvalidatesCachedSummariesAndMatchesUncachedRecompute() async throws {
+        let today = todayString()
+        let fund = makeTradingFund(ticker: "rollover", entries: [
+            FundEntry(date: today, value: 1000, cash: 1000, action: .BUY, amount: 1000, shares: 10, price: 100),
+        ])
+        track(fund)
+        try await disk.writeFund(fund)
+        await store.reload()
+
+        XCTAssertFalse(
+            try XCTUnwrap(store.summary(byId: fund.id)).isDueForAction,
+            "fund with interval_days=7 and entry today should not be due today"
+        )
+
+        // 2030-01-15 is a Tuesday (valid stock trading day) well past the 7-day interval.
+        let futureDate = "2030-01-15"
+        await store.refreshForNewDay(today: futureDate)
+
+        let uncachedPortfolio = computePortfolioMetrics(store.funds, asOfDate: futureDate)
+        let uncachedSummaries = Dictionary(
+            uniqueKeysWithValues: computeSummariesFromPortfolio(
+                funds: store.funds,
+                portfolio: uncachedPortfolio,
+                asOfDate: futureDate
+            ).map { ($0.fund.id, $0) }
+        )
+
+        assertPortfolioParity(store.portfolio, uncachedPortfolio)
+        let rolledSummary = try XCTUnwrap(store.summary(byId: fund.id))
+        let expectedSummary = try XCTUnwrap(uncachedSummaries[fund.id])
+        XCTAssertTrue(rolledSummary.isDueForAction, "day rollover should invalidate cached isDueForAction")
+        assertSummaryParity(rolledSummary, expectedSummary)
+    }
+
+    func testFilteredPortfolioUsesCachedDateBoundsAndMatchesUncachedCompute() async {
+        let otherPlatform = "\(platform!)-other"
+        let a1 = makeTradingFund(ticker: "fp-a1", entries: [
+            FundEntry(date: "2024-03-01", value: 1000, cash: 1000, action: .BUY, amount: 1000, shares: 10, price: 100),
+            FundEntry(date: "2025-01-10", value: 1200, cash: 0, action: .HOLD, shares: 10),
+        ])
+        let a2 = makeTradingFund(ticker: "fp-a2", entries: [])
+        let b1 = FundData(
+            platform: otherPlatform,
+            ticker: "fp-b1",
+            config: a1.config,
+            entries: [
+                FundEntry(date: "2020-01-01", value: 5000, cash: 5000, action: .BUY, amount: 5000, shares: 50, price: 100),
+                FundEntry(date: "2025-06-01", value: 7000, cash: 0, action: .HOLD, shares: 50),
+            ]
+        )
+        for f in [a1, a2, b1] { track(f) }
+        await store.addFunds([a1, a2, b1])
+
+        let filtered = store.filteredPortfolio(platform: platform)
+        let platformFunds = store.funds.filter { $0.platform == platform }
+        let expected = computePortfolioMetrics(platformFunds)
+        assertPortfolioParity(filtered, expected)
+
+        // Append a later entry on `platform` and verify cached date bounds update.
+        await store.appendEntry(
+            fundId: a1.id,
+            entry: FundEntry(date: "2025-04-01", value: 1350, cash: 0, action: .HOLD, shares: 10)
+        )
+        let filteredAfter = store.filteredPortfolio(platform: platform)
+        let expectedAfter = computePortfolioMetrics(store.funds.filter { $0.platform == platform })
+        assertPortfolioParity(filteredAfter, expectedAfter)
+    }
+
+    func testCachedSummaryAndDateBoundsSpeedupOverUncachedMultiFundPortfolio() async throws {
+        var funds: [FundData] = []
+        for i in 0..<15 {
+            funds.append(makeClosedFund(ticker: "perf-closed-\(i)", entryCount: 120))
+        }
+        let active = makeTradingFund(ticker: "perf-active", entries: sampleEntries())
+        funds.append(active)
+        for f in funds { track(f) }
+        await store.addFunds(funds)
+
+        // Warmed state: simulate single-fund edit recompute via engine APIs (pure CPU, no disk jitter)
+        // and verify cached reuse is strictly faster than uncached full-portfolio recomputation.
+        let today = todayString()
+        let snapshot = store.funds
+        let cachedMetrics = snapshot.map { computeFundMetricsForFund($0, asOfDate: today) }
+        let cachedBounds = snapshot.map { computeFundDateBounds($0) }
+        let basePortfolio = computePortfolioAggregate(snapshot, perFundMetrics: cachedMetrics, perFundDateBounds: cachedBounds)
+        let baseSummaries: [FundSummary?] = computeSummariesFromPortfolio(
+            funds: snapshot,
+            portfolio: basePortfolio,
+            asOfDate: today
+        )
+
+        // Mark only the last (active) fund as stale.
+        let staleIdx = snapshot.count - 1
+        var partialSummaries = baseSummaries
+        partialSummaries[staleIdx] = nil
+
+        let iterations = 5
+        let uncachedStart = ContinuousClock.now
+        for _ in 0..<iterations {
+            let p = computePortfolioMetrics(snapshot, asOfDate: today)
+            _ = computeSummariesFromPortfolio(funds: snapshot, portfolio: p, asOfDate: today)
+        }
+        let uncachedDuration = ContinuousClock.now - uncachedStart
+
+        let cachedStart = ContinuousClock.now
+        for _ in 0..<iterations {
+            var perFund = cachedMetrics
+            var bounds = cachedBounds
+            perFund[staleIdx] = computeFundMetricsForFund(snapshot[staleIdx], asOfDate: today)
+            bounds[staleIdx] = computeFundDateBounds(snapshot[staleIdx])
+            let p = computePortfolioAggregate(snapshot, perFundMetrics: perFund, perFundDateBounds: bounds)
+            _ = computeSummariesFromPortfolio(
+                funds: snapshot,
+                portfolio: p,
+                asOfDate: today,
+                cachedSummaries: partialSummaries
+            )
+        }
+        let cachedDuration = ContinuousClock.now - cachedStart
+
+        XCTAssertLessThan(
+            cachedDuration,
+            uncachedDuration,
+            "reusing cached summaries and date bounds (\(cachedDuration)) should beat uncached recompute (\(uncachedDuration))"
+        )
+
+        // Also confirm end-to-end store appendEntry on the multi-fund portfolio matches uncached output.
+        await store.appendEntry(
+            fundId: active.id,
+            entry: FundEntry(date: "2025-02-15", value: 1450, cash: 0, action: .HOLD, shares: 10)
+        )
+        let expectedPortfolio = computePortfolioMetrics(store.funds, asOfDate: today)
+        assertPortfolioParity(store.portfolio, expectedPortfolio)
+    }
+
     // MARK: - auditEntries lazy cache invalidation
 
     func testAuditEntriesInvalidatedAfterMutation() async {

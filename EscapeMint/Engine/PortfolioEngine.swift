@@ -4,14 +4,41 @@ import Foundation
 
 /// Build FundSummary array from pre-computed portfolio metrics, avoiding double computation.
 /// Uses the metrics and states already computed by computePortfolioMetrics.
-func computeSummariesFromPortfolio(funds: [FundData], portfolio: PortfolioMetrics) -> [FundSummary] {
+/// When `cachedSummaries` is provided (parallel with `funds`), unchanged funds reuse their
+/// cached `FundSummary` instead of re-running closed-metrics hashing and recommendation fallback.
+func computeSummariesFromPortfolio(
+    funds: [FundData],
+    portfolio: PortfolioMetrics,
+    asOfDate: String? = nil,
+    cachedSummaries: [FundSummary?]? = nil
+) -> [FundSummary] {
+    let today = asOfDate ?? todayString()
     guard funds.count == portfolio.funds.count, funds.count == portfolio.states.count else {
         // Fallback if sizes mismatch
-        return funds.map { FundSummary($0, allFunds: funds) }
+        return funds.map { FundSummary($0, asOfDate: today, allFunds: funds) }
     }
-    return zip(funds, zip(portfolio.funds, portfolio.states)).map { fund, pair in
-        FundSummary(fund, metrics: pair.0, state: pair.1)
+    let validCache = cachedSummaries?.count == funds.count ? cachedSummaries : nil
+    return funds.indices.map { i in
+        let fund = funds[i]
+        let metrics = portfolio.funds[i]
+        let state = portfolio.states[i]
+        if let cached = validCache?[i] {
+            return FundSummary(reusing: cached, fund: fund, metrics: metrics, state: state)
+        }
+        return FundSummary(fund, metrics: metrics, state: state, asOfDate: today)
     }
+}
+
+/// Compute the earliest and latest entry dates for a single fund in O(E) time.
+/// Returns `(nil, nil)` for funds with no entries.
+func computeFundDateBounds(_ fund: FundData) -> (earliest: String?, latest: String?) {
+    var earliest: String?
+    var latest: String?
+    for entry in fund.entries {
+        if earliest == nil || entry.date < earliest! { earliest = entry.date }
+        if latest == nil || entry.date > latest! { latest = entry.date }
+    }
+    return (earliest, latest)
 }
 
 func computePortfolioMetrics(_ funds: [FundData], asOfDate: String? = nil) -> PortfolioMetrics {
@@ -26,7 +53,8 @@ func computePortfolioMetrics(_ funds: [FundData], asOfDate: String? = nil) -> Po
 /// `perFundMetrics` must be parallel with `funds`.
 func computePortfolioAggregate(
     _ funds: [FundData],
-    perFundMetrics: [(FundMetrics, FundState)]
+    perFundMetrics: [(FundMetrics, FundState)],
+    perFundDateBounds: [(earliest: String?, latest: String?)]? = nil
 ) -> PortfolioMetrics {
     var computed = perFundMetrics
 
@@ -89,14 +117,21 @@ func computePortfolioAggregate(
     }
 
     // Compute portfolioDays without flattening every entry date into a temporary
-    // array. This runs on each recompute, so keeping it as a streaming scan avoids
-    // allocation churn for large histories.
+    // array. When callers supply cached per-fund date bounds, reduce in O(F) time;
+    // otherwise fall back to streaming all entries in O(F * E) time.
     var earliestDate: String?
     var latestDate: String?
-    for fund in funds {
-        for entry in fund.entries {
-            if earliestDate == nil || entry.date < earliestDate! { earliestDate = entry.date }
-            if latestDate == nil || entry.date > latestDate! { latestDate = entry.date }
+    if let bounds = perFundDateBounds, bounds.count == funds.count {
+        for bound in bounds {
+            if let e = bound.earliest, earliestDate == nil || e < earliestDate! { earliestDate = e }
+            if let l = bound.latest, latestDate == nil || l > latestDate! { latestDate = l }
+        }
+    } else {
+        for fund in funds {
+            for entry in fund.entries {
+                if earliestDate == nil || entry.date < earliestDate! { earliestDate = entry.date }
+                if latestDate == nil || entry.date > latestDate! { latestDate = entry.date }
+            }
         }
     }
     let portfolioDays: Int? = if let earliest = earliestDate, let latest = latestDate {
