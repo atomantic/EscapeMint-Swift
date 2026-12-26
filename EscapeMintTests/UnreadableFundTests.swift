@@ -219,6 +219,62 @@ final class UnreadableFundTests: XCTestCase {
         try await disk.writeFund(emptied)
     }
 
+    // MARK: - Rename guards (#246)
+
+    func testRenameFundRefusesToOverwriteAnExistingOrEvictedTarget() async throws {
+        let source = makeFund("guard", "src")
+        let target = makeFund("guard", "dst", entries: [FundEntry(date: "2025-02-01", value: 5)])
+        try await disk.writeFunds([source, target])
+        let targetBytes = try Data(contentsOf: url(target.id, "tsv"))
+        var moved = source
+        moved.ticker = "dst"
+        // Through the protocol: a direct `disk.renameFund` picks the async default instead.
+        let storage: FundStoreProtocol = disk
+
+        func assertRefused(_ fund: FundData) async {
+            do {
+                try await storage.renameFund(from: source.id, to: fund)
+                XCTFail("renameFund must refuse to overwrite \(fund.id)")
+            } catch {
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+            }
+        }
+        await assertRefused(moved)
+        XCTAssertEqual(try Data(contentsOf: url(target.id, "tsv")), targetBytes)
+        XCTAssertNotNil(disk.readFundEntries(id: source.id), "the source survives a refused rename")
+
+        try Data().write(to: dir.appending(path: ".guard-cloud.tsv.icloud", directoryHint: .notDirectory))
+        moved.ticker = "cloud"
+        await assertRefused(moved)
+    }
+
+    func testRenameToAnotherFundsIdentityIsRejected() async throws {
+        let source = makeFund("guard", "aaa")
+        let other = makeFund("guard", "bbb")
+        let store = FundDataStore(store: disk)
+        await store.addFunds([source, other])
+
+        XCTAssertNotNil(store.renameConflict(oldId: source.id, platform: " Guard ", ticker: "BBB"))
+        XCTAssertNil(store.renameConflict(oldId: source.id, platform: "guard", ticker: "aaa"))
+        let renamed = await store.renameFund(from: source.id, platform: "guard", ticker: "bbb", config: source.config)
+
+        XCTAssertFalse(renamed)
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.fund(byId: source.id)?.ticker, "aaa")
+        let onDisk = await disk.readFundById(source.id)
+        XCTAssertEqual(onDisk?.ticker, "aaa")
+    }
+
+    func testCreatingAFundOverARenamedFundsIdentityIsRejected() async {
+        let source = makeFund("guard", "old")
+        let store = FundDataStore(store: disk)
+        await store.addFund(source)
+        await store.renameFund(from: source.id, platform: "guard", ticker: "new", config: source.config)
+
+        let added = await store.addFunds([makeFund("guard", "new")])
+        XCTAssertFalse(added)
+    }
+
     func testReplaceEntriesClearsOnlyWhenAskedAndDeletingTheLastEntryIsAllowed() async throws {
         let fund = makeFund("guard", "one", entries: [FundEntry(date: "2025-01-01", value: 10)])
         let store = FundDataStore(store: disk)

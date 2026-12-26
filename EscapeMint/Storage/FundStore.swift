@@ -1248,13 +1248,7 @@ actor FundStore {
         // A synced pair can arrive after creation was validated in the UI.
         // Check every destination before writing either the asset or its cash fund.
         for fund in funds {
-            try requireSafeFundID(fund.id)
-            for ext in ["json", "tsv"] {
-                let url = fundsDirectory.appending(path: "\(fund.id).\(ext)", directoryHint: .notDirectory)
-                if fileManager.fileExists(atPath: url.path(percentEncoded: false)) || hasICloudPlaceholder(for: url) {
-                    throw CocoaError(.fileWriteFileExists)
-                }
-            }
+            try requireNoFundFiles(id: fund.id)
         }
         var firstError: (any Error)?
         for fund in funds {
@@ -1264,10 +1258,25 @@ actor FundStore {
         if let firstError { throw firstError }
     }
 
+    /// Refuse an ID whose pair, or an iCloud placeholder for it, is already there.
+    private func requireNoFundFiles(id: String) throws {
+        try requireSafeFundID(id)
+        for ext in ["json", "tsv"] {
+            let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+            if fileManager.fileExists(atPath: url.path(percentEncoded: false)) || hasICloudPlaceholder(for: url) {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
+    }
+
     /// Persist a renamed pair without an actor re-entrancy gap between creating
     /// the new identity and removing the old one.
     func renameFund(from oldId: String, to newFund: FundData) throws {
+        resolveStorageLocation()
         try requireSafeFundID(oldId)
+        if oldId != newFund.id {
+            try requireNoFundFiles(id: newFund.id)
+        }
         // A rename never clears history: the empty-entries guard in `writeFund`
         // refuses to replace a non-empty or unreadable TSV with a header-only file.
         try writeFund(newFund, allowClearingEntries: false)

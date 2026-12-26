@@ -776,9 +776,53 @@ final class FundDataStore {
     func creationConflict(for ids: [String]) -> String? {
         if readError != nil { return "Refresh the portfolio before creating a fund." }
         var reserved = Set(funds.map { $0.id.lowercased() })
+        // A renamed fund keeps its old ID, so reserve its current identity too.
+        reserved.formUnion(funds.map { "\($0.platform)-\($0.ticker)".lowercased() })
         reserved.formUnion(pendingFundIds.map { $0.lowercased() })
         for id in ids where !reserved.insert(id.lowercased()).inserted {
             return "A fund named \(id) already exists or is waiting to sync."
+        }
+        return nil
+    }
+
+    /// Why `oldId` can't take this platform/ticker, or `nil` when it can. Checks loaded
+    /// and still-pending funds, ignoring `excluding` (by default, the fund being renamed).
+    /// Keeping the current identity is always allowed.
+    func renameConflict(oldId: String, platform: String, ticker: String, excluding: Set<String>? = nil) -> String? {
+        let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func matches(_ other: FundData) -> Bool {
+            other.platform.lowercased() == cleanPlatform && other.ticker.lowercased() == cleanTicker
+        }
+        if let current = fund(byId: oldId), matches(current) { return nil }
+        let excluded = excluding ?? [oldId]
+        let identity = "\(cleanPlatform)-\(cleanTicker)"
+        let taken = funds.contains { !excluded.contains($0.id) && matches($0) }
+            || pendingFunds.values.contains { !excluded.contains($0.id) && matches($0) }
+            // An unreadable config has no platform or ticker; its filename is all we know.
+            || unavailableConfigIDs.contains { $0 != oldId && $0.lowercased() == identity }
+        return taken ? "A fund named \(identity) already exists or is waiting to sync." : nil
+    }
+
+    /// Conflict for a whole rename batch: against funds outside it, and between its members.
+    private func renameConflict(for edits: [(oldId: String, newFund: FundData)]) -> String? {
+        let batchIds = Set(edits.map(\.oldId))
+        let reservedIds = Set(funds.map(\.id)).union(pendingFundIds).subtracting(batchIds)
+        var targets: [String: String] = [:]
+        for (oldId, newFund) in edits {
+            if let conflict = renameConflict(oldId: oldId, platform: newFund.platform,
+                                             ticker: newFund.ticker, excluding: batchIds) {
+                return conflict
+            }
+            if newFund.id != oldId, reservedIds.contains(newFund.id) {
+                return "A fund with the ID \(newFund.id) already exists or is waiting to sync."
+            }
+            guard let live = fund(byId: oldId) else { continue }
+            let source = "\(live.platform)\n\(live.ticker)".lowercased()
+            let target = "\(newFund.platform)\n\(newFund.ticker)".lowercased()
+            if let other = targets.updateValue(source, forKey: target), other != source {
+                return "Two funds can't be renamed to \(newFund.platform)-\(newFund.ticker)."
+            }
         }
         return nil
     }
@@ -859,7 +903,8 @@ final class FundDataStore {
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
     /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
-    /// Returns `true` when the disk write succeeded.
+    /// Returns `true` when the disk write succeeded, or `false` on conflict or write failure.
+    /// A failed write restores the previous funds and then reloads what is on disk.
     @discardableResult
     func renameFunds(_ renames: [FundRename]) async -> Bool {
         // Resolve against live state with no suspension before the commit below.
@@ -869,9 +914,16 @@ final class FundDataStore {
                                            config: rename.config, entries: live.entries))
         }
         guard !edits.isEmpty else { return false }
-        let generation = beginPersistedMutation()
-        defer { finishPersistedMutation() }
         let preparedEdits = Self.prepareRenameEdits(edits)
+        if let conflict = renameConflict(for: preparedEdits) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = conflict
+            return false
+        }
+        let originals = preparedEdits.compactMap { edit in
+            fund(byId: edit.oldId).map { (oldId: edit.newFund.id, newFund: $0) }
+        }
+        let generation = beginPersistedMutation()
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
             forgetFund(id: oldId)
@@ -879,16 +931,24 @@ final class FundDataStore {
         }
         funds = snapshot
         loadedFundCount = funds.count
-        var wrote = false
         do {
             try await store.renameFunds(preparedEdits)
-            ICloudSyncMonitor.shared.markLocalWrite()
-            wrote = true
         } catch {
             recordDiskError("renaming funds", error)
+            if isCurrentMutation(generation) {
+                for (newId, _) in originals { forgetFund(id: newId) }
+                funds = Self.applyRenames(to: funds, edits: originals)
+                for (_, original) in originals { bumpFundVersion(original.id) }
+            }
+            finishPersistedMutation()
+            // Part of a batch may have been written; disk is the authority.
+            await reload()
+            return false
         }
+        defer { finishPersistedMutation() }
+        ICloudSyncMonitor.shared.markLocalWrite()
         await recomputeCommittedState(generation: generation)
-        return wrote
+        return true
     }
 
     private func forgetFund(id: String) {

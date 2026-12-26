@@ -89,6 +89,22 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
     }
 
+    func testFailedRenameRestoresTheFundInMemory() async {
+        let config = FundConfig(fund_type: .stock, status: .active)
+        let fund = FundData(platform: "p", ticker: "old", config: config,
+                            entries: [FundEntry(date: "2025-01-01", value: 10)])
+        let fake = FakeFundStore(seed: [fund], failRenames: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let renamed = await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: config)
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.ticker), ["old"])
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.ticker, "old")
+        XCTAssertNotNil(store.lastDiskWriteError)
+    }
+
     /// Minimal `FundStoreProtocol` fake backed by an in-memory `[id: FundData]` map.
     private final class FakeFundStore: FundStoreProtocol, @unchecked Sendable {
         private struct State {
@@ -117,6 +133,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let writePersistenceGate: BatchPersistenceGate?
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
+        let failRenames: Bool
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
 
@@ -124,7 +141,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
-             downloadRequested: XCTestExpectation? = nil) {
+             downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false) {
+            self.failRenames = failRenames
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -218,6 +236,13 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
 
         // Mutations
+        func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
+            if failRenames { throw CocoaError(.fileWriteOutOfSpace) }
+            for edit in edits {
+                try await writeFund(edit.newFund)
+                if edit.oldId != edit.newFund.id { try await deleteFund(id: edit.oldId) }
+            }
+        }
         func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws {
             let shouldHold = lock.withLock { state in
                 state.events.append("writeFund")
