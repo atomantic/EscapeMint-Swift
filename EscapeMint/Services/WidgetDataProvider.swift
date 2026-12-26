@@ -69,56 +69,82 @@ final class WidgetDataProvider {
             self.defaultsProvider = defaultsProvider
         }
 
+        private func resolveDefaults(_ explicitDefaults: UserDefaults?) -> UserDefaults? {
+            if let explicitDefaults {
+                return explicitDefaults
+            }
+            if let defaultsProvider {
+                return defaultsProvider()
+            }
+            return UserDefaults(suiteName: WidgetSnapshotTransport.appGroupIdentifier)
+        }
+
         func setExternalPortfolioAccessLocked(
             _ locked: Bool,
             containerURL: URL?,
             defaults: UserDefaults?
         ) {
+            if locked {
+                // Revoke cross-process authorization synchronously before returning so the
+                // widget/App Intents extension immediately denies access even if `writeQueue`
+                // is stalled in an in-flight disk write. Serializing `lockRevision` and
+                // `UserDefaults` writes under `stateLock` also prevents a queued older unlock
+                // from overwriting this newer lock state.
+                let resolvedDefaults = resolveDefaults(defaults)
+                let containerKey = ContainerKey(containerURL)
+                let shouldRemove: Bool = stateLock.withLock {
+                    lockRevision &+= 1
+                    resolvedDefaults?.set(true, forKey: AppStorageKeys.externalPortfolioLocked)
+                    if isLocked && redactedContainer == containerKey {
+                        return false
+                    }
+                    generation &+= 1
+                    isLocked = true
+                    lastWritten = nil
+                    redactedContainer = containerKey
+                    return true
+                }
+
+                if resolvedDefaults == nil {
+                    WidgetDataProvider.logger.error("App Group defaults unavailable — leaving external portfolio access locked")
+                }
+
+                if shouldRemove {
+                    enqueueSnapshotRemoval(containerURL: containerURL, containerKey: containerKey)
+                }
+                return
+            }
+
             let revision: UInt64 = stateLock.withLock {
                 lockRevision &+= 1
                 return lockRevision
             }
 
-            if locked {
-                // Invalidate any in-flight write immediately even if App Group defaults
-                // are unavailable, so no pending background write can publish after lock.
-                invalidateAndRemove(containerURL: containerURL, markLocked: true)
-            }
-
             let defaultsBox = UncheckedDefaultsBox(value: defaults)
             writeQueue.async { [weak self] in
                 guard let self else { return }
-                let resolvedDefaults: UserDefaults?
-                if let explicitDefaults = defaultsBox.value {
-                    resolvedDefaults = explicitDefaults
-                } else if let defaultsProvider = self.defaultsProvider {
-                    resolvedDefaults = defaultsProvider()
-                } else {
-                    resolvedDefaults = UserDefaults(suiteName: WidgetSnapshotTransport.appGroupIdentifier)
+                let isLatest: Bool = self.stateLock.withLock {
+                    self.lockRevision == revision
                 }
+                guard isLatest else { return }
 
-                guard let resolvedDefaults else {
+                guard let resolvedDefaults = self.resolveDefaults(defaultsBox.value) else {
                     WidgetDataProvider.logger.error("App Group defaults unavailable — leaving external portfolio access locked")
-                    if !locked {
-                        self.stateLock.withLock {
-                            self.isLocked = true
-                            self.defaultsUnavailableFailClosed = true
-                            self.generation &+= 1
-                        }
+                    self.stateLock.withLock {
+                        guard self.lockRevision == revision else { return }
+                        self.isLocked = true
+                        self.defaultsUnavailableFailClosed = true
+                        self.generation &+= 1
                     }
                     return
                 }
 
-                resolvedDefaults.set(locked, forKey: AppStorageKeys.externalPortfolioLocked)
-
-                if !locked {
-                    self.stateLock.withLock {
-                        if self.lockRevision == revision {
-                            self.isLocked = false
-                            self.defaultsUnavailableFailClosed = false
-                            self.redactedContainer = nil
-                        }
-                    }
+                self.stateLock.withLock {
+                    guard self.lockRevision == revision else { return }
+                    resolvedDefaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+                    self.isLocked = false
+                    self.defaultsUnavailableFailClosed = false
+                    self.redactedContainer = nil
                 }
             }
         }
@@ -139,7 +165,10 @@ final class WidgetDataProvider {
             }
 
             guard shouldRemove else { return }
+            enqueueSnapshotRemoval(containerURL: containerURL, containerKey: containerKey)
+        }
 
+        private func enqueueSnapshotRemoval(containerURL: URL?, containerKey: ContainerKey) {
             writeQueue.async { [weak self] in
                 guard let self else { return }
                 let didRedact = self.removeSnapshotFile(containerURL: containerURL)
@@ -323,10 +352,10 @@ final class WidgetDataProvider {
         await worker.flush()
     }
 
-    /// Revokes or grants extension access. When access is revoked the existing
-    /// snapshot is invalidated immediately and removed asynchronously on the
-    /// worker queue, rather than waiting for a recompute, so a widget cannot
-    /// continue rendering stale portfolio values after lock.
+    /// Revokes or grants extension access. When access is revoked the cross-process
+    /// lock flag and in-memory generation are updated synchronously before returning
+    /// (independent of any stalled writer), while snapshot file removal and timeline
+    /// reloads run asynchronously on the worker queue.
     func setExternalPortfolioAccessLocked(
         _ locked: Bool,
         containerURL: URL? = nil,
