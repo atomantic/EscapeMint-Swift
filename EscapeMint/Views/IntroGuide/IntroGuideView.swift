@@ -57,7 +57,10 @@ struct IntroGuideView: View {
         #if os(macOS)
         .frame(minWidth: 700, idealWidth: 900, minHeight: 500, idealHeight: 700)
         #endif
-        .task { ModeComparisonPreloader.shared.preload() }
+        .task {
+            ModeComparisonPreloader.shared.preload()
+            PathRiskChartPreloader.shared.preload()
+        }
         .onChange(of: currentStep) { _, _ in
             Task { @MainActor in
                 isStepTitleFocused = true
