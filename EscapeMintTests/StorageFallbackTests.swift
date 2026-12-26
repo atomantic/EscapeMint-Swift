@@ -934,6 +934,11 @@ extension StorageFallbackTests {
             fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
         ).readFundById(fund.id)
         XCTAssertEqual(savedLocal?.entries[1].amount, 120)
+
+        // Confirm steady-state fast path is active again after conflict merge as well.
+        try await store.migrateToICloudIfNeeded()
+        let steadyAfterConflict = await store.lastMigrationStats
+        XCTAssertEqual(steadyAfterConflict.fastPathSkippedFunds, 1)
     }
 
     func testCloudDeletionWithMatchingLocalMetadataStillArchivesFund() async throws {

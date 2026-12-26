@@ -591,8 +591,9 @@ actor FundStore {
     private static let syncManifestFilename = "sync-manifest"
 
     private struct FileMetadataStamp: Codable, Equatable {
-        let size: Int
-        let modificationTime: Double
+        let size: Int64
+        let modificationTimeSeconds: Int64
+        let modificationTimeNanoseconds: Int64
         let fileSystemNumber: UInt64
     }
 
@@ -666,28 +667,19 @@ actor FundStore {
         return data
     }
 
-    private nonisolated static let localMetadataResourceKeys: Set<URLResourceKey> = [
-        .fileSizeKey,
-        .contentModificationDateKey
-    ]
-
-    private nonisolated static func fileSystemNumber(at url: URL) -> UInt64? {
+    private nonisolated static func fileMetadataStamp(at url: URL) -> FileMetadataStamp? {
         var info = stat()
         guard stat(url.path(percentEncoded: false), &info) == 0 else { return nil }
-        return UInt64(info.st_ino)
-    }
-
-    private nonisolated static func fileMetadataStamp(at url: URL) -> FileMetadataStamp? {
-        guard let values = try? url.resourceValues(forKeys: localMetadataResourceKeys),
-              let size = values.fileSize,
-              let modDate = values.contentModificationDate,
-              let inode = fileSystemNumber(at: url) else {
-            return nil
-        }
+        #if canImport(Darwin)
+        let modTime = info.st_mtimespec
+        #else
+        let modTime = info.st_mtim
+        #endif
         return FileMetadataStamp(
-            size: size,
-            modificationTime: modDate.timeIntervalSinceReferenceDate,
-            fileSystemNumber: inode
+            size: Int64(info.st_size),
+            modificationTimeSeconds: Int64(modTime.tv_sec),
+            modificationTimeNanoseconds: Int64(modTime.tv_nsec),
+            fileSystemNumber: UInt64(info.st_ino)
         )
     }
 
@@ -722,7 +714,7 @@ actor FundStore {
             stats.directoryListings += 1
             files = try fileManager.contentsOfDirectory(
                 at: localFunds,
-                includingPropertiesForKeys: Array(Self.localMetadataResourceKeys)
+                includingPropertiesForKeys: nil
             )
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
