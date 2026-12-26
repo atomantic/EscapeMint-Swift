@@ -101,6 +101,37 @@ private struct MetricsGridWidthKey: PreferenceKey {
     }
 }
 
+/// Loads and persists collapsed platform section keys (`active:<platform>` / `closed:<platform>`).
+/// When no preference is saved yet, waits until `isStoreLoaded` is true before seeding
+/// default-collapsed closed platforms so an early `.onAppear` during progressive load
+/// never persists an empty array and disables the default closed-section collapse.
+enum CollapsedPlatformsStore {
+    static func sectionKey(platform: String, closed: Bool) -> String {
+        "\(closed ? "closed" : "active"):\(platform)"
+    }
+
+    static func loadOrSeedDefault(
+        forKey key: String,
+        closedPlatforms: some Sequence<String>,
+        isStoreLoaded: Bool,
+        defaults: UserDefaults = .standard
+    ) -> (keys: Set<String>, didResolve: Bool) {
+        if let saved = defaults.stringArray(forKey: key) {
+            return (Set(saved), true)
+        }
+        guard isStoreLoaded else {
+            return ([], false)
+        }
+        let initial = Set(closedPlatforms.map { sectionKey(platform: $0, closed: true) })
+        defaults.set(Array(initial), forKey: key)
+        return (initial, true)
+    }
+
+    static func save(_ keys: Set<String>, forKey key: String, defaults: UserDefaults = .standard) {
+        defaults.set(Array(keys), forKey: key)
+    }
+}
+
 struct DashboardView: View, SizeClassAware {
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
@@ -116,6 +147,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var viewMode: ViewMode = .grid
     @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
     @State private var collapsedDashPlatforms: Set<String> = []
+    @State private var didLoadCollapsedState = false
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
     @State private var activeSummaries: [FundSummary] = []
@@ -259,6 +291,9 @@ struct DashboardView: View, SizeClassAware {
             if loaded != dismissedAlertIds {
                 dismissedAlertIds = loaded
             }
+        }
+        .onChange(of: store.isLoaded, initial: true) { _, loaded in
+            if loaded { loadDashCollapsedState() }
         }
         .portfolioImportPresenter(coordinator: importCoordinator)
         .sheet(isPresented: $showStrategyGuide) {
@@ -945,7 +980,7 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Platform Collapse
 
     private func dashPlatformKey(_ platform: String, closed: Bool) -> String {
-        "\(closed ? "closed" : "active"):\(platform)"
+        CollapsedPlatformsStore.sectionKey(platform: platform, closed: closed)
     }
 
     private func isDashCollapsed(_ platform: String, closed: Bool) -> Bool {
@@ -961,19 +996,21 @@ struct DashboardView: View, SizeClassAware {
                 collapsedDashPlatforms.insert(key)
             }
         }
-        UserDefaults.standard.set(Array(collapsedDashPlatforms), forKey: AppStorageKeys.dashboardCollapsed)
+        didLoadCollapsedState = true
+        CollapsedPlatformsStore.save(collapsedDashPlatforms, forKey: AppStorageKeys.dashboardCollapsed)
     }
 
     private func loadDashCollapsedState() {
-        if let saved = UserDefaults.standard.stringArray(forKey: AppStorageKeys.dashboardCollapsed) {
-            collapsedDashPlatforms = Set(saved)
-        } else {
-            let closedGrouped = Dictionary(grouping: closedSummaries, by: { $0.fund.platform })
-            for platform in closedGrouped.keys {
-                collapsedDashPlatforms.insert(dashPlatformKey(platform, closed: true))
-            }
-            UserDefaults.standard.set(Array(collapsedDashPlatforms), forKey: AppStorageKeys.dashboardCollapsed)
-        }
+        guard !didLoadCollapsedState else { return }
+        let result = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: AppStorageKeys.dashboardCollapsed,
+            closedPlatforms: store.summaries
+                .filter { $0.fund.config.status == .closed }
+                .map(\.fund.platform),
+            isStoreLoaded: store.isLoaded
+        )
+        collapsedDashPlatforms = result.keys
+        didLoadCollapsedState = result.didResolve
     }
 
     // MARK: - Actions

@@ -9,23 +9,34 @@ final class ModeComparisonPreloader {
 
     var harvestResult: BacktestResult?
     var accumulateResult: BacktestResult?
-    private var started = false
+    private var wantsPreload = false
+    private var isComputing = false
+    private var computeTask: Task<Void, Never>?
+    private let cache: BacktestCache
+
+    var isHistoricalDataLoaded: Bool {
+        cache.isHistoricalDataLoaded
+    }
+
+    init(cache: BacktestCache = .shared) {
+        self.cache = cache
+    }
 
     func preload() {
-        guard !started else { return }
-        started = true
+        wantsPreload = true
         runIfDataReady()
     }
 
     /// Called when BacktestCache finishes loading historical data
     func onHistoricalDataLoaded() {
-        guard harvestResult == nil else { return }
+        guard wantsPreload else { return }
         runIfDataReady()
     }
 
     private func runIfDataReady() {
-        let cache = BacktestCache.shared
-        guard cache.isHistoricalDataLoaded else { return }
+        guard harvestResult == nil || accumulateResult == nil else { return }
+        guard !isComputing, cache.isHistoricalDataLoaded else { return }
+        isComputing = true
 
         var harvestCfg = BacktestConfig()
         harvestCfg.spxlPct = 0; harvestCfg.vtiPct = 0; harvestCfg.brgnxPct = 0
@@ -40,16 +51,25 @@ final class ModeComparisonPreloader {
         let hCfg = harvestCfg
         let aCfg = accCfg
         let hist = cache.historicalData
-        Task {
+        computeTask = Task { [weak self] in
             let (harvest, accumulate) = await Task.detached(priority: .userInitiated) {
                 let h = runBacktest(config: hCfg, historicalData: hist)
                 let a = runBacktest(config: aCfg, historicalData: hist)
                 return (h, a)
             }.value
-            harvestResult = harvest
-            accumulateResult = accumulate
+            guard let self else { return }
+            self.harvestResult = harvest
+            self.accumulateResult = accumulate
+            self.isComputing = false
+            self.computeTask = nil
         }
     }
+
+    #if DEBUG
+    func waitForCompletionForTesting() async {
+        await computeTask?.value
+    }
+    #endif
 }
 
 // MARK: - Shared Data & Helpers
@@ -865,6 +885,14 @@ struct ModeComparisonChart: View {
             }
         }
         .introCardStyle()
+        .task {
+            preloader.preload()
+        }
+        .onChange(of: preloader.isHistoricalDataLoaded) { _, loaded in
+            if loaded {
+                preloader.onHistoricalDataLoaded()
+            }
+        }
     }
 
     @ViewBuilder

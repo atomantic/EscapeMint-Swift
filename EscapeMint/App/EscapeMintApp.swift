@@ -264,6 +264,7 @@ struct ContentView: View {
     @AppStorage(AppStorageKeys.showIntroOnLaunch) private var showIntroOnLaunch = false
     @State private var showIntroGuide = false
     @State private var showStrategyGuide = false
+    @State private var hasHandledLaunchWelcome = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
     @State private var welcomeToastMessage: String?
@@ -276,9 +277,28 @@ struct ContentView: View {
     }()
     private var store: FundDataStore { .shared }
 
+    nonisolated static func isLockScreenActive(isAuthEnabled: Bool, isUnlocked: Bool) -> Bool {
+        isAuthEnabled && !isUnlocked
+    }
+
+    nonisolated static func shouldAutoPresentWelcome(
+        isLocked: Bool,
+        hasHandledLaunchWelcome: Bool,
+        isLoadingTestData: Bool,
+        introCompleted: Bool,
+        showIntroOnLaunch: Bool
+    ) -> Bool {
+        guard !isLocked, !hasHandledLaunchWelcome, !isLoadingTestData else { return false }
+        return !introCompleted || showIntroOnLaunch
+    }
+
+    private var isLocked: Bool {
+        Self.isLockScreenActive(isAuthEnabled: auth.isEnabled, isUnlocked: auth.isUnlocked)
+    }
+
     var body: some View {
         Group {
-            if auth.isEnabled && !auth.isUnlocked {
+            if isLocked {
                 LockScreenView()
             } else if !store.isConfigLoaded {
                 loadingView
@@ -310,7 +330,7 @@ struct ContentView: View {
         .privacySensitive()
         .banner(
             isPresented: Binding(
-                get: { store.lastDiskWriteError != nil },
+                get: { !isLocked && store.lastDiskWriteError != nil },
                 set: {
                     if !$0 {
                         store.lastDiskWriteError = nil
@@ -325,7 +345,7 @@ struct ContentView: View {
         )
         .banner(
             isPresented: Binding(
-                get: { ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
+                get: { !isLocked && ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
                 set: { if !$0 { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
             ),
             message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
@@ -336,7 +356,7 @@ struct ContentView: View {
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
-                get: { !store.syncConflicts.isEmpty && (!auth.isEnabled || auth.isUnlocked) },
+                get: { !store.syncConflicts.isEmpty && !isLocked },
                 set: { if !$0 { store.syncConflicts = [] } }
             )
         ) {
@@ -369,12 +389,19 @@ struct ContentView: View {
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
         .banner(
             isPresented: Binding(
-                get: { welcomeToastMessage != nil || importCoordinator.statusMessage != nil },
+                get: { !isLocked && (welcomeToastMessage != nil || importCoordinator.statusMessage != nil) },
                 set: { if !$0 { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
             ),
             message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
             severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
         )
+        .onChange(of: isLocked, initial: true) { _, locked in
+            if locked {
+                dismissOverlaysForLock()
+            } else {
+                presentLaunchWelcomeIfNeeded()
+            }
+        }
         .task {
             // -loadTestData is handled in EscapeMintApp.init() before views load
             BacktestCache.shared.startLoading(prioritizeGuide: false)
@@ -399,14 +426,36 @@ struct ContentView: View {
             #if os(macOS)
             AppDelegate.reopenWindow = { [openWindow] in openWindow(id: "main") }
             #endif
-            if CommandLine.arguments.contains("-loadTestData") { return }
-            if !introCompleted || showIntroOnLaunch {
-                showIntroGuide = true
-            }
         }
     }
 
+    private func dismissOverlaysForLock() {
+        showIntroGuide = false
+        showStrategyGuide = false
+        showNewFund = false
+        pendingWelcomeAction = nil
+        importCoordinator.cancelPendingBackupImport()
+        importCoordinator.isPresentingFileImporter = false
+        importCoordinator.directoryImportErrorMessage = nil
+    }
+
+    private func presentLaunchWelcomeIfNeeded() {
+        guard Self.shouldAutoPresentWelcome(
+            isLocked: isLocked,
+            hasHandledLaunchWelcome: hasHandledLaunchWelcome,
+            isLoadingTestData: CommandLine.arguments.contains("-loadTestData"),
+            introCompleted: introCompleted,
+            showIntroOnLaunch: showIntroOnLaunch
+        ) else { return }
+        hasHandledLaunchWelcome = true
+        showIntroGuide = true
+    }
+
     private func handleWelcomeDismiss() {
+        guard !isLocked else {
+            pendingWelcomeAction = nil
+            return
+        }
         introCompleted = true
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
@@ -649,9 +698,10 @@ struct MacContentView: View {
     }
 
     @State private var collapsedPlatforms: Set<String> = []
+    @State private var didLoadCollapsedState = false
 
     private func sidebarPlatformKey(_ platform: String, closed: Bool) -> String {
-        "\(closed ? "closed" : "active"):\(platform)"
+        CollapsedPlatformsStore.sectionKey(platform: platform, closed: closed)
     }
 
     private func isSidebarCollapsed(_ platform: String, closed: Bool) -> Bool {
@@ -685,18 +735,19 @@ struct MacContentView: View {
     }
 
     private func saveSidebarCollapsedState() {
-        UserDefaults.standard.set(Array(collapsedPlatforms), forKey: AppStorageKeys.sidebarCollapsed)
+        didLoadCollapsedState = true
+        CollapsedPlatformsStore.save(collapsedPlatforms, forKey: AppStorageKeys.sidebarCollapsed)
     }
 
     private func loadSidebarCollapsedState() {
-        if let saved = UserDefaults.standard.stringArray(forKey: AppStorageKeys.sidebarCollapsed) {
-            collapsedPlatforms = Set(saved)
-        } else {
-            for (platform, _) in groupedClosed {
-                collapsedPlatforms.insert(sidebarPlatformKey(platform, closed: true))
-            }
-            saveSidebarCollapsedState()
-        }
+        guard !didLoadCollapsedState else { return }
+        let result = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: AppStorageKeys.sidebarCollapsed,
+            closedPlatforms: groupedClosed.map(\.0),
+            isStoreLoaded: store.isLoaded
+        )
+        collapsedPlatforms = result.keys
+        didLoadCollapsedState = result.didResolve
     }
 
     var body: some View {
@@ -842,6 +893,9 @@ struct MacContentView: View {
         .background(Color.bg)
         .toolbar(.hidden, for: .automatic)
         .onAppear { loadSidebarCollapsedState() }
+        .onChange(of: store.isLoaded, initial: true) { _, loaded in
+            if loaded { loadSidebarCollapsedState() }
+        }
     }
 
     @ViewBuilder

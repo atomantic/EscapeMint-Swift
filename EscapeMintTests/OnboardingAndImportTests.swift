@@ -45,6 +45,114 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertTrue(introSteps.last?.showDisclaimer == true)
     }
 
+    func testLaunchWelcomeGatingBlocksWhenLockedAndPresentsAfterUnlock() {
+        XCTAssertTrue(ContentView.isLockScreenActive(isAuthEnabled: true, isUnlocked: false))
+        XCTAssertFalse(ContentView.isLockScreenActive(isAuthEnabled: true, isUnlocked: true))
+        XCTAssertFalse(ContentView.isLockScreenActive(isAuthEnabled: false, isUnlocked: false))
+
+        // Locked at launch: welcome sheet must never present over LockScreenView.
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: true,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+
+        // Once unlocked on first run or with showIntroOnLaunch enabled, welcome presents once.
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: true,
+            showIntroOnLaunch: true
+        ))
+
+        // Already handled in this launch, or launched with -loadTestData, or completed without showIntroOnLaunch.
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: true,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: true,
+            showIntroOnLaunch: false
+        ))
+    }
+
+    func testModeComparisonPreloaderRecoversWhenHistoricalDataLoadsLater() async {
+        let testCache = BacktestCache.makeForTesting()
+        let preloader = ModeComparisonPreloader(cache: testCache)
+
+        // Calling preload() before BacktestCache finishes loading must not permanently block computation.
+        preloader.preload()
+        XCTAssertNil(preloader.harvestResult)
+        XCTAssertNil(preloader.accumulateResult)
+
+        // Historical data arrives later (as happens when startLoading(prioritizeGuide: false) completes).
+        let prices: [HistoricalData.PricePoint] = [
+            .init(date: "2024-01-01", value: 40),
+            .init(date: "2024-01-08", value: 44),
+            .init(date: "2024-01-15", value: 42),
+            .init(date: "2024-01-22", value: 48),
+            .init(date: "2024-01-29", value: 52),
+        ]
+        let tqqq = HistoricalData(
+            ticker: "TQQQ", name: "TQQQ", type: "etf",
+            startDate: "2024-01-01", endDate: "2024-01-29",
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+        testCache.setHistoricalDataForTesting(["TQQQ": tqqq])
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertNotNil(preloader.harvestResult)
+        XCTAssertNotNil(preloader.accumulateResult)
+    }
+
+    func testModeComparisonPreloaderSkipsUnrequestedLoadNotification() async {
+        let testCache = BacktestCache.makeForTesting()
+        let preloader = ModeComparisonPreloader(cache: testCache)
+
+        let tqqq = HistoricalData(
+            ticker: "TQQQ", name: "TQQQ", type: "etf",
+            startDate: "2024-01-01", endDate: "2024-01-15",
+            dataPoints: 3,
+            prices: [
+                .init(date: "2024-01-01", value: 40),
+                .init(date: "2024-01-08", value: 45),
+                .init(date: "2024-01-15", value: 50),
+            ],
+            dividends: nil
+        )
+        testCache.setHistoricalDataForTesting(["TQQQ": tqqq])
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        // No wasted background work when Strategy Guide was never opened.
+        XCTAssertNil(preloader.harvestResult)
+        XCTAssertNil(preloader.accumulateResult)
+    }
+
     func testImportPickerModesExposeExpectedUTTypes() {
         XCTAssertEqual(PortfolioImportPickerMode.backupJSONOnly.allowedContentTypes, [.json])
         XCTAssertEqual(PortfolioImportPickerMode.backupOrFolder.allowedContentTypes, [.json, .folder])

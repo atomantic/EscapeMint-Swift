@@ -137,6 +137,49 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertFalse(DashboardView.shouldLoadCharts(isMacOS: true, showCharts: false, segment: .analytics))
     }
 
+    // MARK: - CollapsedPlatformsStore
+
+    func testCollapsedPlatformsDefersSeedingUntilStoreFinishesLoading() {
+        let key = AppStorageKeys.dashboardCollapsed
+
+        // Early onAppear while store.isLoaded is false must not persist an empty default.
+        let beforeLoad = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: [],
+            isStoreLoaded: false,
+            defaults: defaults
+        )
+        XCTAssertTrue(beforeLoad.keys.isEmpty)
+        XCTAssertFalse(beforeLoad.didResolve)
+        XCTAssertNil(defaults.stringArray(forKey: key))
+
+        // Once store.isLoaded becomes true, closed platforms seed as collapsed and persist.
+        let afterLoad = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: ["robinhood", "coinbase"],
+            isStoreLoaded: true,
+            defaults: defaults
+        )
+        XCTAssertEqual(afterLoad.keys, ["closed:robinhood", "closed:coinbase"])
+        XCTAssertTrue(afterLoad.didResolve)
+        XCTAssertEqual(Set(defaults.stringArray(forKey: key) ?? []), ["closed:robinhood", "closed:coinbase"])
+    }
+
+    func testCollapsedPlatformsHonorsExplicitEmptySavedPreference() {
+        let key = AppStorageKeys.sidebarCollapsed
+        CollapsedPlatformsStore.save([], forKey: key, defaults: defaults)
+
+        // An existing saved preference resolves immediately even before store.isLoaded is true.
+        let loaded = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: ["robinhood"],
+            isStoreLoaded: false,
+            defaults: defaults
+        )
+        XCTAssertTrue(loaded.keys.isEmpty)
+        XCTAssertTrue(loaded.didResolve)
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
