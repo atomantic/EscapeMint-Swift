@@ -27,6 +27,8 @@ final class BacktestCache {
             }.value
             _historicalData = data
             if prioritizeGuide {
+                ModeComparisonPreloader.shared.preload()
+            } else {
                 ModeComparisonPreloader.shared.onHistoricalDataLoaded()
             }
         }

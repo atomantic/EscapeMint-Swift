@@ -288,10 +288,8 @@ struct FormTabValidation: Equatable, Sendable {
         locale: Locale = .current
     ) -> FormTabValidation {
         var invalid = extraInvalidTabs
-        for (tab, checks) in tabs {
-            if !checks.allSatisfy({ isValidNumericInput($0.0, kind: $0.1, locale: locale) }) {
-                invalid.insert(tab)
-            }
+        for (tab, checks) in tabs where !checks.allSatisfy({ isValidNumericInput($0.0, kind: $0.1, locale: locale) }) {
+            invalid.insert(tab)
         }
         return FormTabValidation(invalidTabs: invalid)
     }

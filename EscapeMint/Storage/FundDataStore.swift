@@ -84,7 +84,14 @@ final class FundDataStore {
     /// derived-state work. A later mutation wins; an older detached recompute is
     /// never allowed to install its captured snapshot over that newer committed state.
     private var mutationGeneration = 0
+    /// Generation of the most recent `recomputeWith` that published `summaries`.
+    private var publishedSummariesGeneration = -1
     private var activeReloadGeneration: Int?
+
+    /// True once `summaries` have been published for the latest committed `funds` generation.
+    var hasSyncedSummaries: Bool {
+        publishedSummariesGeneration == mutationGeneration
+    }
     private var pendingPersistenceCount = 0
     private var persistenceWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -1335,6 +1342,7 @@ final class FundDataStore {
         isLoaded = true
         isConfigLoaded = true
         loadingPhase = .ready
+        publishedSummariesGeneration = mutationGeneration
         revision += 1
     }
 #endif
@@ -1413,6 +1421,7 @@ final class FundDataStore {
         summaryMap = result.summaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
+        publishedSummariesGeneration = expectedGeneration
 
         // Invalidate lazy audit cache
         _auditEntries = nil

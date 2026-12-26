@@ -1,6 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import os
+#if os(macOS)
+import AppKit
+#endif
 
 private let importLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "PortfolioImport")
 
@@ -56,6 +59,15 @@ final class PortfolioImportCoordinator {
     var existingFundCount = 0
     var statusMessage: String?
     var directoryImportErrorMessage: String?
+    /// True while a lock screen or parent suppression gate blocks modal/alert presentation.
+    /// Results from already-running imports stay stored and surface once unsuppressed.
+    private(set) var isPresentationSuppressed = false
+    private var pickerGeneration = 0
+    private var activeFileImporterGeneration: Int?
+    private var validationToken: UUID?
+    #if os(macOS)
+    private weak var activeOpenPanel: NSOpenPanel?
+    #endif
 
     var onImportCompleted: (@MainActor () async -> Void)?
 
@@ -74,7 +86,58 @@ final class PortfolioImportCoordinator {
     }
 
     var isShowingRestoreAlert: Bool {
-        pendingBackupImportURL != nil && (pendingBackupFundCount != nil || pendingBackupCountFailed)
+        !isPresentationSuppressed
+            && pendingBackupImportURL != nil
+            && (pendingBackupFundCount != nil || pendingBackupCountFailed)
+    }
+
+    var isShowingDirectoryImportError: Bool {
+        !isPresentationSuppressed && directoryImportErrorMessage != nil
+    }
+
+    func setPresentationSuppressed(_ suppressed: Bool) {
+        isPresentationSuppressed = suppressed
+        if suppressed {
+            invalidateActivePickers()
+        }
+    }
+
+    /// Cancels open pickers and preflight backup validation without discarding results
+    /// from an import that is already running (those surface once unlocked).
+    func invalidateActivePickers() {
+        pickerGeneration &+= 1
+        activeFileImporterGeneration = nil
+        isPresentingFileImporter = false
+        cancelPendingBackupImport()
+        #if os(macOS)
+        if let panel = activeOpenPanel {
+            activeOpenPanel = nil
+            panel.cancel(nil)
+        }
+        #endif
+    }
+
+    func shouldAcceptPickerResult(generation: Int) -> Bool {
+        !isPresentationSuppressed && pickerGeneration == generation
+    }
+
+    /// Processes an iOS `.fileImporter` callback only if its presentation generation is still current.
+    func handleFileImporterResult(_ result: Result<URL, Error>) {
+        let expected = activeFileImporterGeneration
+        activeFileImporterGeneration = nil
+        guard let expected, shouldAcceptPickerResult(generation: expected) else { return }
+        if case .success(let url) = result {
+            handlePickedURL(url)
+        }
+    }
+
+    /// Prepares an iOS file importer presentation with a fresh generation token.
+    /// Exposed internally so tests can exercise stale-callback invalidation across lock/unlock.
+    func beginFileImporterPresentation() {
+        guard !isPresentationSuppressed else { return }
+        pickerGeneration &+= 1
+        activeFileImporterGeneration = pickerGeneration
+        isPresentingFileImporter = true
     }
 
     var canConfirmRestore: Bool {
@@ -92,8 +155,17 @@ final class PortfolioImportCoordinator {
     }
 
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
+        guard !isPresentationSuppressed else { return }
         pickerMode = mode
         #if os(macOS)
+        pickerGeneration &+= 1
+        let generation = pickerGeneration
+        let onCreate: (NSOpenPanel) -> Void = { [weak self] panel in
+            self?.activeOpenPanel = panel
+        }
+        let onDismiss: () -> Void = { [weak self] in
+            self?.activeOpenPanel = nil
+        }
         switch mode {
         case .backupJSONOnly:
             showOpenPanel(
@@ -101,9 +173,12 @@ final class PortfolioImportCoordinator {
                 message: "Choose an EscapeMint backup file (escapemint-backup-*.json)",
                 canChooseFiles: true,
                 canChooseDirectories: false,
-                allowedContentTypes: [.json]
+                allowedContentTypes: [.json],
+                onCreate: onCreate,
+                onDismiss: onDismiss
             ) { [weak self] url in
-                self?.prepareBackupImport(from: url)
+                guard let self, self.shouldAcceptPickerResult(generation: generation) else { return }
+                self.prepareBackupImport(from: url)
             }
         case .backupOrFolder:
             showOpenPanel(
@@ -113,17 +188,21 @@ final class PortfolioImportCoordinator {
                 canChooseDirectories: true,
                 allowedContentTypes: [.json],
                 canCreateDirectories: false,
-                treatsFilePackagesAsDirectories: true
+                treatsFilePackagesAsDirectories: true,
+                onCreate: onCreate,
+                onDismiss: onDismiss
             ) { [weak self] url in
-                self?.handlePickedURL(url)
+                guard let self, self.shouldAcceptPickerResult(generation: generation) else { return }
+                self.handlePickedURL(url)
             }
         }
         #else
-        isPresentingFileImporter = true
+        beginFileImporterPresentation()
         #endif
     }
 
     func handlePickedURL(_ url: URL) {
+        guard !isPresentationSuppressed else { return }
         let isDirectory: Bool = {
             let gotAccess = url.startAccessingSecurityScopedResource()
             defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
@@ -138,23 +217,37 @@ final class PortfolioImportCoordinator {
     }
 
     func cancelPendingBackupImport() {
+        validationToken = nil
         pendingBackupImportURL = nil
         pendingBackupFundCount = nil
         pendingBackupCountFailed = false
     }
 
     func prepareBackupImport(from url: URL) {
+        guard !isPresentationSuppressed else { return }
+        let token = UUID()
+        validationToken = token
         pendingBackupFundCount = nil
         pendingBackupCountFailed = false
         pendingBackupImportURL = url
         Task {
-            await validateBackupImport(from: url)
+            await validateBackupImport(from: url, token: token)
         }
+    }
+
+    /// Starts a backup preflight validation request and returns its token for cancellation/staleness checks.
+    func beginBackupValidation(for url: URL) -> UUID {
+        let token = UUID()
+        validationToken = token
+        pendingBackupFundCount = nil
+        pendingBackupCountFailed = false
+        pendingBackupImportURL = url
+        return token
     }
 
     /// Runs backup JSON preflight validation and updates alert state.
     /// Exposed internally for direct async testing.
-    func validateBackupImport(from url: URL) async {
+    func validateBackupImport(from url: URL, token: UUID? = nil) async {
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
@@ -166,7 +259,10 @@ final class PortfolioImportCoordinator {
             result = nil
         }
 
-        // Ignore the result if the user already dismissed or picked another file.
+        // Ignore the result if the user already dismissed, locked, or picked another file (even at the same URL).
+        if let token {
+            guard validationToken == token else { return }
+        }
         guard pendingBackupImportURL == url else { return }
         existingFundCount = currentCount
         pendingBackupFundCount = result
@@ -222,21 +318,33 @@ private struct PortfolioImportPresenter: ViewModifier {
     @Bindable var coordinator: PortfolioImportCoordinator
     let showToast: Bool
 
+    private var isAppLocked: Bool {
+        let auth = AuthManager.shared
+        return auth.isEnabled && !auth.isUnlocked
+    }
+
     func body(content: Content) -> some View {
         content
+            .onChange(of: isAppLocked, initial: true) { _, locked in
+                coordinator.setPresentationSuppressed(locked)
+            }
+            .onDisappear {
+                coordinator.invalidateActivePickers()
+            }
             .fileImporter(
-                isPresented: $coordinator.isPresentingFileImporter,
+                isPresented: Binding(
+                    get: { !coordinator.isPresentationSuppressed && coordinator.isPresentingFileImporter },
+                    set: { coordinator.isPresentingFileImporter = $0 }
+                ),
                 allowedContentTypes: coordinator.allowedContentTypes
             ) { result in
-                if case .success(let url) = result {
-                    coordinator.handlePickedURL(url)
-                }
+                coordinator.handleFileImporterResult(result)
             }
             .alert(
                 "Restore Backup",
                 isPresented: Binding(
                     get: { coordinator.isShowingRestoreAlert },
-                    set: { if !$0 { coordinator.cancelPendingBackupImport() } }
+                    set: { if !$0 && !coordinator.isPresentationSuppressed { coordinator.cancelPendingBackupImport() } }
                 )
             ) {
                 Button("Cancel", role: .cancel) {
@@ -256,8 +364,8 @@ private struct PortfolioImportPresenter: ViewModifier {
             .alert(
                 "Import failed",
                 isPresented: Binding(
-                    get: { coordinator.directoryImportErrorMessage != nil },
-                    set: { if !$0 { coordinator.directoryImportErrorMessage = nil } }
+                    get: { coordinator.isShowingDirectoryImportError },
+                    set: { if !$0 && !coordinator.isPresentationSuppressed { coordinator.directoryImportErrorMessage = nil } }
                 )
             ) {
                 Button("OK", role: .cancel) {
@@ -267,10 +375,10 @@ private struct PortfolioImportPresenter: ViewModifier {
                 Text("\(coordinator.directoryImportErrorMessage ?? "")\n\nChoose a valid EscapeMint .json backup file or a folder containing .tsv and .json fund files, then try again.")
             }
             .modifier(OptionalToastModifier(
-                enabled: showToast,
+                enabled: showToast && !coordinator.isPresentationSuppressed,
                 message: Binding(
                     get: { coordinator.statusMessage },
-                    set: { coordinator.statusMessage = $0 }
+                    set: { if $0 != nil || !coordinator.isPresentationSuppressed { coordinator.statusMessage = $0 } }
                 )
             ))
     }

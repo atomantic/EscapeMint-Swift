@@ -45,6 +45,131 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertTrue(introSteps.last?.showDisclaimer == true)
     }
 
+    func testLaunchWelcomeGatingBlocksWhenLockedAndPresentsAfterUnlock() {
+        XCTAssertTrue(ContentView.isLockScreenActive(isAuthEnabled: true, isUnlocked: false))
+        XCTAssertFalse(ContentView.isLockScreenActive(isAuthEnabled: true, isUnlocked: true))
+        XCTAssertFalse(ContentView.isLockScreenActive(isAuthEnabled: false, isUnlocked: false))
+
+        // Locked at launch: welcome sheet must never present over LockScreenView.
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: true,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+
+        // Once unlocked on first run or with showIntroOnLaunch enabled, welcome presents once.
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: true,
+            showIntroOnLaunch: true
+        ))
+
+        // Already handled in this launch, or launched with -loadTestData, or completed without showIntroOnLaunch.
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+        // If locking interrupted an open welcome sheet, unlocking in the same session reopens it.
+        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: true,
+            welcomeDismissedByLock: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: true,
+            hasHandledLaunchWelcome: true,
+            welcomeDismissedByLock: true,
+            isLoadingTestData: false,
+            introCompleted: false,
+            showIntroOnLaunch: false
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: true,
+            introCompleted: false,
+            showIntroOnLaunch: true
+        ))
+        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
+            isLocked: false,
+            hasHandledLaunchWelcome: false,
+            isLoadingTestData: false,
+            introCompleted: true,
+            showIntroOnLaunch: false
+        ))
+    }
+
+    func testModeComparisonPreloaderRecoversWhenHistoricalDataLoadsLater() async {
+        let testCache = BacktestCache.makeForTesting()
+        let preloader = ModeComparisonPreloader(cache: testCache)
+
+        // Calling preload() before BacktestCache finishes loading must not permanently block computation.
+        preloader.preload()
+        XCTAssertNil(preloader.harvestResult)
+        XCTAssertNil(preloader.accumulateResult)
+
+        // Historical data arrives later (as happens when startLoading(prioritizeGuide: false) completes).
+        let prices: [HistoricalData.PricePoint] = [
+            .init(date: "2024-01-01", value: 40),
+            .init(date: "2024-01-08", value: 44),
+            .init(date: "2024-01-15", value: 42),
+            .init(date: "2024-01-22", value: 48),
+            .init(date: "2024-01-29", value: 52),
+        ]
+        let tqqq = HistoricalData(
+            ticker: "TQQQ", name: "TQQQ", type: "etf",
+            startDate: "2024-01-01", endDate: "2024-01-29",
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+        testCache.setHistoricalDataForTesting(["TQQQ": tqqq])
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertNotNil(preloader.harvestResult)
+        XCTAssertNotNil(preloader.accumulateResult)
+    }
+
+    func testModeComparisonPreloaderSkipsUnrequestedLoadNotification() async {
+        let testCache = BacktestCache.makeForTesting()
+        let preloader = ModeComparisonPreloader(cache: testCache)
+
+        let tqqq = HistoricalData(
+            ticker: "TQQQ", name: "TQQQ", type: "etf",
+            startDate: "2024-01-01", endDate: "2024-01-15",
+            dataPoints: 3,
+            prices: [
+                .init(date: "2024-01-01", value: 40),
+                .init(date: "2024-01-08", value: 45),
+                .init(date: "2024-01-15", value: 50),
+            ],
+            dividends: nil
+        )
+        testCache.setHistoricalDataForTesting(["TQQQ": tqqq])
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        // No wasted background work when Strategy Guide was never opened.
+        XCTAssertNil(preloader.harvestResult)
+        XCTAssertNil(preloader.accumulateResult)
+    }
+
     func testImportPickerModesExposeExpectedUTTypes() {
         XCTAssertEqual(PortfolioImportPickerMode.backupJSONOnly.allowedContentTypes, [.json])
         XCTAssertEqual(PortfolioImportPickerMode.backupOrFolder.allowedContentTypes, [.json, .folder])
@@ -199,5 +324,83 @@ final class OnboardingAndImportTests: XCTestCase {
 
         await failingCoordinator.performDirectoryImport(from: folderURL)
         XCTAssertEqual(failingCoordinator.directoryImportErrorMessage, "No fund files found")
+    }
+
+    func testSuppressionBlocksPickerCallbacksAndDefersInFlightImportErrorsUntilUnlock() async {
+        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-locked.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 2 },
+                importFromBackupJSON: { _, _ in 2 },
+                importFromDirectory: { _ in throw MockImportError.directoryFailed },
+                currentFundCount: { 1 }
+            )
+        )
+
+        // Locking suppresses presentation and invalidates pending preflight backup state.
+        coordinator.pendingBackupImportURL = backupURL
+        await coordinator.validateBackupImport(from: backupURL)
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+
+        // Late picker callbacks arriving while locked must not start an import or show alerts.
+        coordinator.handlePickedURL(backupURL)
+        coordinator.prepareBackupImport(from: backupURL)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // An import already underway that fails while locked keeps its error hidden until unlock.
+        await coordinator.performDirectoryImport(from: folderURL)
+        XCTAssertEqual(coordinator.directoryImportErrorMessage, "No fund files found")
+        XCTAssertFalse(coordinator.isShowingDirectoryImportError)
+
+        // Unlocking unsuppresses presentation so the deferred error surfaces.
+        coordinator.setPresentationSuppressed(false)
+        XCTAssertTrue(coordinator.isShowingDirectoryImportError)
+    }
+
+    func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-same-url.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 5 },
+                importFromBackupJSON: { _, _ in 5 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 1 }
+            )
+        )
+
+        // Start an iOS file importer presentation, lock, then unlock before the cancelled picker fires.
+        coordinator.beginFileImporterPresentation()
+        XCTAssertTrue(coordinator.isPresentingFileImporter)
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertFalse(coordinator.isPresentingFileImporter)
+        coordinator.setPresentationSuppressed(false)
+
+        // Stale callback from the invalidated presentation must be ignored even after unlock.
+        coordinator.handleFileImporterResult(.success(backupURL))
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // Start backup validation, lock, unlock, and pick the exact same URL again.
+        let staleToken = coordinator.beginBackupValidation(for: backupURL)
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        let freshToken = coordinator.beginBackupValidation(for: backupURL)
+        XCTAssertNotEqual(staleToken, freshToken)
+
+        // Earlier validation finishing for the same URL must NOT publish into the new request.
+        await coordinator.validateBackupImport(from: backupURL, token: staleToken)
+        XCTAssertNil(coordinator.pendingBackupFundCount)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+
+        // Current validation publishes cleanly.
+        await coordinator.validateBackupImport(from: backupURL, token: freshToken)
+        XCTAssertEqual(coordinator.pendingBackupFundCount, 5)
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
     }
 }

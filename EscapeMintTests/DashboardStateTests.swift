@@ -137,6 +137,77 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertFalse(DashboardView.shouldLoadCharts(isMacOS: true, showCharts: false, segment: .analytics))
     }
 
+    // MARK: - CollapsedPlatformsStore
+
+    func testCollapsedPlatformsSnapshotCompletenessRejectsRecoveryAndPendingStates() {
+        // Recovery reload sets isLoaded before summaries match the current fund generation.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 0, hasSyncedSummaries: false
+        ))
+        // iCloud startup can finish initial pass while funds are still pending download.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 2, hasSyncedSummaries: true
+        ))
+        // Read error must not seed empty defaults.
+        XCTAssertFalse(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: "Couldn't read", pendingFundCount: 0, hasSyncedSummaries: true
+        ))
+        // Complete snapshot (loaded, no error, no pending funds, synced summaries).
+        XCTAssertTrue(CollapsedPlatformsStore.isCompletePortfolioSnapshot(
+            isLoaded: true, readError: nil, pendingFundCount: 0, hasSyncedSummaries: true
+        ))
+    }
+
+    func testCollapsedPlatformsDefersSeedingAndMergesPreSeedUserOverrides() {
+        let key = AppStorageKeys.dashboardCollapsed
+
+        // User toggles sections while snapshot is incomplete: keep overrides in memory without persisting.
+        let pendingOverrides: [String: Bool] = [
+            "active:fidelity": true,
+            "closed:coinbase": false
+        ]
+        let beforeComplete = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: [],
+            isCompleteSnapshot: false,
+            pendingOverrides: pendingOverrides,
+            defaults: defaults
+        )
+        XCTAssertEqual(beforeComplete.keys, ["active:fidelity"])
+        XCTAssertFalse(beforeComplete.didResolve)
+        XCTAssertNil(defaults.stringArray(forKey: key))
+
+        // Once the complete snapshot arrives, closed defaults merge with the user's pre-seed overrides.
+        let afterComplete = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: ["robinhood", "coinbase"],
+            isCompleteSnapshot: true,
+            pendingOverrides: pendingOverrides,
+            defaults: defaults
+        )
+        XCTAssertEqual(afterComplete.keys, ["active:fidelity", "closed:robinhood"])
+        XCTAssertTrue(afterComplete.didResolve)
+        XCTAssertEqual(
+            Set(defaults.stringArray(forKey: key) ?? []),
+            ["active:fidelity", "closed:robinhood"]
+        )
+    }
+
+    func testCollapsedPlatformsHonorsExplicitEmptySavedPreference() {
+        let key = AppStorageKeys.sidebarCollapsed
+        CollapsedPlatformsStore.save([], forKey: key, defaults: defaults)
+
+        // An existing saved preference resolves immediately even before snapshot completion.
+        let loaded = CollapsedPlatformsStore.loadOrSeedDefault(
+            forKey: key,
+            closedPlatforms: ["robinhood"],
+            isCompleteSnapshot: false,
+            defaults: defaults
+        )
+        XCTAssertTrue(loaded.keys.isEmpty)
+        XCTAssertTrue(loaded.didResolve)
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
