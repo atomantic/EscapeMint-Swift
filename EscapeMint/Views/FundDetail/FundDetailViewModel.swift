@@ -110,6 +110,17 @@ enum EntryColumnPreferences {
         defaults.set(order, forKey: prefsKey(fundId: fundId, suffix: "order"))
     }
 
+    /// Moves saved preferences to a fund's new ID after a rename. Anything already
+    /// stored under the new ID is stale, so it is replaced or cleared.
+    static func migrate(from oldId: String, to newId: String, defaults: UserDefaults = .standard) {
+        guard oldId != newId else { return }
+        for suffix in ["visible", "order"] {
+            let oldKey = prefsKey(fundId: oldId, suffix: suffix)
+            defaults.set(defaults.stringArray(forKey: oldKey), forKey: prefsKey(fundId: newId, suffix: suffix))
+            defaults.removeObject(forKey: oldKey)
+        }
+    }
+
     /// Returns the updated visible set, refusing to hide the last remaining column.
     static func toggling(_ id: String, on: Bool, in visibleColumns: Set<String>) -> Set<String> {
         var updated = visibleColumns

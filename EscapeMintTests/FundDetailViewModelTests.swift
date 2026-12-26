@@ -182,6 +182,51 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertEqual(reloaded.order, expectedOrder)
     }
 
+    func testMigrateColumnPreferencesMovesKeysToNewFundId() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        EntryColumnPreferences.save(visible: ["date"], order: ["notes", "date"], fundId: "old-id", defaults: defaults)
+        EntryColumnPreferences.save(visible: ["value"], order: ["value"], fundId: "new-id", defaults: defaults)
+
+        EntryColumnPreferences.migrate(from: "old-id", to: "new-id", defaults: defaults)
+
+        let moved = EntryColumnPreferences.load(fundId: "new-id", fundType: .stock, defaults: defaults)
+        XCTAssertEqual(moved.visible, ["date"])
+        XCTAssertEqual(moved.order, ["notes", "date"])
+        XCTAssertNil(defaults.object(forKey: EntryColumnPreferences.prefsKey(fundId: "old-id", suffix: "visible")))
+        XCTAssertNil(defaults.object(forKey: EntryColumnPreferences.prefsKey(fundId: "old-id", suffix: "order")))
+    }
+
+    func testMigrateWithoutSavedPreferencesClearsStaleDestination() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        EntryColumnPreferences.save(visible: ["value"], order: ["value"], fundId: "new-id", defaults: defaults)
+
+        EntryColumnPreferences.migrate(from: "old-id", to: "new-id", defaults: defaults)
+
+        let loaded = EntryColumnPreferences.load(fundId: "new-id", fundType: .stock, defaults: defaults)
+        XCTAssertEqual(loaded.visible, EntryColumnPreferences.defaultVisibleColumns(for: .stock))
+        XCTAssertEqual(loaded.order, EntryColumnPreferences.availableColumns(for: .stock).map(\.id))
+    }
+
+    func testMigrateToSameFundIdKeepsPreferences() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        EntryColumnPreferences.save(visible: ["date"], order: ["date"], fundId: "same-id", defaults: defaults)
+
+        EntryColumnPreferences.migrate(from: "same-id", to: "same-id", defaults: defaults)
+
+        let loaded = EntryColumnPreferences.load(fundId: "same-id", fundType: .stock, defaults: defaults)
+        XCTAssertEqual(loaded.visible, ["date"])
+        XCTAssertEqual(loaded.order, ["date"])
+    }
+
     // MARK: - Helpers
 
     private func stockEntries() -> [FundEntry] {
