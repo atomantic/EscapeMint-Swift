@@ -2149,13 +2149,14 @@ final class EngineTests: XCTestCase {
 
     func testBenchmarkComputeEntryRows500Entries() {
         let config = makeStockConfig(accumulate: true)
-        let entries = (0..<500).map { i in
-            FundEntry(
+        let entries: [FundEntry] = (0..<500).map { i in
+            let isSell = i % 10 == 9
+            return FundEntry(
                 date: dateByAddingWeeks(i, from: "2016-01-01"),
-                value: 1000 + Double(i) * 125.0,
-                action: i % 10 == 9 ? .SELL : .BUY,
-                amount: i % 10 == 9 ? 200 : 100,
-                shares: i % 10 == 9 ? 2 : 1
+                value: 1000.0 + Double(i) * 125.0,
+                action: isSell ? .SELL : .BUY,
+                amount: isSell ? 200.0 : 100.0,
+                shares: isSell ? 2.0 : 1.0
             )
         }
 
