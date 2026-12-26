@@ -146,9 +146,12 @@ func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> 
         return (entries, InterpolateResult(column: column, interpolated: 0, totalEntries: 0, knownValues: 0))
     }
 
-    // Pair each entry with its original index and pre-parsed day ordinal, then sort monotonically
-    var indexed = entries.enumerated().map {
-        (origIdx: $0.offset, day: gregorianDayOrdinal($0.element.date) ?? 0, entry: $0.element)
+    // Pair each entry with a parseable date with its original index and day ordinal,
+    // then sort monotonically. Entries with truly invalid dates are skipped rather than
+    // silently mapped to day 0 and extrapolated.
+    var indexed: [(origIdx: Int, day: Int, entry: FundEntry)] = entries.enumerated().compactMap { offset, entry in
+        guard let day = flexibleGregorianDayOrdinal(entry.date) else { return nil }
+        return (origIdx: offset, day: day, entry: entry)
     }
     indexed.sort { lhs, rhs in
         if lhs.day != rhs.day {

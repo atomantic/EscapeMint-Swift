@@ -317,38 +317,84 @@ final class AdvancedToolsTests: XCTestCase {
         XCTAssertEqual(result[8].fund_size!, 2000, accuracy: 0.01)
     }
 
-    func testInterpolateMalformedDateStrings() {
+    func testInterpolateTSVParsedDateWithTrailingWhitespace() {
+        let headers = ["date", "value", "fund_size"]
         let entries = [
-            FundEntry(date: "2025-01-11", value: 300, fund_size: 2000),
-            FundEntry(date: "not-a-date", value: 10),                   // malformed -> day 0
-            FundEntry(date: "2025-01-06", value: 200),                  // valid midpoint
-            FundEntry(date: "2025-02-29", value: 20),                   // invalid leap day -> day 0
-            FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
-            FundEntry(date: "", value: 30),                             // empty -> day 0
+            parseEntry("2025-01-01\t100\t1000", headers: headers),
+            parseEntry("2025-01-06 \t150", headers: ["date", "value"]),
+            parseEntry("2025-01-11\t200\t2000", headers: headers),
+        ]
+
+        // Verify the TSV parser preserves the trailing space in the date field
+        XCTAssertEqual(entries[1].date, "2025-01-06 ")
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 3)
+        XCTAssertEqual(result[1].date, "2025-01-06 ")
+        XCTAssertEqual(result[1].fund_size!, 1500, accuracy: 0.01)
+    }
+
+    func testInterpolateTSVParsedNoncanonicalDates() {
+        let headers = ["date", "value", "fund_size"]
+        let entries = [
+            parseEntry(" 2025-01-01\r\t100\t1000", headers: headers),
+            parseEntry("2025-1-6\t150", headers: ["date", "value"]),
+            parseEntry("2025-1-11 \t200\t2000", headers: headers),
         ]
 
         let (result, stats) = interpolateColumn(.fund_size, entries: entries)
 
-        XCTAssertEqual(stats.interpolated, 4)
+        XCTAssertEqual(stats.interpolated, 1)
         XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 3)
+        // Original date strings preserved, interior single-digit date interpolated to exact midpoint
+        XCTAssertEqual(result[0].date, " 2025-01-01\r")
+        XCTAssertEqual(result[1].date, "2025-1-6")
+        XCTAssertEqual(result[2].date, "2025-1-11 ")
+        XCTAssertEqual(result[1].fund_size!, 1500, accuracy: 0.01)
+    }
+
+    func testInterpolateMalformedDateStrings() {
+        let entries = [
+            FundEntry(date: "2025-01-11", value: 300, fund_size: 2000),
+            FundEntry(date: "not-a-date", value: 10),                   // invalid -> skipped
+            FundEntry(date: "2025-01-06", value: 200),                  // valid midpoint
+            FundEntry(date: "2025-02-29", value: 20),                   // invalid leap day -> skipped
+            FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
+            FundEntry(date: "", value: 30),                             // empty -> skipped
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 6)
         // Original order preserved
         XCTAssertEqual(result.map(\.date), ["2025-01-11", "not-a-date", "2025-01-06", "2025-02-29", "2025-01-01", ""])
-        // Malformed dates map to day 0 (before earliest valid date) and extrapolate from earliest known (1000)
-        XCTAssertEqual(result[1].fund_size!, 1000, accuracy: 0.01)
-        XCTAssertEqual(result[3].fund_size!, 1000, accuracy: 0.01)
-        XCTAssertEqual(result[5].fund_size!, 1000, accuracy: 0.01)
+        // Truly invalid dates are left untouched rather than silently extrapolated
+        XCTAssertNil(result[1].fund_size)
+        XCTAssertNil(result[3].fund_size)
+        XCTAssertNil(result[5].fund_size)
         // Valid midpoint still interpolates cleanly
         XCTAssertEqual(result[2].fund_size!, 1500, accuracy: 0.01)
 
-        // When a known entry also has a malformed date (day 0), malformed missing entries match it
+        // A known entry with a malformed date is not used as an anchor point and does not corrupt valid entries
         let withMalformedKnown = [
             FundEntry(date: "bad-known", value: 10, fund_size: 500),
             FundEntry(date: "bad-missing", value: 20),
+            FundEntry(date: "2024-12-20", value: 50),
             FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
         ]
         let (malformedResult, malformedStats) = interpolateColumn(.fund_size, entries: withMalformedKnown)
         XCTAssertEqual(malformedStats.interpolated, 1)
-        XCTAssertEqual(malformedResult[1].fund_size!, 500, accuracy: 0.01)
+        XCTAssertEqual(malformedStats.knownValues, 1)
+        XCTAssertEqual(malformedResult[0].fund_size, 500)
+        XCTAssertNil(malformedResult[1].fund_size)
+        // Valid leading entry extrapolates from 2025-01-01 (1000), unaffected by bad-known (500)
+        XCTAssertEqual(malformedResult[2].fund_size!, 1000, accuracy: 0.01)
     }
 
     func testInterpolateUnsortedInputs() {
