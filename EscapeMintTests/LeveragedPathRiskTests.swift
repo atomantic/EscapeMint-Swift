@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 final class LeveragedPathRiskTests: XCTestCase {
@@ -369,6 +370,181 @@ final class LeveragedPathRiskTests: XCTestCase {
         XCTAssertTrue(text.contains("QQQ"))
         XCTAssertTrue(text.contains("margin"))
         XCTAssertTrue(text.contains("VTI"))
+    }
+
+    // MARK: - Sliding-window & Preloader Regression Tests
+
+    func testFallbackRoutePointsSlidingWindowMatchesTrailingMovingAverageOnNasdaq() throws {
+        let library = try XCTUnwrap(loadPathRiskLibrary(from: resourceURL("path-risk-daily.json")))
+        let nasdaq = try XCTUnwrap(library.scenarios.first { $0.id == "nasdaq-1999-2012" })
+        let bars = nasdaq.bars
+        XCTAssertEqual(bars.count, 3_476)
+
+        let underlying = bars.map(\.underlying)
+        let leveraged = syntheticLeveragedPrices(
+            underlying: underlying,
+            leverage: library.assumptions.leverage,
+            annualExpense: library.assumptions.annualExpense,
+            tradingDaysPerYear: library.assumptions.tradingDaysPerYear
+        )
+        let rule = FallbackRule(
+            enabled: true,
+            drawdownThreshold: library.assumptions.drawdownThreshold,
+            movingAverageBars: library.assumptions.movingAverageBars
+        )
+
+        let points = fallbackRoutePoints(rule: rule, leveragedPrices: leveraged, underlyingCloses: underlying)
+        XCTAssertEqual(points.count, bars.count)
+
+        var referencePeak = 0.0
+        var referenceTrendIsUp = false
+        for index in 0..<bars.count {
+            let expectedAvg = trailingMovingAverage(underlying, endIndex: index, length: rule.movingAverageBars)
+            let actualAvg = points[index].movingAverage
+            if let expectedAvg {
+                let unwrappedActual = try XCTUnwrap(actualAvg, "Expected moving average at index \(index)")
+                XCTAssertEqual(unwrappedActual, expectedAvg, accuracy: 1e-9, "Mismatch at index \(index)")
+            } else {
+                XCTAssertNil(actualAvg, "Expected nil moving average at index \(index)")
+            }
+
+            let price = leveraged[index]
+            let close = underlying[index]
+            let above = expectedAvg.map { close >= $0 } ?? false
+            if expectedAvg == nil {
+                referencePeak = max(referencePeak, price)
+            } else if above && !referenceTrendIsUp {
+                referencePeak = price
+                referenceTrendIsUp = true
+            } else if above {
+                referencePeak = max(referencePeak, price)
+                referenceTrendIsUp = true
+            } else {
+                referencePeak = max(referencePeak, price)
+                referenceTrendIsUp = false
+            }
+            let expectedDrawdown = referencePeak > 0 ? (referencePeak - price) / referencePeak : 0
+            let expectedBelow = expectedAvg.map { close < $0 } ?? false
+            let expectedRoute: FallbackRoute = (rule.enabled && (expectedDrawdown >= rule.drawdownThreshold || expectedBelow))
+                ? .underlying
+                : .leveraged
+            XCTAssertEqual(points[index].route, expectedRoute, "Route mismatch at index \(index)")
+            XCTAssertEqual(points[index].belowMovingAverage, expectedBelow, "Below-MA mismatch at index \(index)")
+        }
+    }
+
+    func testFallbackRoutePointsHandlesNonPositiveBarsAndNonFiniteValues() throws {
+        let closes = [100.0, 102.0, 104.0, 106.0]
+        let nonPositive = fallbackRoutePoints(
+            rule: FallbackRule(enabled: true, drawdownThreshold: 0.60, movingAverageBars: 0),
+            leveragedPrices: closes,
+            underlyingCloses: closes
+        )
+        XCTAssertEqual(nonPositive.count, closes.count)
+        XCTAssertTrue(nonPositive.allSatisfy { $0.movingAverage == nil && !$0.belowMovingAverage })
+
+        let withNonFinite: [Double] = [100, .nan, 110, 120, 130, .infinity, 140, 150, 160]
+        let flatLeveraged = Array(repeating: 100.0, count: withNonFinite.count)
+        let rule = FallbackRule(enabled: true, drawdownThreshold: 0.60, movingAverageBars: 3)
+        let points = fallbackRoutePoints(rule: rule, leveragedPrices: flatLeveraged, underlyingCloses: withNonFinite)
+        XCTAssertEqual(points.count, withNonFinite.count)
+        for index in withNonFinite.indices {
+            let expected = trailingMovingAverage(withNonFinite, endIndex: index, length: 3)
+            let actual = points[index].movingAverage
+            if let expected {
+                let unwrappedActual = try XCTUnwrap(actual, "Expected moving average at index \(index)")
+                if expected.isNaN {
+                    XCTAssertTrue(unwrappedActual.isNaN, "Expected NaN at index \(index)")
+                } else if expected.isInfinite {
+                    XCTAssertEqual(unwrappedActual, expected, "Expected infinity at index \(index)")
+                } else {
+                    XCTAssertEqual(unwrappedActual, expected, accuracy: 1e-9, "Mismatch at index \(index)")
+                }
+            } else {
+                XCTAssertNil(actual, "Expected nil moving average at index \(index)")
+            }
+        }
+    }
+
+    func testCompareLeveragedPathFastFlagsMatchDefaultMetricsAndPoints() throws {
+        let library = try XCTUnwrap(loadPathRiskLibrary(from: resourceURL("path-risk-daily.json")))
+        let nasdaq = try XCTUnwrap(library.scenarios.first { $0.id == "nasdaq-1999-2012" })
+        let bars = nasdaq.bars
+
+        let baseline = try XCTUnwrap(compareLeveragedPath(bars: bars, assumptions: library.assumptions))
+        let fast = try XCTUnwrap(compareLeveragedPath(
+            bars: bars,
+            assumptions: library.assumptions,
+            includeIRR: false,
+            parseDates: false
+        ))
+
+        XCTAssertEqual(fast.leveragedOnly.finalValue, baseline.leveragedOnly.finalValue, accuracy: 1e-9)
+        XCTAssertEqual(fast.leveragedOnly.maxDrawdown, baseline.leveragedOnly.maxDrawdown, accuracy: 1e-9)
+        XCTAssertEqual(fast.fallback.finalValue, baseline.fallback.finalValue, accuracy: 1e-9)
+        XCTAssertEqual(fast.fallback.maxDrawdown, baseline.fallback.maxDrawdown, accuracy: 1e-9)
+        XCTAssertEqual(fast.benchmark.finalValue, baseline.benchmark.finalValue, accuracy: 1e-9)
+        XCTAssertEqual(fast.benchmark.maxDrawdown, baseline.benchmark.maxDrawdown, accuracy: 1e-9)
+
+        XCTAssertTrue(baseline.leveragedOnly.annualizedIRR.isFinite)
+        XCTAssertTrue(fast.leveragedOnly.annualizedIRR.isNaN)
+        XCTAssertTrue(fast.fallback.annualizedIRR.isNaN)
+        XCTAssertTrue(fast.benchmark.annualizedIRR.isNaN)
+
+        XCTAssertEqual(fast.leveragedOnly.points.count, baseline.leveragedOnly.points.count)
+        XCTAssertEqual(fast.fallback.points.count, baseline.fallback.points.count)
+        XCTAssertEqual(fast.benchmark.points.count, baseline.benchmark.points.count)
+        for index in baseline.leveragedOnly.points.indices {
+            XCTAssertEqual(fast.leveragedOnly.points[index].id, baseline.leveragedOnly.points[index].id)
+            XCTAssertEqual(fast.leveragedOnly.points[index].date, baseline.leveragedOnly.points[index].date)
+            XCTAssertEqual(fast.leveragedOnly.points[index].value, baseline.leveragedOnly.points[index].value, accuracy: 1e-9)
+            XCTAssertEqual(fast.leveragedOnly.points[index].parsedDate, .distantPast)
+            XCTAssertEqual(fast.fallback.points[index].value, baseline.fallback.points[index].value, accuracy: 1e-9)
+            XCTAssertEqual(fast.benchmark.points[index].value, baseline.benchmark.points[index].value, accuracy: 1e-9)
+        }
+    }
+
+    @MainActor
+    func testPathRiskChartPreloaderCachesSingleBackgroundRunAndHandlesMissingLibrary() async throws {
+        let url = resourceURL("path-risk-daily.json")
+        let loadCount = OSAllocatedUnfairLock(initialState: 0)
+        let preloader = PathRiskChartPreloader(libraryLoader: {
+            loadCount.withLock { $0 += 1 }
+            return loadPathRiskLibrary(from: url)
+        })
+
+        // Back-to-back preload() calls must not launch duplicate concurrent tasks.
+        preloader.preload()
+        preloader.preload()
+        await preloader.waitForCompletionForTesting()
+
+        // Subsequent preload() after completion must reuse cached points without reloading.
+        preloader.preload()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertEqual(loadCount.withLock { $0 }, 1)
+        XCTAssertFalse(preloader.points.isEmpty)
+
+        let library = try XCTUnwrap(loadPathRiskLibrary(from: url))
+        let nasdaq = try XCTUnwrap(library.scenarios.first { $0.id == "nasdaq-1999-2012" })
+        let baseline = try XCTUnwrap(compareLeveragedPath(bars: nasdaq.bars, assumptions: library.assumptions))
+        let sampled = sampleArray(baseline.leveragedOnly.points, maxPoints: 160)
+        XCTAssertEqual(preloader.points.count, sampled.count)
+        for (index, point) in sampled.enumerated() {
+            XCTAssertEqual(preloader.points[index].id, index)
+            XCTAssertEqual(preloader.points[index].date, point.dateValue)
+            XCTAssertEqual(preloader.points[index].leveraged, point.value, accuracy: 1e-9)
+            XCTAssertEqual(preloader.points[index].fallback, baseline.fallback.points[point.id].value, accuracy: 1e-9)
+            XCTAssertEqual(preloader.points[index].benchmark, baseline.benchmark.points[point.id].value, accuracy: 1e-9)
+        }
+        let expectedSummary = "3x-only ended near \(formatCurrency(baseline.leveragedOnly.finalValue, decimals: 0)) with a \(formatPercent(baseline.leveragedOnly.maxDrawdown)) max drawdown. The fallback ended near \(formatCurrency(baseline.fallback.finalValue, decimals: 0)). VTI ended near \(formatCurrency(baseline.benchmark.finalValue, decimals: 0)) with a \(formatPercent(baseline.benchmark.maxDrawdown)) max drawdown."
+        XCTAssertEqual(preloader.summary, expectedSummary)
+
+        let missingPreloader = PathRiskChartPreloader(libraryLoader: { nil })
+        missingPreloader.preload()
+        await missingPreloader.waitForCompletionForTesting()
+        XCTAssertTrue(missingPreloader.points.isEmpty)
+        XCTAssertEqual(missingPreloader.summary, "The 1999–2012 scenario could not be loaded.")
     }
 
     private func assertScenario(
