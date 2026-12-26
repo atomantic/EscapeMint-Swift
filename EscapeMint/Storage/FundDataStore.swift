@@ -789,10 +789,14 @@ final class FundDataStore {
     /// and still-pending funds, ignoring `excluding` (by default, the fund being renamed).
     /// Keeping the current identity is always allowed.
     func renameConflict(oldId: String, platform: String, ticker: String, excluding: Set<String>? = nil) -> String? {
-        let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Imported metadata can carry padding, so normalize stored values too.
+        func clean(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let cleanPlatform = clean(platform)
+        let cleanTicker = clean(ticker)
         func matches(_ other: FundData) -> Bool {
-            other.platform.lowercased() == cleanPlatform && other.ticker.lowercased() == cleanTicker
+            clean(other.platform) == cleanPlatform && clean(other.ticker) == cleanTicker
         }
         if let current = fund(byId: oldId), matches(current) { return nil }
         let excluded = excluding ?? [oldId]
@@ -935,11 +939,16 @@ final class FundDataStore {
             try await store.renameFunds(preparedEdits)
         } catch {
             recordDiskError("renaming funds", error)
-            if isCurrentMutation(generation) {
-                for (newId, _) in originals { forgetFund(id: newId) }
-                funds = Self.applyRenames(to: funds, edits: originals)
-                for (_, original) in originals { bumpFundVersion(original.id) }
+            // Restore even if another save landed meanwhile, keeping any entries it added.
+            for (newId, original) in originals {
+                guard let idx = funds.firstIndex(where: { $0.id == newId }) else { continue }
+                var restored = original
+                restored.entries = funds[idx].entries
+                forgetFund(id: newId)
+                funds[idx] = restored
+                bumpFundVersion(restored.id)
             }
+            await recomputeCommittedState(generation: beginMutation())
             finishPersistedMutation()
             // Part of a batch may have been written; disk is the authority.
             await reload()

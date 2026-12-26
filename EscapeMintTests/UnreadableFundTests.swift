@@ -248,6 +248,33 @@ final class UnreadableFundTests: XCTestCase {
         await assertRefused(moved)
     }
 
+    func testBatchRenameWithALaterCollisionWritesNothing() async throws {
+        let first = makeFund("guard", "one")
+        let second = makeFund("guard", "two")
+        try await disk.writeFunds([first, second, makeFund("moved", "two")])
+        let storage: FundStoreProtocol = disk
+        var movedFirst = first
+        movedFirst.platform = "moved"
+        var movedSecond = second
+        movedSecond.platform = "moved"
+
+        do {
+            try await storage.renameFunds([(first.id, movedFirst), (second.id, movedSecond)])
+            XCTFail("the batch must be refused")
+        } catch {}
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url(movedFirst.id, "json").path(percentEncoded: false)))
+        XCTAssertNotNil(disk.readFundEntries(id: first.id))
+    }
+
+    func testRenameConflictIgnoresPaddingInStoredNames() async {
+        let source = makeFund("guard", "aaa")
+        let store = FundDataStore(store: disk)
+        await store.addFunds([source, makeFund("guard", "bbb ")])
+
+        XCTAssertNotNil(store.renameConflict(oldId: source.id, platform: "guard", ticker: "bbb"))
+    }
+
     func testRenameToAnotherFundsIdentityIsRejected() async throws {
         let source = makeFund("guard", "aaa")
         let other = makeFund("guard", "bbb")

@@ -1288,6 +1288,11 @@ actor FundStore {
     /// Keep an entire platform rename on the storage actor without suspension
     /// between pairs. Every write uses the caller's already-committed aggregate.
     func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) throws {
+        resolveStorageLocation()
+        // Refuse the whole batch before writing any of it.
+        for edit in edits where edit.oldId != edit.newFund.id {
+            try requireNoFundFiles(id: edit.newFund.id)
+        }
         for edit in edits {
             try renameFund(from: edit.oldId, to: edit.newFund)
         }

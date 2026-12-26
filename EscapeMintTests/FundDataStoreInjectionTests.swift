@@ -105,6 +105,25 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertNotNil(store.lastDiskWriteError)
     }
 
+    func testFailedRenameRestoresTheFundWhenAnotherSaveLandsAndRereadFails() async {
+        let config = FundConfig(fund_type: .stock, status: .active)
+        let fund = FundData(platform: "p", ticker: "old", config: config,
+                            entries: [FundEntry(date: "2025-01-01", value: 10)])
+        let gate = BatchPersistenceGate()
+        let store = FundDataStore(store: FakeFundStore(seed: [fund], failRenames: true, renameGate: gate))
+        await store.loadIfNeeded()
+
+        let rename = Task { await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: config) }
+        await gate.waitUntilHeld()
+        await store.addFund(FundData(platform: "p", ticker: "other", config: config, entries: []))
+        await gate.release()
+        let renamed = await rename.value
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.ticker).sorted(), ["old", "other"])
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.ticker, "old")
+    }
+
     /// Minimal `FundStoreProtocol` fake backed by an in-memory `[id: FundData]` map.
     private final class FakeFundStore: FundStoreProtocol, @unchecked Sendable {
         private struct State {
@@ -134,6 +153,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
         let failRenames: Bool
+        /// Holds a failing rename, and makes every later directory read fail.
+        let renameGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
 
@@ -141,8 +162,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
-             downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false) {
+             downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false,
+             renameGate: BatchPersistenceGate? = nil) {
             self.failRenames = failRenames
+            self.renameGate = renameGate
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -211,8 +234,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
             record("readFundEntries")
             return lock.withLock { $0.funds[id]?.entries }
         }
-        func readFundDirectory() async -> FundDirectorySnapshot {
-            lock.withLock { state in
+        func readFundDirectory() async throws -> FundDirectorySnapshot {
+            if renameGate != nil { throw CocoaError(.fileReadUnknown) }
+            return lock.withLock { state in
                 state.readAllCount += 1
                 state.events.append("readFundDirectory")
                 return FundDirectorySnapshot(funds: Array(state.funds.values))
@@ -237,6 +261,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         // Mutations
         func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
+            if let renameGate { await renameGate.hold() }
             if failRenames { throw CocoaError(.fileWriteOutOfSpace) }
             for edit in edits {
                 try await writeFund(edit.newFund)
