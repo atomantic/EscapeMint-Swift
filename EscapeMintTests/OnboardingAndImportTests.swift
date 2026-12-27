@@ -197,7 +197,7 @@ final class OnboardingAndImportTests: XCTestCase {
     // MARK: - PortfolioImportCoordinator Validation
 
     func testValidateValidBackupJSONEnablesMergeAndReplace() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-valid.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-valid.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 4 },
@@ -220,7 +220,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testValidateInvalidBackupJSONShowsFailureAndDisablesRestore() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-corrupt.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-corrupt.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in throw MockImportError.unreadableBackup },
@@ -241,7 +241,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testValidateEmptyBackupJSONDisablesRestore() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-empty.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-empty.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 0 },
@@ -261,7 +261,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testCancelledBackupValidationIsIgnored() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-stale.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-stale.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 3 },
@@ -284,7 +284,7 @@ final class OnboardingAndImportTests: XCTestCase {
 
     func testPerformBackupImportMergeAndReplacePassExpectedFlags() async {
         let recorder = MockImportRecorder()
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 3 },
@@ -314,7 +314,7 @@ final class OnboardingAndImportTests: XCTestCase {
 
     func testPerformDirectoryImportSuccessAndError() async {
         let recorder = MockImportRecorder()
-        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let folderURL = URL(filePath: "/tmp/funds-folder", directoryHint: .isDirectory)
 
         let successCoordinator = PortfolioImportCoordinator(
             operations: .init(
@@ -352,7 +352,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testPerformBackupImportFailureEmitsPersistentErrorBannerWithCopy() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-bad.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-bad.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 1 },
@@ -374,8 +374,8 @@ final class OnboardingAndImportTests: XCTestCase {
         let recorder = MockImportRecorder()
         let gate = ImportGate()
         let activity = DataActivityTracker()
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-busy.json")
-        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-busy.json", directoryHint: .notDirectory)
+        let folderURL = URL(filePath: "/tmp/funds-folder", directoryHint: .isDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 3 },
@@ -436,7 +436,7 @@ final class OnboardingAndImportTests: XCTestCase {
     func testImportIsRefusedWhileAnotherOperationHoldsTheSharedSlot() async {
         let recorder = MockImportRecorder()
         let activity = DataActivityTracker()
-        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
+        let folderURL = URL(filePath: "/tmp/funds-folder", directoryHint: .isDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 1 },
@@ -491,7 +491,7 @@ final class OnboardingAndImportTests: XCTestCase {
             activity: activity
         )
 
-        coordinator.prepareBackupImport(from: URL(fileURLWithPath: "/tmp/escapemint-backup-checking.json"))
+        coordinator.prepareBackupImport(from: URL(filePath: "/tmp/escapemint-backup-checking.json", directoryHint: .notDirectory))
         XCTAssertTrue(activity.isCheckingBackup)
         // Cancelling doesn't stop the read, so the tracker stays busy until it returns.
         coordinator.cancelPendingBackupImport()
@@ -505,8 +505,8 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testSuppressionBlocksPickerCallbacksAndDefersInFlightImportErrorsUntilUnlock() async {
-        let folderURL = URL(fileURLWithPath: "/tmp/funds-folder", isDirectory: true)
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-locked.json")
+        let folderURL = URL(filePath: "/tmp/funds-folder", directoryHint: .isDirectory)
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-locked.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 2 },
@@ -543,7 +543,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-same-url.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-same-url.json", directoryHint: .notDirectory)
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in 5 },
@@ -601,7 +601,7 @@ final class OnboardingAndImportTests: XCTestCase {
         }
 
         let counter = CallCounter()
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-single-pass.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-single-pass.json", directoryHint: .notDirectory)
         let expectedPrepared = PreparedBackupImport(
             sourceURL: backupURL,
             funds: [
@@ -669,7 +669,7 @@ final class OnboardingAndImportTests: XCTestCase {
     }
 
     func testPreparedBackupIsReleasedOnCancelLockAndPickerInvalidation() async {
-        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-release.json")
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-release.json", directoryHint: .notDirectory)
         let staged = PreparedBackupImport(
             sourceURL: backupURL,
             funds: [StagedBackupFund(id: "broker-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8))]
@@ -765,13 +765,13 @@ final class OnboardingAndImportTests: XCTestCase {
 
     func testBackupExportLockCancelsActiveSavePanelAndCleansUpTempFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-export-test-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-export-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-temp.json")
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-temp.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
-        let destinationURL = tempDir.appendingPathComponent("saved-backup.json")
+        let destinationURL = tempDir.appending(path: "saved-backup.json", directoryHint: .notDirectory)
 
         let panelOpened = ImportGate()
         let panelFinished = ImportGate()
@@ -809,19 +809,19 @@ final class OnboardingAndImportTests: XCTestCase {
         let outcome = try await exportTask.value
         XCTAssertEqual(outcome, .blockedByLock)
         XCTAssertEqual(state.cancelInvokedCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 
     func testBackupExportRejectsStaleSaveResultAfterLockUnlockAndCleansUpTempFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-export-stale-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-export-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-stale.json")
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-stale.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
-        let destinationURL = tempDir.appendingPathComponent("stale-destination.json")
+        let destinationURL = tempDir.appending(path: "stale-destination.json", directoryHint: .notDirectory)
 
         let panelOpened = ImportGate()
         let panelResultReady = ImportGate()
@@ -866,17 +866,17 @@ final class OnboardingAndImportTests: XCTestCase {
 
         XCTAssertEqual(outcome, .blockedByLock)
         XCTAssertEqual(state.cancelInvokedCount, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 
     func testBackupExportLockDuringBackupGenerationSkipsSavePanelAndCleansUpTempFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-export-io-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-export-io-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-io.json")
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-io.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
 
         let ioStarted = ImportGate()
@@ -900,7 +900,7 @@ final class OnboardingAndImportTests: XCTestCase {
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, _ in
                 state.panelPresented = true
-                return tempDir.appendingPathComponent("should-not-write.json")
+                return tempDir.appending(path: "should-not-write.json", directoryHint: .notDirectory)
             }
         )
 
@@ -917,18 +917,18 @@ final class OnboardingAndImportTests: XCTestCase {
         let outcome = try await exportTask.value
         XCTAssertEqual(outcome, .blockedByLock)
         XCTAssertFalse(state.panelPresented)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 
     func testBackupExportRejectsWriteWhenAuthReportsLockedAndCleansUpTempFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-export-auth-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-export-auth-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-auth.json")
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-auth.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
-        let destinationURL = tempDir.appendingPathComponent("locked-destination.json")
+        let destinationURL = tempDir.appending(path: "locked-destination.json", directoryHint: .notDirectory)
         let state = ExportTestState()
 
         let coordinator = BackupExportCoordinator(
@@ -950,20 +950,20 @@ final class OnboardingAndImportTests: XCTestCase {
 
         let outcome = try await coordinator.exportBackup()
         XCTAssertEqual(outcome, .blockedByLock)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 
     func testBackupExportUnlockedSuccessAndCancelBothCleanUpTempFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("escapemint-export-ok-\(UUID().uuidString)", isDirectory: true)
+            .appending(path: "escapemint-export-ok-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let payload = Data("{\"funds\":[{\"id\":\"test\"}]}".utf8)
-        let tempBackupURL1 = tempDir.appendingPathComponent("escapemint-backup-ok.json")
+        let tempBackupURL1 = tempDir.appending(path: "escapemint-backup-ok.json", directoryHint: .notDirectory)
         try payload.write(to: tempBackupURL1)
-        let destinationURL = tempDir.appendingPathComponent("final-backup.json")
+        let destinationURL = tempDir.appending(path: "final-backup.json", directoryHint: .notDirectory)
 
         let successCoordinator = BackupExportCoordinator(
             operations: .init(
@@ -985,9 +985,9 @@ final class OnboardingAndImportTests: XCTestCase {
         let savedOutcome = try await successCoordinator.exportBackup()
         XCTAssertEqual(savedOutcome, .saved(destinationURL))
         XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL1.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL1.path(percentEncoded: false)))
 
-        let tempBackupURL2 = tempDir.appendingPathComponent("escapemint-backup-cancel.json")
+        let tempBackupURL2 = tempDir.appending(path: "escapemint-backup-cancel.json", directoryHint: .notDirectory)
         try payload.write(to: tempBackupURL2)
         let cancelCoordinator = BackupExportCoordinator(
             operations: .init(
@@ -1005,6 +1005,6 @@ final class OnboardingAndImportTests: XCTestCase {
 
         let cancelOutcome = try await cancelCoordinator.exportBackup()
         XCTAssertEqual(cancelOutcome, .cancelled)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path(percentEncoded: false)))
     }
 }

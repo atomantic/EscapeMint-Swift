@@ -1359,7 +1359,7 @@ final class ServicesTests: XCTestCase {
     @MainActor
     func testSnapshotSortsDueFundsFirstBeforeSlicingTopSeven() async throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("widget-due-first-\(UUID().uuidString)")
+            .appending(path: "widget-due-first-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1458,21 +1458,21 @@ final class ServicesTests: XCTestCase {
 
     func testAtomicBackupWritePreservesExistingFileOnFailure() throws {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("atomic-backup-\(UUID().uuidString)")
+            .appending(path: "atomic-backup-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let dest = dir.appendingPathComponent("backup.json")
+        let dest = dir.appending(path: "backup.json", directoryHint: .notDirectory)
         let original = Data("{\"version\":1,\"funds\":[\"original\"]}".utf8)
         try original.write(to: dest)
 
         // Missing source must fail without destroying the existing destination file.
-        let missingSource = dir.appendingPathComponent("does-not-exist.json")
+        let missingSource = dir.appending(path: "does-not-exist.json", directoryHint: .notDirectory)
         XCTAssertThrowsError(try SettingsView.writeBackupAtomically(from: missingSource, to: dest))
         XCTAssertEqual(try Data(contentsOf: dest), original, "Original backup must stay intact on failure")
 
         // Valid source atomically replaces the destination contents.
-        let validSource = dir.appendingPathComponent("new-backup.json")
+        let validSource = dir.appending(path: "new-backup.json", directoryHint: .notDirectory)
         let updated = Data("{\"version\":1,\"funds\":[\"updated\"]}".utf8)
         try updated.write(to: validSource)
         try SettingsView.writeBackupAtomically(from: validSource, to: dest)

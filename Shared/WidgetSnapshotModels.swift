@@ -164,11 +164,11 @@ enum EscapeMintDeepLink: Equatable, Sendable {
 
     init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme else { return nil }
-        switch url.host?.lowercased() {
+        switch url.host(percentEncoded: false)?.lowercased() {
         case "dashboard", nil, "":
             self = .dashboard
         case "fund":
-            let rawId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let rawId = url.path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard !rawId.isEmpty else { return nil }
             self = .fund(id: rawId)
         default:
