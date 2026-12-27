@@ -48,7 +48,9 @@ struct BacktestTransactions: View {
                             if i == 0 {
                                 // Sortable Date header
                                 Button {
-                                    sortOrder = sortOrder == .asc ? .desc : .asc
+                                    let nextOrder: BacktestView.SortOrder = sortOrder == .asc ? .desc : .asc
+                                    sortOrder = nextOrder
+                                    BacktestCache.shared.updateBacktestSortOrder(nextOrder == .asc ? .asc : .desc)
                                 } label: {
                                     HStack(spacing: 2) {
                                         Text(col.title)

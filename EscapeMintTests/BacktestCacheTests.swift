@@ -156,4 +156,142 @@ final class BacktestCacheTests: XCTestCase {
         XCTAssertNotNil(cache.backtestResult)
         XCTAssertNil(cache.backtestError)
     }
+
+    // MARK: - Config Mode Toggle & Asset Filtering Tests
+
+    @MainActor
+    func testModeToggleReloadsSelectedPresetAndPreservesReinvest() {
+        var btcAccumulate = BacktestPreset.btc.config(accumulate: true)
+        btcAccumulate.reinvest = false
+
+        let btcHarvest = BacktestConfigPanel.configAfterModeToggle(
+            current: btcAccumulate,
+            selectedPreset: .btc,
+            accumulate: false
+        )
+        XCTAssertFalse(btcHarvest.accumulate)
+        XCTAssertEqual(btcHarvest.targetAPY, 0.80, accuracy: 0.0001)
+        XCTAssertEqual(btcHarvest.inputMax, 200, accuracy: 0.0001)
+        XCTAssertEqual(btcHarvest.btcPct, 1.0, accuracy: 0.0001)
+        XCTAssertFalse(btcHarvest.reinvest, "Mode toggle must preserve reinvest preference")
+
+        let btcBackToAccumulate = BacktestConfigPanel.configAfterModeToggle(
+            current: btcHarvest,
+            selectedPreset: .btc,
+            accumulate: true
+        )
+        XCTAssertTrue(btcBackToAccumulate.accumulate)
+        XCTAssertEqual(btcBackToAccumulate.targetAPY, 0.30, accuracy: 0.0001)
+        XCTAssertEqual(btcBackToAccumulate.inputMax, 100, accuracy: 0.0001)
+        XCTAssertFalse(btcBackToAccumulate.reinvest)
+    }
+
+    @MainActor
+    func testModeToggleInCustomModePreservesCustomSliders() {
+        var custom = BacktestConfig()
+        custom.btcPct = 0.50
+        custom.vtiPct = 0.50
+        custom.tqqqPct = 0
+        custom.gldPct = 0
+        custom.slvPct = 0
+        custom.targetAPY = 0.45
+        custom.inputMax = 320
+        custom.reinvest = false
+        custom.accumulate = true
+
+        let toggled = BacktestConfigPanel.configAfterModeToggle(
+            current: custom,
+            selectedPreset: nil,
+            accumulate: false
+        )
+        XCTAssertFalse(toggled.accumulate)
+        XCTAssertEqual(toggled.targetAPY, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(toggled.inputMax, 320, accuracy: 0.0001)
+        XCTAssertEqual(toggled.btcPct, 0.50, accuracy: 0.0001)
+        XCTAssertEqual(toggled.vtiPct, 0.50, accuracy: 0.0001)
+        XCTAssertFalse(toggled.reinvest)
+    }
+
+    @MainActor
+    func testVisibleAllocationAssetsFiltersZeroWeightByDefault() {
+        let blend = BacktestPreset.blend.config(accumulate: true)
+        let activeOnly = BacktestConfigPanel.visibleAllocationAssets(for: blend, showAll: false)
+        XCTAssertEqual(activeOnly.map(\.label), ["VTI", "TQQQ", "BTC", "GLD", "SLV"])
+
+        let btcOnly = BacktestPreset.btc.config(accumulate: true)
+        let btcActive = BacktestConfigPanel.visibleAllocationAssets(for: btcOnly, showAll: false)
+        XCTAssertEqual(btcActive.map(\.label), ["BTC"])
+
+        let btcWithRevealed = BacktestConfigPanel.visibleAllocationAssets(
+            for: btcOnly,
+            showAll: false,
+            revealedZeroAssets: ["GLD"]
+        )
+        XCTAssertEqual(btcWithRevealed.map(\.label), ["BTC", "GLD"])
+
+        let allAssets = BacktestConfigPanel.visibleAllocationAssets(for: btcOnly, showAll: true)
+        XCTAssertEqual(allAssets.count, BacktestConfigPanel.allAllocationAssets.count)
+        XCTAssertEqual(allAssets.first?.label, "BTC", "Active assets appear first when showing all")
+    }
+
+    // MARK: - Date Preset Matching & Chart Span Tests
+
+    @MainActor
+    func testDatePresetActiveMatchingHighlightsOnlyOneAndClearsOnCustom() {
+        let calendar = Calendar.current
+        let available = BacktestDateRange(start: "2021-01-27", end: "2026-01-21")
+
+        XCTAssertEqual(
+            BacktestView.DatePreset.activePreset(for: nil, available: available, calendar: calendar),
+            .all
+        )
+        XCTAssertEqual(
+            BacktestView.DatePreset.activePreset(for: available, available: available, calendar: calendar),
+            .all
+        )
+
+        for preset in BacktestView.DatePreset.allCases where preset != .all {
+            let range = preset.dateRange(available: available, calendar: calendar)
+            XCTAssertNotNil(range)
+            XCTAssertEqual(
+                BacktestView.DatePreset.activePreset(for: range, available: available, calendar: calendar),
+                preset,
+                "Expected \(preset.rawValue) to match itself"
+            )
+        }
+
+        // Custom manual date edit clears active preset highlight
+        let customRange = BacktestDateRange(start: "2023-05-10", end: "2025-11-01")
+        XCTAssertNil(
+            BacktestView.DatePreset.activePreset(for: customRange, available: available, calendar: calendar)
+        )
+
+        // Shorter history where 4Y clamps to available highlights only .all
+        let shortAvailable = BacktestDateRange(start: "2024-06-01", end: "2026-01-21")
+        let clamped4Y = BacktestView.DatePreset.fourYears.dateRange(available: shortAvailable, calendar: calendar)
+        XCTAssertEqual(clamped4Y, shortAvailable)
+        XCTAssertEqual(
+            BacktestView.DatePreset.activePreset(for: clamped4Y, available: shortAvailable, calendar: calendar),
+            .all
+        )
+    }
+
+    @MainActor
+    func testChartSpanDaysDistinguishesShortYTDFromMultiYearBacktestSeries() {
+        let shortEntries = [
+            BacktestAPYEntry(date: "2026-01-01", liquidAPY: 0.1, unrealizedAPY: 0.1, realizedAPY: 0.0),
+            BacktestAPYEntry(date: "2026-03-15", liquidAPY: 0.2, unrealizedAPY: 0.15, realizedAPY: 0.05),
+        ]
+        let shortSpan = chartSpanDays(shortEntries)
+        XCTAssertNotNil(shortSpan)
+        XCTAssertLessThanOrEqual(shortSpan ?? 999, 180)
+
+        let multiYearEntries = [
+            BacktestAPYEntry(date: "2021-01-27", liquidAPY: 0.1, unrealizedAPY: 0.1, realizedAPY: 0.0),
+            BacktestAPYEntry(date: "2026-01-21", liquidAPY: 0.4, unrealizedAPY: 0.3, realizedAPY: 0.1),
+        ]
+        let longSpan = chartSpanDays(multiYearEntries)
+        XCTAssertNotNil(longSpan)
+        XCTAssertGreaterThan(longSpan ?? 0, 180)
+    }
 }
