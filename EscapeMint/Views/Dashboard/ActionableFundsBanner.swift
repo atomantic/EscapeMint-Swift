@@ -169,7 +169,7 @@ struct ActionableFundCard: View {
                 NotificationCenter.default.postShowAddEntry(id: actionableFund.fund.id)
             } label: { cardContent }
             #else
-            NavigationLink(destination: FundDetailView(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
+            NavigationLink(value: FundDestination(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
                 cardContent
             }
             #endif

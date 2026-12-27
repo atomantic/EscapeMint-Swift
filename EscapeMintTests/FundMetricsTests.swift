@@ -926,6 +926,87 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(day.buys, 0)
     }
 
+    @MainActor func testAuditReportHoldFilterIncludesNilActions() {
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+                FundEntry(date: "2025-01-05", value: 1050, action: nil, dividend: 12),
+                FundEntry(date: "2025-01-10", value: 1100, action: .HOLD),
+                FundEntry(date: "2025-01-15", value: 900, action: .SELL, amount: 200),
+            ]
+        )
+        let rows = FundDataStore.buildAuditEntries(from: [fund])
+
+        let holdReport = AuditTrailView.Report(rows, action: .HOLD)
+        XCTAssertEqual(holdReport.entries.count, 2)
+        XCTAssertEqual(Set(holdReport.entries.map(\.date)), ["2025-01-05", "2025-01-10"])
+        XCTAssertEqual(holdReport.buys, 0)
+        XCTAssertEqual(holdReport.sells, 0)
+        XCTAssertEqual(holdReport.dividends, 12)
+
+        let buyReport = AuditTrailView.Report(rows, action: .BUY)
+        XCTAssertEqual(buyReport.entries.count, 1)
+        XCTAssertEqual(buyReport.entries.first?.date, "2025-01-01")
+    }
+
+    @MainActor func testAuditDefaultFromDateUsesEarliestValidEntryDate() {
+        let entries = [
+            AuditEntry(id: "1", date: "2025-03-15", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 100, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "2", date: "not-a-date", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 1000, action: nil, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "3", date: "2024-06-01", ticker: "eth", platform: "coinbase", fundId: "coinbase-eth", value: 500, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+
+        let defaultFrom = AuditTrailView.defaultFromDate(for: entries)
+        XCTAssertEqual(isoDateFormatter.string(from: defaultFrom), "2024-06-01")
+    }
+
+    @MainActor func testAuditDefaultFromDateFallbackAndClamping() {
+        let reference = parseISODate("2025-05-01")
+        let fallbackNoTo = AuditTrailView.defaultFromDate(for: [], referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: fallbackNoTo), "2025-04-01")
+
+        let dateTo = parseISODate("2025-04-15")
+        let fallbackWithTo = AuditTrailView.defaultFromDate(for: [], dateTo: dateTo, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: fallbackWithTo), "2025-03-16")
+
+        let malformedOnly = [
+            AuditEntry(id: "bad", date: "invalid", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: nil, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+        let fallbackMalformed = AuditTrailView.defaultFromDate(for: malformedOnly, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: fallbackMalformed), "2025-04-01")
+
+        let laterEntry = [
+            AuditEntry(id: "late", date: "2025-06-01", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: .BUY, amount: 50, dividend: nil, expense: nil, notes: nil),
+        ]
+        let clampedToDateTo = AuditTrailView.defaultFromDate(for: laterEntry, dateTo: dateTo, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: clampedToDateTo), "2025-04-15")
+    }
+
+    @MainActor func testAuditDateClampingAndInvertedRangeDetection() {
+        let earlier = parseISODate("2025-01-10")
+        let later = parseISODate("2025-02-20")
+
+        XCTAssertEqual(AuditTrailView.clampedFromDate(later, dateTo: earlier), earlier)
+        XCTAssertEqual(AuditTrailView.clampedFromDate(earlier, dateTo: later), earlier)
+        XCTAssertEqual(AuditTrailView.clampedFromDate(later, dateTo: nil), later)
+
+        XCTAssertEqual(AuditTrailView.clampedToDate(earlier, dateFrom: later), later)
+        XCTAssertEqual(AuditTrailView.clampedToDate(later, dateFrom: earlier), later)
+        XCTAssertEqual(AuditTrailView.clampedToDate(earlier, dateFrom: nil), earlier)
+
+        XCTAssertEqual(AuditTrailView.defaultToDate(dateFrom: later, referenceDate: earlier), later)
+        XCTAssertEqual(AuditTrailView.defaultToDate(dateFrom: earlier, referenceDate: later), later)
+
+        XCTAssertTrue(AuditTrailView.isDateRangeInverted(from: later, to: earlier))
+        XCTAssertFalse(AuditTrailView.isDateRangeInverted(from: earlier, to: later))
+        XCTAssertFalse(AuditTrailView.isDateRangeInverted(from: earlier, to: earlier))
+        XCTAssertFalse(AuditTrailView.isDateRangeInverted(from: later, to: nil))
+        XCTAssertFalse(AuditTrailView.isDateRangeInverted(from: nil, to: earlier))
+    }
+
     @MainActor func testBuildAuditEntriesEmpty() {
         let entries = FundDataStore.buildAuditEntries(from: [])
         XCTAssertEqual(entries.count, 0)
