@@ -1216,22 +1216,6 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
     }
 }
 
-struct LegendDot: View {
-    let color: Color
-    let label: String
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(label).font(.caption2).foregroundStyle(.textSecondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
-        }
-        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
-    }
-}
-
 struct LegendLine: View {
     let color: Color
     let dash: [CGFloat]

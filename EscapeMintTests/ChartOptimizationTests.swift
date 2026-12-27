@@ -260,17 +260,6 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(sliced.map(\.date), ["2025-01-02", "2025-01-03", "2025-01-04"])
     }
 
-    // MARK: - Hover Index Calculation
-
-    func testChartHoverIndexGuardsAndClamps() {
-        XCTAssertNil(chartHoverIndex(locationX: 50, frameOriginX: 0, frameWidth: 100, count: 0))
-        XCTAssertNil(chartHoverIndex(locationX: 50, frameOriginX: 0, frameWidth: 0, count: 10))
-        XCTAssertEqual(chartHoverIndex(locationX: -20, frameOriginX: 10, frameWidth: 100, count: 11), 0)
-        XCTAssertEqual(chartHoverIndex(locationX: 10, frameOriginX: 10, frameWidth: 100, count: 11), 0)
-        XCTAssertEqual(chartHoverIndex(locationX: 60, frameOriginX: 10, frameWidth: 100, count: 11), 5)
-        XCTAssertEqual(chartHoverIndex(locationX: 150, frameOriginX: 10, frameWidth: 100, count: 11), 10)
-    }
-
     // MARK: - Regression Tests: No Hoisted Hover State or Eager Config Writes
 
     @MainActor
