@@ -133,11 +133,13 @@ jobs:
 
           echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
 
-  ios:
+  # One job for both platforms: macOS runners are scarce, and GitHub cancels a job
+  # that waits too long for one, so each run should need only a single runner.
+  apple:
     needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
-    name: iOS Build & Test
+    name: Apple Build & Test
     timeout-minutes: 30
 
     steps:
@@ -154,87 +156,8 @@ jobs:
         uses: ./.github/actions/setup-xcodegen
 
       - name: Generate and verify Xcode project
+        id: project
         run: ./scripts/lint.sh xcodegen
-
-      - name: Select iOS simulator
-        run: |
-          DEVICE_ID=""
-          while IFS= read -r device; do
-            if [[ "$device" =~ iPhone.*\(([0-9A-Fa-f-]{36})\).*\((Booted|Shutdown)\) ]]; then
-              DEVICE_ID="${BASH_REMATCH[1]}"
-              break
-            fi
-          done < <(xcrun simctl list devices available)
-
-          if [[ -z "$DEVICE_ID" ]]; then
-            echo "No available iPhone simulator found" >&2
-            exit 1
-          fi
-
-          echo "IOS_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
-
-      - name: Start iOS simulator boot in background
-        run: |
-          # Boot runs while the builds compile; the wait step below blocks
-          # until the simulator is ready.
-          nohup xcrun simctl bootstatus "$IOS_DEVICE_ID" -b \
-            > "$RUNNER_TEMP/simboot.log" 2>&1 &
-
-      - name: Build iOS tests
-        run: |
-          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
-          # so UI test compile errors are caught in CI before local deploys.
-          xcodebuild build-for-testing \
-            -project EscapeMint.xcodeproj \
-            -scheme EscapeMint_iOS \
-            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
-            -configuration Debug \
-            -derivedDataPath build \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation
-
-      - name: Wait for iOS simulator
-        run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
-
-      - name: Run iOS tests
-        run: |
-          xcodebuild test-without-building \
-            -project EscapeMint.xcodeproj \
-            -scheme EscapeMint_iOS \
-            -only-testing:EscapeMintTests_iOS \
-            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
-            -configuration Debug \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation
-
-  macos:
-    needs: [changes, lint]
-    if: needs.changes.outputs.code == 'true'
-    runs-on: macos-26
-    name: macOS Build & Test
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Xcode
-        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
-        with:
-          xcode-version: '26.3'
-
-      - name: Install pinned XcodeGen
-        uses: ./.github/actions/setup-xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
 
       - name: Build macOS tests
         run: |
@@ -277,9 +200,74 @@ jobs:
             exit 1
           fi
 
+      # Runs even if the macOS steps failed, so one CI run reports both platforms.
+      - name: Build iOS tests
+        id: ios_build
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        run: |
+          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
+          # so UI test compile errors are caught in CI before local deploys.
+          #
+          # Build against the generic destination and boot the simulator only
+          # afterwards: on the 3-core runner a booting simulator competes with
+          # the compiler and slows this step down badly. A generic
+          # destination ignores ONLY_ACTIVE_ARCH, so pin the runner's arch.
+          xcodebuild build-for-testing \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_iOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
+      # Pull requests only compile iOS; the macOS steps run the same test sources.
+      # The simulator boot and iOS test run happen on pushes to main.
+      - name: Select iOS simulator
+        if: ${{ !cancelled() && steps.ios_build.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: |
+          DEVICE_ID=""
+          while IFS= read -r device; do
+            if [[ "$device" =~ iPhone.*\(([0-9A-Fa-f-]{36})\).*\((Booted|Shutdown)\) ]]; then
+              DEVICE_ID="${BASH_REMATCH[1]}"
+              break
+            fi
+          done < <(xcrun simctl list devices available)
+
+          if [[ -z "$DEVICE_ID" ]]; then
+            echo "No available iPhone simulator found" >&2
+            exit 1
+          fi
+
+          echo "IOS_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
+
+      - name: Boot iOS simulator
+        if: ${{ !cancelled() && steps.ios_build.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
+
+      - name: Run iOS tests
+        if: ${{ !cancelled() && steps.ios_build.outcome == 'success' && github.event_name != 'pull_request' }}
+        run: |
+          xcodebuild test-without-building \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_iOS \
+            -only-testing:EscapeMintTests_iOS \
+            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
+            -configuration Debug \
+            -derivedDataPath build \
+            -collect-test-diagnostics never \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
   build:
     name: Build & Test
-    needs: [changes, lint, ios, macos]
+    needs: [changes, lint, apple]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -290,12 +278,11 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
           LINT_RESULT: ${{ needs.lint.result }}
-          IOS_RESULT: ${{ needs.ios.result }}
-          MACOS_RESULT: ${{ needs.macos.result }}
+          APPLE_RESULT: ${{ needs.apple.result }}
         run: |
           set -euo pipefail
 
-          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), lint=${LINT_RESULT}, ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
+          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), lint=${LINT_RESULT}, apple=${APPLE_RESULT}"
 
           if [[ "$CHANGES_RESULT" != "success" ]]; then
             echo "::error::Change detection job did not succeed (result: ${CHANGES_RESULT})"
@@ -308,15 +295,15 @@ jobs:
           fi
 
           if [[ "$CODE_CHANGED" != "true" ]]; then
-            if [[ "$IOS_RESULT" == "skipped" && "$MACOS_RESULT" == "skipped" ]]; then
-              echo "Non-code change detected; iOS and macOS jobs skipped."
+            if [[ "$APPLE_RESULT" == "skipped" ]]; then
+              echo "Non-code change detected; Apple platform job skipped."
               exit 0
             fi
-            echo "::error::Unexpected job states for non-code change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
+            echo "::error::Unexpected job states for non-code change (apple=${APPLE_RESULT})"
             exit 1
           fi
 
-          if [[ "$IOS_RESULT" != "success" || "$MACOS_RESULT" != "success" ]]; then
-            echo "::error::Platform verification failed (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
+          if [[ "$APPLE_RESULT" != "success" ]]; then
+            echo "::error::Platform verification failed (apple=${APPLE_RESULT})"
             exit 1
           fi
