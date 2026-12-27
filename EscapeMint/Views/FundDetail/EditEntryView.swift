@@ -39,15 +39,6 @@ struct EditEntryView: View {
     @State private var showDiscardConfirm = false
     @State private var showOptional = true
 
-    private func handleCancel() {
-        guard !isSaving else { return }
-        if model.isDirty {
-            showDiscardConfirm = true
-        } else {
-            dismiss()
-        }
-    }
-
     var amount: String { model.amount }
 
     init(entry: FundEntry, entryIndex: Int, fundId: String, fundType: FundType, fundConfig: FundConfig, existingEntries: [FundEntry] = [], onSaved: @escaping () -> Void) {
@@ -79,7 +70,13 @@ struct EditEntryView: View {
                 }
 
                 if model.isCash {
-                    cashForm
+                    CashEntryFormSection(
+                        model: model,
+                        separateDateSection: true,
+                        balancePlaceholder: "Balance before action",
+                        entrySectionHeader: "Cash Balance Entry",
+                        showOptional: $showOptional
+                    )
                 } else {
                     tradingForm
                 }
@@ -101,8 +98,12 @@ struct EditEntryView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { handleCancel() }
-                        .disabled(isSaving)
+                    Button("Cancel") {
+                        dismissIfNotSaving(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
+                            dismiss()
+                        }
+                    }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
@@ -117,62 +118,6 @@ struct EditEntryView: View {
             .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
         .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
-    }
-
-    // MARK: - Cash Fund Form
-
-    @ViewBuilder
-    private var cashForm: some View {
-        Section {
-            DatePicker("Date", selection: $model.date, displayedComponents: .date)
-        }
-
-        Section {
-            NumericFieldRow(label: "Cash Balance Before ($)", placeholder: "Balance before action", text: $model.equity)
-            NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
-            HStack {
-                Text("Cash Balance After ($)")
-                    .foregroundStyle(.textSecondary)
-                Spacer()
-                if let after = model.projectedCashBalanceAfter {
-                    Text(formatCurrency(after, decimals: model.dd))
-                        .fontWeight(.medium)
-                        .foregroundStyle(.textPrimary)
-                } else {
-                    Text("—")
-                        .foregroundStyle(.destructiveText)
-                }
-            }
-        } header: {
-            Text("Cash Balance Entry")
-                .foregroundStyle(.mint)
-        } footer: {
-            cashEntryAmountFooter(errorMessage: model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
-        }
-
-        Section(isExpanded: $showOptional) {
-            cashEntryDetailRows(
-                feeLabel: "Fee ($)",
-                supportsMargin: model.features.supportsMargin,
-                cashInterest: $model.cashInterest,
-                feeOrExpense: $model.fee,
-                marginAvailable: $model.marginAvailable,
-                marginBorrowed: $model.marginBorrowed,
-                notes: $model.notes
-            )
-        } header: {
-            CollapsibleSectionHeader(isExpanded: showOptional) {
-                showOptional.toggle()
-            } label: {
-                HStack {
-                    Text("Optional")
-                    Spacer()
-                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
-                        .font(.caption2).foregroundStyle(.textMuted)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
     }
 
     // MARK: - Trading Fund Form
