@@ -871,7 +871,7 @@ struct DashboardView: View, SizeClassAware {
                         if isWide {
                             LazyVGrid(columns: [.init(.flexible(), spacing: 10), .init(.flexible(), spacing: 10)], spacing: 10) {
                                 ForEach(platformFunds, id: \.fund.id) { summary in
-                                    NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
+                                    NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
                                     .buttonStyle(.plain)
@@ -879,7 +879,7 @@ struct DashboardView: View, SizeClassAware {
                             }
                         } else {
                             ForEach(platformFunds, id: \.fund.id) { summary in
-                                NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
+                                NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                     FundCardView(summary: summary)
                                 }
                                 .buttonStyle(.plain)

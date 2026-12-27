@@ -62,21 +62,25 @@ xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
 ./deploy.sh               # TestFlight deploy (iOS + macOS; runs per-platform tests, tags v<version>-b<build>)
 ./deploy.sh --macos       # macOS-only deploy (runs EscapeMintTests_macOS + ~/Documents/funds isolation check)
 ./deploy.sh --ios         # iOS-only deploy (runs EscapeMint_iOS tests)
-./deploy.sh --allow-dirty # Override clean git working tree check
+./deploy.sh --allow-dirty # Override clean git working tree check (logs dirty entry, skips git tag)
 ./deploy.sh --skip-tests  # Skip pre-deploy tests
 git push --follow-tags    # Push build-bump commit and annotated release tag
 ```
 
 ## Lint & Pre-commit Commands
 
-Install once: `brew install pre-commit swiftlint shellcheck actionlint && pre-commit install`
+Install once: `brew install pre-commit swiftlint shellcheck actionlint xcodegen && pre-commit install`
+
+CI-pinned tool versions: SwiftLint `0.65.1`, XcodeGen `2.46.0`, ShellCheck `0.12.0`, actionlint `1.7.12`. Both local `pre-commit` hooks and GitHub Actions CI run through `./scripts/lint.sh`:
 
 ```bash
 pre-commit run --all-files
-# Or run the exact CI lint commands individually:
-shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
-actionlint -shellcheck="$(command -v shellcheck)"
-swiftlint lint --strict
+# Or run the shared CI/local runner directly:
+./scripts/lint.sh all
+./scripts/lint.sh shellcheck
+./scripts/lint.sh actionlint
+./scripts/lint.sh swiftlint
+./scripts/lint.sh xcodegen
 ```
 
 ## Architecture
