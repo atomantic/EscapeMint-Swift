@@ -6,13 +6,32 @@ import Charts
 
 // MARK: - Allocation Pie Charts
 
+struct AllocationPieSlice: Identifiable, Equatable, Sendable {
+    let rank: Int
+    let label: String
+    let value: Double
+    let color: Color
+    let category: FundCategory?
+
+    var id: Int { rank }
+
+    /// Minimum slice share (8%) required to draw an inline rank badge directly on
+    /// the donut wedge so narrow wedges do not suffer overlapping text (WCAG 2.2 SC 1.4.1).
+    static let inlineBadgeThreshold: Double = 0.08
+
+    func showsInlineBadge(total: Double) -> Bool {
+        guard total > 0, value.isFinite, value > 0 else { return false }
+        return (value / total) >= Self.inlineBadgeThreshold
+    }
+}
+
 struct FundAllocationChart: View {
     nonisolated static let maxIndividualSlices = 10
     nonisolated static let otherSliceColor: Color = .gray
 
     let summaries: [FundSummary]
 
-    nonisolated static func makeSlices(from summaries: [FundSummary]) -> [(label: String, value: Double, color: Color)] {
+    nonisolated static func makeSlices(from summaries: [FundSummary]) -> [AllocationPieSlice] {
         let positive = summaries
             .filter { $0.currentValue > 0 }
             .sorted {
@@ -23,28 +42,38 @@ struct FundAllocationChart: View {
             }
 
         let palette = Color.fundPalette
-        var result: [(label: String, value: Double, color: Color)] = positive
+        var result: [AllocationPieSlice] = positive
             .prefix(maxIndividualSlices)
             .enumerated()
             .map { index, summary in
-                (
+                AllocationPieSlice(
+                    rank: index + 1,
                     label: summary.fund.ticker.uppercased(),
                     value: summary.currentValue,
-                    color: palette[index % palette.count]
+                    color: palette[index % palette.count],
+                    category: summary.fund.config.category
                 )
             }
 
         if positive.count > maxIndividualSlices {
             let otherValue = positive.dropFirst(maxIndividualSlices).reduce(0.0) { $0 + $1.currentValue }
             if otherValue > 0 {
-                result.append((label: "Other", value: otherValue, color: otherSliceColor))
+                result.append(
+                    AllocationPieSlice(
+                        rank: result.count + 1,
+                        label: "Other",
+                        value: otherValue,
+                        color: otherSliceColor,
+                        category: nil
+                    )
+                )
             }
         }
 
         return result
     }
 
-    private var slices: [(label: String, value: Double, color: Color)] {
+    private var slices: [AllocationPieSlice] {
         Self.makeSlices(from: summaries)
     }
 
@@ -61,7 +90,7 @@ struct FundAllocationChart: View {
 struct PlatformAllocationChart: View {
     let summaries: [FundSummary]
 
-    private var slices: [(label: String, value: Double, color: Color)] {
+    private var slices: [AllocationPieSlice] {
         let palette = Color.platformPalette
         let grouped = Dictionary(grouping: summaries, by: { $0.fund.platform })
         return grouped.map { platform, sums in
@@ -71,10 +100,12 @@ struct PlatformAllocationChart: View {
         .sorted { $0.1 > $1.1 }
         .enumerated()
         .map { i, item in
-            (
+            AllocationPieSlice(
+                rank: i + 1,
                 label: item.0,
                 value: item.1,
-                color: palette[i % palette.count]
+                color: palette[i % palette.count],
+                category: nil
             )
         }
     }
@@ -233,14 +264,14 @@ struct AllocationPieChart: View {
     nonisolated static let maxVisibleLegendSlices = 6
 
     let title: String
-    let slices: [(label: String, value: Double, color: Color)]
+    let slices: [AllocationPieSlice]
     var preserveTrailingSliceInLegend: Bool = false
 
     nonisolated static func compactLegendSlices(
-        from slices: [(label: String, value: Double, color: Color)],
+        from slices: [AllocationPieSlice],
         maxCount: Int = maxVisibleLegendSlices,
         preserveTrailingSlice: Bool = false
-    ) -> (visible: [(label: String, value: Double, color: Color)], omittedCount: Int) {
+    ) -> (visible: [AllocationPieSlice], omittedCount: Int) {
         guard maxCount > 0 else { return ([], slices.count) }
         guard slices.count > maxCount else { return (slices, 0) }
         if preserveTrailingSlice, maxCount >= 2, let trailing = slices.last {
@@ -282,21 +313,34 @@ struct AllocationPieChart: View {
 
     var body: some View {
         let descriptor = chartDescriptor
+        let chartTotal = total
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
             HStack(spacing: 12) {
-                Chart(slices.indices, id: \.self) { i in
-                    let slice = slices[i]
+                Chart(slices) { slice in
                     SectorMark(
                         angle: .value(slice.label, slice.value),
-                        innerRadius: .ratio(0.55),
-                        angularInset: 1
+                        innerRadius: .ratio(0.52),
+                        angularInset: 1.5
                     )
                     .foregroundStyle(slice.color)
+                    .annotation(position: .overlay) {
+                        if slice.showsInlineBadge(total: chartTotal) {
+                            Text("\(slice.rank)")
+                                .font(.system(size: 8, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(.textPrimary)
+                                .frame(width: 13, height: 13)
+                                .background(Color.bgCard)
+                                .clipShape(Circle())
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
-                .frame(width: 80, height: 80)
+                .background(Color.bgCard)
+                .frame(width: 84, height: 84)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? "\(title). No allocation data.",
                     lazyDescriptor: descriptor
@@ -307,11 +351,24 @@ struct AllocationPieChart: View {
                     preserveTrailingSlice: preserveTrailingSliceInLegend
                 )
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(legend.visible.indices, id: \.self) { i in
-                        let slice = legend.visible[i]
-                        let pct = total > 0 ? slice.value / total : 0
+                    ForEach(legend.visible) { slice in
+                        let pct = chartTotal > 0 ? slice.value / chartTotal : 0
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
+                                Text("\(slice.rank)")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.textPrimary)
+                                    .frame(width: 14, height: 14)
+                                    .background(Color.bgInput)
+                                    .clipShape(Circle())
+                                    .overlay {
+                                        Circle().stroke(Color.cardBorder, lineWidth: 1)
+                                    }
+                                    .accessibilityHidden(true)
+                                if let category = slice.category {
+                                    CategoryBadge(category: category, size: 9)
+                                }
                                 Text(slice.label)
                                     .font(.caption).foregroundStyle(.textSecondary)
                                     .lineLimit(1)
@@ -608,6 +665,45 @@ struct DashboardFundSizeChart: View {
 
     private let fundColors = Color.fundPalette
 
+    nonisolated static let maxVisibleTickers = 5
+
+    nonisolated static func overflowTickerCount(for tickers: [String]) -> Int {
+        max(0, tickers.count - maxVisibleTickers)
+    }
+
+    nonisolated static func overflowLegendLabel(for tickers: [String]) -> String? {
+        let overflow = overflowTickerCount(for: tickers)
+        return overflow > 0 ? "+ \(overflow) more" : nil
+    }
+
+    nonisolated static func readoutLines(
+        for point: PortfolioTimeSeriesPoint,
+        tickers: [String],
+        colors: [Color] = Color.fundPalette
+    ) -> [ChartReadoutLine] {
+        var lines: [ChartReadoutLine] = tickers.prefix(maxVisibleTickers).enumerated().map { i, ticker in
+            ChartReadoutLine(
+                label: ticker,
+                value: formatCurrency(point.perFundValues[ticker] ?? 0),
+                color: colors[i % colors.count],
+                style: ChartSeriesStyle.style(for: i)
+            )
+        }
+        let remaining = tickers.dropFirst(maxVisibleTickers)
+        if !remaining.isEmpty {
+            let otherTotal = remaining.reduce(0.0) { $0 + (point.perFundValues[$1] ?? 0) }
+            let unit = remaining.count == 1 ? "fund" : "funds"
+            lines.append(
+                ChartReadoutLine(
+                    label: "Other (\(remaining.count) \(unit))",
+                    value: formatCurrency(otherTotal),
+                    color: .textSecondary
+                )
+            )
+        }
+        return lines
+    }
+
     private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint], tickers: [String]) -> LazyAccessibleChartDescriptor? {
         guard data.count >= 2, !tickers.isEmpty, let first = data.first, let last = data.last else { return nil }
         let breakdown = tickers.map { ticker in
@@ -657,8 +753,21 @@ struct DashboardFundSizeChart: View {
         let tickers: [String] = data.last?.sortedTickers ?? []
 
         EMChartCard(title: "Total Fund Size") {
-            ForEach(tickers.prefix(5).indices, id: \.self) { i in
+            ForEach(tickers.prefix(Self.maxVisibleTickers).indices, id: \.self) { i in
                 LegendLine(color: fundColors[i % fundColors.count], style: ChartSeriesStyle.style(for: i), label: tickers[i])
+            }
+            if let overflowLabel = Self.overflowLegendLabel(for: tickers) {
+                Text(overflowLabel)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.textSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.bgInput)
+                    .clipShape(Capsule())
+                    .overlay {
+                        Capsule().stroke(Color.cardBorder, lineWidth: 1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
             }
         } chart: {
             if data.count >= 2 && !tickers.isEmpty {
@@ -694,13 +803,7 @@ struct DashboardFundSizeChart: View {
                 .chartLegend(.hidden)
                 .frame(height: Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Total Fund Size", entries: data, lazyDescriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
-                    tickers.prefix(5).enumerated().map { i, ticker in
-                        ChartReadoutLine(
-                            label: ticker,
-                            value: formatCurrency(pt.perFundValues[ticker] ?? 0),
-                            color: fundColors[i % fundColors.count]
-                        )
-                    }
+                    Self.readoutLines(for: pt, tickers: tickers, colors: fundColors)
                 }
             } else {
                 emChartPlaceholder
@@ -895,8 +998,8 @@ struct DashboardMarginChart: View {
         if !marginData.isEmpty {
             EMChartCard(title: "Margin") {
                 if let last = marginData.last {
-                    LegendLine(color: .green, style: .solid, label: "Avail: \(formatCurrency(last.marginAccess))")
-                    LegendLine(color: .red, style: .dashed, label: "Borrow: \(formatCurrency(last.marginBorrowed))")
+                    LegendLine(color: .chartGreen, style: .solid, label: "Avail: \(formatCurrency(last.marginAccess))")
+                    LegendLine(color: .chartRed, style: .dashed, label: "Borrow: \(formatCurrency(last.marginBorrowed))")
                 }
             } chart: {
                 if marginData.count >= 2 {
@@ -908,24 +1011,24 @@ struct DashboardMarginChart: View {
                         AreaMark(x: .value("Date", d), y: .value("Amount", pt.marginBorrowed), stacking: .unstacked)
                             .foregroundStyle(by: .value("Series", "Borrow"))
                             .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Amount", pt.marginAccess))
-                            .foregroundStyle(by: .value("Series", "Avail"))
+                        LineMark(x: .value("Date", d), y: .value("Amount", pt.marginAccess), series: .value("Line", "Avail"))
+                            .foregroundStyle(Color.chartGreen)
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Amount", pt.marginBorrowed))
-                            .foregroundStyle(by: .value("Series", "Borrow"))
+                        LineMark(x: .value("Date", d), y: .value("Amount", pt.marginBorrowed), series: .value("Line", "Borrow"))
+                            .foregroundStyle(Color.chartRed)
                             .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
-                    .chartForegroundStyleScale(["Avail": Color.green.opacity(0.6), "Borrow": Color.red.opacity(0.6)])
+                    .chartForegroundStyleScale(["Avail": Color.chartGreen.opacity(0.22), "Borrow": Color.chartRed.opacity(0.22)])
                     .chartXAxis { emDateAxisTemporal() }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
                     .frame(height: Layout.dashboardChartHeight)
                     .accessibleChartInspection(title: "Margin", entries: marginData, lazyDescriptor: makeChartDescriptor(data: marginData)) { pt in
                         [
-                            ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
-                            ChartReadoutLine(label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .red),
+                            ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .chartGreen, style: .solid),
+                            ChartReadoutLine(label: "Borrowed", value: formatCurrency(pt.marginBorrowed), color: .chartRed, style: .dashed),
                         ]
                     }
                 } else {

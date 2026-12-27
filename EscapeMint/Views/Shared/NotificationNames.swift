@@ -5,6 +5,7 @@ extension Notification.Name {
     static let selectFund = Notification.Name("selectFund")
     static let selectDashboard = Notification.Name("selectDashboard")
     static let selectBacktest = Notification.Name("selectBacktest")
+    static let selectPlatforms = Notification.Name("selectPlatforms")
     static let selectPlatform = Notification.Name("selectPlatform")
     static let showAddEntry = Notification.Name("showAddEntry")
 }
@@ -63,6 +64,11 @@ extension NotificationCenter {
     /// Post `.selectBacktest` (no payload).
     func postSelectBacktest() {
         post(name: .selectBacktest, object: nil)
+    }
+
+    /// Post `.selectPlatforms` (no payload).
+    func postSelectPlatforms() {
+        post(name: .selectPlatforms, object: nil)
     }
 }
 

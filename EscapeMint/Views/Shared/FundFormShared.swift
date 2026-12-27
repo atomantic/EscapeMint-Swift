@@ -155,10 +155,14 @@ func fundFormTipToggle(_ label: String, tip: String, isOn: Binding<Bool>, style:
     case .grouped:
         dcaTipToggle(label, tip: tip, isOn: isOn)
     case .macCard:
-        Toggle(isOn: isOn) {
+        HStack(spacing: 12) {
             InfoTipLabel(label: label, tip: tip)
                 .font(.callout)
                 .foregroundStyle(.textSecondary)
+            Spacer(minLength: 12)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .accessibilityLabel(label)
         }
         .frame(maxWidth: .infinity)
         .frame(minHeight: 44)

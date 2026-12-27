@@ -111,16 +111,31 @@ func buildCashSyncWrite(fundId: String, entry: FundEntry) -> (fundId: String, en
 
 struct QuickEntryFormContent: View {
     @Bindable var model: EntryFormModel
+    var showInlineTitle: Bool = false
     @State private var showOptional: Bool
 
-    init(model: EntryFormModel) {
+    init(model: EntryFormModel, showInlineTitle: Bool = false) {
         self.model = model
+        self.showInlineTitle = showInlineTitle
         let key = AppStorageKeys.addEntryShowOptional(fundId: model.fundId)
         _showOptional = State(initialValue: UserDefaults.standard.object(forKey: key) == nil ? true : UserDefaults.standard.bool(forKey: key))
     }
 
     var body: some View {
         Form {
+            #if os(iOS)
+            if showInlineTitle {
+                Section {
+                    Text(model.isCash ? "Cash Balance Entry" : "Add Entry")
+                        .font(.title2.bold())
+                        .foregroundStyle(.textPrimary)
+                        .sectionHeading()
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+                }
+            }
+            #endif
             if model.isCash {
                 cashForm
             } else {
@@ -175,6 +190,13 @@ struct QuickEntryFormContent: View {
 
     @ViewBuilder
     private var tradingForm: some View {
+        FormValidationBanner(
+            message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
+            actionTitle: "Expand Optional"
+        ) {
+            showOptional = true
+        }
+
         if let rec = model.liveRecommendation {
             Section {
                 HStack(alignment: .center, spacing: 12) {
@@ -259,8 +281,7 @@ struct QuickEntryFormContent: View {
             }
             NumericFieldRow(label: "Deposit ($)", text: $model.deposit)
             NumericFieldRow(label: "Withdrawal ($)", text: $model.withdrawal, sign: "-")
-            TextField("Notes", text: $model.notes)
-                .accessibilityLabel("Notes")
+            LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: $model.notes)
         } header: {
             CollapsibleSectionHeader(isExpanded: showOptional) {
                 showOptional.toggle()
