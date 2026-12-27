@@ -171,7 +171,7 @@ struct QuickEntryFormContent: View {
             }
             #endif
             if model.isCash {
-                cashForm
+                CashEntryFormSection(model: model)
             } else {
                 tradingForm
             }
@@ -179,44 +179,6 @@ struct QuickEntryFormContent: View {
         .formStyle(.grouped)
         .onChange(of: showOptional) { _, newValue in
             UserDefaults.standard.set(newValue, forKey: AppStorageKeys.addEntryShowOptional(fundId: model.fundId))
-        }
-    }
-
-    // MARK: - Cash Fund Form
-
-    @ViewBuilder
-    private var cashForm: some View {
-        Section {
-            DatePicker("Date", selection: $model.date, displayedComponents: .date)
-            NumericFieldRow(label: "Cash Balance Before ($)", text: $model.equity)
-            NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
-            HStack {
-                Text("Cash Balance After ($)")
-                    .foregroundStyle(.textSecondary)
-                Spacer()
-                if let after = model.projectedCashBalanceAfter {
-                    Text(formatCurrency(after, decimals: model.dd))
-                        .fontWeight(.medium)
-                        .foregroundStyle(.textPrimary)
-                } else {
-                    Text("—")
-                        .foregroundStyle(.destructiveText)
-                }
-            }
-        } footer: {
-            cashEntryAmountFooter(errorMessage: model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
-        }
-
-        Section("Details") {
-            cashEntryDetailRows(
-                feeLabel: "Fee ($)",
-                supportsMargin: model.features.supportsMargin,
-                cashInterest: $model.cashInterest,
-                feeOrExpense: $model.fee,
-                marginAvailable: $model.marginAvailable,
-                marginBorrowed: $model.marginBorrowed,
-                notes: $model.notes
-            )
         }
     }
 

@@ -18,15 +18,6 @@ struct EntrySheetView: View {
     @State private var saveError: String? = nil
     @State private var showSaveError = false
 
-    private func handleCancel() {
-        guard !isSaving else { return }
-        if model.isDirty {
-            showDiscardConfirm = true
-        } else {
-            dismiss()
-        }
-    }
-
     init(fund: FundData, onSaved: @escaping () -> Void) {
         self.fund = fund
         self.onSaved = onSaved
@@ -86,8 +77,12 @@ struct EntrySheetView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { handleCancel() }
-                        .disabled(isSaving)
+                    Button("Cancel") {
+                        dismissIfNotSaving(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
+                            dismiss()
+                        }
+                    }
+                    .disabled(isSaving)
                 }
                 #if os(iOS)
                 ToolbarItem(placement: .principal) {

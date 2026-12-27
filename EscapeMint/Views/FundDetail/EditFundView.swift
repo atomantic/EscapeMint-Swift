@@ -63,15 +63,6 @@ struct EditFundView: View {
         currentSnapshot != baselineSnapshot
     }
 
-    private func handleCancel() {
-        guard !isSaving else { return }
-        if isDirty {
-            showDiscardConfirm = true
-        } else {
-            dismiss()
-        }
-    }
-
     var accumulate: Bool { fields.accumulate }
     var manageCash: Bool { fields.manageCash }
 
@@ -178,8 +169,12 @@ struct EditFundView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { handleCancel() }
-                        .disabled(isSaving)
+                    Button("Cancel") {
+                        dismissIfNotSaving(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
+                            dismiss()
+                        }
+                    }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
