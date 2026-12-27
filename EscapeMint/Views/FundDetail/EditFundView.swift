@@ -5,8 +5,13 @@ struct EditFundView: View {
 
     @Environment(\.dismiss) private var dismiss
     let fund: FundData
+    private let store: FundDataStore?
     let onSaved: (String) -> Void
     var onDeleted: (() -> Void)?
+
+    private var activeStore: FundDataStore {
+        store ?? .shared
+    }
 
     @State private var platform: String
     @State private var ticker: String
@@ -70,8 +75,14 @@ struct EditFundView: View {
     var accumulate: Bool { fields.accumulate }
     var manageCash: Bool { fields.manageCash }
 
-    init(fund: FundData, onSaved: @escaping (String) -> Void, onDeleted: (() -> Void)? = nil) {
+    init(
+        fund: FundData,
+        store: FundDataStore? = nil,
+        onSaved: @escaping (String) -> Void,
+        onDeleted: (() -> Void)? = nil
+    ) {
         self.fund = fund
+        self.store = store
         self.onSaved = onSaved
         self.onDeleted = onDeleted
         let initialPlatform = fund.platform
@@ -110,8 +121,13 @@ struct EditFundView: View {
         )
     }
 
-    init(fund: FundData, onSaved: @escaping () -> Void, onDeleted: (() -> Void)? = nil) {
-        self.init(fund: fund, onSaved: { _ in onSaved() }, onDeleted: onDeleted)
+    init(
+        fund: FundData,
+        store: FundDataStore? = nil,
+        onSaved: @escaping () -> Void,
+        onDeleted: (() -> Void)? = nil
+    ) {
+        self.init(fund: fund, store: store, onSaved: { _ in onSaved() }, onDeleted: onDeleted)
     }
 
     private var isTradingFund: Bool {
@@ -265,7 +281,7 @@ struct EditFundView: View {
 
     private var identityError: String? {
         fundIdentityValidationError(platform: platform, ticker: ticker)
-            ?? FundDataStore.shared.renameConflict(oldId: fund.id, platform: platform, ticker: ticker)
+            ?? activeStore.renameConflict(oldId: fund.id, platform: platform, ticker: ticker)
     }
 
     private var platformAccessibilityHint: String {
@@ -427,7 +443,7 @@ struct EditFundView: View {
         let normalizedNewId = "\(cleanPlatform)-\(cleanTicker)"
         let identityChanged = (platformChanged || tickerChanged) && normalizedNewId != normalizedOldId
 
-        let store = FundDataStore.shared
+        let store = activeStore
         Task {
             let ok: Bool
             let resultingId: String
@@ -459,8 +475,9 @@ struct EditFundView: View {
     private func deleteFund() {
         guard !isSaving else { return }
         isSaving = true
+        let store = activeStore
         Task {
-            await FundDataStore.shared.deleteFund(id: fund.id)
+            await store.deleteFund(id: fund.id)
             dismiss()
             onDeleted?() ?? onSaved(fund.id)
         }

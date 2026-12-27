@@ -68,7 +68,10 @@ final class FormValidationTests: XCTestCase {
     }
 
     @MainActor
-    func testEditFundPreservesZeroIntervalRoundTrip() {
+    func testEditFundPreservesZeroIntervalRoundTrip() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
         let zeroIntervalFund = FundData(
             platform: "coinbase",
             ticker: "zero",
@@ -85,8 +88,10 @@ final class FormValidationTests: XCTestCase {
             ),
             entries: []
         )
+        let added = await store.addFunds([zeroIntervalFund])
+        XCTAssertTrue(added)
 
-        let view = EditFundView(fund: zeroIntervalFund, onSaved: {})
+        let view = EditFundView(fund: zeroIntervalFund, store: store, onSaved: {})
         XCTAssertTrue(view.canSave, "Existing fund with interval_days == 0 must remain editable/saveable")
         XCTAssertEqual(view.updatedConfig().interval_days, 0, "Zero interval_days must round-trip unchanged through Edit Fund")
 
@@ -98,8 +103,19 @@ final class FormValidationTests: XCTestCase {
             config: negativeIntervalConfig,
             entries: []
         )
-        let invalidView = EditFundView(fund: negativeIntervalFund, onSaved: {})
+        let invalidView = EditFundView(fund: negativeIntervalFund, store: store, onSaved: {})
         XCTAssertFalse(invalidView.canSave, "Negative interval_days must remain rejected")
+
+        var conflictingConfig = zeroIntervalFund.config
+        conflictingConfig.fund_id = "coinbase-other"
+        let conflictingFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: conflictingConfig,
+            entries: []
+        )
+        let conflictingView = EditFundView(fund: conflictingFund, store: store, onSaved: {})
+        XCTAssertFalse(conflictingView.canSave, "Rename conflicts in the store must still block saving")
     }
 
     // MARK: - Calc Price/Equity Readiness
