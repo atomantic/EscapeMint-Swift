@@ -171,15 +171,6 @@ jobs:
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
 
-      - name: Cache iOS DerivedData
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build
-          key: ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'EscapeMintUITests/**/*.swift', 'EscapeMintWidget/**/*.swift', 'Shared/**/*.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-
-            ${{ runner.os }}-ios-xcode-26.3-
-
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -275,15 +266,6 @@ jobs:
 
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
-
-      - name: Cache macOS DerivedData
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build-macos
-          key: ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'Shared/**/*.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-
-            ${{ runner.os }}-macos-xcode-26.3-
 
       - name: Generate Xcode project
         run: xcodegen generate

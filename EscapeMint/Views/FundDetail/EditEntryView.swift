@@ -63,6 +63,7 @@ struct EditEntryView: View {
                     } label: {
                         Label("Delete Entry", systemImage: "trash")
                     }
+                    .disabled(isSaving)
                 }
             }
             .formStyle(.grouped)
