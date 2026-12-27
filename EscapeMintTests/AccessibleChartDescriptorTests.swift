@@ -134,8 +134,61 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         XCTAssertEqual(levAxis.title, "Leverage")
         XCTAssertEqual(levAxis.valueDescriptionProvider(4.8), "4.80x")
 
-        // Leverage data points carry formatted leverage label
+        // Primary series (Cash & Margin Locked) plot on the Capital dollar Y-axis
+        for point in ax.series[0].dataPoints {
+            XCTAssertNotNil(point.yValue)
+            XCTAssertTrue(point.additionalValues.isEmpty)
+        }
+        for point in ax.series[1].dataPoints {
+            XCTAssertNotNil(point.yValue)
+            XCTAssertTrue(point.additionalValues.isEmpty)
+        }
+
+        // Leverage data points bind to additionalAxes[0] via additionalValues and do not plot on Capital Y-axis
+        let expectedLeverage = [2.0, 3.5, 4.8]
+        XCTAssertEqual(ax.series[2].dataPoints.count, expectedLeverage.count)
+        for (point, expected) in zip(ax.series[2].dataPoints, expectedLeverage) {
+            XCTAssertNil(point.yValue, "Leverage point must not plot on the primary Capital dollar Y-axis")
+            XCTAssertEqual(point.additionalValues.count, 1, "Leverage point must supply one additionalValues entry")
+            let boundValue = try XCTUnwrap(point.additionalValues.first).__number
+            XCTAssertEqual(boundValue, expected, accuracy: 0.001)
+        }
         XCTAssertTrue(ax.series[2].dataPoints.last?.label?.contains("4.80x") == true)
+    }
+
+    func testExplicitAdditionalAxisIndexBindsAdditionalValuesAndPreservesEquatable() throws {
+        let baseDate = parseISODate("2025-02-01")
+        let rows = [
+            (date: baseDate, label: "2025-02-01", cash: 5000.0, leverage: 1.5),
+            (date: baseDate.addingTimeInterval(86_400), label: "2025-02-02", cash: 5500.0, leverage: 2.25),
+        ]
+
+        let descriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "Capital & Leverage",
+                summary: "Dual-axis chart.",
+                points: rows,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "Capital",
+                yFormat: .currency(decimals: 2),
+                additionalAxes: [
+                    AccessibleChartNumericAxis(title: "Leverage", range: 0...5.0, format: .leverage)
+                ],
+                series: [
+                    AccessibleSeriesSpec(name: "Cash") { $0.cash },
+                    AccessibleSeriesSpec(name: "Leverage", format: .leverage, usesPrimaryYAxis: false, additionalAxisIndex: 0) { $0.leverage },
+                ]
+            )
+        )
+
+        XCTAssertEqual(descriptor.series[1].points[0], AccessibleChartPoint(x: baseDate.timeIntervalSinceReferenceDate, y: nil, additionalValues: [1.5], label: "\(formatTooltipDate("2025-02-01")): 1.50x"))
+        XCTAssertNotEqual(descriptor.series[1].points[0], descriptor.series[1].points[1])
+
+        let ax = descriptor.makeChartDescriptor()
+        let leveragePoint = try XCTUnwrap(ax.series[1].dataPoints.last)
+        XCTAssertNil(leveragePoint.yValue)
+        XCTAssertEqual(try XCTUnwrap(leveragePoint.additionalValues.first).__number, 2.25, accuracy: 0.001)
     }
 
     // MARK: - Categorical Sector / Pie Chart (No 6-Slice Truncation)
@@ -242,6 +295,30 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         )
         XCTAssertTrue(customPercent.hasPrefix("Custom:"))
         XCTAssertTrue(customPercent.contains("50.00%"))
+    }
+
+    func testChartBoundsButtonFieldLabelsAndHints() {
+        XCTAssertEqual(ChartBoundsButton.fieldTitle(isMin: true, isPercent: true), "Min (%)")
+        XCTAssertEqual(ChartBoundsButton.fieldTitle(isMin: false, isPercent: true), "Max (%)")
+        XCTAssertEqual(ChartBoundsButton.fieldTitle(isMin: true, isPercent: false), "Min ($)")
+        XCTAssertEqual(ChartBoundsButton.fieldTitle(isMin: false, isPercent: false), "Max ($)")
+
+        let minPctLabel = ChartBoundsButton.fieldAccessibilityLabel(isMin: true, isPercent: true)
+        let maxPctLabel = ChartBoundsButton.fieldAccessibilityLabel(isMin: false, isPercent: true)
+        let minUsdLabel = ChartBoundsButton.fieldAccessibilityLabel(isMin: true, isPercent: false)
+        let maxUsdLabel = ChartBoundsButton.fieldAccessibilityLabel(isMin: false, isPercent: false)
+
+        XCTAssertNotEqual(minPctLabel, maxPctLabel)
+        XCTAssertNotEqual(minUsdLabel, maxUsdLabel)
+        XCTAssertTrue(minPctLabel.contains("Minimum") && minPctLabel.contains("%"))
+        XCTAssertTrue(maxPctLabel.contains("Maximum") && maxPctLabel.contains("%"))
+        XCTAssertTrue(minUsdLabel.contains("Minimum") && minUsdLabel.contains("$"))
+        XCTAssertTrue(maxUsdLabel.contains("Maximum") && maxUsdLabel.contains("$"))
+
+        let pctHint = ChartBoundsButton.fieldAccessibilityHint(isPercent: true)
+        let usdHint = ChartBoundsButton.fieldAccessibilityHint(isPercent: false)
+        XCTAssertTrue(pctHint.contains("percentage") && pctHint.contains("automatic"))
+        XCTAssertTrue(usdHint.contains("dollar") && usdHint.contains("automatic"))
     }
 
     // MARK: - Equatable Stability (Hover Independence)
