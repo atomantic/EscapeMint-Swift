@@ -212,24 +212,45 @@ struct ValueChartView: View {
     let version: Int
     @State private var points: [ValuePoint]?
 
-    private var chartDescriptor: AccessibleChartDescriptor? {
+    private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let points, !points.isEmpty, let first = points.first, let last = points.last else { return nil }
         let d = config.dollarDec
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: "Value & Allocation",
-            summary: summary,
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
             points: points,
             date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Value",
-            yFormat: .currency(decimals: d),
-            series: [
-                AccessibleSeriesSpec(name: "Value", value: \.value),
-                AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                AccessibleSeriesSpec(name: "Target", value: \.target),
-            ]
+            seriesNames: ["Value", "Invested", "Target"]
+        ) { pt, hasher in
+            hasher.combine(pt.value)
+            hasher.combine(pt.invested)
+            hasher.combine(pt.target)
+        }
+        let key = AccessibleChartDescriptorKey(
+            title: "Value & Allocation",
+            summary: summary,
+            pointCount: points.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 3,
+            mode: "d=\(d)",
+            contentFingerprint: contentFingerprint
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: "Value & Allocation",
+                summary: summary,
+                points: points,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: d),
+                series: [
+                    AccessibleSeriesSpec(name: "Value", value: \.value),
+                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    AccessibleSeriesSpec(name: "Target", value: \.target),
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -272,7 +293,7 @@ struct ValueChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Value & Allocation", entries: points, descriptor: chartDescriptor) { pt in
+                .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let d = config.dollarDec
                     return [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
@@ -304,9 +325,9 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
     let priority: TaskPriority
     let compute: @Sendable () -> [Point]
     let makeMetadata: ([Point], ChartBounds?) -> (hasNegative: Bool, domain: ClosedRange<Double>)
-    let realized: (Point) -> Double
-    let liquid: (Point) -> Double
-    let formatValue: (Double) -> String
+    let realized: @Sendable (Point) -> Double
+    let liquid: @Sendable (Point) -> Double
+    let formatValue: @Sendable (Double) -> String
 
     @State private var points: [Point]?
     @State private var cachedMeta: (hasNegative: Bool, domain: ClosedRange<Double>)?
@@ -321,23 +342,50 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
         )
     }
 
-    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> AccessibleChartDescriptor? {
+    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized\(seriesSuffix) \(formatValue(realized(last))), Liquid\(seriesSuffix) \(formatValue(liquid(last)))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: title,
-            summary: summary,
+        let chartTitle = title
+        let axisTitle = yAxisTitle
+        let format = yFormat
+        let suffix = seriesSuffix
+        let realizedFn = realized
+        let liquidFn = liquid
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized\(suffix) \(formatValue(realizedFn(last))), Liquid\(suffix) \(formatValue(liquidFn(last)))."
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
             points: points,
             date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: yAxisTitle,
-            yFormat: yFormat,
+            seriesNames: ["Realized\(suffix)", "Liquid\(suffix)"]
+        ) { pt, hasher in
+            hasher.combine(realizedFn(pt))
+            hasher.combine(liquidFn(pt))
+        }
+        let key = AccessibleChartDescriptorKey(
+            title: chartTitle,
+            summary: summary,
+            pointCount: points.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: 2,
             yDomain: domain,
-            series: [
-                AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
-                AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
-            ]
+            bounds: bounds,
+            contentFingerprint: contentFingerprint
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.timeSeries(
+                title: chartTitle,
+                summary: summary,
+                points: points,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: axisTitle,
+                yFormat: format,
+                yDomain: domain,
+                series: [
+                    AccessibleSeriesSpec(name: "Realized\(suffix)", value: realizedFn),
+                    AccessibleSeriesSpec(name: "Liquid\(suffix)", value: liquidFn),
+                ]
+            )
+        }
     }
 
     var body: some View {
@@ -387,7 +435,7 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: title, entries: points, descriptor: descriptor) { pt in
+                .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
                     [
                         ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
                         ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue),
@@ -479,36 +527,78 @@ struct CapturedProfitChartView: View {
         hasExtracted: Bool,
         hasDividends: Bool,
         hasInterest: Bool
-    ) -> AccessibleChartDescriptor? {
+    ) -> LazyAccessibleChartDescriptor? {
         guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
         let dd = config.dollarDec
         var parts = ["Total \(formatCurrency(last.total, decimals: dd))"]
-        var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
-            AccessibleSeriesSpec(name: "Total", value: \.total)
-        ]
+        var seriesCount = 1
         if hasExtracted {
             parts.append("Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
-            specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
+            seriesCount += 1
         }
         if hasDividends {
             parts.append("Dividends \(formatCurrency(last.cumDividend, decimals: dd))")
-            specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
+            seriesCount += 1
         }
         if hasInterest {
             parts.append("Interest \(formatCurrency(last.cumInterest, decimals: dd))")
-            specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
+            seriesCount += 1
         }
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
-        return AccessibleChartDescriptor.timeSeries(
-            title: "Captured Profit",
-            summary: summary,
+        var seriesNames = ["Total"]
+        if hasExtracted {
+            seriesNames.append("Extracted")
+        }
+        if hasDividends {
+            seriesNames.append("Dividends")
+        }
+        if hasInterest {
+            seriesNames.append("Interest")
+        }
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
             points: points,
             date: \.dateValue,
-            dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: "Captured Profit",
-            yFormat: .currency(decimals: dd),
-            series: specs
+            seriesNames: seriesNames
+        ) { pt, hasher in
+            hasher.combine(pt.total)
+            if hasExtracted { hasher.combine(pt.cumExtracted) }
+            if hasDividends { hasher.combine(pt.cumDividend) }
+            if hasInterest { hasher.combine(pt.cumInterest) }
+        }
+        let key = AccessibleChartDescriptorKey(
+            title: "Captured Profit",
+            summary: summary,
+            pointCount: points.count,
+            firstDate: first.dateValue,
+            lastDate: last.dateValue,
+            seriesCount: seriesCount,
+            mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)",
+            contentFingerprint: contentFingerprint
         )
+        return LazyAccessibleChartDescriptor(key: key) {
+            var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
+                AccessibleSeriesSpec(name: "Total", value: \.total)
+            ]
+            if hasExtracted {
+                specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
+            }
+            if hasDividends {
+                specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
+            }
+            if hasInterest {
+                specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
+            }
+            return AccessibleChartDescriptor.timeSeries(
+                title: "Captured Profit",
+                summary: summary,
+                points: points,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Captured Profit",
+                yFormat: .currency(decimals: dd),
+                series: specs
+            )
+        }
     }
 
     var body: some View {
@@ -565,7 +655,7 @@ struct CapturedProfitChartView: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: "Captured Profit", entries: points, descriptor: descriptor) { pt in
+                .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                     let dd = config.dollarDec
                     var lines: [ChartReadoutLine] = []
                     if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }

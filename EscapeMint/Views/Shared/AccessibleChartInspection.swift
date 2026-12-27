@@ -214,6 +214,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     let title: String
     let entries: [T]
     let descriptor: AccessibleChartDescriptor?
+    let lazyDescriptor: LazyAccessibleChartDescriptor?
     let usesChartXSelection: Bool
     let readoutLines: (T) -> [ChartReadoutLine]
 
@@ -223,6 +224,36 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     @State private var isHoveringContainer = false
     @State private var isSelectionPinned = false
     @FocusState private var isFocused: Bool
+
+    init(
+        title: String,
+        entries: [T],
+        descriptor: AccessibleChartDescriptor? = nil,
+        usesChartXSelection: Bool = true,
+        readoutLines: @escaping (T) -> [ChartReadoutLine]
+    ) {
+        self.title = title
+        self.entries = entries
+        self.descriptor = descriptor
+        self.lazyDescriptor = nil
+        self.usesChartXSelection = usesChartXSelection
+        self.readoutLines = readoutLines
+    }
+
+    init(
+        title: String,
+        entries: [T],
+        lazyDescriptor: LazyAccessibleChartDescriptor?,
+        usesChartXSelection: Bool = true,
+        readoutLines: @escaping (T) -> [ChartReadoutLine]
+    ) {
+        self.title = title
+        self.entries = entries
+        self.descriptor = nil
+        self.lazyDescriptor = lazyDescriptor
+        self.usesChartXSelection = usesChartXSelection
+        self.readoutLines = readoutLines
+    }
 
     private var activeIndex: Int? {
         guard let idx = hoverIndex, idx >= 0, idx < entries.count else { return nil }
@@ -244,7 +275,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                     handleKeyPress(press)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(descriptor?.accessibilityLabel ?? title)
+                .accessibilityLabel(lazyDescriptor?.accessibilityLabel ?? descriptor?.accessibilityLabel ?? title)
                 .accessibilityValue(
                     ChartScrubbing.accessibilityValue(
                         entries: entries,
@@ -263,7 +294,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                 .accessibilityAction(named: "Clear selection") {
                     clearSelection()
                 }
-                .optionalChartDescriptor(descriptor)
+                .optionalChartDescriptor(descriptor, lazyDescriptor: lazyDescriptor)
 
             if let idx = activeIndex {
                 let entry = entries[idx]
@@ -457,8 +488,13 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
 
 private extension View {
     @ViewBuilder
-    func optionalChartDescriptor(_ descriptor: AccessibleChartDescriptor?) -> some View {
-        if let descriptor {
+    func optionalChartDescriptor(
+        _ descriptor: AccessibleChartDescriptor?,
+        lazyDescriptor: LazyAccessibleChartDescriptor?
+    ) -> some View {
+        if let lazyDescriptor {
+            self.accessibilityChartDescriptor(lazyDescriptor)
+        } else if let descriptor {
             self.accessibilityChartDescriptor(descriptor)
         } else {
             self
@@ -481,6 +517,26 @@ extension View {
                 title: title,
                 entries: entries,
                 descriptor: descriptor,
+                usesChartXSelection: usesChartXSelection,
+                readoutLines: readoutLines
+            )
+        )
+    }
+
+    /// Attaches unified keyboard, VoiceOver, touch, and hover-safe pointer inspection
+    /// (plus optional lazily constructed Audio Graphs `AXChartDescriptor`) to an interactive chart plot.
+    func accessibleChartInspection<T: DateIdentifiable>(
+        title: String,
+        entries: [T],
+        lazyDescriptor: LazyAccessibleChartDescriptor?,
+        usesChartXSelection: Bool = true,
+        readoutLines: @escaping (T) -> [ChartReadoutLine]
+    ) -> some View {
+        modifier(
+            AccessibleChartInspectionModifier(
+                title: title,
+                entries: entries,
+                lazyDescriptor: lazyDescriptor,
                 usesChartXSelection: usesChartXSelection,
                 readoutLines: readoutLines
             )
