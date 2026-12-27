@@ -21,6 +21,7 @@ struct SettingsView: View {
     @State private var fundCount = 0
     @State private var dataSize = "..."
     @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var exportCoordinator = BackupExportCoordinator()
     @State private var activity = DataActivityTracker.shared
     @State private var activeBanner: BannerMessage?
     @State private var showClearConfirm = false
@@ -45,12 +46,22 @@ struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
     #endif
 
+    private var isAppLocked: Bool {
+        auth.isEnabled && !auth.isUnlocked
+    }
+
     var body: some View {
         tabContainer
             .task { await notifications.checkAuthorization() }
             .task(id: store.revision) { await refreshStats() }
             .onAppear {
                 importCoordinator.onImportCompleted = { await refreshStats() }
+            }
+            .onChange(of: isAppLocked, initial: true) { _, locked in
+                exportCoordinator.setPresentationSuppressed(locked)
+            }
+            .onDisappear {
+                exportCoordinator.invalidateActiveExport()
             }
             .onChange(of: store.isICloud) { Task { await refreshStats() } }
             .onChange(of: scenePhase) { _, newPhase in
@@ -63,13 +74,10 @@ struct SettingsView: View {
                     postAccessibilityAnnouncement(newError, priority: .error)
                 }
             }
-            .onChange(of: notifications.permissionDeniedMessage, initial: true) { _, message in
-                guard let message else { return }
-                presentBanner(
-                    message,
-                    severity: .warning,
-                    onDismiss: { notifications.permissionDeniedMessage = nil }
-                )
+            .onChange(of: notifications.permissionDeniedMessage) { _, message in
+                guard let message, !message.isEmpty else { return }
+                postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
+                notifications.permissionDeniedMessage = nil
             }
             .onChange(of: importCoordinator.bannerMessage?.id) { _, _ in
                 guard let incoming = importCoordinator.bannerMessage else { return }
@@ -227,15 +235,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if let error = auth.settingError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                InlineFeedbackView(message: error, severity: .error)
             }
         } header: {
             Text("Security")
         } footer: {
             #if os(iOS)
             Text("Biometric authentication hides your portfolio from widgets, Siri, Shortcuts, and Spotlight even while the app is unlocked. Local funds and backups remain accessible in Files.")
+            #else
+            Text("Biometric authentication hides your portfolio from Spotlight and clears delivered notifications even while the app is unlocked. Local funds and backups remain accessible in Finder.")
             #endif
         }
 
@@ -245,13 +253,25 @@ struct SettingsView: View {
                 set: { enabled in Task { await notifications.setEnabled(enabled) } }
             ))
             if notifications.isEnabled && notifications.isAuthorized {
+                let metadata = notifications.scheduleMetadata
                 LabeledContent("Scheduled Reminders", value: "\(notifications.scheduledReminderCount)")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(metadata.scheduleDescription)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let skippedSummary = metadata.skippedSummary {
+                        Text(skippedSummary)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             if notifications.isPermissionDenied {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Notifications are turned off in System Settings. Enable them to receive DCA reminders.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    InlineFeedbackView(
+                        message: "Notifications are turned off in System Settings. Enable them to receive DCA reminders.",
+                        severity: .warning
+                    )
                     Button {
                         Self.openNotificationSettings()
                     } label: {
@@ -290,7 +310,7 @@ struct SettingsView: View {
             LabeledContent("Funds", value: "\(fundCount)")
             LabeledContent("Data Size", value: dataSize)
             if let error = store.readError {
-                Text(error).foregroundStyle(.secondary)
+                InlineFeedbackView(message: error, severity: .error)
             } else if store.pendingFundCount > 0 {
                 let unreadable = store.unreadableFundIds.count
                 if store.pendingFundCount > unreadable {
@@ -303,9 +323,7 @@ struct SettingsView: View {
             if store.isICloud {
                 if let monitoringError = ICloudSyncMonitor.shared.monitoringError {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(monitoringError, systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                        InlineFeedbackView(message: monitoringError, severity: .warning)
                         Button("Retry Live Sync") {
                             ICloudSyncMonitor.shared.retryMonitoring()
                         }
@@ -615,26 +633,17 @@ struct SettingsView: View {
     private func exportBackup() {
         runDataOperation(.exportBackup) {
             do {
-                let url = try await FundDataStore.shared.exportToBackupJSON()
                 #if os(macOS)
-                let panel = NSSavePanel()
-                panel.title = "Save Backup"
-                panel.nameFieldStringValue = url.lastPathComponent
-                panel.allowedContentTypes = [.json]
-                let response: NSApplication.ModalResponse
-                if let window = NSApp.keyWindow {
-                    response = await panel.beginSheetModal(for: window)
-                } else {
-                    response = panel.runModal()
-                }
-                if response == .OK, let dest = panel.url {
-                    try Self.writeBackupAtomically(from: url, to: dest)
+                let outcome = try await exportCoordinator.exportBackup()
+                if case .saved = outcome {
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else
+                let url = try await FundDataStore.shared.exportToBackupJSON()
                 backupShareItem = BackupShareItem(url: url)
                 #endif
             } catch {
+                guard !isAppLocked else { return }
                 let message = "Export failed. \(error.localizedDescription)"
                 presentBanner(
                     message,
@@ -809,6 +818,168 @@ private struct SettingsAppIcon: View {
 struct BackupShareItem: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+/// Lock-aware coordinator for macOS backup save-panel export.
+/// Tracks the active `NSSavePanel` weakly, bumps a generation token on lock or view
+/// disappearance, verifies unlocked state before presenting and before writing, and
+/// cleans up the temporary export file as soon as the export finishes or cancels.
+@MainActor
+@Observable
+final class BackupExportCoordinator {
+    struct Operations: Sendable {
+        var exportToBackupJSON: @Sendable () async throws -> URL
+        var writeBackupAtomically: @Sendable (URL, URL) throws -> Void
+        var removeTemporaryFile: @Sendable (URL) -> Void
+
+        static let live = Operations(
+            exportToBackupJSON: {
+                try await FundDataStore.shared.exportToBackupJSON()
+            },
+            writeBackupAtomically: { sourceURL, destinationURL in
+                try SettingsView.writeBackupAtomically(from: sourceURL, to: destinationURL)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+    }
+
+    enum ExportOutcome: Equatable, Sendable {
+        case saved(URL)
+        case cancelled
+        case blockedByLock
+    }
+
+    typealias SavePanelPresenter = @MainActor (
+        _ suggestedFilename: String,
+        _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
+    ) async -> URL?
+
+    private(set) var isPresentationSuppressed = false
+    private(set) var exportGeneration = 0
+    #if os(macOS)
+    private weak var activeSavePanel: NSSavePanel?
+    #endif
+    private var activeCancelHandler: (@MainActor () -> Void)?
+
+    private let operations: Operations
+    private let isUnlocked: @MainActor () -> Bool
+    private let savePanelPresenterOverride: SavePanelPresenter?
+
+    init(
+        operations: Operations = .live,
+        isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
+        presentSavePanel: SavePanelPresenter? = nil
+    ) {
+        self.operations = operations
+        self.isUnlocked = isUnlocked
+        self.savePanelPresenterOverride = presentSavePanel
+    }
+
+    func setPresentationSuppressed(_ suppressed: Bool) {
+        isPresentationSuppressed = suppressed
+        if suppressed {
+            invalidateActiveExport()
+        }
+    }
+
+    /// Cancels any active save panel and invalidates in-flight export generations.
+    func invalidateActiveExport() {
+        exportGeneration &+= 1
+        #if os(macOS)
+        if let panel = activeSavePanel {
+            activeSavePanel = nil
+            panel.cancel(nil)
+        }
+        #endif
+        if let cancel = activeCancelHandler {
+            activeCancelHandler = nil
+            cancel()
+        }
+    }
+
+    func shouldAcceptExport(generation: Int) -> Bool {
+        !isPresentationSuppressed && isUnlocked() && exportGeneration == generation
+    }
+
+    func exportBackup() async throws -> ExportOutcome {
+        guard !isPresentationSuppressed && isUnlocked() else {
+            return .blockedByLock
+        }
+
+        exportGeneration &+= 1
+        let generation = exportGeneration
+
+        let url = try await operations.exportToBackupJSON()
+        defer {
+            operations.removeTemporaryFile(url)
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
+
+        let destinationURL: URL?
+        if let presenter = savePanelPresenterOverride {
+            destinationURL = await presenter(url.lastPathComponent) { [weak self] cancel in
+                guard let self, self.shouldAcceptExport(generation: generation) else {
+                    cancel()
+                    return
+                }
+                self.activeCancelHandler = cancel
+            }
+            if exportGeneration == generation {
+                activeCancelHandler = nil
+            }
+        } else {
+            #if os(macOS)
+            destinationURL = await presentLiveSavePanel(suggestedFilename: url.lastPathComponent)
+            #else
+            destinationURL = nil
+            #endif
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
+        guard let destinationURL else {
+            return .cancelled
+        }
+
+        try operations.writeBackupAtomically(url, destinationURL)
+        return .saved(destinationURL)
+    }
+
+    #if os(macOS)
+    private func presentLiveSavePanel(suggestedFilename: String) async -> URL? {
+        await withCheckedContinuation { continuation in
+            let panel = NSSavePanel()
+            panel.title = "Save Backup"
+            panel.nameFieldStringValue = suggestedFilename
+            panel.allowedContentTypes = [.json]
+
+            activeSavePanel = panel
+
+            let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                if let self, self.activeSavePanel === panel {
+                    self.activeSavePanel = nil
+                }
+                if response == .OK, let dest = panel.url {
+                    continuation.resume(returning: dest)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
+
+            if let window = NSApp.keyWindow {
+                panel.beginSheetModal(for: window, completionHandler: handleResponse)
+            } else {
+                panel.begin(completionHandler: handleResponse)
+            }
+        }
+    }
+    #endif
 }
 
 #if os(iOS)

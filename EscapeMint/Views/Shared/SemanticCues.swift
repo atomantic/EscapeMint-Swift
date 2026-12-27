@@ -51,6 +51,7 @@ struct TrendTableCell: View {
     let color: Color
     let trend: MetricTrend
     var alignment: Alignment = .trailing
+    var minWidth: CGFloat?
 
     var accessibilityText: String {
         let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
@@ -70,7 +71,7 @@ struct TrendTableCell: View {
                 .minimumScaleFactor(0.75)
         }
         .foregroundStyle(color)
-        .frame(maxWidth: .infinity, alignment: alignment)
+        .frame(minWidth: minWidth, maxWidth: .infinity, alignment: alignment)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }

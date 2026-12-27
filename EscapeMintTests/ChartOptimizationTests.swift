@@ -132,6 +132,80 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(customMeta.domain, -100.0...500.0)
     }
 
+    func testDerivativesDualSeriesMetadataAppliesAPYAutoBoundsAndClamping() throws {
+        let points = [
+            makeDerivativesPoint(date: "2025-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: -50, capturedProfit: 10, liquidAPY: -0.15, realizedAPY: 0.05),
+            makeDerivativesPoint(date: "2025-01-02", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 100, capturedProfit: 40, liquidAPY: 0.12, realizedAPY: 0.10),
+            makeDerivativesPoint(date: "2025-01-03", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 250, capturedProfit: 80, liquidAPY: 0.25, realizedAPY: 0.18),
+            makeDerivativesPoint(date: "2025-01-04", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 5000, capturedProfit: 120, liquidAPY: 6.50, realizedAPY: 0.22),
+        ]
+
+        // APY (isPercent: true) applies apyAutoBounds when user bounds are nil
+        let apyMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: true,
+            primary: \.liquidAPY,
+            secondary: \.realizedAPY
+        )
+        let allAPY = points.flatMap { [$0.liquidAPY, $0.realizedAPY] }
+        let expectedAuto = try XCTUnwrap(apyAutoBounds(allAPY))
+        XCTAssertTrue(apyMeta.hasNegative)
+        XCTAssertEqual(apyMeta.effectiveBounds, expectedAuto)
+        XCTAssertEqual(apyMeta.domain, chartYDomain(expectedAuto, points: allAPY))
+        XCTAssertEqual(apyMeta.domain.clamping(6.50), apyMeta.domain.upperBound, accuracy: 1e-9)
+        XCTAssertEqual(apyMeta.domain.clamping(-5.0), apyMeta.domain.lowerBound, accuracy: 1e-9)
+        XCTAssertEqual(apyMeta.domain.clamping(0.20), 0.20, accuracy: 1e-9)
+
+        // Explicit user bounds override auto-bounds
+        let userBounds = ChartBounds(yMin: -0.25, yMax: 0.75)
+        let customApyMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: userBounds,
+            isPercent: true,
+            primary: \.liquidAPY,
+            secondary: \.realizedAPY
+        )
+        XCTAssertEqual(customApyMeta.effectiveBounds, userBounds)
+        XCTAssertEqual(customApyMeta.domain, -0.25...0.75)
+        XCTAssertEqual(customApyMeta.domain.clamping(6.50), 0.75, accuracy: 1e-9)
+
+        // P&L (isPercent: false) does not apply apyAutoBounds, but clamps to explicit bounds
+        let plMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: false,
+            primary: \.liquidPL,
+            secondary: \.capturedProfit
+        )
+        XCTAssertTrue(plMeta.hasNegative)
+        XCTAssertNil(plMeta.effectiveBounds)
+        XCTAssertEqual(plMeta.domain, -50.0...5000.0)
+
+        let clampedPlMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: ChartBounds(yMin: -100, yMax: 500),
+            isPercent: false,
+            primary: \.liquidPL,
+            secondary: \.capturedProfit
+        )
+        XCTAssertEqual(clampedPlMeta.domain, -100.0...500.0)
+        XCTAssertEqual(clampedPlMeta.domain.clamping(5000), 500.0, accuracy: 1e-9)
+        XCTAssertEqual(clampedPlMeta.domain.clamping(-500), -100.0, accuracy: 1e-9)
+    }
+
+    func testChartBoundsButtonUnitLabels() {
+        XCTAssertEqual(ChartBoundsButton.boundsUnit(isPercent: true), "%")
+        XCTAssertEqual(ChartBoundsButton.minFieldLabel(isPercent: true), "Min (%)")
+        XCTAssertEqual(ChartBoundsButton.maxFieldLabel(isPercent: true), "Max (%)")
+        XCTAssertEqual(ChartBoundsButton.fieldPlaceholder(isPercent: true), "Auto (%)")
+
+        XCTAssertEqual(ChartBoundsButton.boundsUnit(isPercent: false), "$")
+        XCTAssertEqual(ChartBoundsButton.minFieldLabel(isPercent: false), "Min ($)")
+        XCTAssertEqual(ChartBoundsButton.maxFieldLabel(isPercent: false), "Max ($)")
+        XCTAssertEqual(ChartBoundsButton.fieldPlaceholder(isPercent: false), "Auto ($)")
+    }
+
     // MARK: - Derivatives Chart Metadata
 
     func testDerivativesPriceChartDataFilteringAndClamping() {
@@ -289,7 +363,11 @@ final class ChartOptimizationTests: XCTestCase {
         avgEntry: Double,
         liqPrice: Double,
         position: Double,
-        leverage: Double
+        leverage: Double,
+        liquidPL: Double = 150,
+        capturedProfit: Double = 50,
+        liquidAPY: Double = 0.2,
+        realizedAPY: Double = 0.1
     ) -> DerivativesChartPoint {
         DerivativesChartPoint(
             id: date,
@@ -302,10 +380,10 @@ final class ChartOptimizationTests: XCTestCase {
             marginBalance: 2000,
             marginLocked: 500,
             leverage: leverage,
-            capturedProfit: 50,
-            liquidPL: 150,
-            realizedAPY: 0.1,
-            liquidAPY: 0.2,
+            capturedProfit: capturedProfit,
+            liquidPL: liquidPL,
+            realizedAPY: realizedAPY,
+            liquidAPY: liquidAPY,
             sumRealized: 50,
             sumFunding: 0,
             sumInterest: 0,
