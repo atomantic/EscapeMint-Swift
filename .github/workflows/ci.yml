@@ -156,6 +156,28 @@ jobs:
       - name: Generate and verify Xcode project
         run: ./scripts/lint.sh xcodegen
 
+      - name: Build iOS tests
+        run: |
+          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
+          # so UI test compile errors are caught in CI before local deploys.
+          #
+          # Build against the generic destination and boot the simulator only
+          # afterwards: on the 3-core runner a booting simulator competes with
+          # the compiler and slows this step down badly. A generic
+          # destination ignores ONLY_ACTIVE_ARCH, so pin the runner's arch.
+          xcodebuild build-for-testing \
+            -project EscapeMint.xcodeproj \
+            -scheme EscapeMint_iOS \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -skipPackagePluginValidation \
+            -skipMacroValidation
+
       - name: Select iOS simulator
         run: |
           DEVICE_ID=""
@@ -173,30 +195,7 @@ jobs:
 
           echo "IOS_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
 
-      - name: Start iOS simulator boot in background
-        run: |
-          # Boot runs while the builds compile; the wait step below blocks
-          # until the simulator is ready.
-          nohup xcrun simctl bootstatus "$IOS_DEVICE_ID" -b \
-            > "$RUNNER_TEMP/simboot.log" 2>&1 &
-
-      - name: Build iOS tests
-        run: |
-          # Build all EscapeMint_iOS test targets, including EscapeMintUITests,
-          # so UI test compile errors are caught in CI before local deploys.
-          xcodebuild build-for-testing \
-            -project EscapeMint.xcodeproj \
-            -scheme EscapeMint_iOS \
-            -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
-            -configuration Debug \
-            -derivedDataPath build \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation
-
-      - name: Wait for iOS simulator
+      - name: Boot iOS simulator
         run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
 
       - name: Run iOS tests
@@ -208,6 +207,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$IOS_DEVICE_ID" \
             -configuration Debug \
             -derivedDataPath build \
+            -collect-test-diagnostics never \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             -skipPackagePluginValidation \
