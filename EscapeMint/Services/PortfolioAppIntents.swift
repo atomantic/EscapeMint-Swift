@@ -38,6 +38,7 @@ struct PortfolioValueIntent: AppIntent {
         "Reports your total portfolio value and overall gain or loss."
     )
     static let openAppWhenRun = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
@@ -56,6 +57,7 @@ struct TopPerformerIntent: AppIntent {
         "Shows the fund with the highest gain in your portfolio."
     )
     static let openAppWhenRun = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
@@ -74,6 +76,7 @@ struct MorningSummaryIntent: AppIntent {
         "A morning briefing: portfolio value, overall gain, and any DCA actions due today."
     )
     static let openAppWhenRun = false
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {

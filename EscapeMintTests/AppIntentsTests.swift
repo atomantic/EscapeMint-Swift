@@ -1,4 +1,7 @@
 import XCTest
+#if os(iOS)
+import AppIntents
+#endif
 @testable import EscapeMint
 
 /// Tests the pure phrasing logic behind the Siri Shortcuts / App Intents.
@@ -49,6 +52,12 @@ final class AppIntentsTests: XCTestCase {
     // MARK: - Portfolio Value
 
     #if os(iOS)
+    func testPortfolioIntentsRequireDeviceAuthentication() {
+        XCTAssertEqual(PortfolioValueIntent.authenticationPolicy, .requiresAuthentication)
+        XCTAssertEqual(TopPerformerIntent.authenticationPolicy, .requiresAuthentication)
+        XCTAssertEqual(MorningSummaryIntent.authenticationPolicy, .requiresAuthentication)
+    }
+
     func testLockedExternalPortfolioResponseDoesNotExposeSnapshotValues() {
         let response = portfolioResponse(isExternalPortfolioLocked: true, PortfolioVoiceSummary.portfolioValue)
         XCTAssertEqual(response, lockedPortfolioMessage)
