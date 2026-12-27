@@ -956,13 +956,11 @@ actor FundStore {
                 } else if !hasBase {
                     plans.append(.mergeConfirmed(record, baseMetadata: nil))
                 } else {
-                    let base = FundFiles(id: id, in: synced)
-                    let baseMetadata = Self.syncedFundMetadata(for: base)
-                    pendingChecks.append(PendingChangeCheck(
-                        id: id,
-                        local: record.files,
-                        base: base
-                    ))
+                    let baseMetadata = queueOfflineChangeCheck(
+                        for: record,
+                        synced: synced,
+                        pendingChecks: &pendingChecks
+                    )
                     plans.append(.checkAndMerge(record, baseMetadata: baseMetadata))
                 }
                 continue
@@ -975,13 +973,11 @@ actor FundStore {
                 } else if !hasBase {
                     plans.append(.uploadNew(record))
                 } else {
-                    let base = FundFiles(id: id, in: synced)
-                    let baseMetadata = Self.syncedFundMetadata(for: base)
-                    pendingChecks.append(PendingChangeCheck(
-                        id: id,
-                        local: record.files,
-                        base: base
-                    ))
+                    let baseMetadata = queueOfflineChangeCheck(
+                        for: record,
+                        synced: synced,
+                        pendingChecks: &pendingChecks
+                    )
                     plans.append(.checkAndArchiveOrUpload(record, baseMetadata: baseMetadata))
                 }
                 continue
@@ -1035,9 +1031,14 @@ actor FundStore {
             }
 
             do {
+                let revalidated: (
+                    record: LocalFundRecord,
+                    expectedBaseMetadata: SyncedFundMetadata?,
+                    precomputedResult: Result<OfflineChangeCheckOutcome, any Error>?
+                )
                 switch plan {
                 case .skip:
-                    break
+                    continue
                 case .firstRun(let record):
                     guard Self.syncedFundMetadata(for: record.files) != nil else { continue }
                     let liveCloud = liveCloudState(for: record.id)
@@ -1050,18 +1051,13 @@ actor FundStore {
                         manifest: &manifest,
                         manifestDirty: &manifestDirty
                     )
-                case .mergeConfirmed(let record, let baseMetadata):
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: baseMetadata,
-                        precomputedResult: nil,
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
+                    continue
+                case .mergeConfirmed(let record, let baseMetadata),
+                     .archiveDeleted(let record, let baseMetadata),
+                     .repairMissingMember(let record, let baseMetadata):
+                    revalidated = (record, baseMetadata, nil)
+                case .uploadNew(let record):
+                    revalidated = (record, nil, nil)
                 case .checkAndMerge(let record, let baseMetadata):
                     if case .success(let outcome) = checkResults[record.id], !outcome.hasChanges {
                         let base = FundFiles(id: record.id, in: synced)
@@ -1078,66 +1074,22 @@ actor FundStore {
                             continue
                         }
                     }
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: baseMetadata,
-                        precomputedResult: checkResults[record.id],
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
-                case .archiveDeleted(let record, let baseMetadata):
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: baseMetadata,
-                        precomputedResult: nil,
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
-                case .uploadNew(let record):
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: nil,
-                        precomputedResult: nil,
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
+                    revalidated = (record, baseMetadata, checkResults[record.id])
                 case .checkAndArchiveOrUpload(let record, let baseMetadata):
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: baseMetadata,
-                        precomputedResult: checkResults[record.id],
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
-                case .repairMissingMember(let record, let baseMetadata):
-                    try executeRevalidatedMigration(
-                        id: record.id,
-                        local: record.files,
-                        synced: synced,
-                        expectedLocalMetadata: record.metadata,
-                        expectedBaseMetadata: baseMetadata,
-                        precomputedResult: nil,
-                        manifest: &manifest,
-                        manifestDirty: &manifestDirty,
-                        stats: &stats
-                    )
+                    revalidated = (record, baseMetadata, checkResults[record.id])
                 }
+
+                try executeRevalidatedMigration(
+                    id: revalidated.record.id,
+                    local: revalidated.record.files,
+                    synced: synced,
+                    expectedLocalMetadata: revalidated.record.metadata,
+                    expectedBaseMetadata: revalidated.expectedBaseMetadata,
+                    precomputedResult: revalidated.precomputedResult,
+                    manifest: &manifest,
+                    manifestDirty: &manifestDirty,
+                    stats: &stats
+                )
             } catch {
                 let fundID: String
                 switch plan {
@@ -1173,6 +1125,21 @@ actor FundStore {
         }
         if let firstError { throw firstError }
         return false
+    }
+
+    private func queueOfflineChangeCheck(
+        for record: LocalFundRecord,
+        synced: URL,
+        pendingChecks: inout [PendingChangeCheck]
+    ) -> SyncedFundMetadata? {
+        let base = FundFiles(id: record.id, in: synced)
+        let baseMetadata = Self.syncedFundMetadata(for: base)
+        pendingChecks.append(PendingChangeCheck(
+            id: record.id,
+            local: record.files,
+            base: base
+        ))
+        return baseMetadata
     }
 
     /// Revalidates live cloud presence, `.icloud` placeholders, local metadata, and
