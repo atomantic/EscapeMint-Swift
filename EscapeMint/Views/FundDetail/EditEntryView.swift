@@ -136,14 +136,6 @@ struct EditEntryView: View {
         )
     }
 
-    func validatedUpdatedEntry(amount: String, notes: String) -> FundEntry? {
-        model.buildEditedEntry(amountOverride: amount, notesOverride: notes)
-    }
-
-    func updatedEntry(amount: String, notes: String) -> FundEntry {
-        model.buildEditedEntry(amountOverride: amount, notesOverride: notes) ?? entry
-    }
-
     private func save() {
         guard !isSaving, let updated = model.buildEditedEntry() else { return }
         isSaving = true

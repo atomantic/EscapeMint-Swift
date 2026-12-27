@@ -1,5 +1,3 @@
-import Foundation
-
 // MARK: - Recorded Entry Values
 
 extension FundEntry {

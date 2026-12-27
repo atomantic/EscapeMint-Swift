@@ -1,5 +1,3 @@
-import Foundation
-
 enum AppStorageKeys {
     static let introCompleted = "escapemint-intro-completed"
     static let showIntroOnLaunch = "escapemint-show-intro-on-launch"

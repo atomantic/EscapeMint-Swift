@@ -65,20 +65,6 @@ extension View {
     }
 }
 
-/// Legacy auto-dismiss policy helper retained for compatibility with toast tests.
-enum ToastModifier {
-    nonisolated static func shouldAutoDismiss(
-        severity: ToastSeverity,
-        persistent: Bool?,
-        voiceOverEnabled: Bool,
-        isHovered: Bool,
-        isFocused: Bool
-    ) -> Bool {
-        let staysOpen = (persistent ?? false) || severity == .error || voiceOverEnabled
-        return !staysOpen && !isHovered && !isFocused
-    }
-}
-
 // MARK: - isWide helper
 
 /// Views that drive multi-column layouts off the horizontal size class.

@@ -372,35 +372,40 @@ final class CashSyncTests: XCTestCase {
 
 final class EditEntryTests: XCTestCase {
     @MainActor
-    private func editor(_ action: FundAction, type: FundType = .cash) -> EditEntryView {
+    private func editorModel(_ action: FundAction, type: FundType = .cash) -> EntryFormModel {
         let entry = FundEntry(date: "2025-01-01", value: 100, action: action, amount: 25.75)
-        return EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
-                             fundType: type, fundConfig: FundConfig(fund_type: type)) {}
+        return EntryFormModel.forEdit(
+            entry: entry,
+            entryIndex: 0,
+            fundId: "test-fund",
+            fundType: type,
+            fundConfig: FundConfig(fund_type: type)
+        )
     }
 
     @MainActor
-    func testCashRoundTrip() {
+    func testCashRoundTrip() throws {
         for action in [FundAction.WITHDRAW, .DEPOSIT] {
-            let view = editor(action)
-            let saved = view.updatedEntry(amount: view.amount, notes: "")
+            let model = editorModel(action)
+            let saved = try XCTUnwrap(model.buildEditedEntry(amountOverride: model.amount, notesOverride: ""))
             XCTAssertEqual(saved.action, action)
             XCTAssertEqual(saved.amount, 25.75)
         }
     }
 
     @MainActor
-    func testWithdrawalNoteOnly() {
-        let view = editor(.WITHDRAW)
-        let saved = view.updatedEntry(amount: view.amount, notes: "Correction")
+    func testWithdrawalNoteOnly() throws {
+        let model = editorModel(.WITHDRAW)
+        let saved = try XCTUnwrap(model.buildEditedEntry(amountOverride: model.amount, notesOverride: "Correction"))
         XCTAssertEqual(saved.notes, "Correction")
         XCTAssertEqual(saved.action, .WITHDRAW)
         XCTAssertEqual(saved.amount, 25.75)
     }
 
     @MainActor
-    func testCashSignChanges() {
-        let deposit = editor(.WITHDRAW).updatedEntry(amount: "25.75", notes: "")
-        let withdrawal = editor(.DEPOSIT).updatedEntry(amount: "-25.75", notes: "")
+    func testCashSignChanges() throws {
+        let deposit = try XCTUnwrap(editorModel(.WITHDRAW).buildEditedEntry(amountOverride: "25.75", notesOverride: ""))
+        let withdrawal = try XCTUnwrap(editorModel(.DEPOSIT).buildEditedEntry(amountOverride: "-25.75", notesOverride: ""))
         XCTAssertEqual(deposit.action, .DEPOSIT)
         XCTAssertEqual(withdrawal.action, .WITHDRAW)
         XCTAssertEqual(deposit.amount, 25.75)
@@ -408,9 +413,9 @@ final class EditEntryTests: XCTestCase {
     }
 
     @MainActor
-    func testStockWithdrawalKeepsPositiveAmount() {
-        let view = editor(.WITHDRAW, type: .stock)
-        let saved = view.updatedEntry(amount: view.amount, notes: "")
+    func testStockWithdrawalKeepsPositiveAmount() throws {
+        let model = editorModel(.WITHDRAW, type: .stock)
+        let saved = try XCTUnwrap(model.buildEditedEntry(amountOverride: model.amount, notesOverride: ""))
         XCTAssertEqual(saved.action, .WITHDRAW)
         XCTAssertEqual(saved.amount, 25.75)
     }
@@ -474,21 +479,31 @@ final class EntryFormRulesTests: XCTestCase {
     }
 
     @MainActor
-    func testEditingAHoldKeepsItsRecordedCashAmount() {
+    func testEditingAHoldKeepsItsRecordedCashAmount() throws {
         let entry = FundEntry(date: "2026-01-02", value: 1000, action: .HOLD, amount: 150)
-        let view = EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
-                                 fundType: .stock, fundConfig: FundConfig(fund_type: .stock)) {}
-        let saved = view.updatedEntry(amount: view.amount, notes: "Corrected note")
+        let model = EntryFormModel.forEdit(
+            entry: entry,
+            entryIndex: 0,
+            fundId: "test-fund",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        let saved = try XCTUnwrap(model.buildEditedEntry(amountOverride: model.amount, notesOverride: "Corrected note"))
         XCTAssertEqual(saved.action, .HOLD)
         XCTAssertEqual(saved.amount, 150)
     }
 
     @MainActor
-    func testEditingAnEntryWithoutActionDoesNotCreateADeposit() {
+    func testEditingAnEntryWithoutActionDoesNotCreateADeposit() throws {
         let entry = FundEntry(date: "2026-01-02", value: 1000, amount: 150)
-        let view = EditEntryView(entry: entry, entryIndex: 0, fundId: "test-fund",
-                                 fundType: .stock, fundConfig: FundConfig(fund_type: .stock)) {}
-        let saved = view.updatedEntry(amount: view.amount, notes: "Corrected note")
+        let model = EntryFormModel.forEdit(
+            entry: entry,
+            entryIndex: 0,
+            fundId: "test-fund",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        let saved = try XCTUnwrap(model.buildEditedEntry(amountOverride: model.amount, notesOverride: "Corrected note"))
         XCTAssertNil(saved.action)
         XCTAssertEqual(saved.amount, 150)
         XCTAssertTrue(entriesToCashFlows([saved]).isEmpty)
