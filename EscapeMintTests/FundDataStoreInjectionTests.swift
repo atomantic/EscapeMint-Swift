@@ -147,6 +147,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var batchInFlight = false
             var batchWaiters: [CheckedContinuation<Void, Never>] = []
             var downloadRequests = 0
+            var activeEntryReads = 0
+            var peakEntryReads = 0
+            var entryReadCount = 0
+            var unreadableEntryIds: Set<String> = []
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
             var events: [String] = []
@@ -161,13 +165,16 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let renameGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
+        let entryReadDelay: TimeInterval
 
         init(seed: [FundData] = [], batchPersistenceGate: BatchPersistenceGate? = nil,
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
              downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false,
-             renameGate: BatchPersistenceGate? = nil) {
+             renameGate: BatchPersistenceGate? = nil,
+             entryReadDelay: TimeInterval = 0,
+             unreadableEntryIds: Set<String> = []) {
             self.failRenames = failRenames
             self.renameGate = renameGate
             self.batchPersistenceGate = batchPersistenceGate
@@ -176,8 +183,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
             self.cloudEnabled = cloudEnabled
             self.readGate = readGate
             self.downloadRequested = downloadRequested
+            self.entryReadDelay = entryReadDelay
             lock.withLock { state in
                 for fund in seed { state.funds[fund.id] = fund }
+                state.unreadableEntryIds = unreadableEntryIds
             }
         }
 
@@ -195,6 +204,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var deleteCount: Int { lock.withLock { $0.deleteCount } }
         var backupCount: Int { lock.withLock { $0.backupCount } }
         var downloadRequests: Int { lock.withLock { $0.downloadRequests } }
+        var activeEntryReads: Int { lock.withLock { $0.activeEntryReads } }
+        var peakEntryReads: Int { lock.withLock { $0.peakEntryReads } }
+        var entryReadCount: Int { lock.withLock { $0.entryReadCount } }
         var events: [String] { lock.withLock { $0.events } }
         func storedFund(_ id: String) -> FundData? { lock.withLock { $0.funds[id] } }
         /// Simulate an edit made elsewhere (another device) by overwriting a stored fund.
@@ -235,8 +247,24 @@ final class FundDataStoreInjectionTests: XCTestCase {
             })
         }
         nonisolated func readFundEntries(id: String) -> [FundEntry]? {
-            record("readFundEntries")
-            return lock.withLock { $0.funds[id]?.entries }
+            lock.withLock { state in
+                state.events.append("readFundEntries")
+                state.activeEntryReads += 1
+                state.peakEntryReads = max(state.peakEntryReads, state.activeEntryReads)
+                state.entryReadCount += 1
+            }
+            defer {
+                lock.withLock { state in
+                    state.activeEntryReads -= 1
+                }
+            }
+            if entryReadDelay > 0 {
+                Thread.sleep(forTimeInterval: entryReadDelay)
+            }
+            return lock.withLock { state in
+                guard !state.unreadableEntryIds.contains(id) else { return nil }
+                return state.funds[id]?.entries
+            }
         }
         func readFundDirectory() async throws -> FundDirectorySnapshot {
             if renameGate != nil { throw CocoaError(.fileReadUnknown) }
@@ -1089,5 +1117,51 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         XCTAssertEqual(interruptedFake.readAllCount, 1, "interrupted targeted reload must fall back to a full directory scan")
         XCTAssertEqual(interruptedStore.summary(byId: a.id)?.currentValue ?? 0, 1600, accuracy: 0.01)
+    }
+
+    // MARK: - Progressive Startup Concurrency
+
+    /// Verifies `loadIfNeeded()` runs progressive TSV reads concurrently without
+    /// exceeding `FundStore.maxConcurrentDirectoryReads`, loads all readable fund
+    /// entries, and still routes `nil` TSV reads into `pendingFunds`.
+    func testLoadIfNeededBoundsProgressiveEntryReadsToMaxConcurrentDirectoryReads() async throws {
+        let fundCount = 24
+        let seededFunds = (0..<fundCount).map { index in
+            makeFund(platform: "startup", ticker: "f\(index)", entries: sampleEntries())
+        }
+        let unreadableIds = Set([seededFunds[3].id, seededFunds[17].id])
+        let fake = FakeFundStore(
+            seed: seededFunds,
+            entryReadDelay: 0.01,
+            unreadableEntryIds: unreadableIds
+        )
+        let store = FundDataStore(store: fake)
+
+        await store.loadIfNeeded()
+
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertEqual(store.loadingPhase, .ready)
+        XCTAssertEqual(fake.entryReadCount, fundCount)
+        XCTAssertEqual(fake.activeEntryReads, 0)
+        XCTAssertGreaterThan(fake.peakEntryReads, 1,
+                             "progressive startup should read multiple funds concurrently")
+        XCTAssertLessThanOrEqual(fake.peakEntryReads, FundStore.maxConcurrentDirectoryReads,
+                                 "progressive startup must cap concurrent TSV reads at maxConcurrentDirectoryReads")
+
+        let expectedReadableCount = fundCount - unreadableIds.count
+        XCTAssertEqual(store.funds.count, expectedReadableCount)
+        XCTAssertEqual(store.loadedFundCount, expectedReadableCount)
+        XCTAssertEqual(Set(store.pendingFunds.keys), unreadableIds)
+        XCTAssertEqual(store.pendingFundIds, unreadableIds)
+
+        for seeded in seededFunds {
+            if unreadableIds.contains(seeded.id) {
+                XCTAssertNil(store.fund(byId: seeded.id))
+                XCTAssertNotNil(store.pendingFunds[seeded.id])
+            } else {
+                let loaded = try XCTUnwrap(store.fund(byId: seeded.id))
+                XCTAssertEqual(loaded.entries, seeded.entries)
+            }
+        }
     }
 }

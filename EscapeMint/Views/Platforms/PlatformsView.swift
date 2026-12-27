@@ -14,8 +14,10 @@ struct PlatformsView: View {
     @State private var showRenameError = false
     @State private var renameErrorMessage = ""
     @State private var isDeletingPlatform = false
+    @State private var cachedPlatformInfos: [PlatformInfo] = []
+    @State private var cachedRevision: Int? = nil
 
-    struct PlatformInfo: Identifiable {
+    struct PlatformInfo: Identifiable, Equatable {
         var id: String { name }
         let name: String
         let fundCount: Int
@@ -27,22 +29,58 @@ struct PlatformsView: View {
         let cashBalance: Double
     }
 
-    var platformInfos: [PlatformInfo] {
-        let grouped = Dictionary(grouping: store.summaries, by: { $0.fund.platform })
-        return grouped.map { platform, summaries in
-            let active = summaries.filter { $0.fund.config.status != .closed }
-            return PlatformInfo(
-                name: platform,
-                fundCount: summaries.count,
-                activeFundCount: active.count,
-                totalValue: active.reduce(0) { $0 + $1.currentValue },
-                totalFundSize: active.reduce(0) { $0 + $1.metrics.fundSize },
-                totalRealized: summaries.reduce(0) { $0 + $1.effectiveRealized },
-                totalUnrealized: summaries.reduce(0) { $0 + $1.unrealizedGains },
+    private struct PlatformAccumulator {
+        var fundCount = 0
+        var activeFundCount = 0
+        var totalValue = 0.0
+        var totalFundSize = 0.0
+        var totalRealized = 0.0
+        var totalUnrealized = 0.0
+        var cashBalance = 0.0
+    }
+
+    nonisolated static func buildPlatformInfos(from summaries: [FundSummary]) -> [PlatformInfo] {
+        var accumulators: [String: PlatformAccumulator] = [:]
+        for summary in summaries {
+            let platform = summary.fund.platform
+            var acc = accumulators[platform] ?? PlatformAccumulator()
+            acc.fundCount += 1
+            acc.totalRealized += summary.effectiveRealized
+            acc.totalUnrealized += summary.unrealizedGains
+            if summary.fund.config.status != .closed {
+                acc.activeFundCount += 1
+                acc.totalValue += summary.currentValue
+                acc.totalFundSize += summary.metrics.fundSize
                 // In-fund cash (see FundMetrics.cash) so shared platform cash is counted once
-                cashBalance: active.reduce(0) { $0 + $1.metrics.cash }
+                acc.cashBalance += summary.metrics.cash
+            }
+            accumulators[platform] = acc
+        }
+
+        return accumulators.map { platform, acc in
+            PlatformInfo(
+                name: platform,
+                fundCount: acc.fundCount,
+                activeFundCount: acc.activeFundCount,
+                totalValue: acc.totalValue,
+                totalFundSize: acc.totalFundSize,
+                totalRealized: acc.totalRealized,
+                totalUnrealized: acc.totalUnrealized,
+                cashBalance: acc.cashBalance
             )
-        }.sorted { $0.totalValue > $1.totalValue }
+        }.sorted {
+            if $0.totalValue == $1.totalValue {
+                return $0.name < $1.name
+            }
+            return $0.totalValue > $1.totalValue
+        }
+    }
+
+    private var currentPlatformInfos: [PlatformInfo] {
+        if cachedRevision == store.revision {
+            return cachedPlatformInfos
+        }
+        return Self.buildPlatformInfos(from: store.summaries)
     }
 
     private var sampleFundCount: Int {
@@ -50,7 +88,7 @@ struct PlatformsView: View {
     }
 
     var body: some View {
-        let infos = platformInfos
+        let infos = currentPlatformInfos
         return ScrollView {
             VStack(spacing: 16) {
                 #if os(macOS)
@@ -84,6 +122,10 @@ struct PlatformsView: View {
             .accessibilityLabel("Add Fund")
         }
         #endif
+        .onChange(of: store.revision, initial: true) { _, revision in
+            cachedPlatformInfos = Self.buildPlatformInfos(from: store.summaries)
+            cachedRevision = revision
+        }
         .confirmationDialog(
             "Delete Platform?",
             isPresented: Binding(
@@ -325,7 +367,7 @@ struct PlatformsView: View {
             return
         }
 
-        if platformInfos.contains(where: { $0.name == cleanName })
+        if store.platforms.contains(cleanName)
             || store.pendingFunds.values.contains(where: { $0.platform == cleanName }) {
             renameErrorMessage = "A platform named '\(cleanName)' already exists."
             showRenameError = true
