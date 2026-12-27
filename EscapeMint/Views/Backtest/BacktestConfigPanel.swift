@@ -214,76 +214,116 @@ struct BacktestConfigPanel: View, SizeClassAware {
     }
 
     private var compactSummaryHeader: some View {
-        HStack(spacing: 6) {
-            if let preset = selectedPreset {
-                Text(preset.rawValue)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.textPrimary)
-                    .lineLimit(1)
-            } else if isCompactExpanded {
-                Text("Custom")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.textSecondary)
-                    .tagBadge(background: Color.bgInput)
-                    .accessibilityLabel("Custom configuration active")
-            } else {
-                Text("Custom")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.textSecondary)
-                    .tagBadge(background: Color.bgInput)
-                    .accessibilityLabel("Custom configuration active")
-                    .accessibilityIdentifier("preset-custom-badge")
-            }
-
-            Text(draftConfig.accumulate ? "Accumulate" : "Harvest")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.mint)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .tagBadge(background: Color.mint.opacity(0.14))
-                .accessibilityLabel("Fund mode \(draftConfig.accumulate ? "Accumulate" : "Harvest")")
-
-            if !isCompactExpanded {
-                Text("\(totalAllocationPercent)%")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(allocationTotalColor)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .tagBadge(background: allocationTotalColor.opacity(0.16))
-                    .accessibilityLabel(allocationTotalAccessibilityLabel)
-                    .accessibilityIdentifier("allocation-total-badge")
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                if reduceMotion {
-                    isCompactExpanded.toggle()
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isCompactExpanded.toggle()
+        AdaptiveStack(
+            horizontalAlignment: .leading,
+            verticalAlignment: .center,
+            horizontalSpacing: 6,
+            verticalSpacing: 8
+        ) {
+            if dynamicTypeSize.isAccessibilitySize {
+                FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                    compactSummaryBadges
+                }
+                #if DEBUG
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: BacktestAccessibilityFramesKey.self,
+                            value: ["compact-summary-badges": geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                        )
                     }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(isCompactExpanded ? "Done" : "Tune")
-                        .font(.caption.weight(.semibold))
-                    Image(systemName: isCompactExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.bgInput)
-                .clipShape(.rect(cornerRadius: 6))
-                .minAccessibleTarget(alignment: .trailing)
+                )
+                #endif
+            } else {
+                compactSummaryBadges
+                Spacer(minLength: 4)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isCompactExpanded ? "Collapse configuration" : "Tune configuration")
-            .accessibilityValue(isCompactExpanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("btn-toggle-config-panel")
+
+            compactToggleButton
         }
+    }
+
+    @ViewBuilder
+    private var compactSummaryBadges: some View {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        if let preset = selectedPreset {
+            Text(preset.rawValue)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.textPrimary)
+                .lineLimit(isAccessibility ? nil : 1)
+        } else if isCompactExpanded {
+            Text("Custom")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .tagBadge(background: Color.bgInput)
+                .accessibilityLabel("Custom configuration active")
+        } else {
+            Text("Custom")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .tagBadge(background: Color.bgInput)
+                .accessibilityLabel("Custom configuration active")
+                .accessibilityIdentifier("preset-custom-badge")
+        }
+
+        Text(draftConfig.accumulate ? "Accumulate" : "Harvest")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.mint)
+            .lineLimit(isAccessibility ? nil : 1)
+            .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
+            .tagBadge(background: Color.mint.opacity(0.14))
+            .accessibilityLabel("Fund mode \(draftConfig.accumulate ? "Accumulate" : "Harvest")")
+
+        if !isCompactExpanded {
+            Text("\(totalAllocationPercent)%")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(allocationTotalColor)
+                .lineLimit(isAccessibility ? nil : 1)
+                .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
+                .tagBadge(background: allocationTotalColor.opacity(0.16))
+                .accessibilityLabel(allocationTotalAccessibilityLabel)
+                .accessibilityIdentifier("allocation-total-badge")
+        }
+    }
+
+    private var compactToggleButton: some View {
+        Button {
+            if reduceMotion {
+                isCompactExpanded.toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isCompactExpanded.toggle()
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(isCompactExpanded ? "Done" : "Tune")
+                    .font(.caption.weight(.semibold))
+                Image(systemName: isCompactExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.textSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.bgInput)
+            .clipShape(.rect(cornerRadius: 6))
+            .minAccessibleTarget(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isCompactExpanded ? "Collapse configuration" : "Tune configuration")
+        .accessibilityValue(isCompactExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("btn-toggle-config-panel")
+        #if DEBUG
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: BacktestAccessibilityFramesKey.self,
+                    value: ["btn-toggle-config-panel": geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                )
+            }
+        )
+        #endif
     }
     #endif
 

@@ -7,6 +7,16 @@ private struct BacktestMetricsGridWidthKey: PreferenceKey {
     }
 }
 
+#if DEBUG
+struct BacktestAccessibilityFramesKey: PreferenceKey {
+    static let coordinateSpaceName = "backtest-accessibility-layout"
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+#endif
+
 struct BacktestView: View, SizeClassAware {
     private var cache: BacktestCache { .shared }
     @State private var config: BacktestConfig
@@ -187,7 +197,7 @@ struct BacktestView: View, SizeClassAware {
                 .buttonStyle(.bordered).tint(.mint)
                 .controlSize(.small)
             }
-            if isWide {
+            if isWide && !typeSize.isAccessibilitySize {
                 ScrollView(.horizontal, showsIndicators: false) {
                     dateRangePicker
                 }
@@ -258,7 +268,7 @@ struct BacktestView: View, SizeClassAware {
                 }
             }
             #else
-            if isWide {
+            if isWide && !typeSize.isAccessibilitySize {
                 HStack(spacing: 8) {
                     dateRangePickersRow(
                         startBinding: startBinding,
@@ -281,7 +291,7 @@ struct BacktestView: View, SizeClassAware {
                     }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     dateRangePickersRow(
                         startBinding: startBinding,
                         endBinding: endBinding,
@@ -289,16 +299,31 @@ struct BacktestView: View, SizeClassAware {
                         upperBound: upperBound,
                         currentStart: currentStart,
                         currentEnd: currentEnd,
-                        spacerBeforeDuration: true
+                        spacerBeforeDuration: !typeSize.isAccessibilitySize
                     )
-                    HStack(spacing: 6) {
-                        ForEach(DatePreset.allCases) { preset in
-                            datePresetButton(
-                                preset,
-                                isSelected: activePreset == preset,
-                                available: avail,
-                                isCompactPill: true
-                            )
+                    if typeSize.isAccessibilitySize {
+                        FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                            ForEach(DatePreset.allCases) { preset in
+                                datePresetButton(
+                                    preset,
+                                    isSelected: activePreset == preset,
+                                    available: avail,
+                                    isCompactPill: true,
+                                    fillWidth: false
+                                )
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ForEach(DatePreset.allCases) { preset in
+                                datePresetButton(
+                                    preset,
+                                    isSelected: activePreset == preset,
+                                    available: avail,
+                                    isCompactPill: true,
+                                    fillWidth: true
+                                )
+                            }
                         }
                     }
                 }
@@ -317,25 +342,41 @@ struct BacktestView: View, SizeClassAware {
         currentEnd: Date,
         spacerBeforeDuration: Bool
     ) -> some View {
-        HStack(spacing: 6) {
-            dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
-                .accessibilityIdentifier("picker-backtest-start-date")
-            Text("to").font(.caption).foregroundStyle(.textMuted)
-            dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
-                .accessibilityIdentifier("picker-backtest-end-date")
-            if spacerBeforeDuration {
-                Spacer(minLength: 4)
+        if typeSize.isAccessibilitySize {
+            FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
+                    .accessibilityIdentifier("picker-backtest-start-date")
+                Text("to").font(.caption).foregroundStyle(.textMuted)
+                dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
+                    .accessibilityIdentifier("picker-backtest-end-date")
+                elapsedDurationLabel
             }
-            if let dr = dateRange ?? availableRange {
-                let safeDays = max(0, dr.daysElapsed)
-                let safeYears = max(0.0, dr.yearsElapsed)
-                Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
-                    .font(.caption2).foregroundStyle(.textMuted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
-                    .accessibilityIdentifier("backtest-elapsed-duration")
+        } else {
+            HStack(spacing: 6) {
+                dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
+                    .accessibilityIdentifier("picker-backtest-start-date")
+                Text("to").font(.caption).foregroundStyle(.textMuted)
+                dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
+                    .accessibilityIdentifier("picker-backtest-end-date")
+                if spacerBeforeDuration {
+                    Spacer(minLength: 4)
+                }
+                elapsedDurationLabel
             }
+        }
+    }
+
+    @ViewBuilder
+    private var elapsedDurationLabel: some View {
+        if let dr = dateRange ?? availableRange {
+            let safeDays = max(0, dr.daysElapsed)
+            let safeYears = max(0.0, dr.yearsElapsed)
+            Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
+                .font(.caption2).foregroundStyle(.textMuted)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(typeSize.isAccessibilitySize ? 1.0 : 0.8)
+                .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
+                .accessibilityIdentifier("backtest-elapsed-duration")
         }
     }
 
@@ -343,18 +384,22 @@ struct BacktestView: View, SizeClassAware {
         _ preset: DatePreset,
         isSelected: Bool,
         available: BacktestDateRange,
-        isCompactPill: Bool
+        isCompactPill: Bool,
+        fillWidth: Bool = false
     ) -> some View {
+        let isAccessibility = typeSize.isAccessibilitySize
         let cornerRadius: CGFloat = isCompactPill ? 12 : 4
+        let horizontalPadding: CGFloat = isAccessibility ? 10 : (isCompactPill ? 4 : 6)
+        let identifier = "date-preset-\(preset.rawValue.lowercased())"
         return Button {
             applyDatePreset(preset, available: available)
         } label: {
             Text(preset.rawValue)
                 .font(.caption2.weight(isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: isCompactPill ? .infinity : nil)
-                .padding(.horizontal, isCompactPill ? 4 : 6)
+                .lineLimit(isAccessibility ? nil : 1)
+                .minimumScaleFactor(isAccessibility ? 1.0 : 0.8)
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+                .padding(.horizontal, horizontalPadding)
                 .padding(.vertical, isCompactPill ? 5 : 3)
                 .background(isSelected ? Color.accentFill : (isCompactPill ? Color.bgCard : Color.bgInput))
                 .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
@@ -373,7 +418,17 @@ struct BacktestView: View, SizeClassAware {
         .buttonStyle(.plain)
         .accessibilityLabel("\(preset.rawValue) date range")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier("date-preset-\(preset.rawValue.lowercased())")
+        .accessibilityIdentifier(identifier)
+        #if DEBUG
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: BacktestAccessibilityFramesKey.self,
+                    value: [identifier: geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                )
+            }
+        )
+        #endif
     }
 
     private func dateInput(label: String, selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {

@@ -1,3 +1,7 @@
+import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import XCTest
 @testable import EscapeMint
 
@@ -294,4 +298,138 @@ final class BacktestCacheTests: XCTestCase {
         XCTAssertNotNil(longSpan)
         XCTAssertGreaterThan(longSpan ?? 0, 180)
     }
+
+    #if os(iOS)
+    @MainActor
+    private final class AccessibilityFrameStore {
+        var frames: [String: CGRect] = [:]
+    }
+
+    @MainActor
+    func testAccessibility5CompactLayoutKeepsExpansionButtonAndAllDatePresetsReachable() {
+        let cache = BacktestCache.shared
+        let previousConfig = cache.backtestConfig
+        let previousPreset = cache.backtestPreset
+        let previousDateRange = cache.backtestDateRange
+        let previousIntroCompleted = UserDefaults.standard.object(forKey: AppStorageKeys.introCompleted)
+
+        let btc = HistoricalData(
+            ticker: "BTC",
+            name: "Bitcoin",
+            type: "crypto",
+            startDate: "2021-01-01",
+            endDate: "2026-01-01",
+            dataPoints: 2,
+            prices: [
+                .init(date: "2021-01-01", value: 30_000),
+                .init(date: "2026-01-01", value: 90_000),
+            ],
+            dividends: nil
+        )
+        cache.setHistoricalDataForTesting(["BTC": btc])
+        cache.updateBacktestPreset(.btc)
+        cache.updateBacktestConfig(BacktestPreset.btc.config(accumulate: true))
+        cache.updateBacktestDateRange(nil)
+        cache.updateAvailableRange()
+        UserDefaults.standard.set(true, forKey: AppStorageKeys.introCompleted)
+
+        defer {
+            cache.updateBacktestPreset(previousPreset)
+            cache.updateBacktestConfig(previousConfig)
+            cache.updateBacktestDateRange(previousDateRange)
+            if let previousIntroCompleted {
+                UserDefaults.standard.set(previousIntroCompleted, forKey: AppStorageKeys.introCompleted)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AppStorageKeys.introCompleted)
+            }
+        }
+
+        guard let windowScene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else {
+            XCTFail("Expected an active UIWindowScene in iOS Simulator")
+            return
+        }
+
+        let store = AccessibilityFrameStore()
+        let viewportWidth: CGFloat = 320
+        let rootView = BacktestView()
+            .frame(width: viewportWidth, height: 900)
+            .coordinateSpace(name: BacktestAccessibilityFramesKey.coordinateSpaceName)
+            .environment(\.dynamicTypeSize, .accessibility5)
+            .environment(\.horizontalSizeClass, .compact)
+            .onPreferenceChange(BacktestAccessibilityFramesKey.self) { updated in
+                MainActor.assumeIsolated {
+                    store.frames = updated
+                }
+            }
+
+        let host = UIHostingController(rootView: rootView)
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let expectedPresetIDs = BacktestView.DatePreset.allCases.map { "date-preset-\($0.rawValue.lowercased())" }
+        let expectedIDs = Set(expectedPresetIDs + ["btn-toggle-config-panel", "compact-summary-badges"])
+        for _ in 0..<20 {
+            if expectedIDs.isSubset(of: store.frames.keys) {
+                break
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.view.layoutIfNeeded()
+        }
+
+        guard let toggleFrame = store.frames["btn-toggle-config-panel"] else {
+            XCTFail("Expected btn-toggle-config-panel to render in compact .accessibility5 layout")
+            return
+        }
+        XCTAssertGreaterThanOrEqual(toggleFrame.minX, -0.5)
+        XCTAssertLessThanOrEqual(toggleFrame.maxX, viewportWidth + 0.5)
+        XCTAssertGreaterThanOrEqual(toggleFrame.width, Layout.minAccessibleTargetSize)
+        XCTAssertGreaterThanOrEqual(toggleFrame.height, Layout.minAccessibleTargetSize)
+
+        if let badgesFrame = store.frames["compact-summary-badges"] {
+            XCTAssertLessThanOrEqual(badgesFrame.maxX, viewportWidth + 0.5)
+            XCTAssertGreaterThanOrEqual(
+                toggleFrame.minY,
+                badgesFrame.maxY - 1,
+                "Tune/Done toggle should sit on its own row below summary badges at .accessibility5"
+            )
+        } else {
+            XCTFail("Expected compact-summary-badges container to render at .accessibility5")
+        }
+
+        var presetFrames: [CGRect] = []
+        for id in expectedPresetIDs {
+            guard let frame = store.frames[id] else {
+                XCTFail("Expected date preset \(id) to render at .accessibility5")
+                continue
+            }
+            XCTAssertGreaterThanOrEqual(frame.minX, -0.5, "\(id) should not clip off leading edge")
+            XCTAssertLessThanOrEqual(frame.maxX, viewportWidth + 0.5, "\(id) should not overflow narrow 320pt width")
+            XCTAssertGreaterThanOrEqual(frame.width, Layout.minAccessibleTargetSize, "\(id) width below min target")
+            XCTAssertGreaterThanOrEqual(frame.height, Layout.minAccessibleTargetSize, "\(id) height below min target")
+            presetFrames.append(frame)
+        }
+
+        XCTAssertEqual(presetFrames.count, BacktestView.DatePreset.allCases.count)
+        for idx in 0..<presetFrames.count {
+            for other in (idx + 1)..<presetFrames.count {
+                XCTAssertFalse(
+                    presetFrames[idx].insetBy(dx: 0.5, dy: 0.5)
+                        .intersects(presetFrames[other].insetBy(dx: 0.5, dy: 0.5)),
+                    "Date preset chips must not overlap at .accessibility5"
+                )
+            }
+        }
+        let distinctRows = Set(presetFrames.map { Int($0.minY.rounded()) })
+        XCTAssertGreaterThanOrEqual(distinctRows.count, 2, "Six date preset chips should wrap across multiple rows at .accessibility5 on 320pt width")
+    }
+    #endif
 }
