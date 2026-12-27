@@ -204,7 +204,7 @@ final class FormValidationTests: XCTestCase {
     // MARK: - Mode-Aware EntryFormModel Validation & Step 1 / Collapsed Optional Errors
 
     @MainActor
-    func testInvalidQuickModePriceDoesNotBlockGuidedModeSave() {
+    func testInvalidQuickModePriceDoesNotBlockGuidedModeSave() throws {
         let config = FundConfig(
             fund_type: .stock,
             status: .active,
@@ -250,7 +250,147 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(model.step, 3)
         XCTAssertTrue(model.numbersAreValid)
         XCTAssertTrue(model.canSave)
-        XCTAssertNotNil(model.buildNewEntry())
+        let entry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertNil(entry.price)
+    }
+
+    @MainActor
+    func testQuickToGuidedStaleValidPriceDoesNotOverrideGuidedPriceAndEquity() throws {
+        let config = FundConfig(
+            fund_type: .crypto,
+            status: .active,
+            target_apy: 0.25,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            equity_input: .shares_price
+        )
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "sol",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100)]
+        )
+
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.date = parseISODate("2026-01-08")
+        // Stale valid Quick price that must not override Guided-derived price or equity.
+        model.price = "999"
+
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .guided)
+
+        // Step 1: derive price from Guided sharesForDca.
+        model.sharesForDca = "2"
+        XCTAssertTrue(model.canAdvanceFromStep1)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 2)
+
+        // Step 2: execute trade at $50/share (amount $150, 3 shares -> equity 10 * 50 = $500).
+        model.action = .BUY
+        model.amount = "150"
+        model.shares = "3"
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 3)
+
+        let tradeEntry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(tradeEntry.price ?? 0, 50, accuracy: 0.001)
+        XCTAssertEqual(tradeEntry.value, 500, accuracy: 0.001)
+
+        // Also verify HOLD derives price and equity from sharesForDca rather than stale Quick price.
+        model.action = .HOLD
+        model.amount = ""
+        model.shares = ""
+        let expectedDerivedPrice = model.roundCurrency(model.derivedPrice)
+        let expectedDerivedEquity = model.roundCurrency(10 * model.derivedPrice)
+        XCTAssertGreaterThan(expectedDerivedPrice, 0)
+        XCTAssertNotEqual(expectedDerivedPrice, 999)
+        let holdEntry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(holdEntry.price ?? 0, expectedDerivedPrice, accuracy: 0.001)
+        XCTAssertEqual(holdEntry.value, expectedDerivedEquity, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testHiddenUnsupportedFieldsAreIgnoredOnCreateAndPreservedOnEdit() throws {
+        // Crypto funds do not support dividends or margin.
+        let cryptoFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000, shares: 0.01, price: 100000)]
+        )
+        let createCrypto = EntryFormModel.forCreate(fund: cryptoFund, startInQuickLayout: true)
+        createCrypto.equity = "1100"
+        createCrypto.amount = "100"
+        createCrypto.dividend = "25"
+        createCrypto.marginAvailable = "500"
+        createCrypto.marginBorrowed = "bad-margin"
+        XCTAssertTrue(createCrypto.canSave)
+        let newCrypto = try XCTUnwrap(createCrypto.buildNewEntry())
+        XCTAssertNil(newCrypto.dividend)
+        XCTAssertNil(newCrypto.margin_available)
+        XCTAssertNil(newCrypto.margin_borrowed)
+
+        // Editing a crypto entry preserves pre-existing hidden dividend/margin values.
+        let originalCrypto = FundEntry(
+            date: "2026-01-01",
+            value: 1000,
+            action: .BUY,
+            amount: 100,
+            shares: 0.01,
+            price: 100000,
+            dividend: 12.50,
+            margin_available: 400,
+            margin_borrowed: 50
+        )
+        let editCrypto = EntryFormModel.forEdit(
+            entry: originalCrypto,
+            entryIndex: 0,
+            fundId: "coinbase-btc",
+            fundType: .crypto,
+            fundConfig: FundConfig(fund_type: .crypto)
+        )
+        editCrypto.dividend = "bad-div"
+        editCrypto.marginAvailable = ""
+        editCrypto.marginBorrowed = "999"
+        editCrypto.notes = "Updated note"
+        XCTAssertTrue(editCrypto.canSave)
+        let updatedCrypto = try XCTUnwrap(editCrypto.buildEditedEntry())
+        XCTAssertEqual(updatedCrypto.notes, "Updated note")
+        XCTAssertEqual(updatedCrypto.dividend ?? 0, 12.50, accuracy: 0.001)
+        XCTAssertEqual(updatedCrypto.margin_available ?? 0, 400, accuracy: 0.001)
+        XCTAssertEqual(updatedCrypto.margin_borrowed ?? 0, 50, accuracy: 0.001)
+
+        // Editing a derivatives entry preserves pre-existing hidden shares/price/dividend values.
+        let originalDeriv = FundEntry(
+            date: "2026-01-01",
+            value: 2000,
+            action: .BUY,
+            amount: 200,
+            shares: 5,
+            price: 40,
+            dividend: 3.50
+        )
+        let editDeriv = EntryFormModel.forEdit(
+            entry: originalDeriv,
+            entryIndex: 0,
+            fundId: "ibkr-es",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives)
+        )
+        editDeriv.shares = "bad-shares"
+        editDeriv.price = "999"
+        editDeriv.dividend = ""
+        editDeriv.notes = "Edited futures"
+        XCTAssertTrue(editDeriv.canSave)
+        let updatedDeriv = try XCTUnwrap(editDeriv.buildEditedEntry())
+        XCTAssertEqual(updatedDeriv.notes, "Edited futures")
+        XCTAssertEqual(updatedDeriv.shares ?? 0, 5, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.price ?? 0, 40, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.dividend ?? 0, 3.50, accuracy: 0.001)
     }
 
     @MainActor
