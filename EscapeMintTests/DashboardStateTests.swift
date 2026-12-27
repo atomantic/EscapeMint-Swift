@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -137,6 +138,176 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertFalse(DashboardView.shouldLoadCharts(isMacOS: true, showCharts: false, segment: .analytics))
     }
 
+    func testMacOSChartsDefaultOff() {
+        XCTAssertFalse(DashboardView.defaultShowCharts)
+    }
+
+    // MARK: - Platform filter persistence
+
+    func testPersistedPlatformFilterResolution() {
+        let empty = DashboardFilterPersistence.resolvePersistedPlatform(
+            stored: "",
+            availablePlatforms: ["coinbase", "robinhood"],
+            isCompleteSnapshot: true
+        )
+        XCTAssertNil(empty.effectivePlatform)
+        XCTAssertFalse(empty.shouldResetStored)
+
+        let existing = DashboardFilterPersistence.resolvePersistedPlatform(
+            stored: "robinhood",
+            availablePlatforms: ["coinbase", "robinhood"],
+            isCompleteSnapshot: false
+        )
+        XCTAssertEqual(existing.effectivePlatform, "robinhood")
+        XCTAssertFalse(existing.shouldResetStored)
+
+        let missingWhileLoading = DashboardFilterPersistence.resolvePersistedPlatform(
+            stored: "robinhood",
+            availablePlatforms: [],
+            isCompleteSnapshot: false
+        )
+        XCTAssertNil(missingWhileLoading.effectivePlatform)
+        XCTAssertFalse(missingWhileLoading.shouldResetStored, "Incomplete snapshot must not wipe persisted platform filter")
+
+        let missingAfterCompleteLoad = DashboardFilterPersistence.resolvePersistedPlatform(
+            stored: "robinhood",
+            availablePlatforms: ["coinbase"],
+            isCompleteSnapshot: true
+        )
+        XCTAssertNil(missingAfterCompleteLoad.effectivePlatform)
+        XCTAssertTrue(missingAfterCompleteLoad.shouldResetStored, "Removed platform should reset persisted filter to All once snapshot is complete")
+    }
+
+    // MARK: - Charts empty states
+
+    func testChartsEmptyReasonStates() {
+        XCTAssertNil(DashboardView.chartsEmptyReason(
+            isLoaded: false,
+            hasActiveFunds: false,
+            hasClosedFunds: true,
+            chartDataAvailable: false,
+            platformFilter: "coinbase"
+        ))
+
+        XCTAssertNil(DashboardView.chartsEmptyReason(
+            isLoaded: true,
+            hasActiveFunds: true,
+            hasClosedFunds: false,
+            chartDataAvailable: true,
+            platformFilter: nil
+        ))
+
+        let closedPlatform = DashboardView.chartsEmptyReason(
+            isLoaded: true,
+            hasActiveFunds: false,
+            hasClosedFunds: true,
+            chartDataAvailable: false,
+            platformFilter: "coinbase"
+        )
+        XCTAssertEqual(closedPlatform, .closedOnly(platform: "coinbase"))
+        XCTAssertTrue(closedPlatform?.message.contains("Coinbase") == true)
+        XCTAssertTrue(closedPlatform?.message.contains("active funds with entries") == true)
+
+        let closedAll = DashboardView.chartsEmptyReason(
+            isLoaded: true,
+            hasActiveFunds: false,
+            hasClosedFunds: true,
+            chartDataAvailable: false,
+            platformFilter: nil
+        )
+        XCTAssertEqual(closedAll, .closedOnly(platform: nil))
+        XCTAssertTrue(closedAll?.message.contains("active funds with entries") == true)
+
+        let noEntries = DashboardView.chartsEmptyReason(
+            isLoaded: true,
+            hasActiveFunds: true,
+            hasClosedFunds: false,
+            chartDataAvailable: false,
+            platformFilter: nil
+        )
+        XCTAssertEqual(noEntries, .noEntries)
+    }
+
+    // MARK: - FundAllocationChart aggregation & colors
+
+    func testFundAllocationAggregatesBeyondTenIntoOtherWithDistinctColors() {
+        let values: [Double] = [1200, 1100, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
+        let summaries = values.enumerated().map { index, value in
+            makeSummary(
+                ticker: String(format: "f%02d", index + 1),
+                value: value,
+                category: .volatility
+            )
+        }
+
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+        XCTAssertEqual(slices.count, 11)
+        XCTAssertEqual(slices.last?.label, "Other")
+        XCTAssertEqual(slices.last?.value ?? 0, 300, accuracy: 0.001)
+        XCTAssertEqual(slices.last?.color, FundAllocationChart.otherSliceColor)
+
+        let totalFromSlices = slices.reduce(0.0) { $0 + $1.value }
+        let expectedTotal = values.reduce(0.0, +)
+        XCTAssertEqual(totalFromSlices, expectedTotal, accuracy: 0.001)
+
+        let topTenColors = slices.prefix(10).map(\.color)
+        XCTAssertEqual(topTenColors, Array(Color.fundPalette.prefix(10)))
+    }
+
+    func testFundAllocationOmitsOtherWhenTenOrFewerPositiveFunds() {
+        let summaries = [
+            makeSummary(ticker: "btc", value: 500, category: .sov),
+            makeSummary(ticker: "eth", value: 300, category: .volatility),
+            makeSummary(ticker: "zero", value: 0, category: .volatility),
+        ]
+
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+        XCTAssertEqual(slices.count, 2)
+        XCTAssertEqual(slices.map(\.label), ["BTC", "ETH"])
+        XCTAssertEqual(slices.map(\.color), Array(Color.fundPalette.prefix(2)))
+    }
+
+    func testAllocationCompactLegendExposesOtherSliceWhenPresent() {
+        let values: [Double] = [1200, 1100, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
+        let summaries = values.enumerated().map { index, value in
+            makeSummary(
+                ticker: String(format: "f%02d", index + 1),
+                value: value,
+                category: .volatility
+            )
+        }
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+
+        let legend = AllocationPieChart.compactLegendSlices(
+            from: slices,
+            preserveTrailingSlice: slices.count > FundAllocationChart.maxIndividualSlices
+        )
+        XCTAssertEqual(legend.visible.count, AllocationPieChart.maxVisibleLegendSlices)
+        XCTAssertEqual(legend.visible.map(\.label), ["F01", "F02", "F03", "F04", "F05", "Other"])
+        XCTAssertEqual(legend.visible.last?.value ?? 0, 300, accuracy: 0.001)
+        XCTAssertEqual(legend.visible.last?.color, FundAllocationChart.otherSliceColor)
+        XCTAssertEqual(legend.omittedCount, 5)
+    }
+
+    func testAllocationCompactLegendStandardTruncationWithoutOtherSlice() {
+        let values: [Double] = [800, 700, 600, 500, 400, 300, 200, 100]
+        let summaries = values.enumerated().map { index, value in
+            makeSummary(
+                ticker: String(format: "f%02d", index + 1),
+                value: value,
+                category: .volatility
+            )
+        }
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+
+        let legend = AllocationPieChart.compactLegendSlices(
+            from: slices,
+            preserveTrailingSlice: slices.count > FundAllocationChart.maxIndividualSlices
+        )
+        XCTAssertEqual(legend.visible.map(\.label), ["F01", "F02", "F03", "F04", "F05", "F06"])
+        XCTAssertEqual(legend.omittedCount, 2)
+    }
+
     // MARK: - CollapsedPlatformsStore
 
     func testCollapsedPlatformsSnapshotCompletenessRejectsRecoveryAndPendingStates() {
@@ -230,5 +401,18 @@ final class DashboardStateTests: XCTestCase {
             entries: []
         )
         return ActionableFund(id: id, fund: fund, daysOverdue: 5, intervalDays: 7)
+    }
+
+    private func makeSummary(ticker: String, value: Double, category: FundCategory) -> FundSummary {
+        let entries = value > 0
+            ? [FundEntry(date: "2026-01-01", value: value, action: .HOLD, fund_size: value)]
+            : []
+        let fund = FundData(
+            platform: "test",
+            ticker: ticker,
+            config: FundConfig(fund_type: .stock, status: .active, category: category),
+            entries: entries
+        )
+        return FundSummary(fund, asOfDate: "2026-01-15")
     }
 }

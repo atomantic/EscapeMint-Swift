@@ -26,28 +26,64 @@ struct AllocationPieSlice: Identifiable, Equatable, Sendable {
 }
 
 struct FundAllocationChart: View {
+    nonisolated static let maxIndividualSlices = 10
+    nonisolated static let otherSliceColor: Color = .gray
+
     let summaries: [FundSummary]
 
-    private var slices: [AllocationPieSlice] {
-        let palette = Color.fundPalette
-        return summaries
+    nonisolated static func makeSlices(from summaries: [FundSummary]) -> [AllocationPieSlice] {
+        let positive = summaries
             .filter { $0.currentValue > 0 }
-            .sorted { $0.currentValue > $1.currentValue }
-            .prefix(10)
+            .sorted {
+                if $0.currentValue != $1.currentValue {
+                    return $0.currentValue > $1.currentValue
+                }
+                return $0.fund.id < $1.fund.id
+            }
+
+        let palette = Color.fundPalette
+        var result: [AllocationPieSlice] = positive
+            .prefix(maxIndividualSlices)
             .enumerated()
-            .map { i, s in
+            .map { index, summary in
                 AllocationPieSlice(
-                    rank: i + 1,
-                    label: s.fund.ticker.uppercased(),
-                    value: s.currentValue,
-                    color: palette[i % palette.count],
-                    category: s.fund.config.category
+                    rank: index + 1,
+                    label: summary.fund.ticker.uppercased(),
+                    value: summary.currentValue,
+                    color: palette[index % palette.count],
+                    category: summary.fund.config.category
                 )
             }
+
+        if positive.count > maxIndividualSlices {
+            let otherValue = positive.dropFirst(maxIndividualSlices).reduce(0.0) { $0 + $1.currentValue }
+            if otherValue > 0 {
+                result.append(
+                    AllocationPieSlice(
+                        rank: result.count + 1,
+                        label: "Other",
+                        value: otherValue,
+                        color: otherSliceColor,
+                        category: nil
+                    )
+                )
+            }
+        }
+
+        return result
+    }
+
+    private var slices: [AllocationPieSlice] {
+        Self.makeSlices(from: summaries)
     }
 
     var body: some View {
-        AllocationPieChart(title: "Fund Allocation", slices: slices)
+        let slices = self.slices
+        AllocationPieChart(
+            title: "Fund Allocation",
+            slices: slices,
+            preserveTrailingSliceInLegend: slices.count > Self.maxIndividualSlices
+        )
     }
 }
 
@@ -224,9 +260,27 @@ struct PortfolioAllocationChart: View {
     }
 }
 
-private struct AllocationPieChart: View {
+struct AllocationPieChart: View {
+    nonisolated static let maxVisibleLegendSlices = 6
+
     let title: String
     let slices: [AllocationPieSlice]
+    var preserveTrailingSliceInLegend: Bool = false
+
+    nonisolated static func compactLegendSlices(
+        from slices: [AllocationPieSlice],
+        maxCount: Int = maxVisibleLegendSlices,
+        preserveTrailingSlice: Bool = false
+    ) -> (visible: [AllocationPieSlice], omittedCount: Int) {
+        guard maxCount > 0 else { return ([], slices.count) }
+        guard slices.count > maxCount else { return (slices, 0) }
+        if preserveTrailingSlice, maxCount >= 2, let trailing = slices.last {
+            let visible = Array(slices.prefix(maxCount - 1)) + [trailing]
+            return (visible, slices.count - visible.count)
+        }
+        let visible = Array(slices.prefix(maxCount))
+        return (visible, slices.count - visible.count)
+    }
 
     private var total: Double { slices.reduce(0) { $0 + $1.value } }
 
@@ -292,8 +346,12 @@ private struct AllocationPieChart: View {
                     lazyDescriptor: descriptor
                 )
 
+                let legend = Self.compactLegendSlices(
+                    from: slices,
+                    preserveTrailingSlice: preserveTrailingSliceInLegend
+                )
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(slices.prefix(6)) { slice in
+                    ForEach(legend.visible) { slice in
                         let pct = chartTotal > 0 ? slice.value / chartTotal : 0
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
@@ -326,8 +384,8 @@ private struct AllocationPieChart: View {
                             .frame(height: 4)
                         }
                     }
-                    if slices.count > 6 {
-                        Text("+ \(slices.count - 6) more")
+                    if legend.omittedCount > 0 {
+                        Text("+ \(legend.omittedCount) more")
                             .font(.caption2).foregroundStyle(.textMuted)
                     }
                 }
