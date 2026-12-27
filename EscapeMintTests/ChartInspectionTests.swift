@@ -153,4 +153,84 @@ final class ChartInspectionTests: XCTestCase {
         _ = EMChartCard(title: "APY", chartDescriptor: nil, legend: { EmptyView() }, chart: { Text("Chart") })
         _ = EMChartCard(title: "APY", lazyChartDescriptor: nil, legend: { EmptyView() }, chart: { Text("Chart") })
     }
+
+    // MARK: - Readout Line, Overflow Chip & Pie Slice Badge Helpers
+
+    func testChartReadoutLineEquatableAndOptionalStyle() {
+        let a = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .solid)
+        let b = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .solid)
+        let c = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .dashed)
+        let d = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue)
+
+        XCTAssertEqual(a, b)
+        XCTAssertNotEqual(a, c)
+        XCTAssertNil(d.style)
+    }
+
+    func testDashboardFundSizeChartOverflowChipAndOtherReadout() {
+        let tickersFive = ["VTI", "VXUS", "QQQ", "BND", "SCHD"]
+        XCTAssertEqual(DashboardFundSizeChart.overflowTickerCount(for: tickersFive), 0)
+        XCTAssertNil(DashboardFundSizeChart.overflowLegendLabel(for: tickersFive))
+
+        let tickersEight = ["VTI", "VXUS", "QQQ", "BND", "SCHD", "GLD", "SLV", "BTC"]
+        XCTAssertEqual(DashboardFundSizeChart.overflowTickerCount(for: tickersEight), 3)
+        XCTAssertEqual(DashboardFundSizeChart.overflowLegendLabel(for: tickersEight), "+ 3 more")
+
+        let point = PortfolioTimeSeriesPoint(
+            id: "2026-03-14",
+            date: "2026-03-14",
+            parsedDate: parseISODate("2026-03-14"),
+            realizedAPY: 0.10,
+            liquidAPY: 0.12,
+            realized: 1000,
+            unrealized: 500,
+            liquid: 1500,
+            totalValue: 148_920,
+            totalInvested: 130_000,
+            totalFundSize: 148_920,
+            cashBalance: 10_000,
+            assetValue: 138_920,
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: [
+                "VTI": 58_400,
+                "VXUS": 34_200,
+                "QQQ": 26_100,
+                "BND": 15_800,
+                "SCHD": 9_600,
+                "GLD": 2_000,
+                "SLV": 1_820,
+                "BTC": 1_000,
+            ],
+            sortedTickers: tickersEight
+        )
+
+        let fiveLines = DashboardFundSizeChart.readoutLines(for: point, tickers: tickersFive)
+        XCTAssertEqual(fiveLines.count, 5)
+        XCTAssertFalse(fiveLines.contains(where: { $0.label.hasPrefix("Other") }))
+
+        let eightLines = DashboardFundSizeChart.readoutLines(for: point, tickers: tickersEight)
+        XCTAssertEqual(eightLines.count, 6)
+        XCTAssertEqual(eightLines[0].style, .solid)
+        XCTAssertEqual(eightLines[1].style, .dashed)
+        XCTAssertEqual(eightLines[5].label, "Other (3 funds)")
+        XCTAssertEqual(eightLines[5].value, formatCurrency(4_820))
+
+        let sixTickers = Array(tickersEight.prefix(6))
+        XCTAssertEqual(DashboardFundSizeChart.overflowLegendLabel(for: sixTickers), "+ 1 more")
+        let sixLines = DashboardFundSizeChart.readoutLines(for: point, tickers: sixTickers)
+        XCTAssertEqual(sixLines.last?.label, "Other (1 fund)")
+        XCTAssertEqual(sixLines.last?.value, formatCurrency(2_000))
+    }
+
+    func testAllocationPieSliceInlineBadgeThreshold() {
+        let large = AllocationPieSlice(rank: 1, label: "VTI", value: 40, color: .chartBlue, category: .liquidity)
+        let exact = AllocationPieSlice(rank: 2, label: "BND", value: 8, color: .chartGreen, category: .yield)
+        let small = AllocationPieSlice(rank: 3, label: "GLD", value: 7.9, color: .chartAmber, category: .sov)
+
+        XCTAssertTrue(large.showsInlineBadge(total: 100))
+        XCTAssertTrue(exact.showsInlineBadge(total: 100))
+        XCTAssertFalse(small.showsInlineBadge(total: 100))
+        XCTAssertFalse(large.showsInlineBadge(total: 0))
+    }
 }

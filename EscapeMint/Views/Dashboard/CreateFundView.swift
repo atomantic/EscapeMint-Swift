@@ -4,6 +4,8 @@ struct CreateFundView: View {
     private static let fallbackFooter = "Off by default. For a 3x fund in a long bear, new buys can go to the 1x ticker after a deep drop or a broken trend, then back when it recovers. Shares already held stay put. Do not use margin."
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var macRowMinHeight: CGFloat = 34
     let onCreated: () -> Void
 
     @State private var platform: String
@@ -258,21 +260,25 @@ struct CreateFundView: View {
                 .accessibilityLabel(label)
                 .accessibilityHint(accessibilityHint)
         case .macCard:
-            HStack(spacing: 12) {
+            let isAccessibility = dynamicTypeSize.isAccessibilitySize
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 Text(label)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
-                Spacer(minLength: 12)
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
                 TextField("", text: text, prompt: Text(macPlaceholder))
                     .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
                     .foregroundStyle(.textPrimary)
+                    .frame(minHeight: Layout.minAccessibleTargetSize)
                     .accessibilityLabel(label)
                     .accessibilityHint(accessibilityHint)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(minHeight: max(macRowMinHeight, Layout.minAccessibleTargetSize))
         }
     }
 
@@ -287,19 +293,23 @@ struct CreateFundView: View {
         case .grouped:
             Picker(label, selection: selection) { content() }
         case .macCard:
-            HStack(spacing: 12) {
+            let isAccessibility = dynamicTypeSize.isAccessibilitySize
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 Text(label)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
-                Spacer(minLength: 12)
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
                 Picker("", selection: selection) { content() }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .frame(minHeight: Layout.minAccessibleTargetSize)
                     .accessibilityLabel(label)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(minHeight: max(macRowMinHeight, Layout.minAccessibleTargetSize))
         }
     }
 

@@ -126,6 +126,9 @@ struct ChartBoundsButton: View {
     @State private var showPopover = false
     @State private var minText = ""
     @State private var maxText = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var fieldMinWidth: CGFloat = 90
+    @ScaledMetric(relativeTo: .body) private var popoverMinWidth: CGFloat = 220
 
     private var hasCustomBounds: Bool { bounds?.yMin != nil || bounds?.yMax != nil }
 
@@ -143,11 +146,43 @@ struct ChartBoundsButton: View {
         return "Custom: \(parts.joined(separator: ", "))"
     }
 
+    nonisolated static func boundsUnit(isPercent: Bool) -> String {
+        isPercent ? "%" : "$"
+    }
+
+    nonisolated static func fieldTitle(isMin: Bool, isPercent: Bool) -> String {
+        let direction = isMin ? "Min" : "Max"
+        return "\(direction) (\(boundsUnit(isPercent: isPercent)))"
+    }
+
+    nonisolated static func minFieldLabel(isPercent: Bool) -> String {
+        fieldTitle(isMin: true, isPercent: isPercent)
+    }
+
+    nonisolated static func maxFieldLabel(isPercent: Bool) -> String {
+        fieldTitle(isMin: false, isPercent: isPercent)
+    }
+
+    nonisolated static func fieldPlaceholder(isPercent: Bool) -> String {
+        "Auto (\(boundsUnit(isPercent: isPercent)))"
+    }
+
+    nonisolated static func fieldAccessibilityLabel(isMin: Bool, isPercent: Bool) -> String {
+        let direction = isMin ? "Minimum" : "Maximum"
+        return "\(direction) Y-axis bound (\(boundsUnit(isPercent: isPercent)))"
+    }
+
+    nonisolated static func fieldAccessibilityHint(isPercent: Bool) -> String {
+        let unit = isPercent ? "percentage" : "dollar amount"
+        return "Enter a \(unit), or leave blank for automatic scaling."
+    }
+
     var body: some View {
         Button { showPopover.toggle() } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.caption)
                 .foregroundStyle(hasCustomBounds ? .mint : .textMuted)
+                .minAccessibleTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Adjust Y-axis bounds")
@@ -155,26 +190,38 @@ struct ChartBoundsButton: View {
         .popover(isPresented: $showPopover) {
             let input = parseChartBoundsInput(minText: minText, maxText: maxText, isPercent: isPercent)
             let errorText: String? = if case .failure(let error) = input { error.message } else { nil }
+            let unit = Self.boundsUnit(isPercent: isPercent)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
-                HStack(spacing: 8) {
+                Text("Y-Axis Bounds (\(unit))").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
+                AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Min").font(.caption2).foregroundStyle(.textMuted)
-                        TextField("Auto", text: $minText)
+                        Text(Self.minFieldLabel(isPercent: isPercent))
+                            .font(.caption2)
+                            .foregroundStyle(.textMuted)
+                            .accessibilityHidden(true)
+                        TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $minText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
+                            .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: true, isPercent: isPercent))
+                            .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Max").font(.caption2).foregroundStyle(.textMuted)
-                        TextField("Auto", text: $maxText)
+                        Text(Self.maxFieldLabel(isPercent: isPercent))
+                            .font(.caption2)
+                            .foregroundStyle(.textMuted)
+                            .accessibilityHidden(true)
+                        TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $maxText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
+                            .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: false, isPercent: isPercent))
+                            .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
                     }
                 }
                 if let errorText {
                     Text(errorText).font(.caption2).foregroundStyle(Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Button("Clear") {
@@ -182,6 +229,7 @@ struct ChartBoundsButton: View {
                         showPopover = false
                     }
                     .font(.caption).foregroundStyle(.red)
+                    .minAccessibleTarget()
                     Spacer()
                     Button("Apply") {
                         guard case .success(let newBounds) = input else { return }
@@ -191,10 +239,11 @@ struct ChartBoundsButton: View {
                     .font(.caption).fontWeight(.medium)
                     .foregroundStyle(errorText == nil ? Color.mint : Color.textMuted)
                     .disabled(errorText != nil)
+                    .minAccessibleTarget()
                 }
             }
             .padding(12)
-            .frame(minWidth: 220)
+            .frame(minWidth: popoverMinWidth)
             .debouncedErrorAnnouncement(errorText)
             .onAppear {
                 minText = chartBoundsInputText(bounds?.yMin, isPercent: isPercent)
@@ -240,121 +289,7 @@ extension ClosedRange<Double> {
     }
 }
 
-private struct DerivativesChartEmptyState: View {
-    var message: String = "No chart data yet"
-
-    var body: some View {
-        Text(message)
-            .font(.caption).foregroundStyle(.textMuted)
-            .frame(maxWidth: .infinity)
-            .frame(height: Layout.chartFrameHeight)
-    }
-}
-
 // MARK: - P&L & APY Charts (Derivatives)
-
-private struct DerivativesDualLineChart: View {
-    let title: String
-    let boundsKey: String
-    let isPercent: Bool
-    let yFormat: AccessibleChartValueFormat
-    let seriesSuffix: String
-    let points: [DerivativesChartPoint]
-    let fundId: String
-    let bounds: ChartBounds?
-    let liquid: @Sendable (DerivativesChartPoint) -> Double
-    let realized: @Sendable (DerivativesChartPoint) -> Double
-    let formatValue: @Sendable (Double) -> String
-
-    private func makeChartDescriptor(domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
-        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let chartTitle = title
-        let format = yFormat
-        let suffix = seriesSuffix
-        let data = points
-        let liquidFn = liquid
-        let realizedFn = realized
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Liquid\(suffix) \(formatValue(liquidFn(last))), Realized\(suffix) \(formatValue(realizedFn(last)))."
-        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-            points: data,
-            date: \.dateValue,
-            seriesNames: ["Liquid\(suffix)", "Realized\(suffix)"]
-        ) { pt, hasher in
-            hasher.combine(liquidFn(pt))
-            hasher.combine(realizedFn(pt))
-        }
-        let key = AccessibleChartDescriptorKey(
-            title: chartTitle,
-            summary: summary,
-            pointCount: data.count,
-            firstDate: first.dateValue,
-            lastDate: last.dateValue,
-            seriesCount: 2,
-            yDomain: domain,
-            bounds: bounds,
-            contentFingerprint: contentFingerprint
-        )
-        return LazyAccessibleChartDescriptor(key: key) {
-            AccessibleChartDescriptor.timeSeries(
-                title: chartTitle,
-                summary: summary,
-                points: data,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: chartTitle,
-                yFormat: format,
-                yDomain: domain,
-                series: [
-                    AccessibleSeriesSpec(name: "Liquid\(suffix)", value: liquidFn),
-                    AccessibleSeriesSpec(name: "Realized\(suffix)", value: realizedFn),
-                ]
-            )
-        }
-    }
-
-    var body: some View {
-        EMChartCard(title: title) {
-            LegendLine(color: .orange, style: .solid, label: "Liquid")
-            LegendLine(color: .mint, style: .dashed, label: "Realized")
-            if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: boundsKey, isPercent: isPercent, bounds: bounds) }
-        } chart: {
-            if !points.isEmpty {
-                let hasNeg = points.contains { realized($0) < 0 || liquid($0) < 0 }
-                let domain = chartYDomain(bounds, points: points.flatMap { [liquid($0), realized($0)] })
-                Chart {
-                    ForEach(points) { pt in
-                        let d = pt.dateValue
-                        LineMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
-                            .foregroundStyle(by: .value("Series", "Liquid"))
-                            .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
-                            .foregroundStyle(by: .value("Series", "Realized"))
-                            .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                            .interpolationMethod(.monotone)
-                    }
-                    if hasNeg { emZeroLine() }
-                }
-                .chartForegroundStyleScale(["Liquid": Color.orange, "Realized": Color.mint])
-                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
-                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
-                .chartYScale(domain: domain)
-                .chartPlotStyle { $0.clipped() }
-                .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
-                .accessibleChartInspection(title: title, entries: points, lazyDescriptor: makeChartDescriptor(domain: domain)) { pt in
-                    [
-                        ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .orange),
-                        ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
-                    ]
-                }
-            } else {
-                DerivativesChartEmptyState()
-            }
-        }
-    }
-}
-
 struct DerivativesPLChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
@@ -363,17 +298,19 @@ struct DerivativesPLChart: View {
 
     var body: some View {
         let dd = dollarDecimals
-        DerivativesDualLineChart(
+        DualSeriesChartCard(
             title: "P&L",
+            yAxisTitle: "P&L",
             boundsKey: "pnl",
             isPercent: false,
             yFormat: .currency(decimals: dd),
             seriesSuffix: "",
-            points: points,
+            areaMode: .none,
             fundId: fundId,
             bounds: bounds,
-            liquid: \.liquidPL,
-            realized: \.capturedProfit,
+            points: points,
+            primary: DualSeriesSpec(label: "Liquid", color: .orange, style: .solid, value: \.liquidPL),
+            secondary: DualSeriesSpec(label: "Realized", color: .mint, style: .dashed, value: \.capturedProfit),
             formatValue: { formatCurrency($0, decimals: dd) }
         )
     }
@@ -385,17 +322,19 @@ struct DerivativesAPYChart: View {
     var bounds: ChartBounds?
 
     var body: some View {
-        DerivativesDualLineChart(
+        DualSeriesChartCard(
             title: "APY",
+            yAxisTitle: "APY",
             boundsKey: "apy",
             isPercent: true,
             yFormat: .percent,
             seriesSuffix: " APY",
-            points: points,
+            areaMode: .none,
             fundId: fundId,
             bounds: bounds,
-            liquid: \.liquidAPY,
-            realized: \.realizedAPY,
+            points: points,
+            primary: DualSeriesSpec(label: "Liquid", color: .orange, style: .solid, value: \.liquidAPY),
+            secondary: DualSeriesSpec(label: "Realized", color: .mint, style: .dashed, value: \.realizedAPY),
             formatValue: { formatPercent($0) }
         )
     }
@@ -480,7 +419,7 @@ struct DerivativesValueChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
@@ -490,7 +429,7 @@ struct DerivativesValueChart: View {
                     ]
                 }
             } else {
-                DerivativesChartEmptyState()
+                EMChartEmptyState()
             }
         }
     }
@@ -610,7 +549,7 @@ struct DerivativesPriceChart: View {
                     .chartYScale(domain: prepared.domain)
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Price & Liquidation",
                         entries: prepared.withPosition,
@@ -623,9 +562,7 @@ struct DerivativesPriceChart: View {
                         ]
                     }
                 } else {
-                    Text("Not enough position data")
-                        .font(.caption).foregroundStyle(.textMuted)
-                        .frame(height: Layout.chartFrameHeight)
+                    EMChartEmptyState(message: "Not enough position data")
                 }
             } else {
                 EMChartLoadingPlaceholder()
@@ -656,7 +593,7 @@ struct DerivativesMarginChart: View {
             ForEach(points) { pt in
                 let d = pt.dateValue
                 AreaMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
-                    .foregroundStyle(Color.blue.opacity(0.15))
+                    .foregroundStyle(Color.chartBlue.opacity(0.15))
                     .interpolationMethod(.linear)
                 LineMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
                     .foregroundStyle(by: .value("Series", "Cash"))
@@ -668,7 +605,7 @@ struct DerivativesMarginChart: View {
                     .interpolationMethod(.monotone)
             }
         }
-        .chartForegroundStyleScale(["Cash": Color.blue, "Margin Locked": Color.orange])
+        .chartForegroundStyleScale(["Cash": Color.chartBlue, "Margin Locked": Color.chartOrange])
         .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
         .chartYAxis { emCurrencyAxis() }
         .chartLegend(.hidden)
@@ -679,7 +616,7 @@ struct DerivativesMarginChart: View {
             ForEach(points) { pt in
                 let d = pt.dateValue
                 LineMark(x: .value("Date", d), y: .value("Leverage", pt.leverage))
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(Color.chartGreen)
                     .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
             }
@@ -741,6 +678,7 @@ struct DerivativesMarginChart: View {
                         name: "Leverage",
                         format: .leverage,
                         usesPrimaryYAxis: false,
+                        additionalAxisIndex: 0,
                         value: \.leverage
                     ),
                 ]
@@ -750,13 +688,13 @@ struct DerivativesMarginChart: View {
 
     var body: some View {
         EMChartCard(title: "Capital & Leverage") {
-            LegendLine(color: .blue, style: .solid, label: "Cash")
-            LegendLine(color: .orange, style: .dotted, label: "Margin Locked")
-            LegendLine(color: .green, style: .dashed, label: "Leverage")
+            LegendLine(color: .chartBlue, style: .solid, label: "Cash")
+            LegendLine(color: .chartOrange, style: .dotted, label: "Margin Locked")
+            LegendLine(color: .chartGreen, style: .dashed, label: "Leverage")
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Capital & Leverage",
                         entries: points,
@@ -765,13 +703,13 @@ struct DerivativesMarginChart: View {
                     ) { pt in
                         let dd = dollarDecimals
                         return [
-                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .blue),
-                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .orange),
-                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .chartBlue, style: .solid),
+                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .chartOrange, style: .dotted),
+                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .chartGreen, style: .dashed),
                         ]
                     }
             } else {
-                DerivativesChartEmptyState()
+                EMChartEmptyState()
             }
         }
         .onChange(of: points, initial: true) { _, newPoints in
@@ -875,7 +813,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
@@ -887,7 +825,7 @@ struct DerivativesCapturedProfitChart: View {
                     ]
                 }
             } else {
-                DerivativesChartEmptyState()
+                EMChartEmptyState()
             }
         }
     }

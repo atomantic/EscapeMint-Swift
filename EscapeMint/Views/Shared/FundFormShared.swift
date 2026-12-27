@@ -118,23 +118,32 @@ var fundFormDivider: some View {
     Divider().overlay(Color.bgInput)
 }
 
-@MainActor @ViewBuilder
-func fundFormTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal, style: FundFormStyle) -> some View {
-    switch style {
-    case .grouped:
-        dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
-    case .macCard:
-        let errorText = numericInputValidationError(text.wrappedValue, kind: kind)
-        VStack(alignment: .trailing, spacing: 2) {
-            HStack(spacing: 12) {
+private struct MacCardTipFieldView: View {
+    let label: String
+    let tip: String
+    @Binding var text: String
+    let placeholder: String
+    let kind: NumericFieldKind
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var fieldMinWidth: CGFloat = 92
+    @ScaledMetric(relativeTo: .callout) private var rowMinHeight: CGFloat = 44
+
+    var body: some View {
+        let errorText = numericInputValidationError(text, kind: kind)
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: isAccessibility ? .leading : .trailing, spacing: 2) {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 InfoTipLabel(label: label, tip: tip)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
-                Spacer(minLength: 12)
-                TextField("", text: text, prompt: Text(placeholder))
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
+                TextField("", text: $text, prompt: Text(placeholder))
                     .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 92)
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
+                    .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                     .foregroundStyle(.textPrimary)
                     .accessibilityLabel(label)
                     .accessibilityHint(errorText ?? "")
@@ -144,8 +153,18 @@ func fundFormTipField(_ label: String, tip: String, text: Binding<String>, place
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 44)
+        .frame(minHeight: max(rowMinHeight, Layout.minAccessibleTargetSize))
         .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    }
+}
+
+@MainActor @ViewBuilder
+func fundFormTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal, style: FundFormStyle) -> some View {
+    switch style {
+    case .grouped:
+        dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
+    case .macCard:
+        MacCardTipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)
     }
 }
 
