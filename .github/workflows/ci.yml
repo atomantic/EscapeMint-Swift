@@ -66,34 +66,13 @@ jobs:
           echo "$bin_dir" >> "$GITHUB_PATH"
 
       - name: Lint shell scripts (shellcheck)
-        run: shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
+        run: ./scripts/lint.sh shellcheck
 
       - name: Lint GitHub Actions workflows (actionlint)
-        run: actionlint -shellcheck="$(command -v shellcheck)"
+        run: ./scripts/lint.sh actionlint
 
       - name: Lint Swift sources (SwiftLint)
-        run: |
-          set -euo pipefail
-          swiftlint lint --strict
-          # swiftlint-static skips SourceKit-dependent custom_rules on Linux, so also
-          # enforce the nonisolated(unsafe) justification comment rule directly in CI.
-          python3 - <<'PY'
-          import pathlib, re, sys
-
-          pattern = re.compile(r'nonisolated\(unsafe\)(?![^\n]*//)')
-          violations = []
-          for root in ("EscapeMint", "EscapeMintWidget", "Shared", "EscapeMintTests", "EscapeMintUITests"):
-              for path in sorted(pathlib.Path(root).rglob("*.swift")):
-                  for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                      stripped = line.lstrip()
-                      if stripped.startswith("//") or stripped.startswith("*"):
-                          continue
-                      if pattern.search(line):
-                          violations.append(f"{path}:{lineno}: error: nonisolated(unsafe) must include a trailing // justification comment")
-          if violations:
-              print("\n".join(violations), file=sys.stderr)
-              sys.exit(1)
-          PY
+        run: ./scripts/lint.sh swiftlint
 
   changes:
     runs-on: ubuntu-latest
@@ -180,24 +159,8 @@ jobs:
             ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-
             ${{ runner.os }}-ios-xcode-26.3-
 
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Verify Xcode project is up to date
-        run: |
-          drift=0
-          if ! git diff --exit-code EscapeMint.xcodeproj; then
-            drift=1
-          fi
-          status="$(git status --porcelain EscapeMint.xcodeproj)"
-          if [ -n "$status" ]; then
-            echo "$status"
-            drift=1
-          fi
-          if [ "$drift" -ne 0 ]; then
-            echo "::error::EscapeMint.xcodeproj is out of sync with project.yml. Run 'xcodegen generate' (using XcodeGen 2.46.0) and commit the updated EscapeMint.xcodeproj files." >&2
-            exit 1
-          fi
+      - name: Generate and verify Xcode project
+        run: ./scripts/lint.sh xcodegen
 
       - name: Select iOS simulator
         run: |
