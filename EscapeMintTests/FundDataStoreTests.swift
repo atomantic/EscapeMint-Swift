@@ -1039,4 +1039,105 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(monitoringWarningView.accessibilityText, "Warning: Live sync unavailable")
         XCTAssertEqual(BannerSeverity.warning.inlineForegroundColor, .orange)
     }
+
+    func testRootBannerReconciliationRetainsCompetingDiskWriteAndManualSyncErrors() {
+        let coordinator = BannerCoordinator()
+        let syncMonitor = ICloudSyncMonitor(isICloudEnabled: { false }, startQuery: { _ in false })
+
+        let diskError = "Couldn't save changes (adding entry). Changes may be lost on next launch."
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteError = diskError
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        XCTAssertEqual(coordinator.activeBanner?.message, diskError)
+        XCTAssertEqual(coordinator.activeBanner?.sourceID, ContentView.RootBannerSource.diskWrite.rawValue)
+
+        // Competing same-severity manual-sync error takes the active slot while
+        // the disk-write error stays retained and its source remains unacknowledged.
+        let syncError = "Couldn't read portfolio folder."
+        syncMonitor.lastManualSyncMessage = syncError
+        ContentView.reconcileManualSyncBanner(
+            coordinator: coordinator,
+            syncMonitor: syncMonitor,
+            severity: .error
+        )
+        XCTAssertEqual(coordinator.activeBanner?.message, syncError)
+        XCTAssertEqual(coordinator.activeBanner?.sourceID, ContentView.RootBannerSource.manualSync.rawValue)
+        XCTAssertEqual(store.lastDiskWriteError, diskError)
+
+        // Dismissing the manual-sync error acknowledges only manualSync and exposes
+        // the retained disk-write error.
+        coordinator.dismiss()
+        XCTAssertNil(syncMonitor.lastManualSyncMessage)
+        XCTAssertEqual(store.lastDiskWriteError, diskError)
+        XCTAssertEqual(coordinator.activeBanner?.message, diskError)
+        XCTAssertEqual(coordinator.activeBanner?.sourceID, ContentView.RootBannerSource.diskWrite.rawValue)
+
+        // Dismissing the disk-write error clears its source and leaves no active banner.
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .error)
+        XCTAssertNil(coordinator.activeBanner)
+    }
+
+    func testRootBannerReconciliationRetainsDiskWriteWarningUnderActiveImportError() {
+        let coordinator = BannerCoordinator()
+        let importCoordinator = PortfolioImportCoordinator()
+
+        let importError = "Import failed: corrupted backup file"
+        importCoordinator.statusMessage = importError
+        ContentView.reconcileImportBanner(coordinator: coordinator, importCoordinator: importCoordinator)
+        XCTAssertEqual(coordinator.activeBanner?.message, importError)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+
+        // A lower-severity persistent disk-write warning must not replace the active
+        // import error, but must be retained and revealed once the error is dismissed.
+        let diskWarning = "Your change was saved. cash-1 was left as it was, so check its cash balance."
+        store.lastDiskWriteSeverity = .warning
+        store.lastDiskWriteError = diskWarning
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        XCTAssertEqual(coordinator.activeBanner?.message, importError)
+
+        // Simulate BannerModifier host dismissal via binding(isSuppressed: false).
+        let hostBinding = coordinator.binding(isSuppressed: false)
+        let activeDismiss = hostBinding.wrappedValue?.onDismiss
+        hostBinding.wrappedValue = nil
+        activeDismiss?()
+
+        XCTAssertNil(importCoordinator.statusMessage)
+        XCTAssertEqual(coordinator.activeBanner?.message, diskWarning)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .warning)
+        XCTAssertEqual(store.lastDiskWriteError, diskWarning)
+
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .error)
+        XCTAssertNil(coordinator.activeBanner)
+    }
+
+    func testRootBannerDismissalOnlyAcknowledgesMatchingSourceValues() {
+        let coordinator = BannerCoordinator()
+        let firstError = "Couldn't save changes (first). Changes may be lost on next launch."
+        let secondError = "Couldn't save changes (second). Changes may be lost on next launch."
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteError = firstError
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let staleDismiss = coordinator.activeBanner?.onDismiss
+
+        // Source updates to a newer disk-write error before the stale callback fires.
+        store.lastDiskWriteError = secondError
+        staleDismiss?()
+        XCTAssertEqual(
+            store.lastDiskWriteError,
+            secondError,
+            "dismissing an older banner must not clear a newer error written to the same source"
+        )
+
+        // Reconciling the newer error and dismissing it clears the matching value.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        XCTAssertEqual(coordinator.activeBanner?.message, secondError)
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertNil(coordinator.activeBanner)
+    }
 }
