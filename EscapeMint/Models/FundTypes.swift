@@ -277,18 +277,38 @@ struct FundSummary {
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
     }
 
-    init(_ fund: FundData, metrics: FundMetrics, state: FundState) {
+    init(_ fund: FundData, metrics: FundMetrics, state: FundState, asOfDate: String? = nil) {
+        let today = asOfDate ?? todayString()
         self.fund = fund
         self.isCash = EscapeMint.isCashFund(fund.config.fund_type)
         self.features = getFeatures(fund.config.fund_type)
         self.metrics = metrics
         self.state = state
         self.recommendation = Self.recommendation(for: fund, state: state)
-        let today = todayString()
         let closed = Self.buildClosedMetrics(fund: fund, asOfDate: today)
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
+    }
+
+    /// Reuse an unchanged fund's cached summary while refreshing portfolio-derived fields
+    /// (`metrics` for updated share weights, `state` for resolved platform cash, and `fund`
+    /// for any in-memory `history_cache` patch). Only recomputes `recommendation` when a
+    /// non-cash-managed fund's resolved platform cash changed.
+    init(reusing cached: FundSummary, fund: FundData, metrics: FundMetrics, state: FundState) {
+        self.fund = fund
+        self.isCash = cached.isCash
+        self.features = cached.features
+        self.metrics = metrics
+        self.state = state
+        if fund.config.manage_cash == false && state.cashAvailableUsd != cached.state.cashAvailableUsd {
+            self.recommendation = Self.recommendation(for: fund, state: state)
+        } else {
+            self.recommendation = cached.recommendation
+        }
+        self.closedMetrics = cached.closedMetrics
+        self.closedHistoryFingerprint = cached.closedHistoryFingerprint
+        self.isDueForAction = cached.isDueForAction
     }
 
     /// DCA recommendation for `fund` in `state`: adds margin headroom to cash when margin is

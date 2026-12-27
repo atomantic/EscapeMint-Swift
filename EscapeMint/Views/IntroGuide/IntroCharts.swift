@@ -104,8 +104,10 @@ private struct BuySellBadge: Identifiable {
 private struct LeveragePoint: DateIdentifiable {
     let id: Int
     let date: String
+    let parsedDate: Date
     let brgnx: Double
     let spxl: Double
+    var dateValue: Date { parsedDate }
 }
 
 private let yearFormatter: DateFormatter = {
@@ -754,25 +756,48 @@ struct LeverageComparisonChart: View {
                 return minDate...maxDate
             }()
 
-            let descriptor: AccessibleChartDescriptor? = {
+            let descriptor: LazyAccessibleChartDescriptor? = {
                 guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
-                let yFmt: AccessibleChartValueFormat = viewMode == .price ? .number(decimals: 1) : .wholeDollar
-                let chartTitle = viewMode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+                let mode = viewMode
+                let yFmt: AccessibleChartValueFormat = mode == .price ? .number(decimals: 1) : .wholeDollar
+                let chartTitle = mode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+                let axisTitle = mode == .price ? "Normalized Price" : "Portfolio Value"
                 let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final BRGNX \(yFmt.format(last.brgnx)), SPXL \(yFmt.format(last.spxl))."
-                return AccessibleChartDescriptor.timeSeries(
-                    title: chartTitle,
-                    summary: summary,
+                let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
                     points: sampled,
                     date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: viewMode == .price ? "Normalized Price" : "Portfolio Value",
-                    yFormat: yFmt,
+                    seriesNames: ["BRGNX (Russell 1000)", "SPXL (3x leveraged)"]
+                ) { pt, hasher in
+                    hasher.combine(pt.brgnx)
+                    hasher.combine(pt.spxl)
+                }
+                let key = AccessibleChartDescriptorKey(
+                    title: chartTitle,
+                    summary: summary,
+                    pointCount: sampled.count,
+                    firstDate: first.dateValue,
+                    lastDate: last.dateValue,
+                    seriesCount: 2,
                     yDomain: fullRange,
-                    series: [
-                        AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
-                        AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
-                    ]
+                    mode: mode.rawValue,
+                    contentFingerprint: contentFingerprint
                 )
+                return LazyAccessibleChartDescriptor(key: key) {
+                    AccessibleChartDescriptor.timeSeries(
+                        title: chartTitle,
+                        summary: summary,
+                        points: sampled,
+                        date: \.dateValue,
+                        dateLabel: { formatTooltipDate($0.date) },
+                        yAxisTitle: axisTitle,
+                        yFormat: yFmt,
+                        yDomain: fullRange,
+                        series: [
+                            AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
+                            AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
+                        ]
+                    )
+                }
             }()
 
             Chart {
@@ -792,7 +817,7 @@ struct LeverageComparisonChart: View {
             .frame(height: 220)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? "Leverage Comparison. Loading historical data.",
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             )
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
@@ -838,11 +863,12 @@ struct LeverageComparisonChart: View {
 
         for (i, bp) in brgnx.prices.enumerated() {
             guard let sv = spxlByDate[bp.date] else { continue }
-            pricePoints.append(LeveragePoint(id: i, date: bp.date,
+            let parsed = parseISODate(bp.date, fallback: .distantPast)
+            pricePoints.append(LeveragePoint(id: i, date: bp.date, parsedDate: parsed,
                 brgnx: (bp.value / brgnxStart) * 100, spxl: (sv / spxlStart) * 100))
             brgnxShares += weekly / bp.value
             spxlShares += weekly / sv
-            dcaPoints.append(LeveragePoint(id: i, date: bp.date,
+            dcaPoints.append(LeveragePoint(id: i, date: bp.date, parsedDate: parsed,
                 brgnx: brgnxShares * bp.value, spxl: spxlShares * sv))
         }
         cachedPriceData = pricePoints
@@ -905,25 +931,49 @@ struct ModeComparisonChart: View {
             return m * 1.1
         }()
 
-        let descriptor: AccessibleChartDescriptor? = {
+        let descriptor: LazyAccessibleChartDescriptor? = {
             guard !sampled.isEmpty, let first = sampled.first, let last = sampled.last else { return nil }
+            let yDomain = sanitizedChartRange(0, yMax)
             let summary = "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity, decimals: 0)), Invested \(formatCurrency(last.invested, decimals: 0)), Cash \(formatCurrency(last.cash, decimals: 0)), Target \(formatCurrency(last.expectedTarget, decimals: 0))."
-            return AccessibleChartDescriptor.timeSeries(
-                title: title,
-                summary: summary,
+            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
                 points: sampled,
                 date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Value",
-                yFormat: .currency(decimals: 0),
-                yDomain: sanitizedChartRange(0, yMax),
-                series: [
-                    AccessibleSeriesSpec(name: "Value", value: \.equity),
-                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
-                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
-                ]
+                seriesNames: ["Value", "Invested", "Cash", "Target"]
+            ) { pt, hasher in
+                hasher.combine(pt.equity)
+                hasher.combine(pt.invested)
+                hasher.combine(pt.cash)
+                hasher.combine(pt.expectedTarget)
+            }
+            let key = AccessibleChartDescriptorKey(
+                title: title,
+                summary: summary,
+                pointCount: sampled.count,
+                firstDate: first.dateValue,
+                lastDate: last.dateValue,
+                seriesCount: 4,
+                yDomain: yDomain,
+                mode: "targetAPY=\(targetAPY)",
+                contentFingerprint: contentFingerprint
             )
+            return LazyAccessibleChartDescriptor(key: key) {
+                AccessibleChartDescriptor.timeSeries(
+                    title: title,
+                    summary: summary,
+                    points: sampled,
+                    date: \.dateValue,
+                    dateLabel: { formatTooltipDate($0.date) },
+                    yAxisTitle: "Value",
+                    yFormat: .currency(decimals: 0),
+                    yDomain: yDomain,
+                    series: [
+                        AccessibleSeriesSpec(name: "Value", value: \.equity),
+                        AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                        AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                        AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                    ]
+                )
+            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -981,7 +1031,7 @@ struct ModeComparisonChart: View {
             .frame(minHeight: chartMinHeight)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? title,
-                descriptor: descriptor
+                lazyDescriptor: descriptor
             )
         }
     }
@@ -1098,21 +1148,47 @@ struct PathRiskChart: View {
                 let visible = Array(points.prefix(visibleCount))
                 let yMax = (points.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
                 let xDomain = (points.first?.date ?? Date())...(points.last?.date ?? Date())
-                let descriptor = AccessibleChartDescriptor.timeSeries(
-                    title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
-                    summary: summary,
-                    points: points,
-                    date: \.date,
-                    dateLabel: { $0.date.formatted(date: .abbreviated, time: .omitted) },
-                    yAxisTitle: "Portfolio Value",
-                    yFormat: .currency(decimals: 0),
-                    yDomain: sanitizedChartRange(0, yMax),
-                    series: [
-                        AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
-                        AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),
-                        AccessibleSeriesSpec(name: "VTI", value: \.benchmark),
-                    ]
-                )
+                let chartPoints = points
+                let chartSummary = summary
+                let yDomain = sanitizedChartRange(0, yMax)
+                let descriptor: LazyAccessibleChartDescriptor? = {
+                    let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                        points: chartPoints,
+                        date: \.date,
+                        seriesNames: ["3x only", "1x fallback", "VTI"]
+                    ) { pt, hasher in
+                        hasher.combine(pt.leveraged)
+                        hasher.combine(pt.fallback)
+                        hasher.combine(pt.benchmark)
+                    }
+                    let key = AccessibleChartDescriptorKey(
+                        title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
+                        summary: chartSummary,
+                        pointCount: chartPoints.count,
+                        firstDate: chartPoints.first?.date,
+                        lastDate: chartPoints.last?.date,
+                        seriesCount: 3,
+                        yDomain: yDomain,
+                        contentFingerprint: contentFingerprint
+                    )
+                    return LazyAccessibleChartDescriptor(key: key) {
+                        AccessibleChartDescriptor.timeSeries(
+                            title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
+                            summary: chartSummary,
+                            points: chartPoints,
+                            date: \.date,
+                            dateLabel: { $0.date.formatted(date: .abbreviated, time: .omitted) },
+                            yAxisTitle: "Portfolio Value",
+                            yFormat: .currency(decimals: 0),
+                            yDomain: yDomain,
+                            series: [
+                                AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
+                                AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),
+                                AccessibleSeriesSpec(name: "VTI", value: \.benchmark),
+                            ]
+                        )
+                    }
+                }()
 
                 Chart {
                     ForEach(visible) { point in
@@ -1135,7 +1211,7 @@ struct PathRiskChart: View {
                 .frame(height: 220)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? summary,
-                    descriptor: descriptor
+                    lazyDescriptor: descriptor
                 )
 
                 FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {

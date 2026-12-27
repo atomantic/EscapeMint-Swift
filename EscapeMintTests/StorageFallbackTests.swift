@@ -793,3 +793,421 @@ private final class RecoveryFileManager: LocalDocumentsFileManager {
         try super.moveItem(at: srcURL, to: dstURL)
     }
 }
+
+// MARK: - Metadata fast path and bounded migration
+
+extension StorageFallbackTests {
+    private func countingRecoveryStore() throws
+        -> (store: FundStore, cloud: URL, local: URL, synced: URL, counts: MigrationFileCounts) {
+        let cloud = tempDir.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = tempDir.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let counts = MigrationFileCounts()
+        let fm = MigrationCountingFileManager(localDocuments: localDocuments, counts: counts)
+        for directory in [cloud, local] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        return (FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm), cloud, local, synced, counts)
+    }
+
+    func testSteadyStateMigrationWith100FundsUsesMetadataFastPath() async throws {
+        let (store, _, local, synced, counts) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        let fundCount = 100
+        for index in 0..<fundCount {
+            let id = String(format: "broker-asset-%03d", index)
+            try await localStore.writeFund(recoveryFund(id, value: Double(index + 1)))
+        }
+
+        // First run uploads all funds and writes .synced-funds + sync-manifest.
+        try await store.migrateToICloudIfNeeded()
+
+        // Steady-state launch with zero offline edits: 3 directory listings total,
+        // 0 per-fund fileExists calls, 0 TSV/JSON content reads, 0 JSON decodes.
+        counts.reset()
+        try await store.migrateToICloudIfNeeded()
+        let steadyStats = await store.lastMigrationStats
+
+        XCTAssertEqual(counts.list, 3, "Steady-state migration should list local, cloud, and .synced-funds once each")
+        XCTAssertEqual(counts.fileExists, 0, "Steady-state migration must not issue per-fund fileExists calls")
+        XCTAssertEqual(counts.contents, 0, "Steady-state migration must not read file contents via FileManager")
+        XCTAssertEqual(steadyStats.directoryListings, 3)
+        XCTAssertEqual(steadyStats.fastPathSkippedFunds, fundCount)
+        XCTAssertEqual(steadyStats.contentByteReads, 0)
+        XCTAssertEqual(steadyStats.configJSONDecodes, 0)
+        XCTAssertEqual(steadyStats.offActorChangeChecks, 0)
+
+        // Removing the manifest falls back to bounded off-actor content checks and rebuilds it.
+        let manifestURL = synced.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        try FileManager.default.removeItem(at: manifestURL)
+
+        counts.reset()
+        try await store.migrateToICloudIfNeeded()
+        let fallbackStats = await store.lastMigrationStats
+
+        XCTAssertEqual(counts.list, 3)
+        XCTAssertEqual(counts.fileExists, 0)
+        XCTAssertEqual(fallbackStats.fastPathSkippedFunds, 0)
+        XCTAssertEqual(fallbackStats.offActorChangeChecks, fundCount)
+        XCTAssertEqual(fallbackStats.contentByteReads, fundCount * 4)
+        XCTAssertEqual(fallbackStats.configJSONDecodes, fundCount * 2)
+
+        // Next launch hits the rebuilt manifest fast path again.
+        counts.reset()
+        try await store.migrateToICloudIfNeeded()
+        let rebuiltStats = await store.lastMigrationStats
+
+        XCTAssertEqual(counts.list, 3)
+        XCTAssertEqual(counts.fileExists, 0)
+        XCTAssertEqual(rebuiltStats.fastPathSkippedFunds, fundCount)
+        XCTAssertEqual(rebuiltStats.contentByteReads, 0)
+        XCTAssertEqual(rebuiltStats.configJSONDecodes, 0)
+        XCTAssertEqual(rebuiltStats.offActorChangeChecks, 0)
+    }
+
+    func testAtomicAndInPlaceLocalWritesInvalidateMetadataFastPath() async throws {
+        let (store, _, local, _, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var fund = recoveryFund("broker-asset", value: 10)
+        fund.entries.append(entry("2025-01-05", 100))
+        try await localStore.writeFund(fund)
+        try await store.migrateToICloudIfNeeded()
+
+        // 1. Atomic write invalidates fast path and merges cleanly into iCloud.
+        try await store.appendEntry(fundId: fund.id, entry: entry("2025-01-20", 20))
+        fund.entries.append(entry("2025-01-10", 10))
+        fund.config.target_apy = 0.37
+        try await localStore.writeFund(fund)
+
+        try await store.migrateToICloudIfNeeded()
+        let atomicStats = await store.lastMigrationStats
+        XCTAssertEqual(atomicStats.fastPathSkippedFunds, 0)
+        XCTAssertEqual(atomicStats.offActorChangeChecks, 1)
+
+        let mergedAfterAtomic = await store.readFundById(fund.id)
+        XCTAssertEqual(mergedAfterAtomic?.entries.map(\.date), ["2025-01-01", "2025-01-05", "2025-01-10", "2025-01-20"])
+        XCTAssertEqual(mergedAfterAtomic?.config.target_apy, 0.37)
+
+        // Confirm steady-state fast path is active again after merge.
+        try await store.migrateToICloudIfNeeded()
+        let steadyAfterMerge = await store.lastMigrationStats
+        XCTAssertEqual(steadyAfterMerge.fastPathSkippedFunds, 1)
+
+        // 2. In-place write (same inode, modified bytes/mtime) invalidates fast path and
+        //    produces identical conflict detection and backup behavior.
+        try await Task.sleep(for: .milliseconds(25))
+        let localTSVURL = local.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
+        let beforeInode = try FileManager.default.attributesOfItem(atPath: localTSVURL.path(percentEncoded: false))[.systemFileNumber] as? UInt64
+
+        let rawLocalConflict = await localStore.readFundById(fund.id)
+        var localConflictFund = try XCTUnwrap(rawLocalConflict)
+        localConflictFund.entries[1].amount = 120
+        let inPlaceBytes = Data(buildTSV(localConflictFund.entries).utf8)
+        let handle = try FileHandle(forWritingTo: localTSVURL)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: inPlaceBytes)
+        try handle.close()
+
+        let afterInode = try FileManager.default.attributesOfItem(atPath: localTSVURL.path(percentEncoded: false))[.systemFileNumber] as? UInt64
+        XCTAssertEqual(beforeInode, afterInode, "In-place write must preserve the file inode")
+
+        let rawCloudConflict = await store.readFundById(fund.id)
+        var cloudConflictFund = try XCTUnwrap(rawCloudConflict)
+        cloudConflictFund.entries[1].amount = 130
+        try await store.writeFund(cloudConflictFund)
+
+        try await store.migrateToICloudIfNeeded()
+        let inPlaceStats = await store.lastMigrationStats
+        let conflicts = await store.takeSyncConflicts()
+
+        XCTAssertEqual(inPlaceStats.fastPathSkippedFunds, 0)
+        XCTAssertEqual(inPlaceStats.offActorChangeChecks, 1)
+        XCTAssertEqual(conflicts, [fund.id])
+
+        let inUse = await store.readFundById(fund.id)
+        XCTAssertEqual(inUse?.entries[1].amount, 130)
+
+        let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
+        let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        let savedLocal = await FundStore(
+            fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
+        ).readFundById(fund.id)
+        XCTAssertEqual(savedLocal?.entries[1].amount, 120)
+
+        // Confirm steady-state fast path is active again after conflict merge as well.
+        try await store.migrateToICloudIfNeeded()
+        let steadyAfterConflict = await store.lastMigrationStats
+        XCTAssertEqual(steadyAfterConflict.fastPathSkippedFunds, 1)
+    }
+
+    func testCloudDeletionWithMatchingLocalMetadataStillArchivesFund() async throws {
+        let (store, cloud, local, _, counts) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("broker-asset", value: 10))
+        let original = try directoryBytes(local)
+        try await store.migrateToICloudIfNeeded()
+
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appending(path: "broker-asset.\(ext)", directoryHint: .notDirectory))
+        }
+
+        counts.reset()
+        try await store.migrateToICloudIfNeeded()
+        let stats = await store.lastMigrationStats
+
+        XCTAssertTrue(try directoryBytes(cloud).isEmpty)
+        XCTAssertTrue(try directoryBytes(local).isEmpty)
+        XCTAssertEqual(stats.contentByteReads, 0)
+        XCTAssertEqual(stats.configJSONDecodes, 0)
+        let archives = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
+        let archive = try XCTUnwrap(archives.first { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
+        XCTAssertEqual(try directoryBytes(archive), original)
+    }
+
+    func testMissingBaseFileOrCloudMemberBypassesMetadataFastPath() async throws {
+        let (store, cloud, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("repair-asset", value: 10))
+        try await localStore.writeFund(recoveryFund("missing-base", value: 20))
+        try await store.migrateToICloudIfNeeded()
+
+        // 1. Removing a single cloud member must still trigger repair even when local metadata matches.
+        try FileManager.default.removeItem(at: cloud.appending(path: "repair-asset.json", directoryHint: .notDirectory))
+        try await store.migrateToICloudIfNeeded()
+        let repairStats = await store.lastMigrationStats
+        XCTAssertEqual(repairStats.fastPathSkippedFunds, 1, "Only the intact fund should hit the fast path")
+        let repaired = await store.readFundById("repair-asset")
+        XCTAssertEqual(repaired?.entries.first?.value, 10)
+
+        // 2. Removing a base file in .synced-funds must invalidate the metadata fast path.
+        try FileManager.default.removeItem(at: synced.appending(path: "missing-base.json", directoryHint: .notDirectory))
+        try await store.migrateToICloudIfNeeded()
+        let missingBaseStats = await store.lastMigrationStats
+        XCTAssertEqual(missingBaseStats.fastPathSkippedFunds, 1, "Fund with missing base file must not skip via fast path")
+    }
+
+    func testRemotePairArrivingDuringSuspensionIsNotOverwrittenByUploadNew() async throws {
+        let (store, cloud, local, _, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("slow-check", value: 10))
+        try await store.migrateToICloudIfNeeded()
+
+        // Edit slow-check locally so migration enters the off-actor suspension point.
+        try await localStore.appendEntry(fundId: "slow-check", entry: entry("2025-02-01", 25))
+        // Add a brand-new local fund with no base and no remote pair (planned as .uploadNew).
+        try await localStore.writeFund(recoveryFund("new-offline", value: 10))
+
+        let remoteFund = recoveryFund("new-offline", value: 900)
+        await store.setOnMigrationChangeCheckSuspend {
+            let remoteStore = FundStore(fundsDirectory: cloud)
+            try? await remoteStore.writeFund(remoteFund)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        await store.setOnMigrationChangeCheckSuspend(nil)
+
+        // The remote pair that arrived during suspension must not be overwritten with local's 10.
+        let inUse = await store.readFundById("new-offline")
+        XCTAssertEqual(inUse?.entries.first?.value, 900)
+        let conflicts = await store.takeSyncConflicts()
+        XCTAssertEqual(conflicts, ["new-offline"])
+
+        let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
+        let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        let savedLocal = await FundStore(
+            fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
+        ).readFundById("new-offline")
+        XCTAssertEqual(savedLocal?.entries.first?.value, 10)
+
+        let mergedSlow = await store.readFundById("slow-check")
+        XCTAssertEqual(mergedSlow?.entries.count, 2)
+    }
+
+    func testRemoteRestorationAndPlaceholderDuringSuspensionPreventArchivalAndOverwrite() async throws {
+        let (store, cloud, local, _, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("slow-check", value: 10))
+        try await localStore.writeFund(recoveryFund("restored-fund", value: 20))
+        try await store.migrateToICloudIfNeeded()
+
+        // Delete restored-fund from cloud before migration so it is planned as .archiveDeleted.
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appending(path: "restored-fund.\(ext)", directoryHint: .notDirectory))
+        }
+        // Trigger off-actor suspension via slow-check, and add a new local fund planned as .uploadNew.
+        try await localStore.appendEntry(fundId: "slow-check", entry: entry("2025-02-01", 30))
+        try await localStore.writeFund(recoveryFund("evicted-arrival", value: 40))
+
+        let restoredRemote = recoveryFund("restored-fund", value: 500)
+        await store.setOnMigrationChangeCheckSuspend {
+            let remoteStore = FundStore(fundsDirectory: cloud)
+            try? await remoteStore.writeFund(restoredRemote)
+            let placeholder = cloud.appending(path: ".evicted-arrival.tsv.icloud", directoryHint: .notDirectory)
+            try? Data("placeholder".utf8).write(to: placeholder)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        await store.setOnMigrationChangeCheckSuspend(nil)
+
+        // restored-fund must keep its restored cloud copy and must not be archived.
+        let cloudRestored = await store.readFundById("restored-fund")
+        XCTAssertEqual(cloudRestored?.entries.first?.value, 500)
+        let localRestored = await localStore.readFundById("restored-fund")
+        XCTAssertNotNil(localRestored)
+        let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
+
+        // evicted-arrival must not overwrite the .icloud placeholder with materialized files.
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: cloud.appending(path: ".evicted-arrival.tsv.icloud", directoryHint: .notDirectory).path(percentEncoded: false)
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: cloud.appending(path: "evicted-arrival.tsv", directoryHint: .notDirectory).path(percentEncoded: false)
+        ))
+    }
+
+    func testRepairMissingMemberRevalidatesWhenMissingMemberArrivesDuringSuspension() async throws {
+        let (store, cloud, local, _, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("slow-check", value: 10))
+        try await localStore.writeFund(recoveryFund("repair-target", value: 20))
+        try await store.migrateToICloudIfNeeded()
+
+        // Remove only repair-target.json from cloud so it is planned as .repairMissingMember.
+        try FileManager.default.removeItem(at: cloud.appending(path: "repair-target.json", directoryHint: .notDirectory))
+        try await localStore.appendEntry(fundId: "slow-check", entry: entry("2025-02-01", 30))
+
+        var newerRemote = recoveryFund("repair-target", value: 20)
+        newerRemote.config.platform = newerRemote.platform
+        newerRemote.config.ticker = newerRemote.ticker
+        newerRemote.config.target_apy = 0.42
+        let newerConfigData = try JSONEncoder().encode(newerRemote.config)
+        await store.setOnMigrationChangeCheckSuspend {
+            let configURL = cloud.appending(path: "repair-target.json", directoryHint: .notDirectory)
+            try? newerConfigData.write(to: configURL, options: .atomic)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        await store.setOnMigrationChangeCheckSuspend(nil)
+
+        // The newly arrived cloud config must be preserved rather than overwritten by local's 0.15.
+        let repaired = await store.readFundById("repair-target")
+        XCTAssertEqual(repaired?.config.target_apy, 0.42)
+    }
+
+    func testLocalEditDuringSuspensionInvalidatesStaleArchiveDecision() async throws {
+        let (store, cloud, local, _, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("slow-check", value: 10))
+        try await localStore.writeFund(recoveryFund("edited-during-suspend", value: 20))
+        try await store.migrateToICloudIfNeeded()
+
+        // Delete edited-during-suspend from cloud so it is planned as .archiveDeleted via manifest match.
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appending(path: "edited-during-suspend.\(ext)", directoryHint: .notDirectory))
+        }
+        try await localStore.appendEntry(fundId: "slow-check", entry: entry("2025-02-01", 30))
+
+        let newEntry = entry("2025-02-05", 75)
+        await store.setOnMigrationChangeCheckSuspend {
+            try? await localStore.appendEntry(fundId: "edited-during-suspend", entry: newEntry)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        await store.setOnMigrationChangeCheckSuspend(nil)
+
+        // Local edit during suspension must be detected and uploaded rather than archived.
+        let uploaded = await store.readFundById("edited-during-suspend")
+        XCTAssertEqual(uploaded?.entries.count, 2)
+        XCTAssertEqual(uploaded?.entries.last?.date, "2025-02-05")
+        let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
+    }
+
+    func testAccountChangeDuringSuspensionRestartsMigrationSafely() async throws {
+        let (store, cloud, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(recoveryFund("slow-check", value: 10))
+        try await localStore.writeFund(recoveryFund("missing-in-cloud", value: 20))
+        try await store.migrateToICloudIfNeeded()
+
+        // Delete missing-in-cloud from cloud so it is planned as .archiveDeleted under old account.
+        for ext in ["json", "tsv"] {
+            try FileManager.default.removeItem(at: cloud.appending(path: "missing-in-cloud.\(ext)", directoryHint: .notDirectory))
+        }
+        try await localStore.appendEntry(fundId: "slow-check", entry: entry("2025-02-01", 30))
+
+        let markerURL = synced.appending(path: "account", directoryHint: .notDirectory)
+        let triggered = OSAllocatedUnfairLock(initialState: false)
+        await store.setOnMigrationChangeCheckSuspend {
+            let shouldMutate = triggered.withLock { alreadyTriggered -> Bool in
+                if alreadyTriggered { return false }
+                alreadyTriggered = true
+                return true
+            }
+            if shouldMutate {
+                try? Data("different-account".utf8).write(to: markerURL, options: .atomic)
+            }
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        await store.setOnMigrationChangeCheckSuspend(nil)
+
+        // Account change during suspension restarts migration as a first run, so missing-in-cloud
+        // is uploaded to the new account instead of archived as deleted.
+        let migrated = await store.readFundById("missing-in-cloud")
+        XCTAssertEqual(migrated?.entries.first?.value, 20)
+        let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
+        XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
+    }
+}
+
+private final class MigrationFileCounts: Sendable {
+    private struct State {
+        var list = 0
+        var fileExists = 0
+        var contents = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var list: Int { state.withLock { $0.list } }
+    var fileExists: Int { state.withLock { $0.fileExists } }
+    var contents: Int { state.withLock { $0.contents } }
+
+    func recordList() { state.withLock { $0.list += 1 } }
+    func recordFileExists() { state.withLock { $0.fileExists += 1 } }
+    func recordContents() { state.withLock { $0.contents += 1 } }
+    func reset() { state.withLock { $0 = State() } }
+}
+
+private final class MigrationCountingFileManager: LocalDocumentsFileManager {
+    let counts: MigrationFileCounts
+
+    init(localDocuments: URL, counts: MigrationFileCounts) {
+        self.counts = counts
+        super.init(localDocuments: localDocuments)
+    }
+
+    override func contentsOfDirectory(at url: URL,
+                                      includingPropertiesForKeys keys: [URLResourceKey]?,
+                                      options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
+        counts.recordList()
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        counts.recordFileExists()
+        return super.fileExists(atPath: path)
+    }
+
+    override func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+        counts.recordFileExists()
+        return super.fileExists(atPath: path, isDirectory: isDirectory)
+    }
+
+    override func contents(atPath path: String) -> Data? {
+        counts.recordContents()
+        return super.contents(atPath: path)
+    }
+}

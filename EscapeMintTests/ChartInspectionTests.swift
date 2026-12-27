@@ -115,4 +115,42 @@ final class ChartInspectionTests: XCTestCase {
         let text = ChartScrubbing.accessibilityValue(entries: empty, selectedIndex: nil) { _ in [] }
         XCTAssertEqual(text, "No data")
     }
+
+    // MARK: - Descriptor Overload Disambiguation
+
+    @MainActor
+    func testDescriptorOverloadsAcceptUntypedNilUnambiguously() {
+        let entries: [APYPoint] = []
+
+        let eagerModifier = AccessibleChartInspectionModifier<APYPoint>(
+            title: "APY",
+            entries: entries,
+            descriptor: nil,
+            usesChartXSelection: true,
+            readoutLines: { _ in [] }
+        )
+        XCTAssertNil(eagerModifier.descriptor)
+        XCTAssertNil(eagerModifier.lazyDescriptor)
+
+        let lazyModifier = AccessibleChartInspectionModifier<APYPoint>(
+            title: "APY",
+            entries: entries,
+            lazyDescriptor: nil,
+            usesChartXSelection: true,
+            readoutLines: { _ in [] }
+        )
+        XCTAssertNil(lazyModifier.descriptor)
+        XCTAssertNil(lazyModifier.lazyDescriptor)
+
+        _ = Text("Chart").accessibleChartInspection(title: "APY", entries: entries, readoutLines: { _ in [] })
+        _ = Text("Chart").accessibleChartInspection(title: "APY", entries: entries, descriptor: nil, readoutLines: { _ in [] })
+        _ = Text("Chart").accessibleChartInspection(title: "APY", entries: entries, lazyDescriptor: nil, readoutLines: { _ in [] })
+
+        _ = Text("Chart").accessibleChart(label: "APY", descriptor: nil)
+        _ = Text("Chart").accessibleChart(label: "APY", lazyDescriptor: nil)
+
+        _ = EMChartCard(title: "APY", legend: { EmptyView() }, chart: { Text("Chart") })
+        _ = EMChartCard(title: "APY", chartDescriptor: nil, legend: { EmptyView() }, chart: { Text("Chart") })
+        _ = EMChartCard(title: "APY", lazyChartDescriptor: nil, legend: { EmptyView() }, chart: { Text("Chart") })
+    }
 }

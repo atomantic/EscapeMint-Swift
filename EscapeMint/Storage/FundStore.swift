@@ -1,5 +1,10 @@
 import Foundation
 import os
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Type-safe model of the single-file backup JSON shared with the web app.
 ///
@@ -599,6 +604,89 @@ actor FundStore {
 
     private var syncConflicts: [String] = []
 
+    /// Instrumentation counters for the most recent `migrateToICloudIfNeeded()` run,
+    /// exposed internally so unit tests can assert steady-state zero-read behavior.
+    struct MigrationStats: Sendable, Equatable {
+        var directoryListings = 0
+        var fastPathSkippedFunds = 0
+        var contentByteReads = 0
+        var configJSONDecodes = 0
+        var offActorChangeChecks = 0
+    }
+    private(set) var lastMigrationStats = MigrationStats()
+
+    /// Test-only hook invoked during the off-actor change-check suspension point so
+    /// regression tests can deterministically mutate remote, local, or account state
+    /// while `migrateToICloudIfNeeded()` is suspended.
+    private var onMigrationChangeCheckSuspend: (@Sendable () async -> Void)?
+
+    func setOnMigrationChangeCheckSuspend(_ hook: (@Sendable () async -> Void)?) {
+        onMigrationChangeCheckSuspend = hook
+    }
+
+    private static let syncManifestFilename = "sync-manifest"
+
+    private struct FileMetadataStamp: Codable, Equatable {
+        let size: Int64
+        let modificationTimeSeconds: Int64
+        let modificationTimeNanoseconds: Int64
+        let fileSystemNumber: UInt64
+    }
+
+    private struct SyncedFundMetadata: Codable, Equatable {
+        let config: FileMetadataStamp
+        let tsv: FileMetadataStamp
+    }
+
+    private struct SyncManifest: Codable, Equatable {
+        static let currentVersion = 1
+        var version: Int = Self.currentVersion
+        var entries: [String: SyncedFundMetadata] = [:]
+    }
+
+    private struct LocalFundRecord {
+        let id: String
+        let files: FundFiles
+        let metadata: SyncedFundMetadata?
+    }
+
+    private struct DirectoryPresence {
+        var tsvIDs: Set<String> = []
+        var configIDs: Set<String> = []
+        var evictedIDs: Set<String> = []
+    }
+
+    private struct FundCloudState: Equatable {
+        let isEvicted: Bool
+        let hasTSV: Bool
+        let hasConfig: Bool
+    }
+
+    private struct MigrationContext: Equatable {
+        let fundsDirectory: URL
+        let localFunds: URL
+        let synced: URL
+        let marker: Data
+        let hasSyncedCopies: Bool
+    }
+
+    private struct PendingChangeCheck {
+        let id: String
+        let local: FundFiles
+        let base: FundFiles
+    }
+
+    private enum MigrationPlan {
+        case firstRun(LocalFundRecord)
+        case skip
+        case mergeConfirmed(LocalFundRecord, baseMetadata: SyncedFundMetadata?)
+        case checkAndMerge(LocalFundRecord, baseMetadata: SyncedFundMetadata?)
+        case archiveDeleted(LocalFundRecord, baseMetadata: SyncedFundMetadata?)
+        case uploadNew(LocalFundRecord)
+        case checkAndArchiveOrUpload(LocalFundRecord, baseMetadata: SyncedFundMetadata?)
+        case repairMissingMember(LocalFundRecord, baseMetadata: SyncedFundMetadata?)
+    }
+
     /// `.synced-funds`, beside the local funds: each local fund as it was when it last matched
     /// iCloud. Comparing the two tells an offline edit from an old leftover copy, and a fund
     /// deleted on another device from one that never reached iCloud.
@@ -615,6 +703,165 @@ actor FundStore {
         return data
     }
 
+    private nonisolated static func fileMetadataStamp(at url: URL) -> FileMetadataStamp? {
+        var info = stat()
+        guard stat(url.path(percentEncoded: false), &info) == 0 else { return nil }
+        #if canImport(Darwin)
+        let modTime = info.st_mtimespec
+        #else
+        let modTime = info.st_mtim
+        #endif
+        return FileMetadataStamp(
+            size: Int64(info.st_size),
+            modificationTimeSeconds: Int64(modTime.tv_sec),
+            modificationTimeNanoseconds: Int64(modTime.tv_nsec),
+            fileSystemNumber: UInt64(info.st_ino)
+        )
+    }
+
+    private nonisolated static func syncedFundMetadata(for files: FundFiles) -> SyncedFundMetadata? {
+        guard let configStamp = fileMetadataStamp(at: files.config),
+              let tsvStamp = fileMetadataStamp(at: files.tsv) else {
+            return nil
+        }
+        return SyncedFundMetadata(config: configStamp, tsv: tsvStamp)
+    }
+
+    private func loadSyncManifest(in synced: URL) -> SyncManifest? {
+        let url = synced.appending(path: Self.syncManifestFilename, directoryHint: .notDirectory)
+        guard let data = try? Data(contentsOf: url),
+              let manifest = try? JSONDecoder().decode(SyncManifest.self, from: data),
+              manifest.version == SyncManifest.currentVersion else {
+            return nil
+        }
+        return manifest
+    }
+
+    private func writeSyncManifest(_ manifest: SyncManifest, in synced: URL) throws {
+        let url = synced.appending(path: Self.syncManifestFilename, directoryHint: .notDirectory)
+        let data = try JSONEncoder().encode(manifest)
+        try data.write(to: url, options: .atomic)
+        applyCompleteProtection(to: url)
+    }
+
+    private func listLocalFunds(in localFunds: URL, stats: inout MigrationStats) throws -> [LocalFundRecord] {
+        let files: [URL]
+        do {
+            stats.directoryListings += 1
+            files = try fileManager.contentsOfDirectory(
+                at: localFunds,
+                includingPropertiesForKeys: nil
+            )
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return []
+        }
+
+        var tsvURLs: [(id: String, url: URL)] = []
+        var configURLs: [String: URL] = [:]
+        for file in files {
+            let ext = file.pathExtension
+            guard ext == "tsv" || ext == "json" else { continue }
+            let id = file.deletingPathExtension().lastPathComponent
+            guard Self.isSafeFundID(id) else {
+                if ext == "tsv" {
+                    Self.logger.warning("skipping unsafe local migration id: \(id, privacy: .private)")
+                }
+                continue
+            }
+            if ext == "tsv" {
+                tsvURLs.append((id: id, url: file))
+            } else {
+                configURLs[id] = file
+            }
+        }
+
+        var records: [LocalFundRecord] = []
+        records.reserveCapacity(tsvURLs.count)
+        for item in tsvURLs {
+            guard let configURL = configURLs[item.id] else { continue }
+            let fundFiles = FundFiles(id: item.id, in: localFunds)
+            let metadata: SyncedFundMetadata?
+            if let tsvStamp = Self.fileMetadataStamp(at: item.url),
+               let configStamp = Self.fileMetadataStamp(at: configURL) {
+                metadata = SyncedFundMetadata(config: configStamp, tsv: tsvStamp)
+            } else {
+                metadata = nil
+            }
+            records.append(LocalFundRecord(id: item.id, files: fundFiles, metadata: metadata))
+        }
+        return records
+    }
+
+    private func inventoryCloudDirectory(stats: inout MigrationStats) throws -> DirectoryPresence {
+        stats.directoryListings += 1
+        let files = try fileManager.contentsOfDirectory(at: fundsDirectory, includingPropertiesForKeys: nil)
+        var presence = DirectoryPresence()
+        for file in files {
+            guard let logical = Self.fundFileURL(for: file) else { continue }
+            let id = logical.deletingPathExtension().lastPathComponent
+            if file.lastPathComponent != logical.lastPathComponent {
+                presence.evictedIDs.insert(id)
+            } else if logical.pathExtension == "tsv" {
+                presence.tsvIDs.insert(id)
+            } else if logical.pathExtension == "json" {
+                presence.configIDs.insert(id)
+            }
+        }
+        return presence
+    }
+
+    private func inventorySyncedDirectory(_ synced: URL, stats: inout MigrationStats) throws -> DirectoryPresence {
+        stats.directoryListings += 1
+        let files = try fileManager.contentsOfDirectory(at: synced, includingPropertiesForKeys: nil)
+        var presence = DirectoryPresence()
+        for file in files {
+            let name = file.lastPathComponent
+            guard name != Self.syncManifestFilename else { continue }
+            let ext = file.pathExtension
+            guard ext == "tsv" || ext == "json" else { continue }
+            let id = file.deletingPathExtension().lastPathComponent
+            if ext == "tsv" {
+                presence.tsvIDs.insert(id)
+            } else {
+                presence.configIDs.insert(id)
+            }
+        }
+        return presence
+    }
+
+    private func liveMigrationContext() -> MigrationContext? {
+        guard isICloud,
+              let localFunds = localFundsDirectory(),
+              let synced = syncedCopyDirectory(),
+              localFunds.standardizedFileURL != fundsDirectory.standardizedFileURL else {
+            return nil
+        }
+        let markerURL = synced.appending(path: "account", directoryHint: .notDirectory)
+        let marker = accountMarker
+        let hasSyncedCopies = (try? Data(contentsOf: markerURL)) == marker
+        return MigrationContext(
+            fundsDirectory: fundsDirectory,
+            localFunds: localFunds,
+            synced: synced,
+            marker: marker,
+            hasSyncedCopies: hasSyncedCopies
+        )
+    }
+
+    private func liveCloudState(for id: String) -> FundCloudState {
+        let tsvPath = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory).path(percentEncoded: false)
+        let configPath = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+        let evictedTSVPath = fundsDirectory.appending(path: ".\(id).tsv.icloud", directoryHint: .notDirectory).path(percentEncoded: false)
+        let evictedConfigPath = fundsDirectory.appending(path: ".\(id).json.icloud", directoryHint: .notDirectory).path(percentEncoded: false)
+        return FundCloudState(
+            isEvicted: fileManager.fileExists(atPath: evictedTSVPath) || fileManager.fileExists(atPath: evictedConfigPath),
+            hasTSV: fileManager.fileExists(atPath: tsvPath),
+            hasConfig: fileManager.fileExists(atPath: configPath)
+        )
+    }
+
     /// Bring the local copy and iCloud together when iCloud is in use.
     ///
     /// - A fund that never reached iCloud is copied there.
@@ -626,39 +873,399 @@ actor FundStore {
     /// On the first run for an account there are no synced copies to compare with, so an
     /// existing iCloud fund is kept as it is and a missing one is copied.
     ///
-    /// Synchronous file I/O on the actor's executor, off the main thread. iCloud files are
-    /// only read for funds that were edited offline.
-    func migrateToICloudIfNeeded() throws {
+    /// Inventories local, cloud, and `.synced-funds` directories in one pass and skips full
+    /// byte/JSON reads for unchanged funds matching the sync manifest. Any funds that need
+    /// content comparison are checked concurrently off the actor executor with bounded
+    /// parallelism before actual cloud writes, merges, archives, and conflict backups run
+    /// serialized on the actor. Immediately before any mutating branch, live cloud files,
+    /// `.icloud` placeholders, local/base metadata, and account identity are revalidated so
+    /// external iCloud changes or actor reentrancy during the suspension cannot overwrite
+    /// or misclassify funds.
+    func migrateToICloudIfNeeded() async throws {
         resolveStorageLocation()
-        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory(),
-              localFunds.standardizedFileURL != fundsDirectory.standardizedFileURL else { return }
-        let markerURL = synced.appending(path: "account", directoryHint: .notDirectory)
-        let marker = accountMarker
-        let hasSyncedCopies = (try? Data(contentsOf: markerURL)) == marker
-        if !hasSyncedCopies, fileManager.fileExists(atPath: synced.path(percentEncoded: false)) {
-            try fileManager.removeItem(at: synced)
+        var stats = MigrationStats()
+        defer { lastMigrationStats = stats }
+        let maxMigrationAttempts = 3
+        for attempt in 1...maxMigrationAttempts {
+            let shouldRestart = try await runMigrationPass(
+                stats: &stats,
+                allowRestart: attempt < maxMigrationAttempts
+            )
+            if !shouldRestart { return }
+            Self.logger.info("☁️ iCloud migration context changed during check, restarting (attempt \(attempt + 1)/\(maxMigrationAttempts))")
         }
-        try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
+    }
 
-        var firstError: (any Error)?
-        let files = fileManager.fileExists(atPath: localFunds.path(percentEncoded: false))
-            ? try fileManager.contentsOfDirectory(at: localFunds, includingPropertiesForKeys: nil) : []
-        for tsvFile in files where tsvFile.pathExtension == "tsv" {
-            let id = tsvFile.deletingPathExtension().lastPathComponent
-            guard Self.isSafeFundID(id) else {
-                Self.logger.warning("skipping unsafe local migration id: \(id, privacy: .private)")
+    private func runMigrationPass(stats: inout MigrationStats, allowRestart: Bool) async throws -> Bool {
+        guard let initialContext = liveMigrationContext() else { return false }
+        let localFunds = initialContext.localFunds
+        let synced = initialContext.synced
+        let markerURL = synced.appending(path: "account", directoryHint: .notDirectory)
+        let marker = initialContext.marker
+        let hasSyncedCopies = initialContext.hasSyncedCopies
+
+        if !hasSyncedCopies {
+            if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) {
+                try fileManager.removeItem(at: synced)
+            }
+            try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
+        }
+
+        let localRecords = try listLocalFunds(in: localFunds, stats: &stats)
+        if localRecords.isEmpty {
+            if !hasSyncedCopies { try marker.write(to: markerURL, options: .atomic) }
+            return false
+        }
+
+        let cloudPresence = try inventoryCloudDirectory(stats: &stats)
+        let syncedPresence = hasSyncedCopies
+            ? try inventorySyncedDirectory(synced, stats: &stats)
+            : DirectoryPresence()
+        let loadedManifest = hasSyncedCopies ? loadSyncManifest(in: synced) : nil
+        var manifest = loadedManifest ?? SyncManifest()
+        var manifestDirty = false
+
+        var plans: [MigrationPlan] = []
+        plans.reserveCapacity(localRecords.count)
+        var pendingChecks: [PendingChangeCheck] = []
+
+        for record in localRecords {
+            let id = record.id
+            let isEvicted = cloudPresence.evictedIDs.contains(id)
+            let hasTSV = cloudPresence.tsvIDs.contains(id)
+            let hasConfig = cloudPresence.configIDs.contains(id)
+
+            if !hasSyncedCopies {
+                plans.append(.firstRun(record))
                 continue
             }
-            guard fileManager.fileExists(atPath: localFunds.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)) else { continue }
+            if isEvicted {
+                plans.append(.skip)
+                continue
+            }
+
+            let hasBase = syncedPresence.tsvIDs.contains(id) && syncedPresence.configIDs.contains(id)
+            let metadataMatches = hasBase
+                && record.metadata != nil
+                && loadedManifest?.entries[id] == record.metadata
+
+            if hasTSV && hasConfig {
+                if metadataMatches {
+                    stats.fastPathSkippedFunds += 1
+                    plans.append(.skip)
+                } else if !hasBase {
+                    plans.append(.mergeConfirmed(record, baseMetadata: nil))
+                } else {
+                    let base = FundFiles(id: id, in: synced)
+                    let baseMetadata = Self.syncedFundMetadata(for: base)
+                    pendingChecks.append(PendingChangeCheck(
+                        id: id,
+                        local: record.files,
+                        base: base
+                    ))
+                    plans.append(.checkAndMerge(record, baseMetadata: baseMetadata))
+                }
+                continue
+            }
+
+            if !hasTSV && !hasConfig {
+                if metadataMatches {
+                    let baseMetadata = Self.syncedFundMetadata(for: FundFiles(id: id, in: synced))
+                    plans.append(.archiveDeleted(record, baseMetadata: baseMetadata))
+                } else if !hasBase {
+                    plans.append(.uploadNew(record))
+                } else {
+                    let base = FundFiles(id: id, in: synced)
+                    let baseMetadata = Self.syncedFundMetadata(for: base)
+                    pendingChecks.append(PendingChangeCheck(
+                        id: id,
+                        local: record.files,
+                        base: base
+                    ))
+                    plans.append(.checkAndArchiveOrUpload(record, baseMetadata: baseMetadata))
+                }
+                continue
+            }
+
+            let baseMetadata = hasBase ? Self.syncedFundMetadata(for: FundFiles(id: id, in: synced)) : nil
+            plans.append(.repairMissingMember(record, baseMetadata: baseMetadata))
+        }
+
+        var checkResults: [String: Result<OfflineChangeCheckOutcome, any Error>] = [:]
+        if !pendingChecks.isEmpty {
+            stats.offActorChangeChecks += pendingChecks.count
+            let hook = onMigrationChangeCheckSuspend
+            let batch = await Self.detectOfflineChangesBatch(
+                pendingChecks,
+                maxConcurrency: Self.maxConcurrentDirectoryReads
+            )
+            if let hook {
+                await hook()
+            }
+            checkResults.reserveCapacity(batch.count)
+            for (id, result) in batch {
+                checkResults[id] = result
+                if case .success(let outcome) = result {
+                    stats.contentByteReads += outcome.contentByteReads
+                    stats.configJSONDecodes += outcome.configJSONDecodes
+                }
+            }
+
+            // Revalidate storage location and account identity after the suspension point.
+            guard let liveContext = liveMigrationContext() else { return false }
+            if liveContext != initialContext {
+                if allowRestart { return true }
+                Self.logger.warning("☁️ iCloud migration context changed during check; deferring to next launch")
+                return false
+            }
+            // Reload manifest after suspension so concurrent actor writes are not clobbered.
+            manifest = loadSyncManifest(in: synced) ?? SyncManifest()
+        }
+
+        var firstError: (any Error)?
+        for plan in plans {
+            if case .skip = plan { continue }
+
+            // Revalidate account identity and storage location immediately before any mutating branch.
+            guard let liveContext = liveMigrationContext() else { return false }
+            if liveContext != initialContext {
+                if allowRestart { return true }
+                Self.logger.warning("☁️ iCloud migration context changed before write; deferring to next launch")
+                return false
+            }
+
             do {
-                try syncLocalFund(id: id, localFunds: localFunds, synced: synced, hasSyncedCopies: hasSyncedCopies)
+                switch plan {
+                case .skip:
+                    break
+                case .firstRun(let record):
+                    guard Self.syncedFundMetadata(for: record.files) != nil else { continue }
+                    let liveCloud = liveCloudState(for: record.id)
+                    try syncFirstRunFund(
+                        record: record,
+                        synced: synced,
+                        isEvicted: liveCloud.isEvicted,
+                        hasTSV: liveCloud.hasTSV,
+                        hasConfig: liveCloud.hasConfig,
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty
+                    )
+                case .mergeConfirmed(let record, let baseMetadata):
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: baseMetadata,
+                        precomputedResult: nil,
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                case .checkAndMerge(let record, let baseMetadata):
+                    if case .success(let outcome) = checkResults[record.id], !outcome.hasChanges {
+                        let base = FundFiles(id: record.id, in: synced)
+                        let liveLocalMetadata = Self.syncedFundMetadata(for: record.files)
+                        let liveBaseMetadata = Self.syncedFundMetadata(for: base)
+                        if let liveLocalMetadata,
+                           liveLocalMetadata == record.metadata,
+                           liveBaseMetadata != nil,
+                           liveBaseMetadata == baseMetadata {
+                            if manifest.entries[record.id] != liveLocalMetadata {
+                                manifest.entries[record.id] = liveLocalMetadata
+                                manifestDirty = true
+                            }
+                            continue
+                        }
+                    }
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: baseMetadata,
+                        precomputedResult: checkResults[record.id],
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                case .archiveDeleted(let record, let baseMetadata):
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: baseMetadata,
+                        precomputedResult: nil,
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                case .uploadNew(let record):
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: nil,
+                        precomputedResult: nil,
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                case .checkAndArchiveOrUpload(let record, let baseMetadata):
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: baseMetadata,
+                        precomputedResult: checkResults[record.id],
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                case .repairMissingMember(let record, let baseMetadata):
+                    try executeRevalidatedMigration(
+                        id: record.id,
+                        local: record.files,
+                        synced: synced,
+                        expectedLocalMetadata: record.metadata,
+                        expectedBaseMetadata: baseMetadata,
+                        precomputedResult: nil,
+                        manifest: &manifest,
+                        manifestDirty: &manifestDirty,
+                        stats: &stats
+                    )
+                }
             } catch {
-                Self.logger.error("local fund sync failed for \(id, privacy: .private): \(error.localizedDescription, privacy: .private)")
+                let fundID: String
+                switch plan {
+                case .skip: fundID = ""
+                case .firstRun(let r),
+                     .mergeConfirmed(let r, _),
+                     .checkAndMerge(let r, _),
+                     .archiveDeleted(let r, _),
+                     .uploadNew(let r),
+                     .checkAndArchiveOrUpload(let r, _),
+                     .repairMissingMember(let r, _):
+                    fundID = r.id
+                }
+                Self.logger.error("local fund sync failed for \(fundID, privacy: .private): \(error.localizedDescription, privacy: .private)")
                 firstError = firstError ?? error
             }
         }
-        if !hasSyncedCopies { try marker.write(to: markerURL, options: .atomic) }
+
+        if manifestDirty || !hasSyncedCopies {
+            guard let liveContext = liveMigrationContext(), liveContext == initialContext else {
+                if allowRestart { return true }
+                Self.logger.warning("☁️ iCloud migration context changed before finalizing; deferring to next launch")
+                return false
+            }
+            if manifestDirty {
+                do {
+                    try writeSyncManifest(manifest, in: synced)
+                } catch {
+                    Self.logger.warning("couldn't write sync manifest: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            if !hasSyncedCopies { try marker.write(to: markerURL, options: .atomic) }
+        }
         if let firstError { throw firstError }
+        return false
+    }
+
+    /// Revalidates live cloud presence, `.icloud` placeholders, local metadata, and
+    /// `.synced-funds` base metadata immediately before executing a mutating branch,
+    /// replanning or rechecking synchronously if anything changed since planning.
+    private func executeRevalidatedMigration(
+        id: String,
+        local: FundFiles,
+        synced: URL,
+        expectedLocalMetadata: SyncedFundMetadata?,
+        expectedBaseMetadata: SyncedFundMetadata?,
+        precomputedResult: Result<OfflineChangeCheckOutcome, any Error>?,
+        manifest: inout SyncManifest,
+        manifestDirty: inout Bool,
+        stats: inout MigrationStats
+    ) throws {
+        guard let liveLocalMetadata = Self.syncedFundMetadata(for: local) else {
+            return
+        }
+
+        let cloudState = liveCloudState(for: id)
+        if cloudState.isEvicted {
+            return
+        }
+
+        let base = FundFiles(id: id, in: synced)
+        let liveBaseMetadata = Self.syncedFundMetadata(for: base)
+        let hasBase = liveBaseMetadata != nil
+        let localAndBaseUnchanged = liveLocalMetadata == expectedLocalMetadata
+            && liveBaseMetadata == expectedBaseMetadata
+        let metadataMatches = hasBase
+            && localAndBaseUnchanged
+            && manifest.entries[id] == liveLocalMetadata
+
+        func resolveHasOfflineChanges() throws -> Bool {
+            if metadataMatches {
+                return false
+            }
+            if !hasBase {
+                return true
+            }
+            if localAndBaseUnchanged, let precomputedResult {
+                return try precomputedResult.get().hasChanges
+            }
+            let outcome = try Self.detectOfflineChanges(local: local, base: base)
+            stats.contentByteReads += outcome.contentByteReads
+            stats.configJSONDecodes += outcome.configJSONDecodes
+            return outcome.hasChanges
+        }
+
+        let cloud = FundFiles(id: id, in: fundsDirectory)
+        if cloudState.hasTSV && cloudState.hasConfig {
+            let hasChanges = try resolveHasOfflineChanges()
+            if hasChanges {
+                try mergeOfflineChanges(
+                    id: id,
+                    local: local,
+                    cloud: cloud,
+                    synced: synced,
+                    hasBase: hasBase,
+                    manifest: &manifest,
+                    manifestDirty: &manifestDirty
+                )
+            } else if hasBase, manifest.entries[id] != liveLocalMetadata {
+                manifest.entries[id] = liveLocalMetadata
+                manifestDirty = true
+            }
+            return
+        }
+
+        if !cloudState.hasTSV && !cloudState.hasConfig {
+            let hasChanges = try resolveHasOfflineChanges()
+            if !hasChanges {
+                Self.logger.info("☁️ fund deleted on another device, moving local copy to backups: \(id, privacy: .private)")
+                try archiveDeletedFund(id: id, local: local, manifest: &manifest, manifestDirty: &manifestDirty)
+            } else {
+                try replaceFundPair(
+                    id: id,
+                    configData: Data(contentsOf: local.config),
+                    tsvData: Data(contentsOf: local.tsv)
+                )
+                try recordSyncedCopy(id: id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
+            }
+            return
+        }
+
+        // Repair only the missing member using live cloud presence: the cloud file may
+        // contain newer data than the local fallback even when its companion disappeared.
+        try replaceFundPair(
+            id: id,
+            configData: Data(contentsOf: cloudState.hasConfig ? cloud.config : local.config),
+            tsvData: Data(contentsOf: cloudState.hasTSV ? cloud.tsv : local.tsv)
+        )
     }
 
     private struct FundFiles {
@@ -671,46 +1278,100 @@ actor FundStore {
         }
     }
 
-    private func syncLocalFund(id: String, localFunds: URL, synced: URL, hasSyncedCopies: Bool) throws {
-        let local = FundFiles(id: id, in: localFunds)
-        let cloud = FundFiles(id: id, in: fundsDirectory)
-        // An evicted cloud file is not a missing member. Never repair it
-        // with an older local copy while it is still downloading.
-        let isEvicted = hasICloudPlaceholder(for: cloud.tsv) || hasICloudPlaceholder(for: cloud.config)
-        let hasTSV = fileManager.fileExists(atPath: cloud.tsv.path(percentEncoded: false))
-        let hasConfig = fileManager.fileExists(atPath: cloud.config.path(percentEncoded: false))
+    private struct OfflineChangeCheckOutcome {
+        let hasChanges: Bool
+        let contentByteReads: Int
+        let configJSONDecodes: Int
+    }
 
-        if !hasSyncedCopies, isEvicted || hasTSV || hasConfig {
+    private nonisolated static func detectOfflineChanges(local: FundFiles, base: FundFiles) throws -> OfflineChangeCheckOutcome {
+        let localTSV = try Data(contentsOf: local.tsv)
+        let baseTSV = try Data(contentsOf: base.tsv)
+        if localTSV != baseTSV {
+            return OfflineChangeCheckOutcome(hasChanges: true, contentByteReads: 2, configJSONDecodes: 0)
+        }
+        let localSettings = try settings(at: local.config)
+        let baseSettings = try settings(at: base.config)
+        return OfflineChangeCheckOutcome(
+            hasChanges: localSettings != baseSettings,
+            contentByteReads: 4,
+            configJSONDecodes: 2
+        )
+    }
+
+    private nonisolated static func detectOfflineChangesBatch(
+        _ checks: [PendingChangeCheck],
+        maxConcurrency: Int
+    ) async -> [(String, Result<OfflineChangeCheckOutcome, any Error>)] {
+        guard !checks.isEmpty else { return [] }
+        let limit = max(1, min(maxConcurrency, checks.count))
+        var results: [(String, Result<OfflineChangeCheckOutcome, any Error>)?] = Array(repeating: nil, count: checks.count)
+
+        await withTaskGroup(of: (Int, String, Result<OfflineChangeCheckOutcome, any Error>).self) { group in
+            var nextIndex = 0
+            for _ in 0..<limit {
+                let index = nextIndex
+                let item = checks[index]
+                nextIndex += 1
+                group.addTask(priority: .userInitiated) {
+                    let result = Result { try Self.detectOfflineChanges(local: item.local, base: item.base) }
+                    return (index, item.id, result)
+                }
+            }
+
+            while let (index, id, result) = await group.next() {
+                results[index] = (id, result)
+                if nextIndex < checks.count {
+                    let indexToCheck = nextIndex
+                    let item = checks[indexToCheck]
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        let result = Result { try Self.detectOfflineChanges(local: item.local, base: item.base) }
+                        return (indexToCheck, item.id, result)
+                    }
+                }
+            }
+        }
+
+        return results.compactMap { $0 }
+    }
+
+    private func syncFirstRunFund(
+        record: LocalFundRecord,
+        synced: URL,
+        isEvicted: Bool,
+        hasTSV: Bool,
+        hasConfig: Bool,
+        manifest: inout SyncManifest,
+        manifestDirty: inout Bool
+    ) throws {
+        let local = record.files
+        let cloud = FundFiles(id: record.id, in: fundsDirectory)
+        if isEvicted || hasTSV || hasConfig {
             // Age unknown: keep iCloud's version, and compare later edits with this copy.
-            try recordSyncedCopy(id: id, from: local, in: synced)
+            try recordSyncedCopy(id: record.id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
         }
         if isEvicted { return }
 
         if hasTSV && hasConfig {
-            if hasSyncedCopies { try mergeOfflineChanges(id: id, local: local, cloud: cloud, synced: synced) }
             return
         }
         if !hasTSV && !hasConfig {
-            if hasSyncedCopies, try !hasOfflineChanges(id: id, local: local, synced: synced) {
-                Self.logger.info("☁️ fund deleted on another device, moving local copy to backups: \(id, privacy: .private)")
-                try archiveDeletedFund(id: id, local: local)
-                return
-            }
-            try replaceFundPair(id: id, configData: Data(contentsOf: local.config), tsvData: Data(contentsOf: local.tsv))
-            try recordSyncedCopy(id: id, from: local, in: synced)
+            try replaceFundPair(id: record.id, configData: Data(contentsOf: local.config), tsvData: Data(contentsOf: local.tsv))
+            try recordSyncedCopy(id: record.id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
             return
         }
         // Repair only the missing member: the cloud file may contain newer data
         // than the local fallback even when its companion has disappeared.
         try replaceFundPair(
-            id: id,
+            id: record.id,
             configData: Data(contentsOf: hasConfig ? cloud.config : local.config),
             tsvData: Data(contentsOf: hasTSV ? cloud.tsv : local.tsv)
         )
     }
 
     /// Fund settings without the derived history cache, which is rewritten on its own.
-    private func settings(at url: URL) throws -> FundConfig {
+    private nonisolated static func settings(at url: URL) throws -> FundConfig {
         var config = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: url))
         config.history_cache = nil
         return config
@@ -721,16 +1382,15 @@ actor FundStore {
         return entries
     }
 
-    private func hasOfflineChanges(id: String, local: FundFiles, synced: URL) throws -> Bool {
-        let base = FundFiles(id: id, in: synced)
-        // No synced copy: the fund was created while iCloud was unavailable.
-        guard fileManager.fileExists(atPath: base.tsv.path(percentEncoded: false)), fileManager.fileExists(atPath: base.config.path(percentEncoded: false)) else { return true }
-        return try Data(contentsOf: local.tsv) != Data(contentsOf: base.tsv)
-            || settings(at: local.config) != settings(at: base.config)
-    }
-
-    private func mergeOfflineChanges(id: String, local: FundFiles, cloud: FundFiles, synced: URL) throws {
-        guard try hasOfflineChanges(id: id, local: local, synced: synced) else { return }
+    private func mergeOfflineChanges(
+        id: String,
+        local: FundFiles,
+        cloud: FundFiles,
+        synced: URL,
+        hasBase: Bool,
+        manifest: inout SyncManifest,
+        manifestDirty: inout Bool
+    ) throws {
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
         for url in [cloud.config, cloud.tsv] {
             // Reading a file that isn't on this device blocks until it downloads. The local
@@ -744,12 +1404,11 @@ actor FundStore {
         }
 
         let base = FundFiles(id: id, in: synced)
-        let hasBase = fileManager.fileExists(atPath: base.tsv.path(percentEncoded: false)) && fileManager.fileExists(atPath: base.config.path(percentEncoded: false))
         let localEntries = try readableEntries(at: local.tsv)
         let cloudEntries = try readableEntries(at: cloud.tsv)
-        let localSettings = try settings(at: local.config)
-        let cloudSettings = try settings(at: cloud.config)
-        let baseSettings = try hasBase ? settings(at: base.config) : nil
+        let localSettings = try Self.settings(at: local.config)
+        let cloudSettings = try Self.settings(at: cloud.config)
+        let baseSettings = try hasBase ? Self.settings(at: base.config) : nil
         let combined = try mergeOfflineEntries(
             base: hasBase ? readableEntries(at: base.tsv) : [], local: localEntries, cloud: cloudEntries
         ).flatMap { merged in
@@ -775,7 +1434,7 @@ actor FundStore {
         try tsvData.write(to: local.tsv, options: .atomic)
         applyCompleteProtection(to: local.config)
         applyCompleteProtection(to: local.tsv)
-        try recordSyncedCopy(id: id, from: local, in: synced)
+        try recordSyncedCopy(id: id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
     }
 
     /// Whether a history combining changes from both sides is safe to use. Rows that record a
@@ -813,12 +1472,24 @@ actor FundStore {
         return syncConflicts
     }
 
-    private func recordSyncedCopy(id: String, from local: FundFiles, in synced: URL) throws {
+    private func recordSyncedCopy(
+        id: String,
+        from local: FundFiles,
+        in synced: URL,
+        manifest: inout SyncManifest,
+        manifestDirty: inout Bool
+    ) throws {
         let copy = FundFiles(id: id, in: synced)
         try Data(contentsOf: local.config).write(to: copy.config, options: .atomic)
         try Data(contentsOf: local.tsv).write(to: copy.tsv, options: .atomic)
         applyCompleteProtection(to: copy.config)
         applyCompleteProtection(to: copy.tsv)
+        if let metadata = Self.syncedFundMetadata(for: local) {
+            manifest.entries[id] = metadata
+            manifestDirty = true
+        } else if manifest.entries.removeValue(forKey: id) != nil {
+            manifestDirty = true
+        }
     }
 
     private func removeSyncedCopy(id: String) {
@@ -826,16 +1497,31 @@ actor FundStore {
         let copy = FundFiles(id: id, in: synced)
         try? fileManager.removeItem(at: copy.config)
         try? fileManager.removeItem(at: copy.tsv)
+        if var manifest = loadSyncManifest(in: synced), manifest.entries.removeValue(forKey: id) != nil {
+            try? writeSyncManifest(manifest, in: synced)
+        }
     }
 
-    private func archiveDeletedFund(id: String, local: FundFiles) throws {
+    private func archiveDeletedFund(
+        id: String,
+        local: FundFiles,
+        manifest: inout SyncManifest,
+        manifestDirty: inout Bool
+    ) throws {
         let stamp = Self.backupDateFormatter.string(from: Date())
         let archive = backupsDirectory.appending(path: "deleted-elsewhere-\(stamp)", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: archive, withIntermediateDirectories: true)
         let archived = FundFiles(id: id, in: archive)
         try fileManager.moveItem(at: local.config, to: archived.config)
         try fileManager.moveItem(at: local.tsv, to: archived.tsv)
-        removeSyncedCopy(id: id)
+        if let synced = syncedCopyDirectory() {
+            let copy = FundFiles(id: id, in: synced)
+            try? fileManager.removeItem(at: copy.config)
+            try? fileManager.removeItem(at: copy.tsv)
+        }
+        if manifest.entries.removeValue(forKey: id) != nil {
+            manifestDirty = true
+        }
     }
 
     /// The local copy and iCloud were just written with the same funds.
@@ -844,13 +1530,18 @@ actor FundStore {
         do {
             if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) { try fileManager.removeItem(at: synced) }
             try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
+            var manifest = SyncManifest()
             for fund in funds {
                 let copy = FundFiles(id: fund.id, in: synced)
                 try fund.configData.write(to: copy.config)
                 try fund.tsvData.write(to: copy.tsv)
                 applyCompleteProtection(to: copy.config)
                 applyCompleteProtection(to: copy.tsv)
+                if let metadata = Self.syncedFundMetadata(for: FundFiles(id: fund.id, in: localFunds)) {
+                    manifest.entries[fund.id] = metadata
+                }
             }
+            try writeSyncManifest(manifest, in: synced)
             try accountMarker.write(to: synced.appending(path: "account", directoryHint: .notDirectory), options: .atomic)
         } catch {
             // Without copies the next launch keeps iCloud's version, as on a first run.
@@ -1336,13 +2027,7 @@ actor FundStore {
         // A synced pair can arrive after creation was validated in the UI.
         // Check every destination before writing either the asset or its cash fund.
         for fund in funds {
-            try requireSafeFundID(fund.id)
-            for ext in ["json", "tsv"] {
-                let url = fundsDirectory.appending(path: "\(fund.id).\(ext)", directoryHint: .notDirectory)
-                if fileManager.fileExists(atPath: url.path(percentEncoded: false)) || hasICloudPlaceholder(for: url) {
-                    throw CocoaError(.fileWriteFileExists)
-                }
-            }
+            try requireNoFundFiles(id: fund.id)
         }
         var firstError: (any Error)?
         for fund in funds {
@@ -1352,10 +2037,25 @@ actor FundStore {
         if let firstError { throw firstError }
     }
 
+    /// Refuse an ID whose pair, or an iCloud placeholder for it, is already there.
+    private func requireNoFundFiles(id: String) throws {
+        try requireSafeFundID(id)
+        for ext in ["json", "tsv"] {
+            let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+            if fileManager.fileExists(atPath: url.path(percentEncoded: false)) || hasICloudPlaceholder(for: url) {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
+    }
+
     /// Persist a renamed pair without an actor re-entrancy gap between creating
     /// the new identity and removing the old one.
     func renameFund(from oldId: String, to newFund: FundData) throws {
+        resolveStorageLocation()
         try requireSafeFundID(oldId)
+        if oldId != newFund.id {
+            try requireNoFundFiles(id: newFund.id)
+        }
         // A rename never clears history: the empty-entries guard in `writeFund`
         // refuses to replace a non-empty or unreadable TSV with a header-only file.
         try writeFund(newFund, allowClearingEntries: false)
