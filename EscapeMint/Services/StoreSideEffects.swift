@@ -60,7 +60,10 @@ extension FundDataStore {
         }
         #if os(macOS)
         addRecomputeObserver { context in
-            StoreDockBadge.update(actionableCount: context.actionableCount)
+            StoreDockBadge.update(
+                actionableCount: context.actionableCount,
+                locked: AuthManager.shared.isEnabled
+            )
         }
         #endif
     }

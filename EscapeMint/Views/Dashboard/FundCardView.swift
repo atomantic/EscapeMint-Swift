@@ -25,6 +25,12 @@ struct FundCardView: View {
                         Text(features.label)
                             .font(.caption2).foregroundStyle(.textMuted)
                             .tagBadge(background: .bgInput)
+                        if isTestPlatform(fund.platform) {
+                            Text("Demo")
+                                .font(.caption2).fontWeight(.semibold)
+                                .tagBadge(background: Color.mint.opacity(0.18))
+                                .foregroundStyle(.mintDark)
+                        }
                         if fund.config.status == .closed {
                             Text("Closed").font(.caption2)
                                 .tagBadge(background: .bgInput)
@@ -50,6 +56,12 @@ struct FundCardView: View {
                         .font(.headline).foregroundStyle(.textPrimary)
                     Text(features.label)
                         .font(.caption2).foregroundStyle(.textMuted)
+                    if isTestPlatform(fund.platform) {
+                        Text("Demo")
+                            .font(.caption2).fontWeight(.semibold)
+                            .tagBadge(background: Color.mint.opacity(0.18))
+                            .foregroundStyle(.mintDark)
+                    }
                     if fund.config.status == .closed {
                         Text("Closed").font(.caption2)
                             .tagBadge(background: .bgInput)
