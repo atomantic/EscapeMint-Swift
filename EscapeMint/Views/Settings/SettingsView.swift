@@ -63,13 +63,10 @@ struct SettingsView: View {
                     postAccessibilityAnnouncement(newError, priority: .error)
                 }
             }
-            .onChange(of: notifications.permissionDeniedMessage, initial: true) { _, message in
-                guard let message else { return }
-                presentBanner(
-                    message,
-                    severity: .warning,
-                    onDismiss: { notifications.permissionDeniedMessage = nil }
-                )
+            .onChange(of: notifications.permissionDeniedMessage) { _, message in
+                guard let message, !message.isEmpty else { return }
+                postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
+                notifications.permissionDeniedMessage = nil
             }
             .onChange(of: importCoordinator.statusMessage) { _, message in
                 guard let message else { return }
@@ -225,9 +222,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             if let error = auth.settingError {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
+                InlineFeedbackView(message: error, severity: .error)
             }
         } header: {
             Text("Security")
@@ -243,13 +238,25 @@ struct SettingsView: View {
                 set: { enabled in Task { await notifications.setEnabled(enabled) } }
             ))
             if notifications.isEnabled && notifications.isAuthorized {
+                let metadata = notifications.scheduleMetadata
                 LabeledContent("Scheduled Reminders", value: "\(notifications.scheduledReminderCount)")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(metadata.scheduleDescription)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if let skippedSummary = metadata.skippedSummary {
+                        Text(skippedSummary)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             if notifications.isPermissionDenied {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Notifications are turned off in System Settings. Enable them to receive DCA reminders.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    InlineFeedbackView(
+                        message: "Notifications are turned off in System Settings. Enable them to receive DCA reminders.",
+                        severity: .warning
+                    )
                     Button {
                         Self.openNotificationSettings()
                     } label: {
@@ -288,7 +295,7 @@ struct SettingsView: View {
             LabeledContent("Funds", value: "\(fundCount)")
             LabeledContent("Data Size", value: dataSize)
             if let error = store.readError {
-                Text(error).foregroundStyle(.secondary)
+                InlineFeedbackView(message: error, severity: .error)
             } else if store.pendingFundCount > 0 {
                 let unreadable = store.unreadableFundIds.count
                 if store.pendingFundCount > unreadable {
@@ -301,9 +308,7 @@ struct SettingsView: View {
             if store.isICloud {
                 if let monitoringError = ICloudSyncMonitor.shared.monitoringError {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(monitoringError, systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
+                        InlineFeedbackView(message: monitoringError, severity: .warning)
                         Button("Retry Live Sync") {
                             ICloudSyncMonitor.shared.retryMonitoring()
                         }

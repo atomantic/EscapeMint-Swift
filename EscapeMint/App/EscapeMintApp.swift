@@ -268,7 +268,7 @@ struct ContentView: View {
     @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
-    @State private var welcomeToastMessage: String?
+    @State private var bannerCoordinator = BannerCoordinator()
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -332,31 +332,6 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && store.lastDiskWriteError != nil },
-                set: {
-                    if !$0 && !isLocked {
-                        store.lastDiskWriteError = nil
-                        store.lastDiskWriteSeverity = .error
-                    }
-                }
-            ),
-            message: store.lastDiskWriteError ?? "",
-            severity: store.lastDiskWriteSeverity,
-            copyText: store.lastDiskWriteError,
-            copyLabel: "Copy Details"
-        )
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
-                set: { if !$0 && !isLocked { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
-            ),
-            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
-            severity: store.readError != nil
-                ? .error
-                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
-        )
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
@@ -391,14 +366,50 @@ struct ContentView: View {
             CreateFundView {}
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && (welcomeToastMessage != nil || importCoordinator.statusMessage != nil) },
-                set: { if !$0 && !isLocked { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
-            ),
-            message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
-            severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
-        )
+        .onChange(of: store.lastDiskWriteError, initial: true) { oldError, newError in
+            if let error = newError {
+                bannerCoordinator.present(
+                    error,
+                    severity: store.lastDiskWriteSeverity,
+                    copyText: error,
+                    copyLabel: "Copy Details",
+                    onDismiss: {
+                        store.lastDiskWriteError = nil
+                        store.lastDiskWriteSeverity = .error
+                    }
+                )
+            } else if let oldError, bannerCoordinator.activeBanner?.message == oldError {
+                bannerCoordinator.clearSilently()
+            }
+        }
+        .onChange(of: ICloudSyncMonitor.shared.lastManualSyncMessage, initial: true) { _, message in
+            guard let message else { return }
+            let severity: BannerSeverity = store.readError != nil
+                ? .error
+                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
+            bannerCoordinator.present(message, severity: severity)
+            ICloudSyncMonitor.shared.lastManualSyncMessage = nil
+        }
+        .onChange(of: importCoordinator.statusMessage, initial: true) { _, message in
+            guard let message else { return }
+            let lower = message.lowercased()
+            let isError = lower.contains("fail") || lower.contains("couldn")
+            bannerCoordinator.present(
+                message,
+                severity: isError ? .error : .success,
+                copyText: isError ? message : nil,
+                copyLabel: "Copy Error"
+            )
+            importCoordinator.statusMessage = nil
+        }
+        .banner(Binding(
+            get: { isLocked ? nil : bannerCoordinator.activeBanner },
+            set: { newValue in
+                if !isLocked {
+                    bannerCoordinator.activeBanner = newValue
+                }
+            }
+        ))
         .onChange(of: isLocked, initial: true) { _, locked in
             importCoordinator.setPresentationSuppressed(locked)
             if locked {
@@ -484,9 +495,9 @@ struct ContentView: View {
                 let count = try await store.loadTestData()
                 UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
                 NotificationCenter.default.postSelectDashboard()
-                welcomeToastMessage = "Loaded \(count) sample funds"
+                bannerCoordinator.present("Loaded \(count) sample funds", severity: .success)
             } catch {
-                welcomeToastMessage = "Failed to load sample data"
+                bannerCoordinator.present("Failed to load sample data", severity: .error)
             }
         }
     }

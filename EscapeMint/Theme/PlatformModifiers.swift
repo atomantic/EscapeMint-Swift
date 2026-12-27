@@ -126,6 +126,17 @@ enum BannerSeverity: Int, CaseIterable, Comparable, Hashable, Sendable {
 
     var foregroundColor: Color { .white }
 
+    /// Foreground color when rendered inline on standard list/card surfaces
+    /// (as opposed to white text on filled banner backgrounds).
+    var inlineForegroundColor: Color {
+        switch self {
+        case .success: return .mint
+        case .info: return .textSecondary
+        case .warning: return .orange
+        case .error: return .red
+        }
+    }
+
     var iconName: String {
         switch self {
         case .success: return "checkmark.circle.fill"
@@ -232,6 +243,89 @@ struct BannerMessage: Identifiable {
     var autoDismissDuration: Duration? {
         guard !isPersistent else { return nil }
         return severity.defaultAutoDismissDuration
+    }
+}
+
+/// Coordinates app-level status and error banners through a single overlay host
+/// using `BannerMessage.shouldReplace` precedence so concurrent notices never
+/// stack or allow lower-severity toasts to overwrite active errors.
+@MainActor
+@Observable
+final class BannerCoordinator {
+    var activeBanner: BannerMessage?
+
+    init(activeBanner: BannerMessage? = nil) {
+        self.activeBanner = activeBanner
+    }
+
+    @discardableResult
+    func present(_ incoming: BannerMessage) -> Bool {
+        guard BannerMessage.shouldReplace(current: activeBanner, with: incoming) else {
+            return false
+        }
+        activeBanner = incoming
+        return true
+    }
+
+    @discardableResult
+    func present(
+        _ message: String,
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) -> Bool {
+        present(BannerMessage(
+            message: message,
+            severity: severity,
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        ))
+    }
+
+    func dismiss() {
+        guard let current = activeBanner else { return }
+        let dismissCallback = current.onDismiss
+        activeBanner = nil
+        dismissCallback?()
+    }
+
+    /// Clears the active banner without invoking its `onDismiss` callback.
+    func clearSilently() {
+        activeBanner = nil
+    }
+}
+
+/// Shared inline status/feedback row for Settings and form sections.
+/// Pairs a semantic severity icon and color with footnote typography so
+/// errors and warnings are never conveyed by muted text or color alone.
+struct InlineFeedbackView: View {
+    let message: String
+    let severity: BannerSeverity
+
+    var accessibilityText: String {
+        "\(severity.accessibilityPrefix): \(message)"
+    }
+
+    var body: some View {
+        Label {
+            Text(message)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: severity.iconName)
+                .accessibilityHidden(true)
+        }
+        .font(.footnote)
+        .foregroundStyle(severity.inlineForegroundColor)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
     }
 }
 

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -992,5 +993,50 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertTrue(BannerMessage.shouldReplace(current: persistentError, with: persistentError))
         XCTAssertTrue(BannerMessage.shouldReplace(current: transientSuccess, with: transientInfo))
         XCTAssertTrue(BannerMessage.shouldReplace(current: nil, with: transientSuccess))
+    }
+
+    func testBannerCoordinatorArbitratesPrecedenceAndDismissal() {
+        let coordinator = BannerCoordinator()
+        var dismissedCount = 0
+
+        XCTAssertTrue(coordinator.present(
+            "Disk write failed",
+            severity: .error,
+            copyText: "Disk write failed",
+            copyLabel: "Copy Details",
+            onDismiss: { dismissedCount += 1 }
+        ))
+        XCTAssertEqual(coordinator.activeBanner?.message, "Disk write failed")
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+
+        // Lower-severity sync or import notices must never overwrite an active error banner.
+        XCTAssertFalse(coordinator.present("iCloud is up to date", severity: .success))
+        XCTAssertFalse(coordinator.present("Imported 3 funds", severity: .info))
+        XCTAssertFalse(coordinator.present("2 funds pending download", severity: .warning))
+        XCTAssertEqual(coordinator.activeBanner?.message, "Disk write failed")
+
+        // Dismiss invokes onDismiss once and clears activeBanner.
+        coordinator.dismiss()
+        XCTAssertNil(coordinator.activeBanner)
+        XCTAssertEqual(dismissedCount, 1)
+
+        // Higher-severity error replaces an active warning; clearSilently skips onDismiss.
+        var warningDismissed = false
+        XCTAssertTrue(coordinator.present("Sync warning", severity: .warning, onDismiss: { warningDismissed = true }))
+        XCTAssertTrue(coordinator.present("Disk write failed again", severity: .error))
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+        coordinator.clearSilently()
+        XCTAssertNil(coordinator.activeBanner)
+        XCTAssertFalse(warningDismissed)
+    }
+
+    func testInlineFeedbackViewSeverityFormatting() {
+        let readErrorView = InlineFeedbackView(message: "Could not read folder", severity: .error)
+        XCTAssertEqual(readErrorView.accessibilityText, "Error: Could not read folder")
+        XCTAssertEqual(BannerSeverity.error.inlineForegroundColor, .red)
+
+        let monitoringWarningView = InlineFeedbackView(message: "Live sync unavailable", severity: .warning)
+        XCTAssertEqual(monitoringWarningView.accessibilityText, "Warning: Live sync unavailable")
+        XCTAssertEqual(BannerSeverity.warning.inlineForegroundColor, .orange)
     }
 }
