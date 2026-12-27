@@ -176,6 +176,36 @@ func gregorianDayOrdinal(_ isoDate: String) -> Int? {
     return gregorianDayOrdinal(year: year, month: month, day: day)
 }
 
+/// Parse an ISO-like date string into its proleptic Gregorian day ordinal while preserving
+/// compatibility with noncanonical imported dates (such as trailing whitespace preserved by
+/// `parseEntry` or single-digit month/day accepted by `isoDateFormatter`).
+///
+/// Uses the lock-free strict `yyyy-MM-dd` fast path first, retries after trimming surrounding
+/// whitespace, and falls back to lock-protected `isoDateFormatter` only for noncanonical inputs.
+/// Returns `nil` for truly unparseable or invalid calendar dates.
+func flexibleGregorianDayOrdinal(_ dateStr: String) -> Int? {
+    if let ordinal = gregorianDayOrdinal(dateStr) {
+        return ordinal
+    }
+    let trimmed = dateStr.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.utf8.count == 10, let ordinal = gregorianDayOrdinal(trimmed) {
+        return ordinal
+    }
+    let components: DateComponents? = isoDateFormatterLock.withLock {
+        guard let date = isoDateFormatter.date(from: trimmed) else { return nil }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = isoDateFormatter.timeZone
+        return gregorian.dateComponents([.year, .month, .day], from: date)
+    }
+    guard let year = components?.year,
+          let month = components?.month,
+          let day = components?.day else {
+        return nil
+    }
+    return gregorianDayOrdinal(year: year, month: month, day: day)
+}
+
 /// Parse an ISO `yyyy-MM-dd` date string, returning `fallback` when the string is
 /// missing or malformed. Centralizes the `isoDateFormatter.date(from:) ?? fallback`
 /// pattern used across views, charts, and the backtest range pickers.
