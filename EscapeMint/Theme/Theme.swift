@@ -278,7 +278,7 @@ struct AccessiblePlainButtonStyle: ButtonStyle {
     /// Keeps full emphasis at rest, dims during press, and dims further when
     /// disabled — preserving native `.plain` feedback without altering target
     /// geometry.
-    static func labelOpacity(isEnabled: Bool, isPressed: Bool) -> Double {
+    nonisolated static func labelOpacity(isEnabled: Bool, isPressed: Bool) -> Double {
         if !isEnabled {
             return 0.4
         }
