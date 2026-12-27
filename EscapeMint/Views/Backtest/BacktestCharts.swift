@@ -221,7 +221,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 }
             }
             .chartForegroundStyleScale(["Invested": Color.purple, "Cash": Color.green.opacity(0.6)])
-            .chartXAxis { emDateAxisTemporal() }
+            .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
             .frame(minHeight: plotMinHeight)
@@ -308,7 +308,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                     .interpolationMethod(.monotone)
             }
-            .chartXAxis { emDateAxisTemporal() }
+            .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
             .frame(minHeight: plotMinHeight)
@@ -443,7 +443,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 if hasNegative { emZeroLine() }
             }
             .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
-            .chartXAxis { emDateAxisTemporal() }
+            .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
             .chartLegend(.hidden)
             .frame(minHeight: plotMinHeight)

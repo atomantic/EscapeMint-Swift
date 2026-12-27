@@ -1,20 +1,85 @@
 import SwiftUI
 
 struct BacktestConfigPanel: View, SizeClassAware {
+    struct AllocationAsset: Identifiable {
+        let label: String
+        let keyPath: WritableKeyPath<BacktestConfig, Double>
+        let color: Color
+        var id: String { label }
+    }
+
+    static let allAllocationAssets: [AllocationAsset] = [
+        AllocationAsset(label: "SPXL", keyPath: \.spxlPct, color: .assetSPXL),
+        AllocationAsset(label: "VTI", keyPath: \.vtiPct, color: .assetVTI),
+        AllocationAsset(label: "BRGNX", keyPath: \.brgnxPct, color: .assetBRGNX),
+        AllocationAsset(label: "TQQQ", keyPath: \.tqqqPct, color: .assetTQQQ),
+        AllocationAsset(label: "QQQ", keyPath: \.qqqPct, color: .assetQQQ),
+        AllocationAsset(label: "SOXL", keyPath: \.soxlPct, color: .assetSOXL),
+        AllocationAsset(label: "SOXX", keyPath: \.soxxPct, color: .assetSOXX),
+        AllocationAsset(label: "BTC", keyPath: \.btcPct, color: .assetBTC),
+        AllocationAsset(label: "GLD", keyPath: \.gldPct, color: .assetGLD),
+        AllocationAsset(label: "SLV", keyPath: \.slvPct, color: .assetSLV),
+    ]
+
+    /// Returns the asset sliders to display: active (> 0%) and recently zeroed assets
+    /// first, followed by remaining zero-weight assets only when `showAll` is enabled.
+    static func visibleAllocationAssets(
+        for config: BacktestConfig,
+        showAll: Bool,
+        revealedZeroAssets: Set<String> = []
+    ) -> [AllocationAsset] {
+        let active = allAllocationAssets.filter { config[keyPath: $0.keyPath] > 0 }
+        let revealedZero = allAllocationAssets.filter {
+            config[keyPath: $0.keyPath] <= 0 && revealedZeroAssets.contains($0.label)
+        }
+        if !showAll {
+            return active + revealedZero
+        }
+        let remainingZero = allAllocationAssets.filter {
+            config[keyPath: $0.keyPath] <= 0 && !revealedZeroAssets.contains($0.label)
+        }
+        return active + revealedZero + remainingZero
+    }
+
+    /// Computes the updated config when switching between Accumulate and Harvest modes.
+    /// When a preset is active, reloads that preset's mode-specific defaults while
+    /// preserving `reinvest`; in Custom mode (`selectedPreset == nil`), updates only
+    /// `accumulate`.
+    static func configAfterModeToggle(
+        current: BacktestConfig,
+        selectedPreset: BacktestPreset?,
+        accumulate: Bool
+    ) -> BacktestConfig {
+        if let preset = selectedPreset {
+            var updated = preset.config(accumulate: accumulate)
+            updated.reinvest = current.reinvest
+            return updated
+        }
+        var updated = current
+        updated.accumulate = accumulate
+        return updated
+    }
+
     @Binding var config: BacktestConfig
     @Binding var selectedPreset: BacktestPreset?
     let onConfigChanged: () -> Void
     @State private var draftConfig: BacktestConfig
+    #if !os(macOS)
+    @State private var isCompactExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #endif
+    @State private var showAllAssets = false
+    @State private var revealedZeroAssets: Set<String> = []
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var allocationLabelMinWidth: CGFloat = 42
-    @ScaledMetric(relativeTo: .caption) private var allocationPctMinWidth: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var allocationPctMinWidth: CGFloat = 34
     #if os(macOS)
     @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 85
     #else
     @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 70
     #endif
-    @ScaledMetric(relativeTo: .caption) private var styledSliderValueMinWidth: CGFloat = 60
+    @ScaledMetric(relativeTo: .caption) private var styledSliderValueMinWidth: CGFloat = 72
 
     init(
         config: Binding<BacktestConfig>,
@@ -32,6 +97,28 @@ struct BacktestConfigPanel: View, SizeClassAware {
         onConfigChanged()
     }
 
+    private func applyPreset(_ preset: BacktestPreset) {
+        selectedPreset = preset
+        var presetConfig = preset.config(accumulate: draftConfig.accumulate)
+        presetConfig.reinvest = draftConfig.reinvest
+        draftConfig = presetConfig
+        revealedZeroAssets.removeAll()
+        commitDraft()
+    }
+
+    private func toggleFundMode(accumulate: Bool) {
+        guard draftConfig.accumulate != accumulate else { return }
+        draftConfig = Self.configAfterModeToggle(
+            current: draftConfig,
+            selectedPreset: selectedPreset,
+            accumulate: accumulate
+        )
+        if selectedPreset != nil {
+            revealedZeroAssets.removeAll()
+        }
+        commitDraft()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             #if os(macOS)
@@ -47,7 +134,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 }
                 .padding(12)
             } else {
-                HStack(spacing: 16) {
+                HStack(alignment: .top, spacing: 16) {
                     allocationColumn
                     Divider()
                     strategyColumn
@@ -77,16 +164,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 }
                 .padding(12)
             } else {
-                VStack(spacing: 12) {
-                    allocationColumn
-                    Divider()
-                    strategyColumn
-                    Divider()
-                    dcaTiersColumn
-                    Divider()
-                    fundModeColumn
-                }
-                .padding(12)
+                compactConfigPanel
+                    .padding(12)
             }
             #endif
         }
@@ -97,6 +176,156 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
         }
     }
+
+    // MARK: - Compact Collapsible Panel (iPhone)
+
+    #if !os(macOS)
+    @ViewBuilder
+    private var compactConfigPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            compactSummaryHeader
+
+            if isCompactExpanded {
+                Divider()
+                VStack(spacing: 12) {
+                    allocationColumn
+                    Divider()
+                    strategyColumn
+                    Divider()
+                    dcaTiersColumn
+                    Divider()
+                    fundModeColumn
+                }
+            } else {
+                allocationBar
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(allocationBarAccessibilityLabel)
+                    .accessibilityIdentifier("allocation-bar")
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(BacktestPreset.allCases) { preset in
+                            presetChipButton(preset, fillWidth: false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var compactSummaryHeader: some View {
+        AdaptiveStack(
+            horizontalAlignment: .leading,
+            verticalAlignment: .center,
+            horizontalSpacing: 6,
+            verticalSpacing: 8
+        ) {
+            if dynamicTypeSize.isAccessibilitySize {
+                FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                    compactSummaryBadges
+                }
+                #if DEBUG
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: BacktestAccessibilityFramesKey.self,
+                            value: ["compact-summary-badges": geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                        )
+                    }
+                )
+                #endif
+            } else {
+                compactSummaryBadges
+                Spacer(minLength: 4)
+            }
+
+            compactToggleButton
+        }
+    }
+
+    @ViewBuilder
+    private var compactSummaryBadges: some View {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        if let preset = selectedPreset {
+            Text(preset.rawValue)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.textPrimary)
+                .lineLimit(isAccessibility ? nil : 1)
+        } else if isCompactExpanded {
+            Text("Custom")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .tagBadge(background: Color.bgInput)
+                .accessibilityLabel("Custom configuration active")
+        } else {
+            Text("Custom")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .tagBadge(background: Color.bgInput)
+                .accessibilityLabel("Custom configuration active")
+                .accessibilityIdentifier("preset-custom-badge")
+        }
+
+        Text(draftConfig.accumulate ? "Accumulate" : "Harvest")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.mint)
+            .lineLimit(isAccessibility ? nil : 1)
+            .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
+            .tagBadge(background: Color.mint.opacity(0.14))
+            .accessibilityLabel("Fund mode \(draftConfig.accumulate ? "Accumulate" : "Harvest")")
+
+        if !isCompactExpanded {
+            Text("\(totalAllocationPercent)%")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(allocationTotalColor)
+                .lineLimit(isAccessibility ? nil : 1)
+                .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
+                .tagBadge(background: allocationTotalColor.opacity(0.16))
+                .accessibilityLabel(allocationTotalAccessibilityLabel)
+                .accessibilityIdentifier("allocation-total-badge")
+        }
+    }
+
+    private var compactToggleButton: some View {
+        Button {
+            if reduceMotion {
+                isCompactExpanded.toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isCompactExpanded.toggle()
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(isCompactExpanded ? "Done" : "Tune")
+                    .font(.caption.weight(.semibold))
+                Image(systemName: isCompactExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.textSecondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.bgInput)
+            .clipShape(.rect(cornerRadius: 6))
+            .minAccessibleTarget(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isCompactExpanded ? "Collapse configuration" : "Tune configuration")
+        .accessibilityValue(isCompactExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("btn-toggle-config-panel")
+        #if DEBUG
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: BacktestAccessibilityFramesKey.self,
+                    value: ["btn-toggle-config-panel": geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                )
+            }
+        )
+        #endif
+    }
+    #endif
 
     // MARK: - Allocation Column
 
@@ -128,8 +357,23 @@ struct BacktestConfigPanel: View, SizeClassAware {
         }
     }
 
+    private var allocationBarAccessibilityLabel: String {
+        allocationBarSegments.isEmpty
+            ? "Asset allocation bar, empty, 0 percent allocated"
+            : "Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int(($0.pct * 100).rounded()))%" }.joined(separator: ", "))"
+    }
+
     @ViewBuilder
     private var allocationColumn: some View {
+        let visibleAssets = Self.visibleAllocationAssets(
+            for: draftConfig,
+            showAll: showAllAssets,
+            revealedZeroAssets: revealedZeroAssets
+        )
+        let hiddenAssets = Self.allAllocationAssets.filter { asset in
+            !visibleAssets.contains(where: { $0.label == asset.label })
+        }
+
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Allocation")
@@ -178,24 +422,59 @@ struct BacktestConfigPanel: View, SizeClassAware {
             // Allocation bar
             allocationBar
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(
-                    allocationBarSegments.isEmpty
-                        ? "Asset allocation bar, empty, 0 percent allocated"
-                        : "Asset allocation bar showing \(allocationBarSegments.map { "\($0.label) \(Int(($0.pct * 100).rounded()))%" }.joined(separator: ", "))"
-                )
+                .accessibilityLabel(allocationBarAccessibilityLabel)
                 .accessibilityIdentifier("allocation-bar")
 
-            // Sliders
-            allocationSlider("SPXL", value: $draftConfig.spxlPct, color: .assetSPXL)
-            allocationSlider("VTI", value: $draftConfig.vtiPct, color: .assetVTI)
-            allocationSlider("BRGNX", value: $draftConfig.brgnxPct, color: .assetBRGNX)
-            allocationSlider("TQQQ", value: $draftConfig.tqqqPct, color: .assetTQQQ)
-            allocationSlider("QQQ", value: $draftConfig.qqqPct, color: .assetQQQ)
-            allocationSlider("SOXL", value: $draftConfig.soxlPct, color: .assetSOXL)
-            allocationSlider("SOXX", value: $draftConfig.soxxPct, color: .assetSOXX)
-            allocationSlider("BTC", value: $draftConfig.btcPct, color: .assetBTC)
-            allocationSlider("GLD", value: $draftConfig.gldPct, color: .assetGLD)
-            allocationSlider("SLV", value: $draftConfig.slvPct, color: .assetSLV)
+            // Active (and revealed) asset sliders
+            ForEach(visibleAssets) { asset in
+                allocationSlider(asset)
+            }
+
+            if !hiddenAssets.isEmpty || showAllAssets {
+                HStack(spacing: 8) {
+                    if !hiddenAssets.isEmpty {
+                        Menu {
+                            ForEach(hiddenAssets) { asset in
+                                Button {
+                                    draftConfig[keyPath: asset.keyPath] = 0.05
+                                    revealedZeroAssets.insert(asset.label)
+                                    selectedPreset = nil
+                                    commitDraft()
+                                } label: {
+                                    Text(asset.label)
+                                }
+                            }
+                        } label: {
+                            Label("Add Asset", systemImage: "plus.circle")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.mint)
+                                .actionBadge(background: Color.mint.opacity(0.14), interactive: true)
+                        }
+                        #if os(macOS)
+                        .menuStyle(.borderlessButton)
+                        #endif
+                        .accessibilityLabel("Add asset to allocation")
+                        .accessibilityIdentifier("btn-add-allocation-asset")
+                    }
+
+                    Button {
+                        showAllAssets.toggle()
+                        if !showAllAssets {
+                            revealedZeroAssets.removeAll()
+                        }
+                    } label: {
+                        Text(showAllAssets ? "Active Only" : "Show All (\(Self.allAllocationAssets.count))")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.textSecondary)
+                            .actionBadge(background: Color.bgInput, interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showAllAssets ? "Show active assets only" : "Show all \(Self.allAllocationAssets.count) assets")
+                    .accessibilityIdentifier("btn-toggle-all-assets")
+
+                    Spacer(minLength: 0)
+                }
+            }
 
             if draftConfig.tqqqPct > 0 || draftConfig.soxlPct > 0 || draftConfig.spxlPct > 0 {
                 Text("In a multi-year bear, a daily-reset 3x fund can fall more than 99% and then be closed or reverse-split. On the fund, you can turn on a 1x fallback (TQQQ to QQQ, SOXL to SOXX, SPXL to SPY). It stays off until you enable it. A one-day 33% wipeout is a stress test: these indexes have not had a day that large. Do not use margin.")
@@ -284,42 +563,57 @@ struct BacktestConfigPanel: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func allocationSlider(_ label: String, value: Binding<Double>, color: Color) -> some View {
+    private func allocationSlider(_ asset: AllocationAsset) -> some View {
+        let value = Binding<Double>(
+            get: { draftConfig[keyPath: asset.keyPath] },
+            set: { newValue in
+                if newValue != draftConfig[keyPath: asset.keyPath] {
+                    draftConfig[keyPath: asset.keyPath] = newValue
+                    if newValue <= 0 {
+                        revealedZeroAssets.insert(asset.label)
+                    }
+                    selectedPreset = nil
+                }
+            }
+        )
         let pctValue = Int((value.wrappedValue * 100).rounded())
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Circle().fill(color).frame(width: 8, height: 8)
+                    Circle().fill(asset.color).frame(width: 8, height: 8)
                         .accessibilityHidden(true)
-                    Text(label)
+                    Text(asset.label)
                         .font(.caption).foregroundStyle(.textSecondary)
                     Spacer(minLength: 8)
                     Text("\(pctValue)%")
                         .font(.caption.monospaced()).foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
                 }
-                CompactSlider(value: manualEditBinding(value), range: 0...1, step: 0.05, tint: color) {
+                CompactSlider(value: value, range: 0...1, step: 0.05, tint: asset.color) {
                     commitDraft()
                 }
-                .accessibilityLabel("\(label) allocation")
+                .accessibilityLabel("\(asset.label) allocation")
                 .accessibilityValue("\(pctValue) percent")
-                .accessibilityIdentifier("slider-\(label.lowercased())")
+                .accessibilityIdentifier("slider-\(asset.label.lowercased())")
             }
         } else {
             HStack(spacing: 4) {
-                Circle().fill(color).frame(width: 6, height: 6)
+                Circle().fill(asset.color).frame(width: 6, height: 6)
                     .accessibilityHidden(true)
-                Text(label)
+                Text(asset.label)
                     .font(.caption).foregroundStyle(.textSecondary)
                     .frame(minWidth: allocationLabelMinWidth, alignment: .leading)
-                CompactSlider(value: manualEditBinding(value), range: 0...1, step: 0.05, tint: color) {
+                    .lineLimit(1)
+                CompactSlider(value: value, range: 0...1, step: 0.05, tint: asset.color) {
                     commitDraft()
                 }
-                .accessibilityLabel("\(label) allocation")
+                .accessibilityLabel("\(asset.label) allocation")
                 .accessibilityValue("\(pctValue) percent")
-                .accessibilityIdentifier("slider-\(label.lowercased())")
+                .accessibilityIdentifier("slider-\(asset.label.lowercased())")
                 Text("\(pctValue)%")
                     .font(.caption.monospaced()).foregroundStyle(.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .frame(minWidth: allocationPctMinWidth, alignment: .trailing)
                     .accessibilityHidden(true)
             }
@@ -387,8 +681,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             // Accumulate / Harvest toggle
             HStack(spacing: 4) {
                 Button {
-                    draftConfig.accumulate = true
-                    commitDraft()
+                    toggleFundMode(accumulate: true)
                 } label: {
                     HStack(spacing: 4) {
                         if draftConfig.accumulate {
@@ -415,8 +708,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .accessibilityIdentifier("btn-accumulate")
 
                 Button {
-                    draftConfig.accumulate = false
-                    commitDraft()
+                    toggleFundMode(accumulate: false)
                 } label: {
                     HStack(spacing: 4) {
                         if !draftConfig.accumulate {
@@ -491,14 +783,14 @@ struct BacktestConfigPanel: View, SizeClassAware {
             if dynamicTypeSize.isAccessibilitySize {
                 FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
                     ForEach(BacktestPreset.allCases) { preset in
-                        presetButton(preset, fillWidth: false)
+                        presetChipButton(preset, fillWidth: false)
                     }
                 }
             } else {
                 let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
                 LazyVGrid(columns: columns, spacing: 4) {
                     ForEach(BacktestPreset.allCases) { preset in
-                        presetButton(preset, fillWidth: true)
+                        presetChipButton(preset, fillWidth: true)
                     }
                 }
             }
@@ -508,15 +800,12 @@ struct BacktestConfigPanel: View, SizeClassAware {
         .accessibilityIdentifier("fund-mode-section")
     }
 
-    private func presetButton(_ preset: BacktestPreset, fillWidth: Bool) -> some View {
+    private func presetChipButton(_ preset: BacktestPreset, fillWidth: Bool) -> some View {
         let isSelected = selectedPreset == preset
         let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        let cornerRadius: CGFloat = fillWidth ? 4 : 6
         return Button {
-            selectedPreset = preset
-            var presetConfig = preset.config(accumulate: draftConfig.accumulate)
-            presetConfig.reinvest = draftConfig.reinvest
-            draftConfig = presetConfig
-            commitDraft()
+            applyPreset(preset)
         } label: {
             HStack(spacing: 2) {
                 if isSelected {
@@ -530,13 +819,13 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .minimumScaleFactor(isAccessibility ? 1.0 : 0.75)
             }
             .frame(maxWidth: fillWidth ? .infinity : nil)
-            .padding(.vertical, isAccessibility ? 6 : 4)
-            .padding(.horizontal, isAccessibility ? 10 : 2)
+            .padding(.vertical, (isAccessibility || !fillWidth) ? 6 : 4)
+            .padding(.horizontal, (isAccessibility || !fillWidth) ? 10 : 2)
             .background(isSelected ? Color.accentFill : Color.bgInput)
             .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
-            .clipShape(.rect(cornerRadius: 4))
+            .clipShape(.rect(cornerRadius: cornerRadius))
             .overlay {
-                RoundedRectangle(cornerRadius: 4)
+                RoundedRectangle(cornerRadius: cornerRadius)
                     .stroke(isSelected ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
             }
             .minAccessibleTarget()
@@ -585,6 +874,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
                 Text(format(value.wrappedValue))
                     .font(.caption.monospaced()).foregroundStyle(.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(minWidth: styledSliderValueMinWidth, alignment: .trailing)
                     .accessibilityHidden(true)
             }

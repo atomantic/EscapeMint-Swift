@@ -7,6 +7,16 @@ private struct BacktestMetricsGridWidthKey: PreferenceKey {
     }
 }
 
+#if DEBUG
+struct BacktestAccessibilityFramesKey: PreferenceKey {
+    static let coordinateSpaceName = "backtest-accessibility-layout"
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+#endif
+
 struct BacktestView: View, SizeClassAware {
     private var cache: BacktestCache { .shared }
     @State private var config: BacktestConfig
@@ -31,6 +41,62 @@ struct BacktestView: View, SizeClassAware {
 
     enum SortOrder {
         case asc, desc
+    }
+
+    enum DatePreset: String, CaseIterable, Identifiable {
+        case ytd = "YTD"
+        case oneYear = "1Y"
+        case twoYears = "2Y"
+        case threeYears = "3Y"
+        case fourYears = "4Y"
+        case all = "ALL"
+
+        var id: String { rawValue }
+
+        func dateRange(available: BacktestDateRange, calendar: Calendar = .current) -> BacktestDateRange? {
+            if self == .all { return available }
+            guard let endDate = isoDateFormatter.date(from: available.end) else { return nil }
+
+            let startDate: Date?
+            switch self {
+            case .ytd:
+                startDate = calendar.date(from: calendar.dateComponents([.year], from: endDate))
+            case .oneYear:
+                startDate = calendar.date(byAdding: .year, value: -1, to: endDate)
+            case .twoYears:
+                startDate = calendar.date(byAdding: .year, value: -2, to: endDate)
+            case .threeYears:
+                startDate = calendar.date(byAdding: .year, value: -3, to: endDate)
+            case .fourYears:
+                startDate = calendar.date(byAdding: .year, value: -4, to: endDate)
+            case .all:
+                return available
+            }
+
+            guard let startDate else { return nil }
+            let startStr = max(isoDateFormatter.string(from: startDate), available.start)
+            return BacktestDateRange(start: startStr, end: available.end)
+        }
+
+        /// Returns the single active preset matching `current`, or `nil` for custom ranges.
+        /// Checks `.all` first so shorter histories where e.g. `4Y` clamps to `available`
+        /// highlight only `ALL` rather than multiple presets.
+        static func activePreset(
+            for current: BacktestDateRange?,
+            available: BacktestDateRange,
+            calendar: Calendar = .current
+        ) -> DatePreset? {
+            let effective = current ?? available
+            if effective == available {
+                return .all
+            }
+            for preset in Self.allCases where preset != .all {
+                if preset.dateRange(available: available, calendar: calendar) == effective {
+                    return preset
+                }
+            }
+            return nil
+        }
     }
 
     private var metricsColumnCount: Int {
@@ -131,7 +197,11 @@ struct BacktestView: View, SizeClassAware {
                 .buttonStyle(.bordered).tint(.mint)
                 .controlSize(.small)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
+            if isWide && !typeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    dateRangePicker
+                }
+            } else {
                 dateRangePicker
             }
         }
@@ -151,62 +221,214 @@ struct BacktestView: View, SizeClassAware {
             let currentStart = min(max(rawStart, lowerBound), upperBound)
             let currentEnd = max(min(rawEnd, upperBound), currentStart)
 
-            HStack(spacing: 8) {
-                let startBinding = Binding<Date>(
-                    get: { currentStart },
-                    set: { newDate in
-                        let clamped = min(max(newDate, lowerBound), currentEnd)
-                        dateRange = BacktestDateRange(
-                            start: isoDateFormatter.string(from: clamped),
-                            end: isoDateFormatter.string(from: currentEnd)
-                        )
-                        runBacktestAsync()
-                    }
-                )
-                let endBinding = Binding<Date>(
-                    get: { currentEnd },
-                    set: { newDate in
-                        let clamped = max(min(newDate, upperBound), currentStart)
-                        dateRange = BacktestDateRange(
-                            start: isoDateFormatter.string(from: currentStart),
-                            end: isoDateFormatter.string(from: clamped)
-                        )
-                        runBacktestAsync()
-                    }
-                )
+            let activePreset = DatePreset.activePreset(for: dateRange, available: avail)
+            let startBinding = Binding<Date>(
+                get: { currentStart },
+                set: { newDate in
+                    let clamped = min(max(newDate, lowerBound), currentEnd)
+                    dateRange = BacktestDateRange(
+                        start: isoDateFormatter.string(from: clamped),
+                        end: isoDateFormatter.string(from: currentEnd)
+                    )
+                    runBacktestAsync()
+                }
+            )
+            let endBinding = Binding<Date>(
+                get: { currentEnd },
+                set: { newDate in
+                    let clamped = max(min(newDate, upperBound), currentStart)
+                    dateRange = BacktestDateRange(
+                        start: isoDateFormatter.string(from: currentStart),
+                        end: isoDateFormatter.string(from: clamped)
+                    )
+                    runBacktestAsync()
+                }
+            )
 
+            #if os(macOS)
+            HStack(spacing: 8) {
+                dateRangePickersRow(
+                    startBinding: startBinding,
+                    endBinding: endBinding,
+                    lowerBound: lowerBound,
+                    upperBound: upperBound,
+                    currentStart: currentStart,
+                    currentEnd: currentEnd,
+                    spacerBeforeDuration: false
+                )
+                HStack(spacing: 4) {
+                    ForEach(DatePreset.allCases) { preset in
+                        datePresetButton(
+                            preset,
+                            isSelected: activePreset == preset,
+                            available: avail,
+                            isCompactPill: false
+                        )
+                    }
+                }
+            }
+            #else
+            if isWide && !typeSize.isAccessibilitySize {
+                HStack(spacing: 8) {
+                    dateRangePickersRow(
+                        startBinding: startBinding,
+                        endBinding: endBinding,
+                        lowerBound: lowerBound,
+                        upperBound: upperBound,
+                        currentStart: currentStart,
+                        currentEnd: currentEnd,
+                        spacerBeforeDuration: false
+                    )
+                    HStack(spacing: 4) {
+                        ForEach(DatePreset.allCases) { preset in
+                            datePresetButton(
+                                preset,
+                                isSelected: activePreset == preset,
+                                available: avail,
+                                isCompactPill: false
+                            )
+                        }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    dateRangePickersRow(
+                        startBinding: startBinding,
+                        endBinding: endBinding,
+                        lowerBound: lowerBound,
+                        upperBound: upperBound,
+                        currentStart: currentStart,
+                        currentEnd: currentEnd,
+                        spacerBeforeDuration: !typeSize.isAccessibilitySize
+                    )
+                    if typeSize.isAccessibilitySize {
+                        FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                            ForEach(DatePreset.allCases) { preset in
+                                datePresetButton(
+                                    preset,
+                                    isSelected: activePreset == preset,
+                                    available: avail,
+                                    isCompactPill: true,
+                                    fillWidth: false
+                                )
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ForEach(DatePreset.allCases) { preset in
+                                datePresetButton(
+                                    preset,
+                                    isSelected: activePreset == preset,
+                                    available: avail,
+                                    isCompactPill: true,
+                                    fillWidth: true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func dateRangePickersRow(
+        startBinding: Binding<Date>,
+        endBinding: Binding<Date>,
+        lowerBound: Date,
+        upperBound: Date,
+        currentStart: Date,
+        currentEnd: Date,
+        spacerBeforeDuration: Bool
+    ) -> some View {
+        if typeSize.isAccessibilitySize {
+            FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
                 dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
                     .accessibilityIdentifier("picker-backtest-start-date")
                 Text("to").font(.caption).foregroundStyle(.textMuted)
                 dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
                     .accessibilityIdentifier("picker-backtest-end-date")
-
-                if let dr = dateRange ?? availableRange {
-                    let safeDays = max(0, dr.daysElapsed)
-                    let safeYears = max(0.0, dr.yearsElapsed)
-                    Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
-                        .font(.caption2).foregroundStyle(.textMuted)
-                        .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
-                        .accessibilityIdentifier("backtest-elapsed-duration")
+                elapsedDurationLabel
+            }
+        } else {
+            HStack(spacing: 6) {
+                dateInput(label: "Backtest start date", selection: startBinding, in: lowerBound...currentEnd)
+                    .accessibilityIdentifier("picker-backtest-start-date")
+                Text("to").font(.caption).foregroundStyle(.textMuted)
+                dateInput(label: "Backtest end date", selection: endBinding, in: currentStart...upperBound)
+                    .accessibilityIdentifier("picker-backtest-end-date")
+                if spacerBeforeDuration {
+                    Spacer(minLength: 4)
                 }
-
-                HStack(spacing: 4) {
-                    ForEach(["YTD", "1Y", "2Y", "3Y", "4Y", "ALL"], id: \.self) { preset in
-                        Button {
-                            applyDatePreset(preset, available: avail)
-                        } label: {
-                            Text(preset)
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 4).padding(.vertical, 2)
-                                .background(Color.bgInput)
-                                .clipShape(.rect(cornerRadius: 3))
-                                .minAccessibleTarget()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                elapsedDurationLabel
             }
         }
+    }
+
+    @ViewBuilder
+    private var elapsedDurationLabel: some View {
+        if let dr = dateRange ?? availableRange {
+            let safeDays = max(0, dr.daysElapsed)
+            let safeYears = max(0.0, dr.yearsElapsed)
+            Text("\(safeDays)d (\(String(format: "%.1f", safeYears))y)")
+                .font(.caption2).foregroundStyle(.textMuted)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .minimumScaleFactor(typeSize.isAccessibilitySize ? 1.0 : 0.8)
+                .accessibilityLabel("\(safeDays) days, \(String(format: "%.1f", safeYears)) years")
+                .accessibilityIdentifier("backtest-elapsed-duration")
+        }
+    }
+
+    private func datePresetButton(
+        _ preset: DatePreset,
+        isSelected: Bool,
+        available: BacktestDateRange,
+        isCompactPill: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        let isAccessibility = typeSize.isAccessibilitySize
+        let cornerRadius: CGFloat = isCompactPill ? 12 : 4
+        let horizontalPadding: CGFloat = isAccessibility ? 10 : (isCompactPill ? 4 : 6)
+        let identifier = "date-preset-\(preset.rawValue.lowercased())"
+        return Button {
+            applyDatePreset(preset, available: available)
+        } label: {
+            Text(preset.rawValue)
+                .font(.caption2.weight(isSelected ? .semibold : .medium))
+                .lineLimit(isAccessibility ? nil : 1)
+                .minimumScaleFactor(isAccessibility ? 1.0 : 0.8)
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+                .padding(.horizontal, horizontalPadding)
+                .padding(.vertical, isCompactPill ? 5 : 3)
+                .background(isSelected ? Color.accentFill : (isCompactPill ? Color.bgCard : Color.bgInput))
+                .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
+                .clipShape(.rect(cornerRadius: cornerRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .stroke(
+                            isSelected
+                                ? Color.textPrimary.opacity(0.6)
+                                : (isCompactPill ? Color.cardBorder : .clear),
+                            lineWidth: isSelected ? 1.5 : 1
+                        )
+                }
+                .minAccessibleTarget()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(preset.rawValue) date range")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier(identifier)
+        #if DEBUG
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: BacktestAccessibilityFramesKey.self,
+                    value: [identifier: geo.frame(in: .named(BacktestAccessibilityFramesKey.coordinateSpaceName))]
+                )
+            }
+        )
+        #endif
     }
 
     private func dateInput(label: String, selection: Binding<Date>, in range: ClosedRange<Date>) -> some View {
@@ -222,36 +444,9 @@ struct BacktestView: View, SizeClassAware {
             #endif
     }
 
-    private func applyDatePreset(_ preset: String, available: BacktestDateRange) {
-        let end = available.end
-        let cal = Calendar.current
-        let df = isoDateFormatter
-
-        guard let endDate = df.date(from: end) else { return }
-
-        var startDate: Date?
-        switch preset {
-        case "YTD":
-            startDate = cal.date(from: cal.dateComponents([.year], from: endDate))
-        case "1Y":
-            startDate = cal.date(byAdding: .year, value: -1, to: endDate)
-        case "2Y":
-            startDate = cal.date(byAdding: .year, value: -2, to: endDate)
-        case "3Y":
-            startDate = cal.date(byAdding: .year, value: -3, to: endDate)
-        case "4Y":
-            startDate = cal.date(byAdding: .year, value: -4, to: endDate)
-        case "ALL":
-            dateRange = available
-            runBacktestAsync()
-            return
-        default:
-            return
-        }
-
-        guard let sd = startDate else { return }
-        let startStr = max(df.string(from: sd), available.start)
-        dateRange = BacktestDateRange(start: startStr, end: end)
+    private func applyDatePreset(_ preset: DatePreset, available: BacktestDateRange) {
+        guard let nextRange = preset.dateRange(available: available) else { return }
+        dateRange = nextRange
         runBacktestAsync()
     }
 
