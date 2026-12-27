@@ -553,50 +553,91 @@ private struct BannerCardView: View {
     }
 }
 
-struct BannerModifier: ViewModifier {
-    @Binding var banner: BannerMessage?
+private struct BannerOverlayPayload {
+    let message: String
+    let severity: BannerSeverity
+    let isPersistent: Bool
+    let copyText: String?
+    let copyLabel: String
+    let retryLabel: String
+    let onRetry: (@MainActor () -> Void)?
+}
+
+private extension BannerOverlayPayload {
+    init(_ banner: BannerMessage) {
+        self.init(
+            message: banner.message,
+            severity: banner.severity,
+            isPersistent: banner.isPersistent,
+            copyText: banner.copyText,
+            copyLabel: banner.copyLabel,
+            retryLabel: banner.retryLabel,
+            onRetry: banner.onRetry
+        )
+    }
+}
+
+private struct BannerOverlayModifier<PresentationID: Equatable>: ViewModifier {
+    let payload: BannerOverlayPayload?
+    let presentationID: PresentationID
+    let autoDismissDuration: Duration?
+    let onDismiss: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     func body(content: Content) -> some View {
+        let effectivePersistent = (payload?.isPersistent ?? false) || voiceOverEnabled
         content
             .overlay(alignment: .bottom) {
-                if let active = banner {
+                if let payload {
                     BannerCardView(
-                        message: active.message,
-                        severity: active.severity,
-                        isPersistent: active.isPersistent || voiceOverEnabled,
-                        copyText: active.copyText,
-                        copyLabel: active.copyLabel,
-                        retryLabel: active.retryLabel,
-                        onRetry: active.onRetry,
-                        onDismiss: {
-                            let dismissCallback = active.onDismiss
-                            banner = nil
-                            dismissCallback?()
-                        }
+                        message: payload.message,
+                        severity: payload.severity,
+                        isPersistent: effectivePersistent,
+                        copyText: payload.copyText,
+                        copyLabel: payload.copyLabel,
+                        retryLabel: payload.retryLabel,
+                        onRetry: payload.onRetry,
+                        onDismiss: onDismiss
                     )
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(reduceMotion ? .none : .easeInOut(duration: 0.25), value: banner?.id)
-            .task(id: banner?.id) {
-                guard let active = banner, !voiceOverEnabled, let duration = active.autoDismissDuration else { return }
+            .animation(reduceMotion ? .none : .easeInOut(duration: 0.25), value: presentationID)
+            .task(id: presentationID) {
+                guard payload != nil, !effectivePersistent, let duration = autoDismissDuration else { return }
                 try? await Task.sleep(for: duration)
-                guard !Task.isCancelled, banner?.id == active.id else { return }
+                guard !Task.isCancelled else { return }
+                onDismiss()
+            }
+            .onChange(of: presentationID, initial: true) { _, _ in
+                guard let payload else { return }
+                postAccessibilityAnnouncement(
+                    "\(payload.severity.accessibilityPrefix): \(payload.message)",
+                    priority: payload.severity.announcesImmediately ? .error : .info
+                )
+            }
+    }
+}
+
+struct BannerModifier: ViewModifier {
+    @Binding var banner: BannerMessage?
+
+    func body(content: Content) -> some View {
+        let active = banner
+        content.modifier(BannerOverlayModifier(
+            payload: active.map(BannerOverlayPayload.init),
+            presentationID: active?.id,
+            autoDismissDuration: active?.autoDismissDuration,
+            onDismiss: {
+                guard let active, banner?.id == active.id else { return }
                 let dismissCallback = active.onDismiss
                 banner = nil
                 dismissCallback?()
             }
-            .onChange(of: banner?.id, initial: true) { _, _ in
-                guard let active = banner else { return }
-                postAccessibilityAnnouncement(
-                    "\(active.severity.accessibilityPrefix): \(active.message)",
-                    priority: active.severity.announcesImmediately ? .error : .info
-                )
-            }
+        ))
     }
 }
 
@@ -609,8 +650,6 @@ struct BooleanBannerModifier: ViewModifier {
     let copyLabel: String
     let retryLabel: String
     let onRetry: (@MainActor () -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
 
     private var isPersistent: Bool {
         BannerMessage.shouldPersist(
@@ -618,7 +657,7 @@ struct BooleanBannerModifier: ViewModifier {
             message: message,
             explicitPersistence: persistent,
             hasActions: copyText != nil || onRetry != nil
-        ) || voiceOverEnabled
+        )
     }
 
     private var presentationKey: String? {
@@ -627,40 +666,22 @@ struct BooleanBannerModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .bottom) {
-                if isPresented {
-                    BannerCardView(
-                        message: message,
-                        severity: severity,
-                        isPersistent: isPersistent,
-                        copyText: copyText,
-                        copyLabel: copyLabel,
-                        retryLabel: retryLabel,
-                        onRetry: onRetry,
-                        onDismiss: {
-                            isPresented = false
-                        }
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(reduceMotion ? .none : .easeInOut(duration: 0.25), value: presentationKey)
-            .task(id: presentationKey) {
-                guard isPresented, !isPersistent, let duration = severity.defaultAutoDismissDuration else { return }
-                try? await Task.sleep(for: duration)
-                guard !Task.isCancelled else { return }
+        content.modifier(BannerOverlayModifier(
+            payload: isPresented ? BannerOverlayPayload(
+                message: message,
+                severity: severity,
+                isPersistent: isPersistent,
+                copyText: copyText,
+                copyLabel: copyLabel,
+                retryLabel: retryLabel,
+                onRetry: onRetry
+            ) : nil,
+            presentationID: presentationKey,
+            autoDismissDuration: severity.defaultAutoDismissDuration,
+            onDismiss: {
                 isPresented = false
             }
-            .onChange(of: presentationKey, initial: true) { _, newKey in
-                guard newKey != nil else { return }
-                postAccessibilityAnnouncement(
-                    "\(severity.accessibilityPrefix): \(message)",
-                    priority: severity.announcesImmediately ? .error : .info
-                )
-            }
+        ))
     }
 }
 
