@@ -164,6 +164,8 @@ struct DashboardView: View, SizeClassAware {
     @State private var platformFilter: String? = nil
     @State private var viewMode: ViewMode = .grid
     @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
+    @State private var alertStatusAnnouncement: String?
+    @State private var alertStatusToken = 0
     @State private var collapsedDashPlatforms: Set<String> = []
     @State private var pendingCollapseOverrides: [String: Bool] = [:]
     @State private var didLoadCollapsedState = false
@@ -247,7 +249,12 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private func restoreDismissedAlerts() {
+        let restoredCount = dismissedAlertCount
         dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+        if restoredCount > 0 {
+            alertStatusAnnouncement = StatusAnnouncementFormatter.alertsRestored(count: restoredCount)
+            alertStatusToken += 1
+        }
     }
 
     nonisolated static func shouldLoadCharts(isMacOS: Bool, showCharts: Bool, segment: DashboardSegment) -> Bool {
@@ -295,6 +302,9 @@ struct DashboardView: View, SizeClassAware {
         }
         .onChange(of: dismissedAlertIds) { _, newValue in
             DismissedAlertsStore.save(newValue)
+        }
+        .statusAnnouncement(of: alertStatusToken) {
+            alertStatusAnnouncement
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -872,7 +882,7 @@ struct DashboardView: View, SizeClassAware {
                         if isWide {
                             LazyVGrid(columns: [.init(.flexible(), spacing: 10), .init(.flexible(), spacing: 10)], spacing: 10) {
                                 ForEach(platformFunds, id: \.fund.id) { summary in
-                                    NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
+                                    NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
                                     .buttonStyle(.plain)
@@ -880,7 +890,7 @@ struct DashboardView: View, SizeClassAware {
                             }
                         } else {
                             ForEach(platformFunds, id: \.fund.id) { summary in
-                                NavigationLink(destination: FundDetailView(fundId: summary.fund.id)) {
+                                NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                     FundCardView(summary: summary)
                                 }
                                 .buttonStyle(.plain)

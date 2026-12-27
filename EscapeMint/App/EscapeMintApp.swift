@@ -323,6 +323,7 @@ struct ContentView: View {
                 .tint(.mint)
                 .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
                     selectedTab = 0
+                    dashboardPath = NavigationPath()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
                     selectedTab = 1
@@ -573,7 +574,7 @@ struct ContentView: View {
         if let fundId = Self.launchValue(after: "-selectFund", environmentKey: "ESCAPEMINT_SELECT_FUND") {
             selectedTab = 0
             dashboardPath = NavigationPath()
-            dashboardPath.append(fundId)
+            dashboardPath.append(FundDestination(fundId: fundId))
         }
     }
 
@@ -581,7 +582,7 @@ struct ContentView: View {
         _ = PendingFundLink.take()
         selectedTab = 0
         dashboardPath = NavigationPath()
-        dashboardPath.append(id)
+        dashboardPath.append(FundDestination(fundId: id))
     }
 
     @ViewBuilder
@@ -591,8 +592,11 @@ struct ContentView: View {
                 Tab("Dashboard", systemImage: "chart.bar.fill", value: 0) {
                     NavigationStack(path: $dashboardPath) {
                         DashboardView()
-                            .navigationDestination(for: String.self) { fundId in
-                                FundDetailView(fundId: fundId)
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
                             }
                     }
                 }
@@ -616,8 +620,11 @@ struct ContentView: View {
             TabView(selection: $selectedTab) {
                 NavigationStack(path: $dashboardPath) {
                     DashboardView()
-                        .navigationDestination(for: String.self) { fundId in
-                            FundDetailView(fundId: fundId)
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
                         }
                 }
                     .tabItem { Label("Dashboard", systemImage: "chart.bar.fill") }
@@ -643,6 +650,16 @@ struct ContentView: View {
 }
 
 #if os(iOS)
+struct FundDestination: Hashable {
+    let fundId: String
+    let autoShowAddEntry: Bool
+
+    init(fundId: String, autoShowAddEntry: Bool = false) {
+        self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+    }
+}
+
 private extension View {
     /// Adopts the iOS 26 liquid-glass tab bar polish: the floating glass tab
     /// bar minimizes as the user scrolls down, giving content more room and a
@@ -683,6 +700,11 @@ struct MacContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var pendingAddEntryFundId: String?
 
+    enum PlatformSection: String, Hashable {
+        case active
+        case closed
+    }
+
     enum NavItem: Hashable {
         case dashboard
         case backtest
@@ -690,7 +712,7 @@ struct MacContentView: View {
         case platforms
         case settings
         case fund(String)
-        case platform(String)
+        case platform(String, section: PlatformSection)
 
         var id: String {
             switch self {
@@ -700,9 +722,16 @@ struct MacContentView: View {
             case .platforms: return "platforms"
             case .settings: return "settings"
             case .fund(let id): return "fund-\(id)"
-            case .platform(let name): return "platform-\(name)"
+            case .platform(let name, let section): return "platform-\(section.rawValue)-\(name)"
             }
         }
+    }
+
+    nonisolated static func defaultPlatformSection(
+        for platform: String,
+        activePlatforms: Set<String>
+    ) -> PlatformSection {
+        activePlatforms.contains(platform) ? .active : .closed
     }
 
     // Read from the store's pre-computed summaries rather than recomputing per
@@ -819,8 +848,15 @@ struct MacContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
             selectedNav = .backtest
         }
+        .onReceive(NotificationCenter.default.publisher(for: .selectPlatforms)) { _ in
+            selectedNav = .platforms
+        }
         .onReceive(NotificationCenter.default.selectPlatformPublisher()) { name in
-            selectedNav = .platform(name)
+            let section = Self.defaultPlatformSection(
+                for: name,
+                activePlatforms: Set(activeFunds.map(\.platform))
+            )
+            selectedNav = .platform(name, section: section)
         }
         .onChange(of: selectedNav) { _, newNav in
             // Clear stale pending add-entry if user navigated elsewhere
@@ -838,6 +874,7 @@ struct MacContentView: View {
                 Image(systemName: "leaf.fill")
                     .foregroundStyle(.mint)
                     .font(.title2)
+                    .accessibilityHidden(true)
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
@@ -996,7 +1033,8 @@ struct MacContentView: View {
 
     @ViewBuilder
     private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
-        let isSelected = selectedNav == .platform(platform)
+        let targetNav: NavItem = .platform(platform, section: closed ? .closed : .active)
+        let isSelected = selectedNav == targetNav
         let isCollapsed = isSidebarCollapsed(platform, closed: closed)
         HStack(spacing: 4) {
             Button {
@@ -1012,7 +1050,7 @@ struct MacContentView: View {
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
             Button {
-                selectedNav = .platform(platform)
+                selectedNav = targetNav
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isSelected ? "building.2.fill" : "building.2")
@@ -1068,7 +1106,7 @@ struct MacContentView: View {
                 FundDetailView(fundId: id, autoShowAddEntry: pendingAddEntryFundId == id)
                     .id(id)
                     .onAppear { pendingAddEntryFundId = nil }
-            case .platform(let name):
+            case .platform(let name, _):
                 PlatformDetailView(platform: name)
             }
         }

@@ -123,7 +123,7 @@ jobs:
               .github/*)
                 code_changed=true
                 ;;
-              *.md|license|docs/*)
+              *.md|license|docs/*|.swiftlint.yml|*/.swiftlint.yml|.pre-commit-config.yaml)
                 ;;
               *)
                 code_changed=true
@@ -134,7 +134,7 @@ jobs:
           echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
 
   ios:
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     name: iOS Build & Test
@@ -214,7 +214,7 @@ jobs:
             -skipMacroValidation
 
   macos:
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     name: macOS Build & Test
@@ -279,7 +279,7 @@ jobs:
 
   build:
     name: Build & Test
-    needs: [changes, ios, macos]
+    needs: [changes, lint, ios, macos]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -289,24 +289,30 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          LINT_RESULT: ${{ needs.lint.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           set -euo pipefail
 
-          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
+          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), lint=${LINT_RESULT}, ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
 
           if [[ "$CHANGES_RESULT" != "success" ]]; then
             echo "::error::Change detection job did not succeed (result: ${CHANGES_RESULT})"
             exit 1
           fi
 
+          if [[ "$LINT_RESULT" != "success" ]]; then
+            echo "::error::Lint job did not succeed (result: ${LINT_RESULT})"
+            exit 1
+          fi
+
           if [[ "$CODE_CHANGED" != "true" ]]; then
             if [[ "$IOS_RESULT" == "skipped" && "$MACOS_RESULT" == "skipped" ]]; then
-              echo "Documentation-only change detected; iOS and macOS jobs skipped."
+              echo "Non-code change detected; iOS and macOS jobs skipped."
               exit 0
             fi
-            echo "::error::Unexpected job states for docs-only change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
+            echo "::error::Unexpected job states for non-code change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
             exit 1
           fi
 

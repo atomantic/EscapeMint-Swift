@@ -234,9 +234,24 @@ final class EntryFormModel {
         exitedPosition && action == .SELL && !isCash
     }
 
+    // MARK: - Field Activation
+
+    /// Shared field-activation rules used by both validation and entry builders so hidden
+    /// or unsupported fields never silently block Save, override active inputs, or clobber
+    /// existing values on edit.
+    private var isMarginActive: Bool { features.supportsMargin }
+    private var isSharesActive: Bool { !isCash && features.supportsShares }
+    private var isPriceActive: Bool { isSharesActive && (isEditing || layout == .quick) }
+    private var isDividendActive: Bool { !isCash && features.supportsDividends }
+    private var isCashInterestActive: Bool { isCash }
+    private var isFundSizeActive: Bool { !isCash && isEditing }
+    private var isCashMovementActive: Bool { !isCash && !isEditing }
+    private var isEquityAfterActive: Bool { !isEditing && layout == .guided }
+    private var isSharesForDcaActive: Bool { !isCash && !isEditing && layout == .guided && equityInput == .shares_price }
+
     /// Pre-action equity (or cash balance) derived from the active inputs.
     var currentEquity: Double {
-        if !isEditing && layout == .guided && equityInput == .shares_price && !userEditedEquity {
+        if isSharesForDcaActive && !userEditedEquity {
             return max(0, cumulativeSharesHeld * derivedPrice)
         }
         return max(0, parseFormulaValue(equity))
@@ -287,15 +302,87 @@ final class EntryFormModel {
     }
 
     var numbersAreValid: Bool {
-        var fields = [
-            equity, amount, shares, price, sharesForDca, equityAfter,
-            deposit, withdrawal, dividend, cashInterest, fee,
-            marginAvailable, marginBorrowed
-        ]
-        if isEditing {
+        activeNumericFields.allSatisfy { isValidFormulaInput($0) }
+    }
+
+    /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
+    /// `equityInput`, and `features` so hidden fields never silently disable Save.
+    private var activeNumericFields: [String] {
+        var fields = [equity, amount, fee]
+        if isMarginActive {
+            fields += [marginAvailable, marginBorrowed]
+        }
+        if isCashInterestActive {
+            fields.append(cashInterest)
+        }
+        if isSharesActive {
+            fields.append(shares)
+        }
+        if isPriceActive {
+            fields.append(price)
+        }
+        if isDividendActive {
+            fields.append(dividend)
+        }
+        if isFundSizeActive {
             fields.append(fundSizeText)
         }
-        return fields.allSatisfy { isValidFormulaInput($0) }
+        if isCashMovementActive {
+            fields += [deposit, withdrawal]
+        }
+        if isEquityAfterActive {
+            fields.append(equityAfter)
+        }
+        if isSharesForDcaActive {
+            fields.append(sharesForDca)
+        }
+        return fields
+    }
+
+    /// Field labels inside the collapsible `Optional` section that currently contain invalid input.
+    var invalidOptionalFieldNames: [String] {
+        var checks: [(String, String)] = []
+        if isCash {
+            guard isEditing else { return [] }
+            if isCashInterestActive {
+                checks.append(("Interest Earned ($)", cashInterest))
+            }
+            checks.append(("Fee ($)", fee))
+            if isMarginActive {
+                checks.append(("Margin Available ($)", marginAvailable))
+                checks.append(("Margin Borrowed ($)", marginBorrowed))
+            }
+        } else {
+            if isSharesActive {
+                checks.append(("Shares/Units", shares))
+            }
+            if isPriceActive {
+                checks.append(("Price ($)", price))
+            }
+            if isDividendActive {
+                checks.append(("Dividend ($)", dividend))
+            }
+            checks.append(("Fee ($)", fee))
+            if isMarginActive {
+                checks.append(("Margin Available ($)", marginAvailable))
+                checks.append(("Margin Borrowed ($)", marginBorrowed))
+            }
+            if isFundSizeActive {
+                checks.append(("Fund Size ($)", fundSizeText))
+            }
+            if isCashMovementActive {
+                checks.append(("Deposit ($)", deposit))
+                checks.append(("Withdrawal ($)", withdrawal))
+            }
+        }
+        return checks.compactMap { isValidFormulaInput($0.1) ? nil : $0.0 }
+    }
+
+    /// Validation summary message surfaced when the `Optional` section is collapsed with errors.
+    var collapsedOptionalValidationMessage: String? {
+        let invalid = invalidOptionalFieldNames
+        guard !invalid.isEmpty else { return nil }
+        return "Optional section has invalid values: \(invalid.joined(separator: ", "))."
     }
 
     var currentStepNumbersValid: Bool {
@@ -320,16 +407,41 @@ final class EntryFormModel {
         numbersAreValid && !withdrawalIsTooLarge
     }
 
-    var canAdvanceFromStep1: Bool {
+    var step1ValidationError: String? {
         switch equityInput {
         case .direct:
-            return isValidFormulaInput(equity)
-                && !equity.trimmingCharacters(in: .whitespaces).isEmpty
-                && parseFormulaValue(equity) >= 0
+            if equity.trimmingCharacters(in: .whitespaces).isEmpty {
+                return isCash
+                    ? "Enter your current cash balance to continue."
+                    : "Enter your current equity to continue."
+            }
+            if !isValidFormulaInput(equity) {
+                return isCash
+                    ? "Enter a valid cash balance to continue."
+                    : "Enter a valid equity value to continue."
+            }
+            if parseFormulaValue(equity) < 0 {
+                return isCash
+                    ? "Current cash balance cannot be negative."
+                    : "Current equity cannot be negative."
+            }
+            return nil
         case .shares_price:
-            return isValidFormulaInput(sharesForDca)
-                && parseFormulaValue(sharesForDca) > 0
+            if sharesForDca.trimmingCharacters(in: .whitespaces).isEmpty {
+                return "Enter the number of shares to continue."
+            }
+            if !isValidFormulaInput(sharesForDca) {
+                return "Enter a valid number of shares to continue."
+            }
+            if parseFormulaValue(sharesForDca) <= 0 {
+                return "Enter a share count greater than 0 to continue."
+            }
+            return nil
         }
+    }
+
+    var canAdvanceFromStep1: Bool {
+        step1ValidationError == nil
     }
 
     var canAdvanceFromStep2: Bool {
@@ -369,7 +481,7 @@ final class EntryFormModel {
         }
 
         // Carry forward margin values from last entry so the user can nudge rather than retype.
-        if let last = existingEntries.last {
+        if isMarginActive, let last = existingEntries.last {
             if let ma = last.margin_available, ma > 0 {
                 marginAvailable = formatDecimal(ma)
             }
@@ -654,25 +766,29 @@ final class EntryFormModel {
 
         if isCash {
             guard var entry = validatedCashEntry else { return nil }
-            let ci = roundCurrency(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
+            if isCashInterestActive {
+                let ci = roundCurrency(parseFormulaValue(cashInterest)); if ci != 0 { entry.cash_interest = ci }
+            }
             let f = roundCurrency(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
-            let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
-            let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+            if isMarginActive {
+                let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
+                let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+            }
             if !notes.isEmpty { entry.notes = notes }
             entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
             return entry
         }
 
         let amt = roundCurrency(parseFormulaValue(amount))
-        var parsedShares = parseFormulaValue(shares)
+        var parsedShares = isSharesActive ? parseFormulaValue(shares) : 0
         let fullExit = isFullExit && amt > 0
 
-        // Execution price: prefer explicit price field, else derive in shares-price mode.
-        let typedPrice = parseFormulaValue(price)
+        // Execution price: prefer active explicit price field, else derive in shares-price mode.
+        let typedPrice = isPriceActive ? parseFormulaValue(price) : 0
         var execPrice = typedPrice
         if execPrice == 0 && equityInput == .shares_price {
             if amt > 0 && parsedShares > 0 { execPrice = amt / abs(parsedShares) }
-            else { execPrice = derivedPrice }
+            else if isSharesForDcaActive { execPrice = derivedPrice }
         }
 
         var equityForEntry = currentEquity
@@ -683,7 +799,7 @@ final class EntryFormModel {
         // Full exit: force the engine's liquidation detection to fire.
         if fullExit {
             equityForEntry = amt
-            if cumulativeSharesHeld > 0 && (equityInput == .shares_price || parsedShares == 0) {
+            if isSharesActive && cumulativeSharesHeld > 0 && (equityInput == .shares_price || parsedShares == 0) {
                 parsedShares = cumulativeSharesHeld
             }
         }
@@ -694,30 +810,36 @@ final class EntryFormModel {
             action: action
         )
         if amt != 0 { entry.amount = amt }
-        if parsedShares != 0 { entry.shares = parsedShares }
-        if typedPrice != 0 { entry.price = typedPrice }
-        else if execPrice > 0 { entry.price = roundCurrency(execPrice) }
+        if isSharesActive && parsedShares != 0 { entry.shares = parsedShares }
+        if isPriceActive && typedPrice != 0 { entry.price = typedPrice }
+        else if isSharesActive && execPrice > 0 { entry.price = roundCurrency(execPrice) }
         entry.clearTradeOnHold()
 
-        let dv = roundCurrency(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
+        if isDividendActive {
+            let dv = roundCurrency(parseFormulaValue(dividend)); if dv != 0 { entry.dividend = dv }
+        }
         let f = roundCurrency(parseFormulaValue(fee)); if f != 0 { entry.expense = f }
-        let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
-        let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+        if isMarginActive {
+            let ma = roundCurrency(parseFormulaValue(marginAvailable)); if ma != 0 { entry.margin_available = ma }
+            let mb = roundCurrency(parseFormulaValue(marginBorrowed)); if mb != 0 { entry.margin_borrowed = mb }
+        }
 
         var finalNotes = notes
         if fullExit && !finalNotes.contains("Exited position") {
             let marker = "Exited position"
             finalNotes = finalNotes.isEmpty ? marker : "\(marker) | \(finalNotes)"
         }
-        let d = roundCurrency(parseFormulaValue(deposit))
-        if d != 0 {
-            let depNote = cashMovementNote("Deposit", amount: d)
-            finalNotes = finalNotes.isEmpty ? depNote : "\(finalNotes) | \(depNote)"
-        }
-        let w = roundCurrency(parseFormulaValue(withdrawal))
-        if w != 0 {
-            let wNote = cashMovementNote("Withdrawal", amount: w)
-            finalNotes = finalNotes.isEmpty ? wNote : "\(finalNotes) | \(wNote)"
+        if isCashMovementActive {
+            let d = roundCurrency(parseFormulaValue(deposit))
+            if d != 0 {
+                let depNote = cashMovementNote("Deposit", amount: d)
+                finalNotes = finalNotes.isEmpty ? depNote : "\(finalNotes) | \(depNote)"
+            }
+            let w = roundCurrency(parseFormulaValue(withdrawal))
+            if w != 0 {
+                let wNote = cashMovementNote("Withdrawal", amount: w)
+                finalNotes = finalNotes.isEmpty ? wNote : "\(finalNotes) | \(wNote)"
+            }
         }
         if !finalNotes.isEmpty { entry.notes = finalNotes }
 
@@ -746,23 +868,35 @@ final class EntryFormModel {
                 updated.action = nil
             }
             updated.fund_size = cashEntry.value > 0 ? cashEntry.value : nil
-            let ci = roundCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
+            if isCashInterestActive {
+                let ci = roundCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
+            }
         } else {
             updated.value = roundCurrency(parseFormulaValue(equity))
             // The picker shows an entry without an action as HOLD; don't turn it into one.
             updated.action = original.action == nil && action == .HOLD ? nil : action
             let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt != 0 ? amt : nil
-            let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
+            if isSharesActive {
+                let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
+            }
             // An entry that was already a HOLD may carry a deliberate cash amount; keep it.
             if original.action != .HOLD { updated.clearTradeOnHold() }
-            let pr = parseFormulaValue(price); updated.price = pr != 0 ? pr : nil
-            let div = roundCurrency(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
-            let fs = roundCurrency(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil
+            if isPriceActive {
+                let pr = parseFormulaValue(price); updated.price = pr != 0 ? pr : nil
+            }
+            if isDividendActive {
+                let div = roundCurrency(parseFormulaValue(dividend)); updated.dividend = div != 0 ? div : nil
+            }
+            if isFundSizeActive {
+                let fs = roundCurrency(parseFormulaValue(fundSizeText)); updated.fund_size = fs != 0 ? fs : nil
+            }
         }
 
         let exp = roundCurrency(parseFormulaValue(fee)); updated.expense = exp != 0 ? exp : nil
-        let mav = roundCurrency(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
-        let mbr = roundCurrency(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
+        if isMarginActive {
+            let mav = roundCurrency(parseFormulaValue(marginAvailable)); updated.margin_available = mav != 0 ? mav : nil
+            let mbr = roundCurrency(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
+        }
         updated.notes = noteText.isEmpty ? nil : noteText
         return updated
     }
