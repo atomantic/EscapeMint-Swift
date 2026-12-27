@@ -377,27 +377,45 @@ func cleanShares(_ val: Double?) -> String {
 
 // MARK: - DCA Form Helpers
 
+private struct DCATipFieldView: View {
+    let label: String
+    let tip: String
+    @Binding var text: String
+    let placeholder: String
+    let kind: NumericFieldKind
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 100
+
+    var body: some View {
+        let errorText = isValidNumericInput(text, kind: kind) ? nil : "Not a number"
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: 2) {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 4) {
+                InfoTipLabel(label: label, tip: tip)
+                if !isAccessibility {
+                    Spacer()
+                }
+                TextField("", text: $text, prompt: Text(placeholder))
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
+                    .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
+                    .numericKeyboard()
+                    .accessibilityLabel(label)
+                    .accessibilityHint(errorText ?? "")
+            }
+            if let errorText {
+                Text(errorText).font(.caption).foregroundStyle(Color.red)
+            }
+        }
+        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    }
+}
+
 /// A labeled text field with an info tip tooltip. Shows "Not a number" under the
 /// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
-    let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
-    VStack(alignment: .leading, spacing: 2) {
-        HStack {
-            InfoTipLabel(label: label, tip: tip)
-            Spacer()
-            TextField("", text: text, prompt: Text(placeholder))
-                .multilineTextAlignment(.trailing)
-                .frame(width: 100)
-                .numericKeyboard()
-                .accessibilityLabel(label)
-                .accessibilityHint(errorText ?? "")
-        }
-        if let errorText {
-            Text(errorText).font(.caption).foregroundStyle(Color.red)
-        }
-    }
-    .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    DCATipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)
 }
 
 /// A labeled toggle with an info tip tooltip.

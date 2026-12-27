@@ -202,6 +202,8 @@ struct PortfolioAllocationChart: View {
 private struct AllocationPieChart: View {
     let title: String
     let slices: [(label: String, value: Double, color: Color)]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var donutDiameter: CGFloat = 80
 
     private var total: Double { slices.reduce(0) { $0 + $1.value } }
 
@@ -234,11 +236,12 @@ private struct AllocationPieChart: View {
 
     var body: some View {
         let descriptor = chartDescriptor
+        let chartDiameter = dynamicTypeSize.isAccessibilitySize ? min(donutDiameter, 160) : 80
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
-            HStack(spacing: 12) {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 12) {
                 Chart(slices.indices, id: \.self) { i in
                     let slice = slices[i]
                     SectorMark(
@@ -248,24 +251,48 @@ private struct AllocationPieChart: View {
                     )
                     .foregroundStyle(slice.color)
                 }
-                .frame(width: 80, height: 80)
+                .frame(width: chartDiameter, height: chartDiameter)
+                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .center)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? "\(title). No allocation data.",
                     lazyDescriptor: descriptor
                 )
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 4) {
                     ForEach(slices.prefix(6).indices, id: \.self) { i in
                         let slice = slices[i]
                         let pct = total > 0 ? slice.value / total : 0
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 4) {
-                                Text(slice.label)
-                                    .font(.caption).foregroundStyle(.textSecondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(formatCurrency(slice.value))
-                                    .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                            if dynamicTypeSize.isAccessibilitySize {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(slice.label)
+                                            .font(.caption).foregroundStyle(.textSecondary)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                        Spacer(minLength: 8)
+                                        Text(formatCurrency(slice.value))
+                                            .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                            .monospacedDigit()
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(slice.label)
+                                            .font(.caption).foregroundStyle(.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(formatCurrency(slice.value))
+                                            .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                            .monospacedDigit()
+                                    }
+                                }
+                            } else {
+                                HStack(spacing: 4) {
+                                    Text(slice.label)
+                                        .font(.caption).foregroundStyle(.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(formatCurrency(slice.value))
+                                        .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                }
                             }
                             GeometryReader { geo in
                                 RoundedRectangle(cornerRadius: 2)
@@ -411,7 +438,7 @@ private struct DashboardPerformanceChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
+                .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
                     var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
                     if let unrealized {
@@ -537,7 +564,7 @@ struct DashboardValueChart: View {
                 }
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
-                .frame(height: Layout.dashboardChartHeight)
+                .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
@@ -640,7 +667,7 @@ struct DashboardFundSizeChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
+                .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Total Fund Size", entries: data, lazyDescriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
                     tickers.prefix(5).enumerated().map { i, ticker in
                         ChartReadoutLine(
@@ -708,7 +735,7 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
-                .frame(height: Layout.dashboardChartHeight)
+                .scaledChartHeight(Layout.dashboardChartHeight)
 
                 Group {
                     if isPercent {
@@ -869,7 +896,7 @@ struct DashboardMarginChart: View {
                     .chartXAxis { emDateAxisTemporal() }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.dashboardChartHeight)
+                    .scaledChartHeight(Layout.dashboardChartHeight)
                     .accessibleChartInspection(title: "Margin", entries: marginData, lazyDescriptor: makeChartDescriptor(data: marginData)) { pt in
                         [
                             ChartReadoutLine(label: "Available", value: formatCurrency(pt.marginAccess), color: .green),
@@ -1026,14 +1053,16 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
 struct LegendDot: View {
     let color: Color
     let label: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 3) {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(label).font(.caption2).foregroundStyle(.textSecondary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
     }
 }
 
@@ -1043,6 +1072,7 @@ struct LegendLine: View {
     let label: String
     var lineWidth: CGFloat = 1.5
     var symbolName: String? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(color: Color, dash: [CGFloat] = [], label: String, lineWidth: CGFloat = 1.5, symbolName: String? = nil) {
         self.color = color
@@ -1077,9 +1107,10 @@ struct LegendLine: View {
             .frame(width: 14, height: 8)
             .accessibilityHidden(true)
             Text(label).font(.caption2).foregroundStyle(.textSecondary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
     }
 }
 
@@ -1087,5 +1118,5 @@ private var emChartPlaceholder: some View {
     Text("Not enough data for chart")
         .font(.caption).foregroundStyle(.textMuted)
         .frame(maxWidth: .infinity)
-        .frame(height: Layout.dashboardChartHeight)
+        .scaledChartHeight(Layout.dashboardChartHeight)
 }

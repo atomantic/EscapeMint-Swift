@@ -10,7 +10,7 @@ struct EMChartLoadingPlaceholder: View {
     var body: some View {
         ProgressView()
             .frame(maxWidth: .infinity)
-            .frame(height: Layout.chartFrameHeight)
+            .scaledChartHeight(Layout.chartFrameHeight)
     }
 }
 
@@ -292,7 +292,7 @@ struct ValueChartView: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let d = config.dollarDec
                     return [
@@ -434,7 +434,7 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable>: View {
                 .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
                     [
                         ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint),
@@ -654,7 +654,7 @@ struct CapturedProfitChartView: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                     let dd = config.dollarDec
                     var lines: [ChartReadoutLine] = []

@@ -177,6 +177,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var cashFundCount: Int = 0
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var tableColumnScaleMetric: CGFloat = 100
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -892,70 +893,80 @@ struct DashboardView: View, SizeClassAware {
     private var fundTable: some View {
         if !activeSummaries.isEmpty {
             let cols = tableColumns
-            VStack(spacing: 0) {
-                // Header
-                Grid(horizontalSpacing: 8) {
-                    GridRow {
-                        ForEach(cols, id: \.label) { col in
-                            Text(col.label)
-                                .frame(maxWidth: .infinity, alignment: col.alignment)
-                        }
-                    }
-                }
-                .font(.caption2).fontWeight(.semibold)
-                .foregroundStyle(.textMuted)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.bgInput.opacity(0.5))
-                .accessibilityHidden(true)
+            let scale = tableColumnScaleMetric / 100
+            let scaledWidths = cols.map { ($0.minWidth * scale).rounded() }
+            let totalMinWidth = scaledWidths.reduce(CGFloat(0), +)
+                + CGFloat(max(cols.count - 1, 0)) * 8
+                + 24
 
-                ForEach(activeSummaries, id: \.fund.id) { s in
-                    Button {
-                        navigateToFund(s.fund.id)
-                    } label: {
-                        Grid(horizontalSpacing: 8) {
-                            GridRow {
-                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.fund.platform)
-                                    .foregroundStyle(.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.features.label)
-                                    .foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(formatCurrency(s.metrics.fundSize))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.currentValue))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.metrics.realizedGains))
-                                    .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.realizedAPY))
-                                    .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.liquidGain))
-                                    .foregroundStyle(Color.gain(s.liquidGain))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.liquidAPY))
-                                    .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text("\(s.fund.entries.count)")
-                                    .foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(spacing: 0) {
+                    // Header
+                    Grid(horizontalSpacing: 8) {
+                        GridRow {
+                            ForEach(Array(cols.enumerated()), id: \.offset) { index, col in
+                                Text(col.label)
+                                    .frame(minWidth: scaledWidths[index], maxWidth: .infinity, alignment: col.alignment)
                             }
                         }
-                        .font(.caption)
-                        .foregroundStyle(.textPrimary)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.bgCard)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(.textMuted)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.bgInput.opacity(0.5))
+                    .accessibilityHidden(true)
 
-                    Divider().background(Color.bgInput)
+                    ForEach(activeSummaries, id: \.fund.id) { s in
+                        Button {
+                            navigateToFund(s.fund.id)
+                        } label: {
+                            Grid(horizontalSpacing: 8) {
+                                GridRow {
+                                    Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                        .frame(minWidth: scaledWidths[0], maxWidth: .infinity, alignment: .leading)
+                                    Text(s.fund.platform)
+                                        .foregroundStyle(.textSecondary)
+                                        .frame(minWidth: scaledWidths[1], maxWidth: .infinity, alignment: .leading)
+                                    Text(s.features.label)
+                                        .foregroundStyle(.textMuted)
+                                        .frame(minWidth: scaledWidths[2], maxWidth: .infinity, alignment: .leading)
+                                    Text(formatCurrency(s.metrics.fundSize))
+                                        .frame(minWidth: scaledWidths[3], maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatCurrency(s.currentValue))
+                                        .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatCurrency(s.metrics.realizedGains))
+                                        .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
+                                        .frame(minWidth: scaledWidths[5], maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatPercent(s.realizedAPY))
+                                        .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
+                                        .frame(minWidth: scaledWidths[6], maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatCurrency(s.liquidGain))
+                                        .foregroundStyle(Color.gain(s.liquidGain))
+                                        .frame(minWidth: scaledWidths[7], maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatPercent(s.liquidAPY))
+                                        .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
+                                        .frame(minWidth: scaledWidths[8], maxWidth: .infinity, alignment: .trailing)
+                                    Text("\(s.fund.entries.count)")
+                                        .foregroundStyle(.textMuted)
+                                        .frame(minWidth: scaledWidths[9], maxWidth: .infinity, alignment: .trailing)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.textPrimary)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.bgCard)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
+
+                        Divider().background(Color.bgInput)
+                    }
                 }
+                .frame(minWidth: totalMinWidth)
             }
+            .scrollIndicators(.visible)
             .clipShape(.rect(cornerRadius: 8))
         }
     }
@@ -975,12 +986,12 @@ struct DashboardView: View, SizeClassAware {
         ]
     }
 
-    private var tableColumns: [(label: String, alignment: Alignment)] {
+    private var tableColumns: [(label: String, alignment: Alignment, minWidth: CGFloat)] {
         [
-            ("Fund", .leading), ("Platform", .leading), ("Type", .leading),
-            ("Size", .trailing), ("Value", .trailing), ("Realized", .trailing),
-            ("R.APY", .trailing), ("Liquid", .trailing), ("L.APY", .trailing),
-            ("Entries", .trailing)
+            ("Fund", .leading, 72), ("Platform", .leading, 90), ("Type", .leading, 74),
+            ("Size", .trailing, 84), ("Value", .trailing, 84), ("Realized", .trailing, 84),
+            ("R.APY", .trailing, 68), ("Liquid", .trailing, 84), ("L.APY", .trailing, 68),
+            ("Entries", .trailing, 56)
         ]
     }
 

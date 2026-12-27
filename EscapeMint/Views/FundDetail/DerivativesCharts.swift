@@ -126,6 +126,9 @@ struct ChartBoundsButton: View {
     @State private var showPopover = false
     @State private var minText = ""
     @State private var maxText = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var fieldMinWidth: CGFloat = 90
+    @ScaledMetric(relativeTo: .body) private var popoverMinWidth: CGFloat = 220
 
     private var hasCustomBounds: Bool { bounds?.yMin != nil || bounds?.yMax != nil }
 
@@ -148,6 +151,7 @@ struct ChartBoundsButton: View {
             Image(systemName: "slider.horizontal.3")
                 .font(.caption)
                 .foregroundStyle(hasCustomBounds ? .mint : .textMuted)
+                .minAccessibleTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Adjust Y-axis bounds")
@@ -157,24 +161,25 @@ struct ChartBoundsButton: View {
             let errorText: String? = if case .failure(let error) = input { error.message } else { nil }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
-                HStack(spacing: 8) {
+                AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Min").font(.caption2).foregroundStyle(.textMuted)
                         TextField("Auto", text: $minText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Max").font(.caption2).foregroundStyle(.textMuted)
                         TextField("Auto", text: $maxText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
                     }
                 }
                 if let errorText {
                     Text(errorText).font(.caption2).foregroundStyle(Color.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Button("Clear") {
@@ -182,6 +187,7 @@ struct ChartBoundsButton: View {
                         showPopover = false
                     }
                     .font(.caption).foregroundStyle(.red)
+                    .minAccessibleTarget()
                     Spacer()
                     Button("Apply") {
                         guard case .success(let newBounds) = input else { return }
@@ -191,10 +197,11 @@ struct ChartBoundsButton: View {
                     .font(.caption).fontWeight(.medium)
                     .foregroundStyle(errorText == nil ? Color.mint : Color.textMuted)
                     .disabled(errorText != nil)
+                    .minAccessibleTarget()
                 }
             }
             .padding(12)
-            .frame(minWidth: 220)
+            .frame(minWidth: popoverMinWidth)
             .debouncedErrorAnnouncement(errorText)
             .onAppear {
                 minText = chartBoundsInputText(bounds?.yMin, isPercent: isPercent)
@@ -247,7 +254,7 @@ private struct DerivativesChartEmptyState: View {
         Text(message)
             .font(.caption).foregroundStyle(.textMuted)
             .frame(maxWidth: .infinity)
-            .frame(height: Layout.chartFrameHeight)
+            .scaledChartHeight(Layout.chartFrameHeight)
     }
 }
 
@@ -341,7 +348,7 @@ private struct DerivativesDualLineChart: View {
                 .chartYScale(domain: domain)
                 .chartPlotStyle { $0.clipped() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: title, entries: points, lazyDescriptor: makeChartDescriptor(domain: domain)) { pt in
                     [
                         ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .orange),
@@ -480,7 +487,7 @@ struct DerivativesValueChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
@@ -610,7 +617,7 @@ struct DerivativesPriceChart: View {
                     .chartYScale(domain: prepared.domain)
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Price & Liquidation",
                         entries: prepared.withPosition,
@@ -625,7 +632,7 @@ struct DerivativesPriceChart: View {
                 } else {
                     Text("Not enough position data")
                         .font(.caption).foregroundStyle(.textMuted)
-                        .frame(height: Layout.chartFrameHeight)
+                        .scaledChartHeight(Layout.chartFrameHeight)
                 }
             } else {
                 EMChartLoadingPlaceholder()
@@ -756,7 +763,7 @@ struct DerivativesMarginChart: View {
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Capital & Leverage",
                         entries: points,
@@ -875,7 +882,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
