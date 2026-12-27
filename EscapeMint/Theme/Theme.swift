@@ -269,13 +269,48 @@ extension View {
 
 /// Plain button style that enforces WCAG 2.2 SC 2.5.8 / Apple HIG minimum
 /// interactive target dimensions (`Layout.minAccessibleTargetSize`) and a
-/// rectangular hit-testing shape without adding bordered chrome.
+/// rectangular hit-testing shape without adding bordered chrome, while
+/// preserving pressed and disabled visual feedback.
 struct AccessiblePlainButtonStyle: ButtonStyle {
     var alignment: Alignment = .center
 
+    /// Label opacity for a given enabled/pressed state.
+    /// Keeps full emphasis at rest, dims during press, and dims further when
+    /// disabled — preserving native `.plain` feedback without altering target
+    /// geometry.
+    static func labelOpacity(isEnabled: Bool, isPressed: Bool) -> Double {
+        if !isEnabled {
+            return 0.4
+        }
+        return isPressed ? 0.55 : 1.0
+    }
+
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .minAccessibleTarget(alignment: alignment)
+        BodyView(
+            label: configuration.label,
+            isPressed: configuration.isPressed,
+            alignment: alignment
+        )
+    }
+
+    struct BodyView<Label: View>: View {
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        let label: Label
+        let isPressed: Bool
+        let alignment: Alignment
+
+        var body: some View {
+            label
+                .opacity(
+                    AccessiblePlainButtonStyle.labelOpacity(
+                        isEnabled: isEnabled,
+                        isPressed: isPressed
+                    )
+                )
+                .minAccessibleTarget(alignment: alignment)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isPressed)
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -30,6 +31,44 @@ final class AccessibleTargetTests: XCTestCase {
         #else
         XCTAssertEqual(Layout.minAccessibleTargetSize, 44)
         #endif
+    }
+
+    func testAccessiblePlainButtonStyleFeedbackForEnabledPressedAndDisabledStates() {
+        let rest = AccessiblePlainButtonStyle.labelOpacity(isEnabled: true, isPressed: false)
+        let pressed = AccessiblePlainButtonStyle.labelOpacity(isEnabled: true, isPressed: true)
+        let disabled = AccessiblePlainButtonStyle.labelOpacity(isEnabled: false, isPressed: false)
+        let disabledPressed = AccessiblePlainButtonStyle.labelOpacity(isEnabled: false, isPressed: true)
+
+        XCTAssertEqual(rest, 1.0, accuracy: 0.0001)
+        XCTAssertGreaterThan(pressed, 0)
+        XCTAssertLessThan(pressed, rest)
+        XCTAssertGreaterThan(disabled, 0)
+        XCTAssertLessThan(disabled, pressed)
+        XCTAssertEqual(disabledPressed, disabled, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testAccessiblePlainButtonStyleAlignmentAndBodyViewStates() async {
+        let defaultStyle = AccessiblePlainButtonStyle()
+        let leadingStyle = AccessiblePlainButtonStyle.accessiblePlain(alignment: .leading)
+        XCTAssertEqual(defaultStyle.alignment, .center)
+        XCTAssertEqual(AccessiblePlainButtonStyle.accessiblePlain.alignment, .center)
+        XCTAssertEqual(leadingStyle.alignment, .leading)
+
+        let restBody = AccessiblePlainButtonStyle.BodyView(
+            label: Text("Retry"),
+            isPressed: false,
+            alignment: defaultStyle.alignment
+        )
+        let pressedBody = AccessiblePlainButtonStyle.BodyView(
+            label: Text("Retry"),
+            isPressed: true,
+            alignment: leadingStyle.alignment
+        )
+        XCTAssertFalse(restBody.isPressed)
+        XCTAssertEqual(restBody.alignment, .center)
+        XCTAssertTrue(pressedBody.isPressed)
+        XCTAssertEqual(pressedBody.alignment, .leading)
     }
 
     func testPlainButtonsUseAccessibleTargets() throws {
