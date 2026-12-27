@@ -7,20 +7,45 @@ import Charts
 // MARK: - Allocation Pie Charts
 
 struct FundAllocationChart: View {
+    nonisolated static let maxIndividualSlices = 10
+    nonisolated static let otherSliceColor: Color = .gray
+
     let summaries: [FundSummary]
 
-    private var slices: [(label: String, value: Double, color: Color)] {
-        summaries
+    nonisolated static func makeSlices(from summaries: [FundSummary]) -> [(label: String, value: Double, color: Color)] {
+        let positive = summaries
             .filter { $0.currentValue > 0 }
-            .sorted { $0.currentValue > $1.currentValue }
-            .prefix(10)
-            .map { s in
+            .sorted {
+                if $0.currentValue != $1.currentValue {
+                    return $0.currentValue > $1.currentValue
+                }
+                return $0.fund.id < $1.fund.id
+            }
+
+        let palette = Color.fundPalette
+        var result: [(label: String, value: Double, color: Color)] = positive
+            .prefix(maxIndividualSlices)
+            .enumerated()
+            .map { index, summary in
                 (
-                    label: s.fund.ticker.uppercased(),
-                    value: s.currentValue,
-                    color: Color.forCategory(s.fund.config.category)
+                    label: summary.fund.ticker.uppercased(),
+                    value: summary.currentValue,
+                    color: palette[index % palette.count]
                 )
             }
+
+        if positive.count > maxIndividualSlices {
+            let otherValue = positive.dropFirst(maxIndividualSlices).reduce(0.0) { $0 + $1.currentValue }
+            if otherValue > 0 {
+                result.append((label: "Other", value: otherValue, color: otherSliceColor))
+            }
+        }
+
+        return result
+    }
+
+    private var slices: [(label: String, value: Double, color: Color)] {
+        Self.makeSlices(from: summaries)
     }
 
     var body: some View {
