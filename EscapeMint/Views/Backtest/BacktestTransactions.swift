@@ -31,6 +31,42 @@ private let columns: [Col] = [
     Col("Target", 70),
 ]
 
+enum BacktestTransactionsAccessibility {
+    static func signedActionAmount(_ entry: BacktestResult.BacktestEntry) -> String {
+        guard entry.amount > 0 else { return "-" }
+        let sign = entry.action == .BUY ? "+" : "-"
+        return "\(sign)\(formatCurrency(entry.amount))"
+    }
+
+    static func columns(for entry: BacktestResult.BacktestEntry) -> [AccessibleTableColumn] {
+        let amountValue: String?
+        if entry.amount > 0 {
+            let direction = entry.action == .BUY ? "inflow" : "outflow"
+            amountValue = "\(signedActionAmount(entry)), \(direction)"
+        } else {
+            amountValue = "-"
+        }
+
+        return [
+            AccessibleTableColumn("Date", value: entry.date),
+            AccessibleTableColumn("Fund Size", value: formatCurrency(entry.fundSize)),
+            AccessibleTableColumn("Equity", value: formatCurrency(entry.equity)),
+            AccessibleTableColumn("Cash", value: formatCurrency(entry.cash)),
+            AccessibleTableColumn("Interest", value: entry.cashInterest > 0.01 ? formatCurrency(entry.cashInterest) : "-"),
+            AccessibleTableColumn("Total Interest", value: formatCurrency(entry.sumCashInterest)),
+            AccessibleTableColumn("Dividend", value: entry.dividend > 0.01 ? formatCurrency(entry.dividend) : "-"),
+            AccessibleTableColumn("Total Dividends", value: formatCurrency(entry.sumDividends)),
+            AccessibleTableColumn("Action", value: entry.action?.rawValue ?? "HOLD"),
+            AccessibleTableColumn("Amount", value: amountValue),
+            AccessibleTableColumn("Invested", value: formatCurrency(max(0, entry.invested))),
+            .signed("Unrealized", formattedValue: formatCurrencySigned(entry.unrealized), numericValue: entry.unrealized),
+            .signed("Realized", formattedValue: formatCurrencySigned(entry.realized), numericValue: entry.realized),
+            .signed("Liquid P&L", formattedValue: formatCurrencySigned(entry.liquidPnL), numericValue: entry.liquidPnL),
+            AccessibleTableColumn("Target", value: formatCurrency(entry.expectedTarget))
+        ]
+    }
+}
+
 struct BacktestTransactions: View {
     let entries: [BacktestResult.BacktestEntry]
     let reversedEntries: [BacktestResult.BacktestEntry]
@@ -84,6 +120,7 @@ struct BacktestTransactions: View {
                                     .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
                                     .foregroundStyle(.textMuted)
                                     .frame(width: scaledWidth(col.width), alignment: .trailing)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }
@@ -143,37 +180,32 @@ struct BacktestTransactions: View {
             cell(formatCurrency(entry.sumDividends), width: columns[7].width, color: .mint.opacity(0.7))
             cell(entry.action?.rawValue ?? "HOLD", width: columns[8].width, color: Color.forAction(entry.action ?? .HOLD))
             cell(
-                signedActionAmount(entry),
+                BacktestTransactionsAccessibility.signedActionAmount(entry),
                 width: columns[9].width,
-                color: entry.amount > 0 ? Color.forAction(entry.action ?? .HOLD) : .textMuted,
-                trend: entry.amount > 0 ? (entry.action == .BUY ? .inflow : .outflow) : .neutral
+                color: entry.amount > 0 ? Color.forAction(entry.action ?? .HOLD) : .textMuted
             )
             cell(formatCurrency(max(0, entry.invested)), width: columns[10].width, color: .investedPurple)
-            cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: Color.gain(entry.unrealized), trend: MetricTrend.forValue(entry.unrealized))
-            cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: Color.gain(entry.realized), trend: MetricTrend.forValue(entry.realized))
-            cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: Color.gain(entry.liquidPnL), trend: MetricTrend.forValue(entry.liquidPnL))
+            cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: Color.gain(entry.unrealized))
+            cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: Color.gain(entry.realized))
+            cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: Color.gain(entry.liquidPnL))
             cell(formatCurrency(entry.expectedTarget), width: columns[14].width, color: .cyan)
         }
         .font(.caption2.monospaced())
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(bgColor)
+        .accessibleTableRow(
+            columns: BacktestTransactionsAccessibility.columns(for: entry),
+            isButton: false
+        )
     }
 
-    private func signedActionAmount(_ entry: BacktestResult.BacktestEntry) -> String {
-        guard entry.amount > 0 else { return "-" }
-        let sign = entry.action == .BUY ? "+" : "-"
-        return "\(sign)\(formatCurrency(entry.amount))"
-    }
-
-    private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color, trend: MetricTrend = .neutral) -> some View {
-        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
-        return Text(text)
+    private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color) -> some View {
+        Text(text)
             .lineLimit(1)
             .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.7)
             .frame(width: scaledWidth(width), alignment: alignment)
             .foregroundStyle(color)
-            .accessibilityLabel("\(text)\(suffix)")
     }
 }
 

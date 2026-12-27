@@ -732,8 +732,18 @@ struct DashboardView: View, SizeClassAware {
         LazyVGrid(columns: columns, spacing: 8) {
             MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
             MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
-            MetricCard(label: "Realized", value: formatCurrency(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false))
-            MetricCard(label: "Liquid", value: formatCurrency(p.totalGainUsd), color: Color.gain(p.totalGainUsd))
+            MetricCard(
+                label: "Realized",
+                value: formatCurrencySigned(p.totalRealizedGains),
+                color: Color.gain(p.totalRealizedGains, includingZero: false),
+                trend: MetricTrend.forValue(p.totalRealizedGains)
+            )
+            MetricCard(
+                label: "Liquid",
+                value: formatCurrencySigned(p.totalGainUsd),
+                color: Color.gain(p.totalGainUsd),
+                trend: MetricTrend.forValue(p.totalGainUsd)
+            )
         }
         .padding(.horizontal)
     }
@@ -1179,25 +1189,25 @@ struct DashboardView: View, SizeClassAware {
                                         .lineLimit(1)
                                         .monospacedDigit()
                                         .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
-                                    trendTableCell(
+                                    TrendTableCell(
                                         value: formatCurrencySigned(s.metrics.realizedGains),
                                         color: Color.gain(s.metrics.realizedGains, includingZero: false),
                                         trend: MetricTrend.forValue(s.metrics.realizedGains),
                                         minWidth: scaledWidths[5]
                                     )
-                                    trendTableCell(
+                                    TrendTableCell(
                                         value: formatPercentSigned(s.realizedAPY),
                                         color: Color.gain(s.realizedAPY, includingZero: false),
                                         trend: MetricTrend.forValue(s.realizedAPY),
                                         minWidth: scaledWidths[6]
                                     )
-                                    trendTableCell(
+                                    TrendTableCell(
                                         value: formatCurrencySigned(s.liquidGain),
                                         color: Color.gain(s.liquidGain),
                                         trend: MetricTrend.forValue(s.liquidGain),
                                         minWidth: scaledWidths[7]
                                     )
-                                    trendTableCell(
+                                    TrendTableCell(
                                         value: formatPercentSigned(s.liquidAPY),
                                         color: Color.gain(s.liquidAPY, includingZero: false),
                                         trend: MetricTrend.forValue(s.liquidAPY),
@@ -1230,25 +1240,6 @@ struct DashboardView: View, SizeClassAware {
             .scrollIndicators(.visible)
             .clipShape(.rect(cornerRadius: 8))
         }
-    }
-
-    @ViewBuilder
-    private func trendTableCell(value: String, color: Color, trend: MetricTrend, minWidth: CGFloat) -> some View {
-        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
-        HStack(spacing: 2) {
-            if let symbolName = trend.symbolName {
-                Image(systemName: symbolName)
-                    .font(.caption2.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            Text(value)
-                .lineLimit(1)
-                .monospacedDigit()
-        }
-        .foregroundStyle(color)
-        .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(value)\(suffix)")
     }
 
     private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {

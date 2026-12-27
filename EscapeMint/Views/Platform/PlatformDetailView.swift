@@ -292,22 +292,22 @@ struct PlatformDetailView: View {
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.metrics.startInput))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                trendTableCell(
+                                TrendTableCell(
                                     value: formatCurrencySigned(s.unrealizedGains),
                                     color: Color.gain(s.unrealizedGains),
                                     trend: MetricTrend.forValue(s.unrealizedGains)
                                 )
-                                trendTableCell(
+                                TrendTableCell(
                                     value: formatCurrencySigned(s.effectiveRealized),
                                     color: Color.gain(s.effectiveRealized, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveRealized)
                                 )
-                                trendTableCell(
+                                TrendTableCell(
                                     value: formatPercentSigned(s.effectiveRealizedAPY),
                                     color: Color.gain(s.effectiveRealizedAPY, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveRealizedAPY)
                                 )
-                                trendTableCell(
+                                TrendTableCell(
                                     value: formatPercentSigned(s.effectiveLiquidAPY),
                                     color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveLiquidAPY)
@@ -416,23 +416,6 @@ struct PlatformDetailView: View {
                 .buttonStyle(.plain)
             }
         }
-    }
-
-    @ViewBuilder
-    private func trendTableCell(value: String, color: Color, trend: MetricTrend) -> some View {
-        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
-        HStack(spacing: 2) {
-            if let symbolName = trend.symbolName {
-                Image(systemName: symbolName)
-                    .font(.caption2.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            Text(value)
-        }
-        .foregroundStyle(color)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(value)\(suffix)")
     }
 
     @ViewBuilder

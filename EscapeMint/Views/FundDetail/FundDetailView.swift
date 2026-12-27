@@ -877,6 +877,135 @@ struct ReversedFundEntries: RandomAccessCollection {
     }
 }
 
+enum EntryTableAccessibility {
+    static func accessibleColumnName(for column: EntryTableColumn) -> String {
+        switch column.id {
+        case "sum_shares": return "Total Shares"
+        case "cash_interest": return "Cash Interest"
+        case "liquid_apy": return "Liquid APY"
+        case "sum_expense": return "Total Expenses"
+        case "sum_dividends": return "Total Dividends"
+        case "sum_extracted": return "Total Extracted"
+        case "sum_cash_int": return "Total Interest"
+        case "margin_available": return "Margin Available"
+        case "entry_price": return "Average Entry"
+        case "liquidation_price": return "Liquidation Price"
+        default: return column.label
+        }
+    }
+
+    static func columns(
+        for entry: FundEntry,
+        computed: ComputedEntryRow?,
+        columns: [EntryTableColumn],
+        dollarDecimals: Int
+    ) -> [AccessibleTableColumn] {
+        columns.map { column(for: $0, entry: entry, computed: computed, dollarDecimals: dollarDecimals) }
+    }
+
+    static func column(
+        for col: EntryTableColumn,
+        entry: FundEntry,
+        computed: ComputedEntryRow?,
+        dollarDecimals d: Int
+    ) -> AccessibleTableColumn {
+        let name = accessibleColumnName(for: col)
+        switch col.id {
+        case "date":
+            return AccessibleTableColumn(name, value: entry.date)
+        case "action":
+            let value = computed?.isClosingEntry == true ? "Close" : (entry.action?.rawValue ?? "HOLD")
+            return AccessibleTableColumn(name, value: value)
+        case "value":
+            return AccessibleTableColumn(name, value: formatCurrency(entry.value, decimals: d))
+        case "amount":
+            return AccessibleTableColumn(name, value: entry.amount.map { formatCurrency($0, decimals: d) })
+        case "extracted":
+            let value = computed.flatMap { $0.extracted > 0 ? formatCurrency($0.extracted, decimals: d) : nil }
+            return AccessibleTableColumn(name, value: value)
+        case "realized":
+            guard let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return .signed(name, formattedValue: formatCurrencySigned(c.realized, decimals: d), numericValue: c.realized)
+        case "liquid_pnl":
+            guard let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return .signed(name, formattedValue: formatCurrencySigned(c.liquidPnl, decimals: d), numericValue: c.liquidPnl)
+        case "realized_apy":
+            guard let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return .signed(name, formattedValue: formatPercentSigned(c.realizedApy), numericValue: c.realizedApy)
+        case "liquid_apy":
+            guard let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return .signed(name, formattedValue: formatPercentSigned(c.liquidApy), numericValue: c.liquidApy)
+        case "shares":
+            return AccessibleTableColumn(name, value: entry.shares.map { String(format: "%.4f", $0) })
+        case "price":
+            return AccessibleTableColumn(name, value: entry.price.map { formatCurrency($0, decimals: d) })
+        case "dividend":
+            return AccessibleTableColumn(name, value: entry.dividend.map { formatCurrency($0, decimals: d) })
+        case "expense":
+            return AccessibleTableColumn(name, value: entry.expense.map { formatCurrency($0, decimals: d) })
+        case "cash_interest":
+            return AccessibleTableColumn(name, value: entry.cash_interest.map { formatCurrency($0, decimals: d) })
+        case "fund_size":
+            if computed?.isClosingEntry == true {
+                return AccessibleTableColumn(name, value: "closed")
+            }
+            return AccessibleTableColumn(name, value: entry.fund_size.map { formatCurrency($0, decimals: d) })
+        case "cash":
+            return AccessibleTableColumn(name, value: entry.cash.map { formatCurrency($0, decimals: d) })
+        case "margin_available":
+            return AccessibleTableColumn(name, value: entry.margin_available.map { formatCurrency($0, decimals: d) })
+        case "margin_borrowed":
+            return AccessibleTableColumn(name, value: entry.margin_borrowed.map { formatCurrency($0, decimals: d) })
+        case "notes":
+            return AccessibleTableColumn(name, value: entry.notes)
+        case "contracts":
+            return AccessibleTableColumn(name, value: entry.contracts.map { String(format: "%.2f", $0) })
+        case "entry_price":
+            return AccessibleTableColumn(name, value: entry.entry_price.map { formatCurrency($0, decimals: d) })
+        case "fee":
+            return AccessibleTableColumn(name, value: entry.fee.map { formatCurrency($0, decimals: d) })
+        case "margin_locked":
+            return AccessibleTableColumn(name, value: entry.margin_locked.map { formatCurrency($0, decimals: d) })
+        case "liquidation_price":
+            return AccessibleTableColumn(name, value: entry.liquidation_price.map { formatCurrency($0, decimals: d) })
+        case "unrealized_pnl":
+            guard let up = EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entry, computed: computed) else {
+                return AccessibleTableColumn(name, value: nil)
+            }
+            return .signed(name, formattedValue: formatCurrencySigned(up, decimals: d), numericValue: up)
+        case "position":
+            return AccessibleTableColumn(name, value: computed.map { String(format: "%.0f", $0.sumShares) })
+        case "deriv_cash":
+            return AccessibleTableColumn(name, value: entry.cash.map { formatCurrency($0, decimals: d) })
+        case "deriv_equity":
+            guard let cash = entry.cash, let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return AccessibleTableColumn(name, value: formatCurrency(cash + c.unrealized, decimals: d))
+        case "invested":
+            return AccessibleTableColumn(name, value: computed.map { formatCurrency($0.invested, decimals: d) })
+        case "unrealized":
+            guard let c = computed else { return AccessibleTableColumn(name, value: nil) }
+            return .signed(name, formattedValue: formatCurrencySigned(c.unrealized, decimals: d), numericValue: c.unrealized)
+        case "sum_shares":
+            let value = computed.flatMap { $0.sumShares != 0 ? String(format: "%.1f", $0.sumShares) : nil }
+            return AccessibleTableColumn(name, value: value)
+        case "sum_expense":
+            let value = computed.flatMap { $0.sumExpenses > 0 ? formatCurrency($0.sumExpenses, decimals: d) : nil }
+            return AccessibleTableColumn(name, value: value)
+        case "sum_extracted":
+            let value = computed.flatMap { $0.sumExtracted > 0 ? formatCurrency($0.sumExtracted, decimals: d) : nil }
+            return AccessibleTableColumn(name, value: value)
+        case "sum_cash_int":
+            let value = computed.flatMap { $0.sumCashInterest > 0 ? formatCurrency($0.sumCashInterest, decimals: d) : nil }
+            return AccessibleTableColumn(name, value: value)
+        case "sum_dividends":
+            let value = computed.flatMap { $0.sumDividends > 0 ? formatCurrency($0.sumDividends, decimals: d) : nil }
+            return AccessibleTableColumn(name, value: value)
+        default:
+            return AccessibleTableColumn(name, value: nil)
+        }
+    }
+}
+
 private struct FundEntriesTableView: View, Equatable {
     let fundId: String
     let entries: [FundEntry]
@@ -918,6 +1047,7 @@ private struct FundEntriesTableView: View, Equatable {
                 .font(.caption2).fontWeight(.semibold)
                 .foregroundStyle(.textMuted)
                 .padding(.vertical, 4)
+                .accessibilityHidden(true)
 
                 Divider().background(Color.bgInput)
 
@@ -971,6 +1101,15 @@ private struct EntryRowView: View, Equatable {
 
     private static let dash = Text("-").foregroundStyle(.textMuted)
 
+    private var accessibleColumns: [AccessibleTableColumn] {
+        EntryTableAccessibility.columns(
+            for: entry,
+            computed: computed,
+            columns: columns,
+            dollarDecimals: dollarDecimals
+        )
+    }
+
     var body: some View {
         #if os(iOS)
         Button {
@@ -994,6 +1133,7 @@ private struct EntryRowView: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibleTableRow(columns: accessibleColumns, isButton: true)
         #else
         HStack(spacing: EntryTableLayout.columnSpacing) {
             ForEach(columns) { col in
@@ -1016,6 +1156,10 @@ private struct EntryRowView: View, Equatable {
         .padding(.vertical, 3).padding(.horizontal, 4)
         .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
         .clipShape(.rect(cornerRadius: 4))
+        .accessibleTableRow(columns: accessibleColumns, isButton: false)
+        .accessibilityAction(named: "Edit Entry for \(entry.date)") {
+            onEdit(entry, entryIndex)
+        }
         #endif
     }
 
@@ -1043,19 +1187,35 @@ private struct EntryRowView: View, Equatable {
             } else { Self.dash }
         case "realized":
             if let c = computed {
-                Text(formatCurrency(c.realized, decimals: d)).foregroundStyle(Color.gain(c.realized))
+                TrendTableCell(
+                    value: formatCurrencySigned(c.realized, decimals: d),
+                    color: Color.gain(c.realized),
+                    trend: MetricTrend.forValue(c.realized)
+                )
             } else { Self.dash }
         case "liquid_pnl":
             if let c = computed {
-                Text(formatCurrency(c.liquidPnl, decimals: d)).foregroundStyle(Color.gain(c.liquidPnl))
+                TrendTableCell(
+                    value: formatCurrencySigned(c.liquidPnl, decimals: d),
+                    color: Color.gain(c.liquidPnl),
+                    trend: MetricTrend.forValue(c.liquidPnl)
+                )
             } else { Self.dash }
         case "realized_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.realizedApy)).foregroundStyle(Color.gain(c.realizedApy))
+                TrendTableCell(
+                    value: formatPercentSigned(c.realizedApy),
+                    color: Color.gain(c.realizedApy),
+                    trend: MetricTrend.forValue(c.realizedApy)
+                )
             } else { Self.dash }
         case "liquid_apy":
             if let c = computed {
-                Text(formatPercentSigned(c.liquidApy)).foregroundStyle(Color.gain(c.liquidApy))
+                TrendTableCell(
+                    value: formatPercentSigned(c.liquidApy),
+                    color: Color.gain(c.liquidApy),
+                    trend: MetricTrend.forValue(c.liquidApy)
+                )
             } else { Self.dash }
         case "shares":
             if let s = entry.shares { Text(String(format: "%.4f", s)).foregroundStyle(.textSecondary) }
@@ -1107,7 +1267,11 @@ private struct EntryRowView: View, Equatable {
             else { Self.dash }
         case "unrealized_pnl":
             if let up = EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entry, computed: computed) {
-                Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up))
+                TrendTableCell(
+                    value: formatCurrencySigned(up, decimals: d),
+                    color: Color.gain(up),
+                    trend: MetricTrend.forValue(up)
+                )
             } else { Self.dash }
         case "position":
             if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundStyle(.textSecondary) }
@@ -1126,7 +1290,11 @@ private struct EntryRowView: View, Equatable {
             } else { Self.dash }
         case "unrealized":
             if let c = computed {
-                Text(formatCurrency(c.unrealized, decimals: d)).foregroundStyle(Color.gain(c.unrealized))
+                TrendTableCell(
+                    value: formatCurrencySigned(c.unrealized, decimals: d),
+                    color: Color.gain(c.unrealized),
+                    trend: MetricTrend.forValue(c.unrealized)
+                )
             } else { Self.dash }
         case "sum_shares":
             if let c = computed, c.sumShares != 0 {
