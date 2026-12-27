@@ -25,8 +25,14 @@ struct LockScreenView: View {
                 auth.authenticate()
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: biometryIcon)
-                    Text("Unlock with \(auth.biometryName)")
+                    if auth.isEvaluating {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color.onAccentFill)
+                    } else {
+                        Image(systemName: biometryIcon)
+                    }
+                    Text(auth.isEvaluating ? "Authenticating…" : auth.unlockButtonTitle)
                 }
                 .font(.headline)
                 .foregroundStyle(.onAccentFill)
@@ -36,10 +42,22 @@ struct LockScreenView: View {
                 .clipShape(.rect(cornerRadius: 12))
             }
             .disabled(auth.isEvaluating)
+            if !auth.isEvaluating, let error = auth.authError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.bg, ignoresSafeAreaEdges: .all)
+        .onChange(of: auth.authError) { _, newError in
+            if let newError, !newError.isEmpty {
+                postAccessibilityAnnouncement(newError, priority: .error)
+            }
+        }
         // .onAppear (not .task): `auth.authenticate()` is a synchronous call that
         // internally spawns its own unstructured `Task` stored as `authTask` and returns
         // immediately. A `.task` modifier would only cancel whatever runs inside its own
@@ -50,6 +68,7 @@ struct LockScreenView: View {
     }
 
     private var biometryIcon: String {
+        guard auth.biometryAvailable else { return "lock.open.fill" }
         switch auth.biometryType {
         case .faceID: return "faceid"
         case .touchID: return "touchid"

@@ -72,6 +72,7 @@ final class AuthManager {
     private let legacyDefaults: UserDefaults
     private var pendingKeychainRecheck = false
     private(set) var settingError: String?
+    private(set) var authError: String?
 
     private enum StoredLockState {
         case enabled
@@ -143,6 +144,13 @@ final class AuthManager {
         case .none: return "Biometric Auth"
         @unknown default: return "Biometric Auth"
         }
+    }
+
+    var unlockButtonTitle: String {
+        guard biometryAvailable, biometryType != .none else {
+            return "Unlock with Passcode"
+        }
+        return "Unlock with \(biometryName)"
     }
 
     private init() {
@@ -234,6 +242,7 @@ final class AuthManager {
             pendingKeychainRecheck = false
             isEnabled = false
             cancelAuthenticationAttempt()
+            authError = nil
             isUnlocked = true
             syncExternalPortfolioAccess(locked: false)
             if externalAccessChangedOverride == nil {
@@ -259,6 +268,7 @@ final class AuthManager {
         reconcileDeferredLockState()
         guard isEnabled, !isUnlocked, !isEvaluating else { return }
 
+        authError = nil
         isEvaluating = true
         let generation = authenticationGeneration
         authTask = Task {
@@ -270,6 +280,7 @@ final class AuthManager {
     func lock() {
         guard isEnabled else { return }
         cancelAuthenticationAttempt()
+        authError = nil
         isUnlocked = false
         syncExternalPortfolioAccess(locked: true)
     }
@@ -287,7 +298,10 @@ final class AuthManager {
         cancelAuthenticationAttempt()
         guard persistEnabledSetting(enabled) else { return false }
         pendingKeychainRecheck = false
-        isUnlocked = !enabled
+        isUnlocked = enabled ? isUnlocked : true
+        if !enabled {
+            authError = nil
+        }
         syncExternalPortfolioAccess(locked: enabled)
         if externalAccessChangedOverride == nil {
             // Spotlight is system-wide on both platforms: wipe it immediately as soon
@@ -370,6 +384,7 @@ final class AuthManager {
                 // Fall through to passcode.
             } catch {
                 Self.logger.info("Auth cancelled: \(error.localizedDescription)")
+                recordAuthFailure(error, generation: generation)
                 return
             }
         }
@@ -390,6 +405,25 @@ final class AuthManager {
             unlockIfCurrent(generation: generation)
         } catch {
             Self.logger.info("Auth failed: \(error.localizedDescription)")
+            recordAuthFailure(error, generation: generation)
+        }
+    }
+
+    private func recordAuthFailure(_ error: Error, generation: Int) {
+        guard generation == authenticationGeneration,
+              isEnabled,
+              !Task.isCancelled else { return }
+        if let laError = error as? LAError {
+            switch laError.code {
+            case .userCancel, .systemCancel:
+                authError = "Authentication was cancelled. Try again to unlock."
+            case .passcodeNotSet:
+                authError = "Set a device passcode in Settings to unlock EscapeMint."
+            default:
+                authError = "Authentication failed. Try again to unlock."
+            }
+        } else {
+            authError = "Authentication failed. Try again to unlock."
         }
     }
 
@@ -397,6 +431,7 @@ final class AuthManager {
         guard generation == authenticationGeneration,
               isEnabled,
               !Task.isCancelled else { return }
+        authError = nil
         isUnlocked = true
         // A widget or App Intent cannot verify this in-app authentication event.
         // Keep the cross-process snapshot redacted for the full lifetime of an

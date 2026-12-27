@@ -234,6 +234,8 @@ struct SettingsView: View {
         } footer: {
             #if os(iOS)
             Text("Biometric authentication hides your portfolio from widgets, Siri, Shortcuts, and Spotlight even while the app is unlocked. Local funds and backups remain accessible in Files.")
+            #else
+            Text("Biometric authentication hides your portfolio from Spotlight and clears delivered notifications even while the app is unlocked. Local funds and backups remain accessible in Finder.")
             #endif
         }
 
