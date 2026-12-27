@@ -178,7 +178,7 @@ struct FundDetailView: View {
                         chartsGridMac(fund: fund, summary: summary)
                         #else
                         stateCard(summary: summary)
-                        if fund.entries.count >= 3 || summary.closedMetrics != nil {
+                        if shouldShowCharts(fund: fund, summary: summary) {
                             chartsStackIOS(fund: fund)
                         }
                         #endif
@@ -376,40 +376,64 @@ struct FundDetailView: View {
 
     // MARK: - Charts (macOS - 2 columns)
 
+    private func shouldShowCharts(fund: FundData, summary: FundSummary) -> Bool {
+        fund.entries.count >= 3 || summary.closedMetrics != nil
+    }
+
+    private func loadingChartCard(title: String) -> some View {
+        EMChartCard(title: title) {
+            EmptyView()
+        } chart: {
+            EMChartLoadingPlaceholder()
+        }
+    }
+
     @ViewBuilder
     private func chartsGridMac(fund: FundData, summary: FundSummary) -> some View {
-        // First row: 3 columns (Current State + P&L + APY)
-        LazyVGrid(columns: Array(repeating: .init(.flexible()), count: 3), spacing: 12) {
+        if shouldShowCharts(fund: fund, summary: summary) {
+            // First row: 3 columns (Current State + P&L + APY)
+            LazyVGrid(columns: Array(repeating: .init(.flexible()), count: 3), spacing: 12) {
+                stateCard(summary: summary)
+                if fund.config.fund_type == .derivatives {
+                    if let pts = derivPoints {
+                        let cb = fund.config.chart_bounds
+                        let d = dd
+                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
+                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
+                    } else {
+                        loadingChartCard(title: "P&L")
+                        loadingChartCard(title: "APY")
+                    }
+                } else {
+                    PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                }
+            }
+            // Remaining rows: 2 columns
+            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+                if fund.config.fund_type == .derivatives {
+                    if let pts = derivPoints {
+                        let cb = fund.config.chart_bounds
+                        let d = dd
+                        DerivativesValueChart(points: pts, dollarDecimals: d)
+                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
+                        DerivativesMarginChart(points: pts, dollarDecimals: d)
+                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+                    } else {
+                        loadingChartCard(title: "Value & Allocation")
+                        loadingChartCard(title: "Price & Liquidation")
+                        loadingChartCard(title: "Capital & Leverage")
+                        loadingChartCard(title: "Captured Profit")
+                    }
+                } else {
+                    ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
+                        CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    }
+                }
+            }
+        } else {
             stateCard(summary: summary)
-            if fund.config.fund_type == .derivatives {
-                if let pts = derivPoints {
-                    let cb = fund.config.chart_bounds
-                    let d = dd
-                    DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-                    DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
-                }
-            } else {
-                PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-            }
-        }
-        // Remaining rows: 2 columns
-        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
-            if fund.config.fund_type == .derivatives {
-                if let pts = derivPoints {
-                    let cb = fund.config.chart_bounds
-                    let d = dd
-                    DerivativesValueChart(points: pts, dollarDecimals: d)
-                    DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-                    DerivativesMarginChart(points: pts, dollarDecimals: d)
-                    DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
-                }
-            } else {
-                ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-                    CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                }
-            }
         }
     }
 

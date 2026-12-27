@@ -242,6 +242,58 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: EntryColumnPreferences.prefsKey(fundId: "a", suffix: "visible")))
     }
 
+    func testDerivativesColumnsExcludeStandardCashAndUnrealizedAndHaveUniqueLabels() {
+        let available = EntryColumnPreferences.availableColumns(for: .derivatives)
+        let availableIds = Set(available.map(\.id))
+        let labels = available.map(\.label)
+
+        XCTAssertTrue(availableIds.contains("deriv_cash"))
+        XCTAssertTrue(availableIds.contains("unrealized_pnl"))
+        XCTAssertFalse(availableIds.contains("cash"))
+        XCTAssertFalse(availableIds.contains("unrealized"))
+        XCTAssertEqual(labels.count, Set(labels).count, "Derivatives columns must not have duplicate labels")
+
+        let defaultVisible = EntryColumnPreferences.defaultVisibleColumns(for: .derivatives)
+        XCTAssertTrue(defaultVisible.contains("deriv_cash"))
+        XCTAssertTrue(defaultVisible.contains("unrealized_pnl"))
+        XCTAssertFalse(defaultVisible.contains("cash"))
+        XCTAssertFalse(defaultVisible.contains("unrealized"))
+    }
+
+    func testLoadMigratesLegacyDerivativesColumnsAndPrunesUnavailableOrder() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-eth-perp"
+        defaults.set(
+            ["date", "cash", "unrealized", "shares"],
+            forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "visible")
+        )
+        defaults.set(
+            ["date", "cash", "shares", "unrealized", "unrealized_pnl", "dividend", "deriv_cash"],
+            forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "order")
+        )
+
+        let loaded = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(loaded.visible, ["date", "deriv_cash", "unrealized_pnl"])
+        XCTAssertEqual(loaded.order, ["date", "deriv_cash", "unrealized_pnl"])
+    }
+
+    func testLoadFallsBackToDefaultOrderWhenSavedOrderHasOnlyUnavailableColumns() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-eth-perp"
+        defaults.set(["shares", "dividend"], forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "visible"))
+        defaults.set(["shares", "dividend"], forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "order"))
+
+        let loaded = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(loaded.visible, EntryColumnPreferences.defaultVisibleColumns(for: .derivatives))
+        XCTAssertEqual(loaded.order, EntryColumnPreferences.availableColumns(for: .derivatives).map(\.id))
+    }
+
     // MARK: - Helpers
 
     private func stockEntries() -> [FundEntry] {
