@@ -5,8 +5,18 @@ import SwiftUI
 struct SampleDataBanner: View {
     let sampleFundCount: Int
     @Binding var isDismissed: Bool
-    var onRemoved: ((Int) -> Void)?
+    var onRemoved: (@MainActor (Int) -> Void)? = nil
+    var onError: (@MainActor (Error, @escaping @MainActor () -> Void) -> Void)? = nil
+    @State private var activity = DataActivityTracker.shared
     @State private var isRemoving = false
+
+    private var isRemovingSampleData: Bool {
+        isRemoving || activity.activeOperation == .removeTestData
+    }
+
+    private var isBusy: Bool {
+        isRemoving || activity.isBusy || activity.isCheckingBackup
+    }
 
     var body: some View {
         if sampleFundCount > 0 && !isDismissed {
@@ -31,9 +41,13 @@ struct SampleDataBanner: View {
                 Button(role: .destructive) {
                     removeSampleData()
                 } label: {
-                    if isRemoving {
-                        ProgressView()
-                            .controlSize(.small)
+                    if isRemovingSampleData {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Removing…")
+                                .font(.caption).fontWeight(.semibold)
+                        }
                     } else {
                         Text("Remove")
                             .font(.caption).fontWeight(.semibold)
@@ -42,8 +56,8 @@ struct SampleDataBanner: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .tint(.red)
-                .disabled(isRemoving)
-                .accessibilityLabel("Remove sample data")
+                .disabled(isBusy)
+                .accessibilityLabel(isRemovingSampleData ? "Removing sample data" : "Remove sample data")
 
                 Button {
                     isDismissed = true
@@ -55,7 +69,7 @@ struct SampleDataBanner: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(isRemoving)
+                .disabled(isRemovingSampleData)
                 .accessibilityLabel("Dismiss sample data banner")
             }
             .padding(12)
@@ -64,11 +78,44 @@ struct SampleDataBanner: View {
     }
 
     private func removeSampleData() {
+        guard !isBusy else { return }
         isRemoving = true
         Task {
             defer { isRemoving = false }
-            if let deleted = try? await FundDataStore.shared.deleteTestFunds() {
-                onRemoved?(deleted)
+            await Self.performRemoval(
+                activity: activity,
+                onRemoved: onRemoved,
+                onError: onError
+            )
+        }
+    }
+
+    /// Executes sample fund deletion through `DataActivityTracker` and forwards caught errors
+    /// with a working retry callback instead of discarding failures.
+    @MainActor
+    static func performRemoval(
+        activity: DataActivityTracker = .shared,
+        deleteTestFunds: @escaping @Sendable () async throws -> Int = {
+            try await FundDataStore.shared.deleteTestFunds()
+        },
+        onRemoved: (@MainActor (Int) -> Void)? = nil,
+        onError: (@MainActor (Error, @escaping @MainActor () -> Void) -> Void)? = nil
+    ) async {
+        guard !activity.isCheckingBackup, activity.begin(.removeTestData) else { return }
+        defer { activity.end() }
+        do {
+            let deleted = try await deleteTestFunds()
+            onRemoved?(deleted)
+        } catch {
+            onError?(error) {
+                Task { @MainActor in
+                    await performRemoval(
+                        activity: activity,
+                        deleteTestFunds: deleteTestFunds,
+                        onRemoved: onRemoved,
+                        onError: onError
+                    )
+                }
             }
         }
     }
