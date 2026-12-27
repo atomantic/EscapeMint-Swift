@@ -96,4 +96,23 @@ final class DesignTokensAndMetricsTests: XCTestCase {
         XCTAssertEqual(descriptors.count, 8)
         XCTAssertFalse(descriptors.contains { $0.label == "Cash Balance" })
     }
+
+    // MARK: - Help Popover Content
+
+    func testDCAHelpFallbackUsesScannableParagraphs() {
+        let paragraphs = DCAHelp.fallback
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        XCTAssertGreaterThanOrEqual(paragraphs.count, 3, "DCAHelp.fallback should be split into scannable paragraphs")
+        XCTAssertTrue(DCAHelp.fallback.contains("1x ticker"))
+        XCTAssertTrue(DCAHelp.fallback.contains("do not turn on margin"))
+    }
+
+    @MainActor
+    func testHelpPopoverContentPreservesTitleAndMessage() {
+        let popover = HelpPopoverContent(title: "1x fallback", message: DCAHelp.fallback)
+        XCTAssertEqual(popover.title, "1x fallback")
+        XCTAssertEqual(popover.message, DCAHelp.fallback)
+    }
 }

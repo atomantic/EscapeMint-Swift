@@ -268,7 +268,7 @@ struct ContentView: View {
     @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
-    @State private var activeBanner: BannerMessage?
+    @State private var bannerCoordinator = BannerCoordinator()
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -333,31 +333,6 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && store.lastDiskWriteError != nil },
-                set: {
-                    if !$0 && !isLocked {
-                        store.lastDiskWriteError = nil
-                        store.lastDiskWriteSeverity = .error
-                    }
-                }
-            ),
-            message: store.lastDiskWriteError ?? "",
-            severity: store.lastDiskWriteSeverity,
-            copyText: store.lastDiskWriteError,
-            copyLabel: "Copy Details"
-        )
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
-                set: { if !$0 && !isLocked { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
-            ),
-            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
-            severity: store.readError != nil
-                ? .error
-                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
-        )
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
@@ -398,15 +373,27 @@ struct ContentView: View {
             CreateFundView {}
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
-        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
-            guard let incoming = importCoordinator.bannerMessage else { return }
-            presentBanner(incoming)
-            importCoordinator.bannerMessage = nil
+        .onChange(
+            of: DiskWriteBannerState(message: store.lastDiskWriteError, severity: store.lastDiskWriteSeverity),
+            initial: true
+        ) { _, _ in
+            Self.reconcileDiskWriteBanner(coordinator: bannerCoordinator, store: store)
         }
-        .banner(Binding(
-            get: { isLocked ? nil : activeBanner },
-            set: { if $0 != nil || !isLocked { activeBanner = $0 } }
-        ))
+        .onChange(of: ICloudSyncMonitor.shared.lastManualSyncMessage, initial: true) { _, _ in
+            Self.reconcileManualSyncBanner(
+                coordinator: bannerCoordinator,
+                syncMonitor: ICloudSyncMonitor.shared,
+                severity: Self.manualSyncBannerSeverity(
+                    readError: store.readError,
+                    unreadableFundCount: store.unreadableFundIds.count,
+                    pendingFundCount: store.pendingFundCount
+                )
+            )
+        }
+        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
+            Self.reconcileImportBanner(coordinator: bannerCoordinator, importCoordinator: importCoordinator)
+        }
+        .banner(bannerCoordinator.binding(isSuppressed: isLocked))
         .onChange(of: isLocked, initial: true) { _, locked in
             importCoordinator.setPresentationSuppressed(locked)
             if locked {
@@ -486,9 +473,109 @@ struct ContentView: View {
         }
     }
 
-    private func presentBanner(_ incoming: BannerMessage) {
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
+    enum RootBannerSource: String, Sendable {
+        case diskWrite
+        case manualSync
+        case portfolioImport
+        case sampleData
+    }
+
+    private struct DiskWriteBannerState: Equatable {
+        let message: String?
+        let severity: BannerSeverity
+    }
+
+    nonisolated static func manualSyncBannerSeverity(
+        readError: String?,
+        unreadableFundCount: Int,
+        pendingFundCount: Int
+    ) -> BannerSeverity {
+        if readError != nil { return .error }
+        return (unreadableFundCount > 0 || pendingFundCount > 0) ? .warning : .success
+    }
+
+    @MainActor
+    static func reconcileDiskWriteBanner(
+        coordinator: BannerCoordinator,
+        store: FundDataStore
+    ) {
+        guard let error = store.lastDiskWriteError else {
+            coordinator.clearSource(RootBannerSource.diskWrite.rawValue)
+            return
+        }
+        let severity = store.lastDiskWriteSeverity
+        coordinator.present(
+            error,
+            severity: severity,
+            sourceID: RootBannerSource.diskWrite.rawValue,
+            copyText: error,
+            copyLabel: "Copy Details",
+            onDismiss: {
+                if store.lastDiskWriteError == error && store.lastDiskWriteSeverity == severity {
+                    store.lastDiskWriteError = nil
+                    store.lastDiskWriteSeverity = .error
+                }
+            }
+        )
+    }
+
+    @MainActor
+    static func reconcileManualSyncBanner(
+        coordinator: BannerCoordinator,
+        syncMonitor: ICloudSyncMonitor,
+        severity: BannerSeverity
+    ) {
+        guard let message = syncMonitor.lastManualSyncMessage else {
+            coordinator.clearSource(RootBannerSource.manualSync.rawValue)
+            return
+        }
+        let banner = BannerMessage(
+            sourceID: RootBannerSource.manualSync.rawValue,
+            message: message,
+            severity: severity,
+            onDismiss: {
+                if syncMonitor.lastManualSyncMessage == message {
+                    syncMonitor.lastManualSyncMessage = nil
+                }
+            }
+        )
+        let presented = coordinator.present(banner)
+        if !presented && !banner.isPersistent && syncMonitor.lastManualSyncMessage == message {
+            syncMonitor.lastManualSyncMessage = nil
+        }
+    }
+
+    @MainActor
+    static func reconcileImportBanner(
+        coordinator: BannerCoordinator,
+        importCoordinator: PortfolioImportCoordinator
+    ) {
+        guard let incoming = importCoordinator.bannerMessage else {
+            coordinator.clearSource(RootBannerSource.portfolioImport.rawValue)
+            return
+        }
+        let incomingID = incoming.id
+        let existingOnDismiss = incoming.onDismiss
+        let banner = BannerMessage(
+            id: incomingID,
+            sourceID: RootBannerSource.portfolioImport.rawValue,
+            message: incoming.message,
+            severity: incoming.severity,
+            persistent: incoming.isPersistent,
+            copyText: incoming.copyText,
+            copyLabel: incoming.copyLabel,
+            retryLabel: incoming.retryLabel,
+            onRetry: incoming.onRetry,
+            onDismiss: {
+                if importCoordinator.bannerMessage?.id == incomingID {
+                    importCoordinator.bannerMessage = nil
+                }
+                existingOnDismiss?()
+            }
+        )
+        let presented = coordinator.present(banner)
+        if !presented && !banner.isPersistent && importCoordinator.bannerMessage?.id == incomingID {
+            importCoordinator.bannerMessage = nil
         }
     }
 
@@ -500,20 +587,22 @@ struct ContentView: View {
             let count = try await store.loadTestData()
             UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
             NotificationCenter.default.postSelectDashboard()
-            presentBanner(BannerMessage(
-                message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                severity: .success
-            ))
+            bannerCoordinator.present(
+                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                severity: .success,
+                sourceID: RootBannerSource.sampleData.rawValue
+            )
         } catch {
             let message = "Failed to load sample data. \(error.localizedDescription)"
-            presentBanner(BannerMessage(
-                message: message,
+            bannerCoordinator.present(
+                message,
                 severity: .error,
+                sourceID: RootBannerSource.sampleData.rawValue,
                 copyText: message,
                 copyLabel: "Copy Error",
                 retryLabel: "Retry",
                 onRetry: { Task { await loadSampleDataFromWelcome() } }
-            ))
+            )
         }
     }
 
