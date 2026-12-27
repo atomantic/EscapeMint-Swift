@@ -242,7 +242,117 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: EntryColumnPreferences.prefsKey(fundId: "a", suffix: "visible")))
     }
 
+    func testDerivativesColumnsExcludeStandardCashAndUnrealizedAndHaveUniqueLabels() {
+        let available = EntryColumnPreferences.availableColumns(for: .derivatives)
+        let availableIds = Set(available.map(\.id))
+        let labels = available.map(\.label)
+
+        XCTAssertTrue(availableIds.contains("deriv_cash"))
+        XCTAssertTrue(availableIds.contains("unrealized_pnl"))
+        XCTAssertFalse(availableIds.contains("cash"))
+        XCTAssertFalse(availableIds.contains("unrealized"))
+        XCTAssertEqual(labels.count, Set(labels).count, "Derivatives columns must not have duplicate labels")
+
+        let defaultVisible = EntryColumnPreferences.defaultVisibleColumns(for: .derivatives)
+        XCTAssertTrue(defaultVisible.contains("deriv_cash"))
+        XCTAssertTrue(defaultVisible.contains("unrealized_pnl"))
+        XCTAssertFalse(defaultVisible.contains("cash"))
+        XCTAssertFalse(defaultVisible.contains("unrealized"))
+    }
+
+    func testLoadMigratesLegacyDerivativesColumnsAndPrunesUnavailableOrder() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-eth-perp"
+        defaults.set(
+            ["date", "cash", "unrealized", "shares"],
+            forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "visible")
+        )
+        defaults.set(
+            ["date", "cash", "shares", "unrealized", "unrealized_pnl", "dividend", "deriv_cash"],
+            forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "order")
+        )
+
+        let loaded = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(loaded.visible, ["date", "deriv_cash", "unrealized_pnl"])
+        XCTAssertEqual(loaded.order, ["date", "deriv_cash", "unrealized_pnl"])
+    }
+
+    func testLoadFallsBackToDefaultOrderWhenSavedOrderHasOnlyUnavailableColumns() throws {
+        let suiteName = "EntryColumnPreferencesTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fundId = "coinbase-eth-perp"
+        defaults.set(["shares", "dividend"], forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "visible"))
+        defaults.set(["shares", "dividend"], forKey: EntryColumnPreferences.prefsKey(fundId: fundId, suffix: "order"))
+
+        let loaded = EntryColumnPreferences.load(fundId: fundId, fundType: .derivatives, defaults: defaults)
+        XCTAssertEqual(loaded.visible, EntryColumnPreferences.defaultVisibleColumns(for: .derivatives))
+        XCTAssertEqual(loaded.order, EntryColumnPreferences.availableColumns(for: .derivatives).map(\.id))
+    }
+
+    func testDerivativesUnrealizedCellFallsBackToComputedWhenRawFieldIsMissing() throws {
+        var config = FundConfig()
+        config.fund_type = .derivatives
+        let entries = derivativesUnrealizedEntries()
+        let rows = computeEntryRows(entries: entries, config: config)
+
+        // Entry index 2 has no raw unrealized_pnl: 4 contracts (avg cost $1,100) at last trade $1,200 -> $400.00
+        let entryWithoutRaw = entries[2]
+        let computedWithoutRaw = rows[2]
+        XCTAssertNil(entryWithoutRaw.unrealized_pnl)
+        XCTAssertEqual(computedWithoutRaw.unrealized, 400.0, accuracy: 0.001)
+
+        let resolved = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithoutRaw, computed: computedWithoutRaw)
+        )
+        XCTAssertEqual(resolved, 400.0, accuracy: 0.001)
+        XCTAssertNil(EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithoutRaw, computed: nil))
+    }
+
+    func testDerivativesUnrealizedCellPrefersSuppliedRawOverride() throws {
+        var config = FundConfig()
+        config.fund_type = .derivatives
+        let entries = derivativesUnrealizedEntries()
+        let rows = computeEntryRows(entries: entries, config: config)
+
+        // Entry index 3 supplies raw broker unrealized_pnl = 275.50 (mark-to-market would be $400.00)
+        let entryWithRaw = entries[3]
+        let computedWithRaw = rows[3]
+        XCTAssertEqual(entryWithRaw.unrealized_pnl, 275.50)
+
+        let resolvedWithComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: computedWithRaw)
+        )
+        XCTAssertEqual(resolvedWithComputed, 275.50, accuracy: 0.001)
+
+        // Raw broker value must still win even if computed differs or is unavailable
+        let resolvedAgainstDifferentComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: rows[2])
+        )
+        XCTAssertEqual(resolvedAgainstDifferentComputed, 275.50, accuracy: 0.001)
+
+        let resolvedWithoutComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: nil)
+        )
+        XCTAssertEqual(resolvedWithoutComputed, 275.50, accuracy: 0.001)
+    }
+
     // MARK: - Helpers
+
+    private func derivativesUnrealizedEntries() -> [FundEntry] {
+        [
+            FundEntry(date: "2025-01-01", value: 0, cash: 10000, action: .DEPOSIT, amount: 10000),
+            FundEntry(date: "2025-01-02", value: 0, cash: 10000, action: .BUY, amount: 2000, price: 1000, contracts: 2),
+            // No raw unrealized_pnl: mark-to-market = (1200 - 1100) * 4 = 400
+            FundEntry(date: "2025-01-05", value: 0, cash: 10000, action: .BUY, amount: 2400, price: 1200, contracts: 2),
+            // Explicit raw broker override: should take precedence over mark-to-market
+            FundEntry(date: "2025-01-06", value: 0, cash: 10000, action: .HOLD, unrealized_pnl: 275.50)
+        ]
+    }
 
     private func stockEntries() -> [FundEntry] {
         [
