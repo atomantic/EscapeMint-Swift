@@ -37,16 +37,10 @@ struct PortfolioEntry: TimelineEntry {
     let activeFunds: Int
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
-    let state: EntryState
+    let state: WidgetEntryState
+    private let snapshot: WidgetSnapshot?
 
-    enum EntryState {
-        case loaded
-        case noData
-        case locked
-        case placeholder
-
-        var isEmpty: Bool { self == .noData || self == .locked }
-    }
+    typealias EntryState = WidgetEntryState
 
     init(snapshot: WidgetSnapshot) {
         self.date = snapshot.updatedAt
@@ -57,9 +51,10 @@ struct PortfolioEntry: TimelineEntry {
         self.actionableCount = snapshot.actionableCount
         self.topFunds = snapshot.topFunds
         self.state = .loaded
+        self.snapshot = snapshot
     }
 
-    private init(state: EntryState) {
+    private init(state: WidgetEntryState) {
         self.date = Date()
         self.totalValue = state == .placeholder ? 12345.67 : 0
         self.totalGainUsd = state == .placeholder ? 1234.56 : 0
@@ -74,6 +69,7 @@ struct PortfolioEntry: TimelineEntry {
             WidgetFundSnapshot(ticker: "ETH", platform: "Coinbase", value: 1500, gainPct: -2.1, isDueForAction: true, recommendedAction: "BUY", recommendedAmount: 75),
         ] : []
         self.state = state
+        self.snapshot = nil
     }
 
     static let placeholder = PortfolioEntry(state: .placeholder)
@@ -81,18 +77,11 @@ struct PortfolioEntry: TimelineEntry {
     static let locked = PortfolioEntry(state: .locked)
 
     var showsEmptyState: Bool {
-        state.isEmpty || (state == .loaded && activeFunds == 0)
+        state.showsEmptyState(snapshot: snapshot)
     }
 
     var emptyMessage: String {
-        switch state {
-        case .locked:
-            return "Portfolio hidden while app lock is on"
-        case .loaded where activeFunds == 0:
-            return "Open the app to\nadd funds"
-        case .noData, .loaded, .placeholder:
-            return "Open the app to\nload your portfolio"
-        }
+        state.emptyMessage(snapshot: snapshot)
     }
 }
 

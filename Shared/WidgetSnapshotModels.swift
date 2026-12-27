@@ -14,9 +14,45 @@ struct WidgetSnapshot: Codable, Sendable {
     /// Whole percent: 15 means 15%.
     let totalGainPct: Double
     let activeFunds: Int
+    /// Optional for backward compatibility with App Group snapshots written before
+    /// all-closed portfolios were distinguished from genuinely empty portfolios.
+    let totalFunds: Int?
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
     let updatedAt: Date
+
+    init(
+        totalValue: Double,
+        totalGainUsd: Double,
+        totalGainPct: Double,
+        activeFunds: Int,
+        totalFunds: Int? = nil,
+        actionableCount: Int,
+        topFunds: [WidgetFundSnapshot],
+        updatedAt: Date
+    ) {
+        self.totalValue = totalValue
+        self.totalGainUsd = totalGainUsd
+        self.totalGainPct = totalGainPct
+        self.activeFunds = activeFunds
+        self.totalFunds = totalFunds
+        self.actionableCount = actionableCount
+        self.topFunds = topFunds
+        self.updatedAt = updatedAt
+    }
+
+    /// Returns `true` only when the portfolio has no funds and no historical totals to display.
+    /// Distinguishes a genuinely empty portfolio from an all-closed portfolio that still carries
+    /// closed funds or historical gains (`totalGainUsd`, `totalValue`, `totalGainPct`).
+    var isPortfolioEmpty: Bool {
+        if activeFunds > 0 || !topFunds.isEmpty {
+            return false
+        }
+        if let totalFunds, totalFunds > 0 {
+            return false
+        }
+        return totalValue == 0 && totalGainUsd == 0 && totalGainPct == 0
+    }
 
     /// Compares all payload fields except `updatedAt` so unchanged snapshots skip disk I/O.
     func hasSameContent(as other: WidgetSnapshot) -> Bool {
@@ -24,8 +60,44 @@ struct WidgetSnapshot: Codable, Sendable {
             && totalGainUsd == other.totalGainUsd
             && totalGainPct == other.totalGainPct
             && activeFunds == other.activeFunds
+            && totalFunds == other.totalFunds
             && actionableCount == other.actionableCount
             && topFunds == other.topFunds
+    }
+}
+
+/// Lifecycle state of a widget timeline entry, shared between the widget extension
+/// and unit tests so empty-state and message routing are tested directly.
+enum WidgetEntryState: Equatable, Sendable {
+    case loaded
+    case noData
+    case locked
+    case placeholder
+
+    var isEmpty: Bool { self == .noData || self == .locked }
+
+    /// Whether the widget should render its empty/locked state instead of portfolio metrics.
+    func showsEmptyState(snapshot: WidgetSnapshot?) -> Bool {
+        switch self {
+        case .noData, .locked:
+            return true
+        case .placeholder:
+            return false
+        case .loaded:
+            return snapshot?.isPortfolioEmpty ?? true
+        }
+    }
+
+    /// Copy displayed inside `WidgetEmptyState` for this entry state.
+    func emptyMessage(snapshot: WidgetSnapshot?) -> String {
+        switch self {
+        case .locked:
+            return "Portfolio hidden while app lock is on"
+        case .loaded where snapshot?.isPortfolioEmpty ?? true:
+            return "Open the app to\nadd funds"
+        case .noData, .loaded, .placeholder:
+            return "Open the app to\nload your portfolio"
+        }
     }
 }
 
