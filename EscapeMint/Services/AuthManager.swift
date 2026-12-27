@@ -70,6 +70,10 @@ final class AuthManager {
     private let persistEnabledOverride: ((Bool) throws -> Void)?
     private let externalAccessChangedOverride: ((Bool) -> Void)?
     private let legacyDefaults: UserDefaults
+    #if os(macOS)
+    private let dockBadgeUpdateOverride: ((Int, Bool) -> Void)?
+    private let actionableCountProvider: (() -> Int?)?
+    #endif
     private var pendingKeychainRecheck = false
     private(set) var settingError: String?
     private(set) var authError: String?
@@ -159,6 +163,10 @@ final class AuthManager {
         self.persistEnabledOverride = nil
         self.externalAccessChangedOverride = nil
         self.legacyDefaults = .standard
+        #if os(macOS)
+        self.dockBadgeUpdateOverride = nil
+        self.actionableCountProvider = nil
+        #endif
         let state = Self.readStoredLockState(readEnabled: nil, writeEnabled: nil, defaults: .standard)
         let enabled = state != .disabled
         self.isEnabled = enabled
@@ -168,6 +176,9 @@ final class AuthManager {
         if enabled {
             SpotlightIndexer.shared.deindexAll()
             DCANotificationManager.shared.clearDeliveredNotifications()
+            #if os(macOS)
+            clearDockBadge()
+            #endif
             notificationRescheduleTask = Task {
                 await DCANotificationManager.shared.rescheduleAll(locked: true)
             }
@@ -191,6 +202,10 @@ final class AuthManager {
         self.persistEnabledOverride = persistEnabled
         self.externalAccessChangedOverride = externalAccessChanged
         self.legacyDefaults = .standard
+        #if os(macOS)
+        self.dockBadgeUpdateOverride = nil
+        self.actionableCountProvider = nil
+        #endif
         self.isUnlocked = !isEnabled
         refreshBiometry()
     }
@@ -210,6 +225,10 @@ final class AuthManager {
         self.persistEnabledOverride = persistEnabled
         self.externalAccessChangedOverride = externalAccessChanged
         self.legacyDefaults = defaults
+        #if os(macOS)
+        self.dockBadgeUpdateOverride = nil
+        self.actionableCountProvider = nil
+        #endif
         let state = Self.readStoredLockState(
             readEnabled: readEnabled,
             writeEnabled: persistEnabled,
@@ -222,6 +241,63 @@ final class AuthManager {
         refreshBiometry()
         syncExternalPortfolioAccess(locked: enabled)
     }
+
+    #if os(macOS)
+    /// macOS test-only initializer with injectable Dock badge sink and actionable-count provider.
+    init(
+        isEnabled: Bool,
+        contextFactory: any AuthenticationContextFactory,
+        persistEnabled: ((Bool) throws -> Void)? = { _ in },
+        externalAccessChanged: ((Bool) -> Void)? = { _ in },
+        dockBadgeUpdate: @escaping (Int, Bool) -> Void,
+        actionableCount: @escaping () -> Int? = { 0 }
+    ) {
+        self.contextFactory = contextFactory
+        self.isEnabled = isEnabled
+        self.readEnabledOverride = nil
+        self.persistEnabledOverride = persistEnabled
+        self.externalAccessChangedOverride = externalAccessChanged
+        self.legacyDefaults = .standard
+        self.dockBadgeUpdateOverride = dockBadgeUpdate
+        self.actionableCountProvider = actionableCount
+        self.isUnlocked = !isEnabled
+        refreshBiometry()
+    }
+
+    /// macOS test-only initializer exercising Keychain startup and deferred reconciliation
+    /// with an injectable Dock badge sink and actionable-count provider.
+    init(
+        readEnabled: @escaping () throws -> Bool?,
+        contextFactory: any AuthenticationContextFactory,
+        persistEnabled: @escaping (Bool) throws -> Void = { _ in },
+        externalAccessChanged: ((Bool) -> Void)? = { _ in },
+        defaults: UserDefaults = .standard,
+        dockBadgeUpdate: @escaping (Int, Bool) -> Void,
+        actionableCount: @escaping () -> Int? = { 0 }
+    ) {
+        self.contextFactory = contextFactory
+        self.readEnabledOverride = readEnabled
+        self.persistEnabledOverride = persistEnabled
+        self.externalAccessChangedOverride = externalAccessChanged
+        self.legacyDefaults = defaults
+        self.dockBadgeUpdateOverride = dockBadgeUpdate
+        self.actionableCountProvider = actionableCount
+        let state = Self.readStoredLockState(
+            readEnabled: readEnabled,
+            writeEnabled: persistEnabled,
+            defaults: defaults
+        )
+        let enabled = state != .disabled
+        self.isEnabled = enabled
+        self.pendingKeychainRecheck = (state == .unreadable)
+        self.isUnlocked = !enabled
+        refreshBiometry()
+        syncExternalPortfolioAccess(locked: enabled)
+        if enabled {
+            clearDockBadge()
+        }
+    }
+    #endif
 
     /// Re-reads Keychain if an earlier check failed closed because Keychain was
     /// unreadable (e.g. during locked-device app prewarming). Unlocks
@@ -245,6 +321,9 @@ final class AuthManager {
             authError = nil
             isUnlocked = true
             syncExternalPortfolioAccess(locked: false)
+            #if os(macOS)
+            restoreDockBadgeIfLoaded()
+            #endif
             if externalAccessChangedOverride == nil {
                 if FundDataStore.shared.isLoaded {
                     let funds = FundDataStore.shared.funds
@@ -283,6 +362,9 @@ final class AuthManager {
         authError = nil
         isUnlocked = false
         syncExternalPortfolioAccess(locked: true)
+        #if os(macOS)
+        clearDockBadge()
+        #endif
     }
 
     /// Locks only when currently unlocked, avoiding cancellation of an active
@@ -303,6 +385,13 @@ final class AuthManager {
             authError = nil
         }
         syncExternalPortfolioAccess(locked: enabled)
+        #if os(macOS)
+        if enabled {
+            clearDockBadge()
+        } else {
+            restoreDockBadgeIfLoaded()
+        }
+        #endif
         if externalAccessChangedOverride == nil {
             // Spotlight is system-wide on both platforms: wipe it immediately as soon
             // as the lock turns on, and restore it off MainActor when the lock turns off.
@@ -472,6 +561,28 @@ final class AuthManager {
         // The post-recompute observer publishes once loading finishes.
         #endif
     }
+
+    #if os(macOS)
+    private func clearDockBadge() {
+        if let dockBadgeUpdateOverride {
+            dockBadgeUpdateOverride(0, true)
+            return
+        }
+        guard externalAccessChangedOverride == nil else { return }
+        StoreDockBadge.update(actionableCount: 0, locked: true)
+    }
+
+    private func restoreDockBadgeIfLoaded() {
+        if let dockBadgeUpdateOverride {
+            if let provider = actionableCountProvider, let count = provider() {
+                dockBadgeUpdateOverride(count, false)
+            }
+            return
+        }
+        guard externalAccessChangedOverride == nil, FundDataStore.shared.isLoaded else { return }
+        StoreDockBadge.update(actionableCount: FundDataStore.shared.actionableFunds.count, locked: false)
+    }
+    #endif
 
     private func refreshBiometry() {
         let context = contextFactory.makeContext()
