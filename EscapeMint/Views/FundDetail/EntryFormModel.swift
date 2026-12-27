@@ -287,15 +287,87 @@ final class EntryFormModel {
     }
 
     var numbersAreValid: Bool {
-        var fields = [
-            equity, amount, shares, price, sharesForDca, equityAfter,
-            deposit, withdrawal, dividend, cashInterest, fee,
-            marginAvailable, marginBorrowed
-        ]
+        activeNumericFields.allSatisfy { isValidFormulaInput($0) }
+    }
+
+    /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
+    /// `equityInput`, and `features` so hidden fields never silently disable Save.
+    private var activeNumericFields: [String] {
+        var fields = [equity, amount, fee]
+        if features.supportsMargin {
+            fields += [marginAvailable, marginBorrowed]
+        }
+        if isCash {
+            fields.append(cashInterest)
+            if !isEditing && layout == .guided {
+                fields.append(equityAfter)
+            }
+            return fields
+        }
+        if features.supportsShares {
+            fields.append(shares)
+            if isEditing || layout == .quick {
+                fields.append(price)
+            }
+        }
+        if features.supportsDividends {
+            fields.append(dividend)
+        }
         if isEditing {
             fields.append(fundSizeText)
+        } else {
+            fields += [deposit, withdrawal]
+            if layout == .guided {
+                fields.append(equityAfter)
+                if equityInput == .shares_price {
+                    fields.append(sharesForDca)
+                }
+            }
         }
-        return fields.allSatisfy { isValidFormulaInput($0) }
+        return fields
+    }
+
+    /// Field labels inside the collapsible `Optional` section that currently contain invalid input.
+    var invalidOptionalFieldNames: [String] {
+        var checks: [(String, String)] = []
+        if isCash {
+            guard isEditing else { return [] }
+            checks.append(("Interest Earned ($)", cashInterest))
+            checks.append(("Fee ($)", fee))
+            if features.supportsMargin {
+                checks.append(("Margin Available ($)", marginAvailable))
+                checks.append(("Margin Borrowed ($)", marginBorrowed))
+            }
+        } else {
+            if features.supportsShares {
+                checks.append(("Shares/Units", shares))
+                if isEditing || layout == .quick {
+                    checks.append(("Price ($)", price))
+                }
+            }
+            if features.supportsDividends {
+                checks.append(("Dividend ($)", dividend))
+            }
+            checks.append(("Fee ($)", fee))
+            if features.supportsMargin {
+                checks.append(("Margin Available ($)", marginAvailable))
+                checks.append(("Margin Borrowed ($)", marginBorrowed))
+            }
+            if isEditing {
+                checks.append(("Fund Size ($)", fundSizeText))
+            } else {
+                checks.append(("Deposit ($)", deposit))
+                checks.append(("Withdrawal ($)", withdrawal))
+            }
+        }
+        return checks.compactMap { isValidFormulaInput($0.1) ? nil : $0.0 }
+    }
+
+    /// Validation summary message surfaced when the `Optional` section is collapsed with errors.
+    var collapsedOptionalValidationMessage: String? {
+        let invalid = invalidOptionalFieldNames
+        guard !invalid.isEmpty else { return nil }
+        return "Optional section has invalid values: \(invalid.joined(separator: ", "))."
     }
 
     var currentStepNumbersValid: Bool {
@@ -320,16 +392,41 @@ final class EntryFormModel {
         numbersAreValid && !withdrawalIsTooLarge
     }
 
-    var canAdvanceFromStep1: Bool {
+    var step1ValidationError: String? {
         switch equityInput {
         case .direct:
-            return isValidFormulaInput(equity)
-                && !equity.trimmingCharacters(in: .whitespaces).isEmpty
-                && parseFormulaValue(equity) >= 0
+            if equity.trimmingCharacters(in: .whitespaces).isEmpty {
+                return isCash
+                    ? "Enter your current cash balance to continue."
+                    : "Enter your current equity to continue."
+            }
+            if !isValidFormulaInput(equity) {
+                return isCash
+                    ? "Enter a valid cash balance to continue."
+                    : "Enter a valid equity value to continue."
+            }
+            if parseFormulaValue(equity) < 0 {
+                return isCash
+                    ? "Current cash balance cannot be negative."
+                    : "Current equity cannot be negative."
+            }
+            return nil
         case .shares_price:
-            return isValidFormulaInput(sharesForDca)
-                && parseFormulaValue(sharesForDca) > 0
+            if sharesForDca.trimmingCharacters(in: .whitespaces).isEmpty {
+                return "Enter the number of shares to continue."
+            }
+            if !isValidFormulaInput(sharesForDca) {
+                return "Enter a valid number of shares to continue."
+            }
+            if parseFormulaValue(sharesForDca) <= 0 {
+                return "Enter a share count greater than 0 to continue."
+            }
+            return nil
         }
+    }
+
+    var canAdvanceFromStep1: Bool {
+        step1ValidationError == nil
     }
 
     var stepTitle: String {

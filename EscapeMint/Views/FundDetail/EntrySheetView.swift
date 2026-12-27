@@ -6,6 +6,7 @@ import SwiftUI
 struct EntrySheetView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.advancedEntryMode) private var advancedEntryMode = false
 
     let fund: FundData
@@ -62,16 +63,18 @@ struct EntrySheetView: View {
         NavigationStack {
             Group {
                 if advancedEntryMode {
-                    QuickEntryFormContent(model: model)
+                    QuickEntryFormContent(model: model, showInlineTitle: true)
                 } else {
                     GuidedAddEntryContent(
                         model: model,
                         fund: fund,
                         isSaving: isSaving,
+                        isStepTitleFocused: $isStepTitleFocused,
                         onSave: save
                     )
                 }
             }
+            .navigationTitle(navigationTitleText)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -101,7 +104,13 @@ struct EntrySheetView: View {
             .onChange(of: advancedEntryMode) { _, newValue in
                 model.switchLayout(toQuick: newValue)
             }
-            .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+            .onChange(of: model.step) { _, _ in
+                guard !advancedEntryMode else { return }
+                Task { @MainActor in
+                    isStepTitleFocused = true
+                }
+            }
+            .debouncedErrorAnnouncement((advancedEntryMode || model.step == 3) && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
         .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
         .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
@@ -128,6 +137,7 @@ struct EntrySheetView: View {
                     .font(.headline)
                     .foregroundStyle(.textPrimary)
                     .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
                 Spacer()
                 layoutToggle
             }

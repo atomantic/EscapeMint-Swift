@@ -20,10 +20,10 @@ import SwiftUI
 /// (synced to `AppStorageKeys.advancedEntryMode`).
 struct GuidedAddEntryContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @Bindable var model: EntryFormModel
     let fund: FundData
     let isSaving: Bool
+    var isStepTitleFocused: AccessibilityFocusState<Bool>.Binding
     let onSave: () -> Void
 
     var body: some View {
@@ -44,7 +44,8 @@ struct GuidedAddEntryContent: View {
                     preliminaryDcaAmount: model.preliminaryDcaAmount,
                     derivedPrice: model.derivedPrice,
                     cumulativeShares: model.cumulativeSharesHeld,
-                    derivedEquity: model.currentEquity
+                    derivedEquity: model.currentEquity,
+                    validationError: model.step1ValidationError
                 )
             case 2:
                 GuidedStep2(
@@ -91,12 +92,6 @@ struct GuidedAddEntryContent: View {
         .safeAreaInset(edge: .top) { stepHeader }
         #endif
         .safeAreaInset(edge: .bottom) { bottomBar }
-        .onChange(of: model.step) { _, _ in
-            Task { @MainActor in
-                isStepTitleFocused = true
-            }
-        }
-        .debouncedErrorAnnouncement(model.step == 3 && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
     }
 
     #if os(iOS)
@@ -107,7 +102,7 @@ struct GuidedAddEntryContent: View {
                 .font(.headline)
                 .foregroundStyle(.textPrimary)
                 .sectionHeading()
-                .accessibilityFocused($isStepTitleFocused)
+                .accessibilityFocused(isStepTitleFocused)
             GuidedStepIndicator(step: model.step, total: 3)
         }
         .frame(maxWidth: .infinity)
@@ -275,6 +270,7 @@ private struct BigDollarInput: View {
     var suffix: String? = nil
     var placeholder: String = "0.00"
     let accessibilityLabel: String
+    var externalError: String? = nil
     @FocusState private var focused: Bool
     // Scale the hero point sizes with Dynamic Type (anchored to the largeTitle style)
     // so the primary input grows at accessibility text sizes like the rest of the UI.
@@ -282,6 +278,15 @@ private struct BigDollarInput: View {
     @ScaledMetric(relativeTo: .largeTitle) private var fieldSize: CGFloat = 40
 
     private var isValid: Bool { isValidFormulaInput(text) }
+
+    private var displayError: String? {
+        if let externalError { return externalError }
+        return isValid ? nil : "Check number"
+    }
+
+    private var showsErrorBorder: Bool {
+        !isValid || (externalError != nil && !text.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -297,7 +302,7 @@ private struct BigDollarInput: View {
                     .focused($focused)
                     .textFieldStyle(.plain)
                     .accessibilityLabel(accessibilityLabel)
-                    .accessibilityHint(isValid ? "" : "Check number")
+                    .accessibilityHint(displayError ?? "")
                 if let suffix {
                     Text(suffix)
                         .font(.title3)
@@ -312,17 +317,18 @@ private struct BigDollarInput: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isValid ? Color.clear : Color.red.opacity(0.7), lineWidth: 1)
+                    .strokeBorder(showsErrorBorder ? Color.red.opacity(0.7) : Color.clear, lineWidth: 1)
             }
 
-            if !isValid {
-                Text("Check number")
+            if let displayError {
+                Text(displayError)
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
             }
         }
-        .debouncedErrorAnnouncement(isValid ? nil : "\(accessibilityLabel): Check number")
+        .debouncedErrorAnnouncement(displayError.map { "\(accessibilityLabel): \($0)" })
         #if os(iOS)
         .onChange(of: focused) { _, isFocused in
             if isFocused {
@@ -344,6 +350,7 @@ private struct GuidedStep1: View {
     let derivedPrice: Double
     let cumulativeShares: Double
     let derivedEquity: Double
+    let validationError: String?
 
     private var dd: Int { fund.config.dollarDec }
 
@@ -372,7 +379,8 @@ private struct GuidedStep1: View {
             input: {
                 BigDollarInput(
                     text: $enteredEquity,
-                    accessibilityLabel: isCashFund(fund.config.fund_type) ? "Current cash balance" : "Current equity"
+                    accessibilityLabel: isCashFund(fund.config.fund_type) ? "Current cash balance" : "Current equity",
+                    externalError: validationError
                 )
             },
             footer: {
@@ -401,7 +409,8 @@ private struct GuidedStep1: View {
                     prefix: "",
                     suffix: "shares",
                     placeholder: "0",
-                    accessibilityLabel: "Shares for \(formatCurrency(preliminaryDcaAmount, decimals: dd))"
+                    accessibilityLabel: "Shares for \(formatCurrency(preliminaryDcaAmount, decimals: dd))",
+                    externalError: validationError
                 )
             },
             footer: {

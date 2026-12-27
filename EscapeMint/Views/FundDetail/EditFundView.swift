@@ -185,19 +185,25 @@ struct EditFundView: View {
     @ViewBuilder
     private var generalTab: some View {
         Section("Identity") {
-            TextField("Platform", text: $platform)
-                .autocorrectionDisabled()
-                .noAutoCapitalization()
-                .accessibilityLabel("Platform")
-                .accessibilityHint(platformAccessibilityHint)
-            TextField("Ticker", text: $ticker)
-                .autocorrectionDisabled()
-                .noAutoCapitalization()
-                .accessibilityLabel("Ticker")
-                .accessibilityHint(tickerAccessibilityHint)
-                .onChange(of: ticker) { _, newValue in
-                    ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
-                }
+            LabeledTextFieldRow(
+                label: "Platform",
+                placeholder: "e.g. robinhood",
+                text: $platform,
+                accessibilityHint: platformAccessibilityHint,
+                disableAutocorrection: true,
+                disableAutoCapitalization: true
+            )
+            LabeledTextFieldRow(
+                label: "Ticker",
+                placeholder: "e.g. tqqq",
+                text: $ticker,
+                accessibilityHint: tickerAccessibilityHint,
+                disableAutocorrection: true,
+                disableAutoCapitalization: true
+            )
+            .onChange(of: ticker) { _, newValue in
+                ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            }
             if let identityError {
                 Label(identityError, systemImage: "exclamationmark.triangle")
                     .font(.callout)
