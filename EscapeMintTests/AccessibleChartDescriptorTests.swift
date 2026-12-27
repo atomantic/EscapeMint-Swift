@@ -1166,4 +1166,303 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         XCTAssertLessThan(lazyElapsed, eagerElapsed, "Lazy dashboard descriptor creation must be faster than eager construction")
         print("Dashboard 15-fund 60-point fixture (\(iterations) renders): eager=\(eagerElapsed), lazy=\(lazyElapsed)")
     }
+
+    // MARK: - LazyAccessibleChartDescriptor Factory Tests
+
+    func testLazyTimeSeriesFactoryGuardsMinPointsAndEmptySeries() {
+        struct SamplePoint: Sendable {
+            let date: Date
+            let label: String
+            let value: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let onePoint = [SamplePoint(date: baseDate, label: "Jan 1", value: 100)]
+        let twoPoints = [
+            SamplePoint(date: baseDate, label: "Jan 1", value: 100),
+            SamplePoint(date: baseDate.addingTimeInterval(86_400), label: "Jan 2", value: 150),
+        ]
+        let dateLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let trackedDateLabel: @Sendable (SamplePoint) -> String = { pt in
+            dateLabelCalls.withLock { $0 += 1 }
+            return pt.label
+        }
+        let specs: [AccessibleSeriesSpec<SamplePoint>] = [
+            AccessibleSeriesSpec(name: "Value", value: \.value)
+        ]
+
+        XCTAssertNil(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Empty",
+                summary: "Empty",
+                points: [SamplePoint](),
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                series: specs
+            )
+        )
+        XCTAssertNil(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Below Min",
+                summary: "Single point",
+                points: onePoint,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                series: specs
+            )
+        )
+        XCTAssertNotNil(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Default Min",
+                summary: "Single point allowed",
+                points: onePoint,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                series: specs
+            )
+        )
+        XCTAssertNotNil(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Meets Min",
+                summary: "Two points",
+                points: twoPoints,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                series: specs
+            )
+        )
+        XCTAssertNil(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "No Series",
+                summary: "Empty series",
+                points: twoPoints,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                series: []
+            )
+        )
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, 0, "Factory creation must never eagerly invoke dateLabel")
+    }
+
+    func testLazyTimeSeriesFactoryEqualityInteriorMutationAndZeroEagerFormatting() throws {
+        struct SamplePoint: Sendable {
+            let date: Date
+            let label: String
+            let value: Double
+            let leverage: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        func makePoints(interiorValue: Double, interiorDateOffset: TimeInterval) -> [SamplePoint] {
+            (0..<6).map { i in
+                let offset = i == 3 ? interiorDateOffset : Double(i) * 86_400
+                let val = i == 3 ? interiorValue : 10_000.0 + Double(i) * 500.0
+                return SamplePoint(
+                    date: baseDate.addingTimeInterval(offset),
+                    label: "Day \(i)",
+                    value: val,
+                    leverage: 1.5 + Double(i) * 0.25
+                )
+            }
+        }
+
+        let originalPoints = makePoints(interiorValue: 11_500, interiorDateOffset: 3 * 86_400)
+        let editedValuePoints = makePoints(interiorValue: 14_250, interiorDateOffset: 3 * 86_400)
+        let shiftedDatePoints = makePoints(interiorValue: 11_500, interiorDateOffset: 3 * 86_400 + 3_600)
+        let dateLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let trackedDateLabel: @Sendable (SamplePoint) -> String = { pt in
+            dateLabelCalls.withLock { $0 += 1 }
+            return pt.label
+        }
+
+        func makeDescriptor(
+            points: [SamplePoint],
+            primaryName: String = "Cash",
+            bounds: ChartBounds? = nil,
+            mode: String? = "d=2",
+            leverageMax: Double = 5.0
+        ) throws -> LazyAccessibleChartDescriptor {
+            let leverageRange = sanitizedChartRange(0, leverageMax)
+            return try XCTUnwrap(
+                LazyAccessibleChartDescriptor.timeSeries(
+                    title: "Capital & Leverage",
+                    summary: "Summary",
+                    points: points,
+                    date: \.date,
+                    dateLabel: trackedDateLabel,
+                    yAxisTitle: "Capital",
+                    yFormat: .currency(decimals: 2),
+                    secondaryYDomain: leverageRange,
+                    additionalAxes: [
+                        AccessibleChartNumericAxis(title: "Leverage", range: leverageRange, format: .leverage)
+                    ],
+                    bounds: bounds,
+                    mode: mode,
+                    series: [
+                        AccessibleSeriesSpec(name: primaryName, value: \.value),
+                        AccessibleSeriesSpec(
+                            name: "Leverage",
+                            format: .leverage,
+                            usesPrimaryYAxis: false,
+                            additionalAxisIndex: 0,
+                            value: \.leverage
+                        ),
+                    ]
+                )
+            )
+        }
+
+        let base = try makeDescriptor(points: originalPoints)
+        let duplicate = try makeDescriptor(points: originalPoints)
+        let editedValue = try makeDescriptor(points: editedValuePoints)
+        let shiftedDate = try makeDescriptor(points: shiftedDatePoints)
+        let renamedSeries = try makeDescriptor(points: originalPoints, primaryName: "Balance")
+        let changedMode = try makeDescriptor(points: originalPoints, mode: "d=0")
+        let changedBounds = try makeDescriptor(points: originalPoints, bounds: ChartBounds(yMin: 0, yMax: 20_000))
+        let changedSecondary = try makeDescriptor(points: originalPoints, leverageMax: 8.0)
+
+        XCTAssertEqual(base, duplicate)
+        XCTAssertNotEqual(base, editedValue)
+        XCTAssertNotEqual(base, shiftedDate)
+        XCTAssertNotEqual(base, renamedSeries)
+        XCTAssertNotEqual(base, changedMode)
+        XCTAssertNotEqual(base, changedBounds)
+        XCTAssertNotEqual(base, changedSecondary)
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, 0, "Factory creation and equality checks must invoke zero dateLabel calls")
+
+        let ax = editedValue.makeChartDescriptor()
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, editedValuePoints.count, "Realizing descriptor should hoist dateLabel once per point")
+        XCTAssertEqual(ax.series.count, 2)
+        XCTAssertEqual(ax.additionalAxes.count, 1)
+        let interiorY = try XCTUnwrap(ax.series[0].dataPoints[3].yValue).__number
+        XCTAssertEqual(interiorY, 14_250, accuracy: 0.001)
+    }
+
+    func testLazyStackedAreaFactoryComputesStackedYRangeAndDefersFormatting() throws {
+        struct StackedPoint: Sendable {
+            let date: Date
+            let label: String
+            let cash: Double
+            let assets: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let points = [
+            StackedPoint(date: baseDate, label: "Jan 1", cash: 1_000, assets: 4_000),
+            StackedPoint(date: baseDate.addingTimeInterval(86_400), label: "Jan 2", cash: 2_000, assets: 5_000),
+            StackedPoint(date: baseDate.addingTimeInterval(2 * 86_400), label: "Jan 3", cash: 3_000, assets: 7_000),
+        ]
+        let editedPoints = [
+            points[0],
+            StackedPoint(date: points[1].date, label: points[1].label, cash: 2_500, assets: 5_000),
+            points[2],
+        ]
+
+        let dateLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let trackedDateLabel: @Sendable (StackedPoint) -> String = { pt in
+            dateLabelCalls.withLock { $0 += 1 }
+            return pt.label
+        }
+
+        XCTAssertNil(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Liquid Value",
+                summary: "Too few",
+                points: Array(points.prefix(1)),
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Liquid Value",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Assets", value: \.assets),
+                ]
+            )
+        )
+        XCTAssertNil(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Liquid Value",
+                summary: "No series",
+                points: points,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Liquid Value",
+                yFormat: .currency(decimals: 2),
+                series: []
+            )
+        )
+
+        let base = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Liquid Value",
+                summary: "Stacked summary",
+                points: points,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Liquid Value",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Assets", value: \.assets),
+                ]
+            )
+        )
+        let duplicate = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Liquid Value",
+                summary: "Stacked summary",
+                points: points,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Liquid Value",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Assets", value: \.assets),
+                ]
+            )
+        )
+        let edited = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Liquid Value",
+                summary: "Stacked summary",
+                points: editedPoints,
+                minPoints: 2,
+                date: \.date,
+                dateLabel: trackedDateLabel,
+                yAxisTitle: "Liquid Value",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Assets", value: \.assets),
+                ]
+            )
+        )
+
+        XCTAssertEqual(base, duplicate)
+        XCTAssertNotEqual(base, edited)
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, 0, "Stacked-area factory creation and equality must invoke zero dateLabel calls")
+
+        let ax = base.makeChartDescriptor()
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, points.count)
+        XCTAssertEqual(ax.series.map(\.name), ["Cash", "Assets"])
+        let yAxis = try XCTUnwrap(ax.yAxis)
+        XCTAssertGreaterThanOrEqual(yAxis.range.upperBound, 10_000, "Stacked Y-axis must cover stacked total (3,000 + 7,000), not just max single series (7,000)")
+    }
 }

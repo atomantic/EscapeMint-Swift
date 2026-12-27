@@ -285,13 +285,13 @@ struct AccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable, Sen
 
 // MARK: - Descriptor Builders
 
-struct AccessibleSeriesSpec<T> {
+struct AccessibleSeriesSpec<T>: Sendable {
     let name: String
     let isContinuous: Bool
     let format: AccessibleChartValueFormat?
     let usesPrimaryYAxis: Bool
     let additionalAxisIndex: Int?
-    let value: (T) -> Double
+    let value: @Sendable (T) -> Double
 
     init(
         name: String,
@@ -299,7 +299,7 @@ struct AccessibleSeriesSpec<T> {
         format: AccessibleChartValueFormat? = nil,
         usesPrimaryYAxis: Bool = true,
         additionalAxisIndex: Int? = nil,
-        value: @escaping (T) -> Double
+        value: @escaping @Sendable (T) -> Double
     ) {
         self.name = name
         self.isContinuous = isContinuous
@@ -874,6 +874,155 @@ struct LazyAccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable,
             additionalAxes: [],
             series: []
         )
+    }
+}
+
+extension LazyAccessibleChartDescriptor {
+    private static func makeTimeSeriesKey<T: Sendable>(
+        title: String,
+        summary: String,
+        points: [T],
+        minPoints: Int,
+        date: (T) -> Date,
+        yDomain: ClosedRange<Double>?,
+        secondaryYDomain: ClosedRange<Double>?,
+        bounds: ChartBounds?,
+        mode: String?,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> AccessibleChartDescriptorKey? {
+        guard points.count >= max(1, minPoints),
+              !specs.isEmpty,
+              let first = points.first,
+              let last = points.last else {
+            return nil
+        }
+
+        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+            points: points,
+            date: date,
+            seriesNames: specs.map(\.name)
+        ) { pt, hasher in
+            for spec in specs {
+                hasher.combine(spec.value(pt))
+            }
+        }
+
+        return AccessibleChartDescriptorKey(
+            title: title,
+            summary: summary,
+            pointCount: points.count,
+            firstDate: date(first),
+            lastDate: date(last),
+            seriesCount: specs.count,
+            yDomain: yDomain,
+            secondaryYDomain: secondaryYDomain,
+            bounds: bounds,
+            mode: mode,
+            contentFingerprint: contentFingerprint
+        )
+    }
+
+    /// Builds a lazy time-series descriptor whose content fingerprint, identity key,
+    /// and deferred `AccessibleChartDescriptor.timeSeries` builder all derive from a
+    /// single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
+    static func timeSeries<T: Sendable>(
+        title: String,
+        summary: String,
+        points: [T],
+        minPoints: Int = 1,
+        date: @escaping @Sendable (T) -> Date,
+        dateLabel: @escaping @Sendable (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        secondaryYDomain: ClosedRange<Double>? = nil,
+        additionalAxes: [AccessibleChartNumericAxis] = [],
+        bounds: ChartBounds? = nil,
+        mode: String? = nil,
+        accessibilityLabel: String? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> LazyAccessibleChartDescriptor? {
+        guard let key = makeTimeSeriesKey(
+            title: title,
+            summary: summary,
+            points: points,
+            minPoints: minPoints,
+            date: date,
+            yDomain: yDomain,
+            secondaryYDomain: secondaryYDomain ?? additionalAxes.first?.range,
+            bounds: bounds,
+            mode: mode,
+            series: specs
+        ) else {
+            return nil
+        }
+
+        return LazyAccessibleChartDescriptor(key: key, accessibilityLabel: accessibilityLabel) {
+            AccessibleChartDescriptor.timeSeries(
+                title: title,
+                summary: summary,
+                points: points,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                additionalAxes: additionalAxes,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
+    }
+
+    /// Builds a lazy stacked-area descriptor whose content fingerprint, identity key,
+    /// and deferred `AccessibleChartDescriptor.stackedArea` builder all derive from a
+    /// single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
+    static func stackedArea<T: Sendable>(
+        title: String,
+        summary: String,
+        points: [T],
+        minPoints: Int = 1,
+        date: @escaping @Sendable (T) -> Date,
+        dateLabel: @escaping @Sendable (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        bounds: ChartBounds? = nil,
+        mode: String? = nil,
+        accessibilityLabel: String? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> LazyAccessibleChartDescriptor? {
+        guard let key = makeTimeSeriesKey(
+            title: title,
+            summary: summary,
+            points: points,
+            minPoints: minPoints,
+            date: date,
+            yDomain: yDomain,
+            secondaryYDomain: nil,
+            bounds: bounds,
+            mode: mode,
+            series: specs
+        ) else {
+            return nil
+        }
+
+        return LazyAccessibleChartDescriptor(key: key, accessibilityLabel: accessibilityLabel) {
+            AccessibleChartDescriptor.stackedArea(
+                title: title,
+                summary: summary,
+                points: points,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
     }
 }
 

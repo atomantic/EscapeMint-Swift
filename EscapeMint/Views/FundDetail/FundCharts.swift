@@ -147,44 +147,24 @@ struct ValueChartView: View {
     @State private var points: [ValuePoint]?
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
-        guard let points, !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        guard let points, let first = points.first, let last = points.last else { return nil }
         let d = config.dollarDec
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
-        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-            points: points,
-            date: \.dateValue,
-            seriesNames: ["Value", "Invested", "Target"]
-        ) { pt, hasher in
-            hasher.combine(pt.value)
-            hasher.combine(pt.invested)
-            hasher.combine(pt.target)
-        }
-        let key = AccessibleChartDescriptorKey(
+        return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
             summary: summary,
-            pointCount: points.count,
-            firstDate: first.dateValue,
-            lastDate: last.dateValue,
-            seriesCount: 3,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Value",
+            yFormat: .currency(decimals: d),
             mode: "d=\(d)",
-            contentFingerprint: contentFingerprint
+            series: [
+                AccessibleSeriesSpec(name: "Value", value: \.value),
+                AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                AccessibleSeriesSpec(name: "Target", value: \.target),
+            ]
         )
-        return LazyAccessibleChartDescriptor(key: key) {
-            AccessibleChartDescriptor.timeSeries(
-                title: "Value & Allocation",
-                summary: summary,
-                points: points,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Value",
-                yFormat: .currency(decimals: d),
-                series: [
-                    AccessibleSeriesSpec(name: "Value", value: \.value),
-                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                    AccessibleSeriesSpec(name: "Target", value: \.target),
-                ]
-            )
-        }
     }
 
     var body: some View {
@@ -296,51 +276,23 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     }
 
     private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
-        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
-        let chartTitle = title
-        let axisTitle = yAxisTitle
-        let format = yFormat
-        let suffix = seriesSuffix
-        let primaryLabel = primary.label
-        let secondaryLabel = secondary.label
-        let primaryFn = primary.value
-        let secondaryFn = secondary.value
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primaryLabel)\(suffix) \(formatValue(primaryFn(last))), \(secondaryLabel)\(suffix) \(formatValue(secondaryFn(last)))."
-        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+        guard let first = points.first, let last = points.last else { return nil }
+        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primary.label)\(seriesSuffix) \(formatValue(primary.value(last))), \(secondary.label)\(seriesSuffix) \(formatValue(secondary.value(last)))."
+        return LazyAccessibleChartDescriptor.timeSeries(
+            title: title,
+            summary: summary,
             points: points,
             date: \.dateValue,
-            seriesNames: ["\(primaryLabel)\(suffix)", "\(secondaryLabel)\(suffix)"]
-        ) { pt, hasher in
-            hasher.combine(primaryFn(pt))
-            hasher.combine(secondaryFn(pt))
-        }
-        let key = AccessibleChartDescriptorKey(
-            title: chartTitle,
-            summary: summary,
-            pointCount: points.count,
-            firstDate: first.dateValue,
-            lastDate: last.dateValue,
-            seriesCount: 2,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
             yDomain: domain,
             bounds: bounds,
-            contentFingerprint: contentFingerprint
+            series: [
+                AccessibleSeriesSpec(name: "\(primary.label)\(seriesSuffix)", value: primary.value),
+                AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value),
+            ]
         )
-        return LazyAccessibleChartDescriptor(key: key) {
-            AccessibleChartDescriptor.timeSeries(
-                title: chartTitle,
-                summary: summary,
-                points: points,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: axisTitle,
-                yFormat: format,
-                yDomain: domain,
-                series: [
-                    AccessibleSeriesSpec(name: "\(primaryLabel)\(suffix)", value: primaryFn),
-                    AccessibleSeriesSpec(name: "\(secondaryLabel)\(suffix)", value: secondaryFn),
-                ]
-            )
-        }
     }
 
     var body: some View {
@@ -529,77 +481,33 @@ struct CapturedProfitChartView: View {
         hasDividends: Bool,
         hasInterest: Bool
     ) -> LazyAccessibleChartDescriptor? {
-        guard !points.isEmpty, let first = points.first, let last = points.last else { return nil }
+        guard let first = points.first, let last = points.last else { return nil }
         let dd = config.dollarDec
-        var parts = ["Total \(formatCurrency(last.total, decimals: dd))"]
-        var seriesCount = 1
+        var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
+            AccessibleSeriesSpec(name: "Total", value: \.total)
+        ]
         if hasExtracted {
-            parts.append("Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
-            seriesCount += 1
+            specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
         }
         if hasDividends {
-            parts.append("Dividends \(formatCurrency(last.cumDividend, decimals: dd))")
-            seriesCount += 1
+            specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
         }
         if hasInterest {
-            parts.append("Interest \(formatCurrency(last.cumInterest, decimals: dd))")
-            seriesCount += 1
+            specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
         }
+        let parts = specs.map { "\($0.name) \(formatCurrency($0.value(last), decimals: dd))" }
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
-        var seriesNames = ["Total"]
-        if hasExtracted {
-            seriesNames.append("Extracted")
-        }
-        if hasDividends {
-            seriesNames.append("Dividends")
-        }
-        if hasInterest {
-            seriesNames.append("Interest")
-        }
-        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-            points: points,
-            date: \.dateValue,
-            seriesNames: seriesNames
-        ) { pt, hasher in
-            hasher.combine(pt.total)
-            if hasExtracted { hasher.combine(pt.cumExtracted) }
-            if hasDividends { hasher.combine(pt.cumDividend) }
-            if hasInterest { hasher.combine(pt.cumInterest) }
-        }
-        let key = AccessibleChartDescriptorKey(
+        return LazyAccessibleChartDescriptor.timeSeries(
             title: "Captured Profit",
             summary: summary,
-            pointCount: points.count,
-            firstDate: first.dateValue,
-            lastDate: last.dateValue,
-            seriesCount: seriesCount,
+            points: points,
+            date: \.dateValue,
+            dateLabel: { formatTooltipDate($0.date) },
+            yAxisTitle: "Captured Profit",
+            yFormat: .currency(decimals: dd),
             mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)",
-            contentFingerprint: contentFingerprint
+            series: specs
         )
-        return LazyAccessibleChartDescriptor(key: key) {
-            var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
-                AccessibleSeriesSpec(name: "Total", value: \.total)
-            ]
-            if hasExtracted {
-                specs.append(AccessibleSeriesSpec(name: "Extracted", value: \.cumExtracted))
-            }
-            if hasDividends {
-                specs.append(AccessibleSeriesSpec(name: "Dividends", value: \.cumDividend))
-            }
-            if hasInterest {
-                specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
-            }
-            return AccessibleChartDescriptor.timeSeries(
-                title: "Captured Profit",
-                summary: summary,
-                points: points,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Captured Profit",
-                yFormat: .currency(decimals: dd),
-                series: specs
-            )
-        }
     }
 
     var body: some View {
