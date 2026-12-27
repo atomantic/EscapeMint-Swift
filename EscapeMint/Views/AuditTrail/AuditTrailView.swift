@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct AuditEntry: Identifiable {
+struct AuditEntry: Identifiable, Sendable {
     let id: String
     let date: String
     let ticker: String
@@ -19,17 +19,109 @@ struct AuditTrailView: View {
     @State private var platformFilter: String? = nil
     @State private var actionFilter: FundAction? = nil
     @State private var tickerSearch: String = ""
+    @State private var debouncedTickerSearch: String = ""
     @State private var dateFrom: Date? = nil
     @State private var dateTo: Date? = nil
+    @State private var reportState = ReportState()
+    @State private var recomputeNonce: Int = 0
+    @State private var filterAnnouncementText: String? = nil
+    @State private var filterAnnouncementToken: Int = 0
 
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    static let tickerDebounceDelay: Duration = .milliseconds(200)
+
+    struct FilterKey: Equatable, Sendable {
+        let revision: Int
+        let platform: String?
+        let action: FundAction?
+        let ticker: String
+        let dateFrom: Date?
+        let dateTo: Date?
+
+        func hasSameFilters(as other: FilterKey) -> Bool {
+            platform == other.platform
+                && action == other.action
+                && ticker == other.ticker
+                && dateFrom == other.dateFrom
+                && dateTo == other.dateTo
+        }
+    }
+
+    private struct ComputeTaskID: Equatable {
+        let key: FilterKey
+        let nonce: Int
+    }
+
+    struct ReportState: Sendable {
+        private(set) var completedKey: FilterKey?
+        private(set) var completedReport: Report?
+
+        /// Returns the completed report only when it matches the currently visible
+        /// filter and store revision state.
+        func currentReport(for visibleKey: FilterKey) -> Report? {
+            guard completedKey == visibleKey else { return nil }
+            return completedReport
+        }
+
+        /// True while waiting for initial computation, ticker debounce, or off-main
+        /// recomputation to settle for `visibleKey`.
+        func isUpdating(for visibleKey: FilterKey) -> Bool {
+            currentReport(for: visibleKey) == nil
+        }
+
+        /// Distinguishes initial load from subsequent filter/revision updates.
+        var hasCompletedOnce: Bool {
+            completedReport != nil
+        }
+
+        /// Publishes a computed report only when its captured `key` still matches
+        /// `currentVisibleKey`. Returns `true` if published, `false` if discarded.
+        @discardableResult
+        mutating func publish(
+            _ report: Report,
+            for key: FilterKey,
+            currentVisibleKey: FilterKey
+        ) -> Bool {
+            guard key == currentVisibleKey else { return false }
+            completedKey = key
+            completedReport = report
+            return true
+        }
+    }
+
+    private var visibleFilterKey: FilterKey {
+        FilterKey(
+            revision: store.revision,
+            platform: platformFilter,
+            action: actionFilter,
+            ticker: tickerSearch,
+            dateFrom: dateFrom,
+            dateTo: dateTo
+        )
+    }
+
+    private var computeFilterKey: FilterKey {
+        FilterKey(
+            revision: store.revision,
+            platform: platformFilter,
+            action: actionFilter,
+            ticker: debouncedTickerSearch,
+            dateFrom: dateFrom,
+            dateTo: dateTo
+        )
+    }
+
+    private var computeTaskID: ComputeTaskID {
+        ComputeTaskID(key: computeFilterKey, nonce: recomputeNonce)
+    }
+
     /// Rows and totals share the same complete filter result, even when the
     /// history is longer than the number of rows rendered on screen.
-    struct Report {
+    struct Report: Sendable {
         var entries: [AuditEntry] = []
         var buys = 0.0
         var sells = 0.0
@@ -55,26 +147,41 @@ struct AuditTrailView: View {
         platformFilter != nil || actionFilter != nil || !tickerSearch.isEmpty || dateFrom != nil || dateTo != nil
     }
 
-    private struct FilterAnnouncementKey: Equatable {
-        let platform: String?
-        let action: FundAction?
-        let ticker: String
-        let dateFrom: String?
-        let dateTo: String?
+    /// Debounces a ticker query by `delay`, returning immediately for empty strings
+    /// so clearing filters has no lag, and returning `nil` if cancelled while waiting.
+    static func debouncedQuery(
+        for query: String,
+        delay: Duration = tickerDebounceDelay
+    ) async -> String? {
+        if query.isEmpty { return "" }
+        do {
+            try await Task.sleep(for: delay)
+        } catch {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        return query
+    }
+
+    /// Filters and aggregates audit entries off the main actor, discarding stale
+    /// results if the calling task was cancelled before completion.
+    static func computeReportOffMain(
+        entries: [AuditEntry],
+        platform: String? = nil,
+        action: FundAction? = nil,
+        ticker: String = "",
+        from: String? = nil,
+        to: String? = nil
+    ) async -> Report? {
+        let computed = await Task.detached(priority: .userInitiated) {
+            Report(entries, platform: platform, action: action, ticker: ticker, from: from, to: to)
+        }.value
+        guard !Task.isCancelled else { return nil }
+        return computed
     }
 
     var body: some View {
-        let fromString = dateFrom.map { isoDateFormatter.string(from: $0) }
-        let toString = dateTo.map { isoDateFormatter.string(from: $0) }
-        let report = Report(allEntries, platform: platformFilter, action: actionFilter, ticker: tickerSearch,
-                            from: fromString, to: toString)
-        let filterKey = FilterAnnouncementKey(
-            platform: platformFilter,
-            action: actionFilter,
-            ticker: tickerSearch,
-            dateFrom: fromString,
-            dateTo: toString
-        )
+        let currentReport = reportState.currentReport(for: visibleFilterKey)
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -94,11 +201,11 @@ struct AuditTrailView: View {
                 // Stats Cards
                 #if os(macOS)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
-                    statsCards(report)
+                    statsCards(currentReport)
                 }
                 #else
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
-                    statsCards(report)
+                    statsCards(currentReport)
                 }
                 #endif
 
@@ -110,27 +217,31 @@ struct AuditTrailView: View {
                 #endif
 
                 // Entries
-                if report.entries.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "list.clipboard")
-                            .font(.largeTitle).foregroundStyle(.mint)
-                            .accessibilityHidden(true)
-                        Text("No entries found")
-                            .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
-                            .sectionHeading()
-                        Text("Adjust your filters or add entries to your funds.")
-                            .font(.subheadline).foregroundStyle(.textSecondary)
-                            .multilineTextAlignment(.center)
+                if let report = currentReport {
+                    if report.entries.isEmpty {
+                        VStack(spacing: 12) {
+                            Image(systemName: "list.clipboard")
+                                .font(.largeTitle).foregroundStyle(.mint)
+                                .accessibilityHidden(true)
+                            Text("No entries found")
+                                .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                                .sectionHeading()
+                            Text("Adjust your filters or add entries to your funds.")
+                                .font(.subheadline).foregroundStyle(.textSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 200)
+                        .background(Color.bgCard)
+                        .clipShape(.rect(cornerRadius: 8))
+                    } else {
+                        #if os(macOS)
+                        macEntriesTable(report.entries)
+                        #else
+                        iosEntriesList(report.entries)
+                        #endif
                     }
-                    .frame(maxWidth: .infinity, minHeight: 200)
-                    .background(Color.bgCard)
-                    .clipShape(.rect(cornerRadius: 8))
                 } else {
-                    #if os(macOS)
-                    macEntriesTable(report.entries)
-                    #else
-                    iosEntriesList(report.entries)
-                    #endif
+                    loadingEntriesView
                 }
             }
             .padding()
@@ -139,14 +250,45 @@ struct AuditTrailView: View {
         .onChange(of: platforms) { _, available in
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
         }
-        .statusAnnouncement(of: filterKey, debounce: .milliseconds(500)) {
-            StatusAnnouncementFormatter.filteredCount(
-                matching: report.entries.count,
-                total: allEntries.count,
-                singular: "entry",
-                plural: "entries",
-                hasActiveFilters: hasActiveFilters
-            )
+        .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
+            filterAnnouncementText
+        }
+        .task(id: tickerSearch) {
+            guard let settled = await Self.debouncedQuery(for: tickerSearch) else { return }
+            if debouncedTickerSearch == settled {
+                if reportState.isUpdating(for: visibleFilterKey) {
+                    recomputeNonce &+= 1
+                }
+            } else {
+                debouncedTickerSearch = settled
+            }
+        }
+        .task(id: computeTaskID) {
+            let capturedKey = computeFilterKey
+            let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
+            let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
+            if let computed = await Self.computeReportOffMain(
+                entries: allEntries,
+                platform: capturedKey.platform,
+                action: capturedKey.action,
+                ticker: capturedKey.ticker,
+                from: fromStr,
+                to: toStr
+            ) {
+                let previousKey = reportState.completedKey
+                if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
+                   let previousKey,
+                   !previousKey.hasSameFilters(as: capturedKey) {
+                    filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
+                        matching: computed.entries.count,
+                        total: allEntries.count,
+                        singular: "entry",
+                        plural: "entries",
+                        hasActiveFilters: hasActiveFilters
+                    )
+                    filterAnnouncementToken &+= 1
+                }
+            }
         }
         #if os(iOS)
         .navigationTitle("Audit Trail")
@@ -157,13 +299,34 @@ struct AuditTrailView: View {
     // MARK: - Stats Cards Content
 
     @ViewBuilder
-    private func statsCards(_ s: Report) -> some View {
-        let netFlow = s.buys - s.sells
-        MetricCard(label: "Entries", value: "\(s.entries.count)")
-        MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
-        MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
-        MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
+    private func statsCards(_ s: Report?) -> some View {
+        if let s {
+            let netFlow = s.buys - s.sells
+            MetricCard(label: "Entries", value: "\(s.entries.count)")
+            MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
+            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+            MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
+            MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
+        } else {
+            let statusText = reportState.hasCompletedOnce ? "Updating" : "Loading"
+            MetricCard(label: "Entries", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Buys", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Sells", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Net Flow", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Dividends", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+        }
+    }
+
+    private var loadingEntriesView: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text(reportState.hasCompletedOnce ? "Updating audit entries\u{2026}" : "Loading audit entries\u{2026}")
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 200)
+        .background(Color.bgCard)
+        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - macOS Filters
@@ -445,6 +608,7 @@ struct AuditTrailView: View {
         platformFilter = nil
         actionFilter = nil
         tickerSearch = ""
+        debouncedTickerSearch = ""
         dateFrom = nil
         dateTo = nil
     }
