@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import UniformTypeIdentifiers
 @testable import EscapeMint
@@ -62,6 +63,45 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertEqual(introSteps.count, 14)
         XCTAssertTrue(introSteps.first?.showDisclaimer == true)
         XCTAssertTrue(introSteps.last?.showDisclaimer == true)
+    }
+
+    func testPortfolioEmptyStateViewBuildsInDefaultAndCompactModes() {
+        let defaultView = PortfolioEmptyStateView(
+            onCreateFund: {},
+            onImport: {},
+            onExploreSampleData: {},
+            onOpenStrategyGuide: {}
+        )
+        XCTAssertFalse(defaultView.isImporting)
+        XCTAssertFalse(defaultView.isLoadingSampleData)
+        XCTAssertTrue(defaultView.showsFooterDisclaimer)
+        XCTAssertFalse(defaultView.usesCompactLayout)
+        XCTAssertNil(defaultView.titleFocus)
+        _ = defaultView.body
+
+        let compactView = PortfolioEmptyStateView(
+            isImporting: true,
+            isLoadingSampleData: true,
+            showsFooterDisclaimer: false,
+            usesCompactLayout: true,
+            onCreateFund: {},
+            onImport: {},
+            onExploreSampleData: {},
+            onOpenStrategyGuide: {}
+        )
+        XCTAssertTrue(compactView.isImporting)
+        XCTAssertTrue(compactView.isLoadingSampleData)
+        XCTAssertFalse(compactView.showsFooterDisclaimer)
+        XCTAssertTrue(compactView.usesCompactLayout)
+        _ = compactView.body
+    }
+
+    func testFinancialDisclaimerBannerBuildsWithExpectedCopy() {
+        let banner = FinancialDisclaimerBanner()
+        XCTAssertEqual(FinancialDisclaimerBanner.title, "Financial Disclaimer")
+        XCTAssertTrue(FinancialDisclaimerBanner.summary.contains("does not provide financial advice"))
+        XCTAssertTrue(FinancialDisclaimerBanner.liabilityNotice.contains("accept no liability for any financial losses"))
+        _ = banner.body
     }
 
     func testLaunchWelcomeGatingBlocksWhenLockedAndPresentsAfterUnlock() {

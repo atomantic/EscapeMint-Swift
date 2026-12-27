@@ -28,7 +28,7 @@ struct IntroGuideView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if stepData.showDisclaimer {
-                        disclaimerBanner
+                        FinancialDisclaimerBanner()
                     }
 
                     Text(stepData.title)
@@ -258,29 +258,6 @@ struct IntroGuideView: View {
         case .none:
             EmptyView()
         }
-    }
-
-    // MARK: - Disclaimer Banner
-
-    @ViewBuilder
-    private var disclaimerBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Text("!")
-                .font(.title3).fontWeight(.bold).foregroundStyle(.warningText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Financial Disclaimer")
-                    .font(.callout).fontWeight(.semibold).foregroundStyle(.warningText)
-                Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
-                    .font(.caption).foregroundStyle(.textSecondary)
-                Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
-                    .font(.caption).fontWeight(.medium).foregroundStyle(.warningText)
-            }
-        }
-        .padding(12)
-        .background(Color.warningText.opacity(0.1))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.warningText.opacity(0.35), lineWidth: 1) }
-        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - Footer Navigation
