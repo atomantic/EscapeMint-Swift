@@ -1145,4 +1145,56 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(store.lastDiskWriteError)
         XCTAssertNil(coordinator.activeBanner)
     }
+
+    func testRootBannerReconciliationPreservesTypedImportBannerMetadata() {
+        let coordinator = BannerCoordinator()
+        let importCoordinator = PortfolioImportCoordinator()
+        var retryCount = 0
+        var dismissCount = 0
+
+        // Message deliberately omits "fail"/"couldn" to prove typed severity is carried without string heuristics.
+        let incoming = BannerMessage(
+            message: "Backup archive is corrupted",
+            severity: .error,
+            copyText: "Backup archive details",
+            copyLabel: "Copy Error",
+            retryLabel: "Retry Import",
+            onRetry: { retryCount += 1 },
+            onDismiss: { dismissCount += 1 }
+        )
+        importCoordinator.bannerMessage = incoming
+        ContentView.reconcileImportBanner(coordinator: coordinator, importCoordinator: importCoordinator)
+
+        XCTAssertEqual(coordinator.activeBanner?.id, incoming.id)
+        XCTAssertEqual(coordinator.activeBanner?.sourceID, ContentView.RootBannerSource.portfolioImport.rawValue)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+        XCTAssertEqual(coordinator.activeBanner?.copyText, "Backup archive details")
+        XCTAssertEqual(coordinator.activeBanner?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.activeBanner?.retryLabel, "Retry Import")
+        coordinator.activeBanner?.onRetry?()
+        XCTAssertEqual(retryCount, 1)
+
+        // Competing disk-write error replaces the active slot while import banner stays retained with its metadata.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteError = "Disk write error"
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        XCTAssertEqual(coordinator.activeBanner?.sourceID, ContentView.RootBannerSource.diskWrite.rawValue)
+
+        // Dismissing the disk-write error promotes the retained import banner with typed metadata intact.
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(coordinator.activeBanner?.id, incoming.id)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+        XCTAssertEqual(coordinator.activeBanner?.copyText, "Backup archive details")
+        XCTAssertEqual(coordinator.activeBanner?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.activeBanner?.retryLabel, "Retry Import")
+        coordinator.activeBanner?.onRetry?()
+        XCTAssertEqual(retryCount, 2)
+
+        // Dismissing the promoted import banner clears the matching importCoordinator.bannerMessage and runs onDismiss.
+        coordinator.dismiss()
+        XCTAssertNil(importCoordinator.bannerMessage)
+        XCTAssertEqual(dismissCount, 1)
+        XCTAssertNil(coordinator.activeBanner)
+    }
 }
