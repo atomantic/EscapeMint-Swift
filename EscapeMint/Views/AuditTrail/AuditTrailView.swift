@@ -24,6 +24,8 @@ struct AuditTrailView: View {
     @State private var dateTo: Date? = nil
     @State private var reportState = ReportState()
     @State private var recomputeNonce: Int = 0
+    @State private var filterAnnouncementText: String? = nil
+    @State private var filterAnnouncementToken: Int = 0
 
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
@@ -46,6 +48,14 @@ struct AuditTrailView: View {
         let ticker: String
         let dateFrom: Date?
         let dateTo: Date?
+
+        func hasSameFilters(as other: FilterKey) -> Bool {
+            platform == other.platform
+                && action == other.action
+                && ticker == other.ticker
+                && dateFrom == other.dateFrom
+                && dateTo == other.dateTo
+        }
     }
 
     private struct ComputeTaskID: Equatable {
@@ -277,6 +287,9 @@ struct AuditTrailView: View {
         .onChange(of: platforms) { _, available in
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
         }
+        .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
+            filterAnnouncementText
+        }
         .task(id: tickerSearch) {
             guard let settled = await Self.debouncedQuery(for: tickerSearch) else { return }
             if debouncedTickerSearch == settled {
@@ -299,7 +312,19 @@ struct AuditTrailView: View {
                 from: fromStr,
                 to: toStr
             ) {
-                reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey)
+                let previousKey = reportState.completedKey
+                if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
+                   let previousKey,
+                   !previousKey.hasSameFilters(as: capturedKey) {
+                    filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
+                        matching: computed.entries.count,
+                        total: allEntries.count,
+                        singular: "entry",
+                        plural: "entries",
+                        hasActiveFilters: hasActiveFilters
+                    )
+                    filterAnnouncementToken &+= 1
+                }
             }
         }
         #if os(iOS)

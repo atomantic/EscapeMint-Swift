@@ -47,20 +47,23 @@ struct AccessibleChartNumericAxis: Equatable, Sendable {
 struct AccessibleChartPoint: Equatable, Sendable {
     let x: Double
     let category: String?
-    let y: Double
+    let y: Double?
+    let additionalValues: [Double]
     let label: String?
 
-    init(x: Double, y: Double, label: String? = nil) {
+    init(x: Double, y: Double?, additionalValues: [Double] = [], label: String? = nil) {
         self.x = x.isFinite ? x : 0
         self.category = nil
-        self.y = y.isFinite ? y : 0
+        self.y = y.map { $0.isFinite ? $0 : 0 }
+        self.additionalValues = additionalValues.map { $0.isFinite ? $0 : 0 }
         self.label = label
     }
 
-    init(category: String, y: Double, label: String? = nil) {
+    init(category: String, y: Double?, additionalValues: [Double] = [], label: String? = nil) {
         self.x = 0
         self.category = category
-        self.y = y.isFinite ? y : 0
+        self.y = y.map { $0.isFinite ? $0 : 0 }
+        self.additionalValues = additionalValues.map { $0.isFinite ? $0 : 0 }
         self.label = label
     }
 }
@@ -245,10 +248,21 @@ struct AccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable, Sen
 
         let axSeries: [AXDataSeriesDescriptor] = series.map { s in
             let dataPoints: [AXDataPoint] = s.points.map { pt in
+                let axAdditional: [AXDataPoint.Value] = pt.additionalValues.map { .number($0) }
                 if isCategorical {
-                    return AXDataPoint(x: pt.category ?? "", y: pt.y, label: pt.label)
+                    return AXDataPoint(
+                        x: pt.category ?? "",
+                        y: pt.y,
+                        additionalValues: axAdditional,
+                        label: pt.label
+                    )
                 } else {
-                    return AXDataPoint(x: pt.x, y: pt.y, label: pt.label)
+                    return AXDataPoint(
+                        x: pt.x,
+                        y: pt.y,
+                        additionalValues: axAdditional,
+                        label: pt.label
+                    )
                 }
             }
             return AXDataSeriesDescriptor(
@@ -276,6 +290,7 @@ struct AccessibleSeriesSpec<T> {
     let isContinuous: Bool
     let format: AccessibleChartValueFormat?
     let usesPrimaryYAxis: Bool
+    let additionalAxisIndex: Int?
     let value: (T) -> Double
 
     init(
@@ -283,13 +298,27 @@ struct AccessibleSeriesSpec<T> {
         isContinuous: Bool = true,
         format: AccessibleChartValueFormat? = nil,
         usesPrimaryYAxis: Bool = true,
+        additionalAxisIndex: Int? = nil,
         value: @escaping (T) -> Double
     ) {
         self.name = name
         self.isContinuous = isContinuous
         self.format = format
-        self.usesPrimaryYAxis = usesPrimaryYAxis
+        self.usesPrimaryYAxis = additionalAxisIndex == nil ? usesPrimaryYAxis : false
+        self.additionalAxisIndex = additionalAxisIndex
         self.value = value
+    }
+
+    func resolvedAdditionalAxisIndex(additionalAxesCount: Int) -> Int? {
+        guard additionalAxesCount > 0 else { return nil }
+        if let idx = additionalAxisIndex {
+            guard idx >= 0, idx < additionalAxesCount else { return nil }
+            return idx
+        }
+        if !usesPrimaryYAxis, additionalAxesCount == 1 {
+            return 0
+        }
+        return nil
     }
 }
 
@@ -339,13 +368,33 @@ extension AccessibleChartDescriptor {
 
         let builtSeries: [AccessibleChartSeries] = specs.map { spec in
             let fmt = spec.format ?? yFormat
+            let axisIndex = spec.resolvedAdditionalAxisIndex(additionalAxesCount: additionalAxes.count)
             let pts = sampled.indices.map { i in
                 let pt = sampled[i]
-                let yVal = spec.value(pt)
+                let val = spec.value(pt)
+                let label = "\(dateLabels[i]): \(fmt.format(val))"
+                if let axisIndex {
+                    var extras = Array(repeating: 0.0, count: axisIndex + 1)
+                    extras[axisIndex] = val
+                    return AccessibleChartPoint(
+                        x: xValues[i],
+                        y: nil,
+                        additionalValues: extras,
+                        label: label
+                    )
+                }
+                if !spec.usesPrimaryYAxis {
+                    return AccessibleChartPoint(
+                        x: xValues[i],
+                        y: nil,
+                        additionalValues: [],
+                        label: label
+                    )
+                }
                 return AccessibleChartPoint(
                     x: xValues[i],
-                    y: yVal,
-                    label: "\(dateLabels[i]): \(fmt.format(yVal))"
+                    y: val,
+                    label: label
                 )
             }
             return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)

@@ -164,6 +164,8 @@ struct DashboardView: View, SizeClassAware {
     @State private var platformFilter: String? = nil
     @State private var viewMode: ViewMode = .grid
     @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
+    @State private var alertStatusAnnouncement: String?
+    @State private var alertStatusToken = 0
     @State private var collapsedDashPlatforms: Set<String> = []
     @State private var pendingCollapseOverrides: [String: Bool] = [:]
     @State private var didLoadCollapsedState = false
@@ -248,7 +250,12 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private func restoreDismissedAlerts() {
+        let restoredCount = dismissedAlertCount
         dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+        if restoredCount > 0 {
+            alertStatusAnnouncement = StatusAnnouncementFormatter.alertsRestored(count: restoredCount)
+            alertStatusToken += 1
+        }
     }
 
     nonisolated static func shouldLoadCharts(isMacOS: Bool, showCharts: Bool, segment: DashboardSegment) -> Bool {
@@ -296,6 +303,9 @@ struct DashboardView: View, SizeClassAware {
         }
         .onChange(of: dismissedAlertIds) { _, newValue in
             DismissedAlertsStore.save(newValue)
+        }
+        .statusAnnouncement(of: alertStatusToken) {
+            alertStatusAnnouncement
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

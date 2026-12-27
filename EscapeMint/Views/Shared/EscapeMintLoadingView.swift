@@ -1,6 +1,56 @@
 import Foundation
 import SwiftUI
 
+/// Keyboard-accessible button that pauses or resumes continuous loading motion
+/// when Reduce Motion is off (WCAG 2.2 SC 2.2.2: G4, G186).
+struct MotionPauseButton: View {
+    @Binding var isPaused: Bool
+    var showsTextLabel: Bool = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func accessibilityLabel(isPaused: Bool) -> String {
+        isPaused ? "Resume loading animation" : "Pause loading animation"
+    }
+
+    nonisolated static func buttonTitle(isPaused: Bool) -> String {
+        isPaused ? "Resume animation" : "Pause animation"
+    }
+
+    var body: some View {
+        if !reduceMotion {
+            let labelText = Self.accessibilityLabel(isPaused: isPaused)
+            Button {
+                isPaused.toggle()
+            } label: {
+                if showsTextLabel {
+                    Label(
+                        Self.buttonTitle(isPaused: isPaused),
+                        systemImage: isPaused ? "play.circle" : "pause.circle"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.bgCard.opacity(0.85), in: Capsule())
+                    .overlay {
+                        Capsule().stroke(Color.cardBorder, lineWidth: 1)
+                    }
+                    .minAccessibleTarget()
+                } else {
+                    Image(systemName: isPaused ? "play.circle" : "pause.circle")
+                        .font(.callout)
+                        .foregroundStyle(.textSecondary)
+                        .minAccessibleTarget()
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(labelText)
+            .help(labelText)
+        }
+    }
+}
+
 struct EscapeMintLoadingView: View {
     let message: String
     var progress: Double?
@@ -10,13 +60,16 @@ struct EscapeMintLoadingView: View {
     var recoveryAction: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isMotionPaused = false
     // Scale the hero glyph with Dynamic Type so it grows alongside the
     // surrounding title instead of staying a fixed 44pt.
     @ScaledMetric(relativeTo: .largeTitle) private var iconSize: CGFloat = 44
 
+    private var motionPaused: Bool { reduceMotion || isMotionPaused }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
-            let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: motionPaused)) { timeline in
+            let time = motionPaused ? 0 : timeline.date.timeIntervalSinceReferenceDate
             VStack(spacing: 28) {
                 VStack(spacing: 10) {
                     Image(systemName: "chart.xyaxis.line")
@@ -44,6 +97,7 @@ struct EscapeMintLoadingView: View {
                         recoveryAction: recoveryAction,
                         time: time
                     )
+                    MotionPauseButton(isPaused: $isMotionPaused, showsTextLabel: true)
                 }
                 .frame(maxWidth: 460)
             }
@@ -101,19 +155,7 @@ struct EscapeMintLoadingBanner: View {
                 }
 
                 Spacer()
-                if !reduceMotion {
-                    Button {
-                        isMotionPaused.toggle()
-                    } label: {
-                        Image(systemName: isMotionPaused ? "play.circle" : "pause.circle")
-                            .font(.callout)
-                            .foregroundStyle(.textSecondary)
-                            .minAccessibleTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
-                    .help(isMotionPaused ? "Resume loading animation" : "Pause loading animation")
-                }
+                MotionPauseButton(isPaused: $isMotionPaused)
                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
                     .font(.callout)
                     .foregroundStyle(.mint)

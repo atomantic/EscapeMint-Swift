@@ -50,6 +50,13 @@ struct EditEntryView: View {
     var body: some View {
         NavigationStack {
             Form {
+                FormValidationBanner(
+                    message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
+                    actionTitle: "Expand Optional"
+                ) {
+                    showOptional = true
+                }
+
                 if model.isCash {
                     cashForm
                 } else {

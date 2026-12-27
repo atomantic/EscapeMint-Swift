@@ -128,29 +128,10 @@ struct MetricCard: View {
             .buttonStyle(.plain)
             #if os(macOS)
             .help(tooltip)
-            .popover(isPresented: $showTooltip) {
-                Text(tooltip)
-                    .font(.callout)
-                    .foregroundStyle(.textPrimary)
-                    .padding()
-                    .frame(maxWidth: 300)
-            }
-            #else
-            .popover(isPresented: $showTooltip) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(label)
-                        .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(.textPrimary)
-                    Text(tooltip)
-                        .font(.callout)
-                        .foregroundStyle(.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .frame(minWidth: 220, idealWidth: 260, maxWidth: 300, alignment: .leading)
-                .presentationCompactAdaptation(.popover)
-            }
             #endif
+            .popover(isPresented: $showTooltip) {
+                HelpPopoverContent(title: label, message: tooltip)
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabelText)
             .accessibilityHint(accessibilityHintText)
