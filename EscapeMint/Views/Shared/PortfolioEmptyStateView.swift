@@ -96,6 +96,7 @@ struct PortfolioEmptyStateView: View {
                     .font(.title2).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
+                    .sectionHeading()
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)

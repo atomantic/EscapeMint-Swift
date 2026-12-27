@@ -26,6 +26,7 @@ struct WelcomeFlowView: View {
 
     @State private var currentStep: WelcomeStep = .overview
     @State private var isLoadingSampleData = false
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,6 +63,11 @@ struct WelcomeFlowView: View {
         #if os(macOS)
         .frame(minWidth: 560, idealWidth: 640, minHeight: 540, idealHeight: 620)
         #endif
+        .onChange(of: currentStep) { _, _ in
+            Task { @MainActor in
+                isStepTitleFocused = true
+            }
+        }
     }
 
     // MARK: - Header & Progress
@@ -96,24 +102,22 @@ struct WelcomeFlowView: View {
     private var stepIndicator: some View {
         HStack(spacing: 8) {
             ForEach(WelcomeStep.allCases) { step in
+                let state = IntroStepState.state(for: step.rawValue, currentStep: currentStep.rawValue)
                 Button {
                     setStep(step)
                 } label: {
-                    Capsule()
-                        .fill(
-                            step.rawValue <= currentStep.rawValue
-                                ? Color.mint
-                                : Color.sliderTrackBackground
-                        )
-                        .frame(width: step == currentStep ? 28 : 10, height: 8)
+                    StepProgressIndicator(state: state, currentWidth: 28)
                         .frame(minWidth: 36, minHeight: 32)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isLoadingSampleData)
                 .accessibilityLabel("Step \(step.rawValue) of \(totalSteps)")
-                .accessibilityValue(step == currentStep ? "Current step" : "")
-                .accessibilityAddTraits(step == currentStep ? .isSelected : [])
+                .accessibilityValue(state.accessibilityValue)
+                .accessibilityAddTraits(state == .current ? .isSelected : [])
+                #if os(macOS)
+                .focusable()
+                #endif
             }
         }
         .frame(maxWidth: .infinity)
@@ -141,6 +145,8 @@ struct WelcomeFlowView: View {
                     Text("Rules-based DCA, in both directions")
                         .font(.title3).fontWeight(.bold)
                         .foregroundStyle(.textPrimary)
+                        .sectionHeading()
+                        .accessibilityFocused($isStepTitleFocused)
                     Text("Remove emotion from buying dips and taking profits.")
                         .font(.subheadline)
                         .foregroundStyle(.textSecondary)
@@ -183,6 +189,8 @@ struct WelcomeFlowView: View {
                 Text("Check on your schedule")
                     .font(.title3).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
                 Text("Set a daily, weekly, or monthly interval for each fund. Enter your current equity and EscapeMint calculates a clear BUY, SELL, or HOLD recommendation.")
                     .font(.subheadline)
                     .foregroundStyle(.textSecondary)
@@ -213,6 +221,7 @@ struct WelcomeFlowView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "book")
                         .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
                     Text("Want the deep dive? Read the 14-step Strategy Guide")
                         .font(.subheadline).fontWeight(.medium)
                         .foregroundStyle(.mint)
@@ -220,6 +229,7 @@ struct WelcomeFlowView: View {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
                 }
                 .padding(12)
                 .cardStyle(borderColor: Color.mint.opacity(0.3))
@@ -248,6 +258,8 @@ struct WelcomeFlowView: View {
                     .font(.title2).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
+                    .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)
