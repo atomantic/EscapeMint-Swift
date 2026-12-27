@@ -21,7 +21,7 @@ final class BacktestCache {
         guard _historicalData == nil, !_loadingStarted else { return }
         _loadingStarted = true
         let priority: TaskPriority = prioritizeGuide ? .userInitiated : .utility
-        _loadingTask = Task {
+        Task {
             let data = await Task.detached(priority: priority) {
                 loadHistoricalData()
             }.value
@@ -35,7 +35,6 @@ final class BacktestCache {
     }
 
     private var _loadingStarted = false
-    private var _loadingTask: Task<Void, Never>?
 
     // MARK: - Historical Data (static bundle data, loaded once)
 

@@ -268,16 +268,6 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertFalse(model.canSave)
         XCTAssertNil(model.projectedCashBalanceAfter)
         XCTAssertNil(model.buildEditedEntry())
-
-        // EditEntryView exposes the same overdraw check.
-        let editView = EditEntryView(
-            entry: original,
-            entryIndex: 0,
-            fundId: "robinhood-cash",
-            fundType: .cash,
-            fundConfig: FundConfig(fund_type: .cash)
-        ) {}
-        XCTAssertNil(editView.validatedUpdatedEntry(amount: "-150", notes: ""))
     }
 
     func testCanAdvanceFromStep2CashWithdrawalValidation() {

@@ -277,7 +277,7 @@ struct FundSummary {
 
         self.state = state
         self.recommendation = Self.recommendation(for: fund, state: state)
-        let closed = Self.buildClosedMetrics(fund: fund, asOfDate: today)
+        let closed = Self.buildClosedMetrics(fund: fund)
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
@@ -291,7 +291,7 @@ struct FundSummary {
         self.metrics = metrics
         self.state = state
         self.recommendation = Self.recommendation(for: fund, state: state)
-        let closed = Self.buildClosedMetrics(fund: fund, asOfDate: today)
+        let closed = Self.buildClosedMetrics(fund: fund)
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
@@ -346,7 +346,7 @@ struct FundSummary {
     /// yielded a negative `durationDays` and misleading APY. Views already gate the
     /// closed-state card on `closedMetrics != nil` (FundDetailView), so returning nil
     /// here simply hides the no-data card.
-    private static func buildClosedMetrics(fund: FundData, asOfDate: String) -> (metrics: ClosedFundMetrics?, fingerprint: String?) {
+    private static func buildClosedMetrics(fund: FundData) -> (metrics: ClosedFundMetrics?, fingerprint: String?) {
         guard fund.config.status == .closed else { return (nil, nil) }
         // Sort once and reuse for both the fingerprint and the metrics derivation. The cache
         // miss path used to sort twice (here and inside historyFingerprint) — wasted O(n log n).

@@ -238,11 +238,6 @@ func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale 
     numericInputValidationError(text, kind: kind, locale: locale) == nil
 }
 
-/// Fund identity rule shared by the create and edit forms.
-func isValidFundIdentity(platform: String, ticker: String) -> Bool {
-    fundIdentityValidationError(platform: platform, ticker: ticker) == nil
-}
-
 /// Inline validation reason for fund platform and ticker, shared by create and edit forms.
 /// Returns nil when both values are present and form a safe file-backed fund identifier.
 func fundIdentityValidationError(platform: String, ticker: String) -> String? {
@@ -392,10 +387,6 @@ struct FormTabValidation: Equatable, Sendable {
 
     func hasError(inTab tab: Int) -> Bool {
         invalidTabs.contains(tab)
-    }
-
-    func hasInactiveTabError(selectedTab: Int) -> Bool {
-        invalidTabs.contains { $0 != selectedTab }
     }
 
     /// Title for a segmented tab, appending an error marker when an inactive tab has invalid fields.

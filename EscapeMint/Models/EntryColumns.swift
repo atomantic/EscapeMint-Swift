@@ -1,5 +1,3 @@
-import Foundation
-
 /// Metadata for one column in the fund detail entries table.
 struct EntryColumn {
     let id: String

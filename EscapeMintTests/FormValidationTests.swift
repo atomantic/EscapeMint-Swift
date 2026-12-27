@@ -12,14 +12,11 @@ final class FormValidationTests: XCTestCase {
         XCTAssertNotNil(fundIdentityValidationError(platform: "robin/hood", ticker: "tqqq"))
         XCTAssertNotNil(fundIdentityValidationError(platform: "robinhood", ticker: "tqqq\\x"))
         XCTAssertNil(fundIdentityValidationError(platform: "robinhood", ticker: "TQQQ"))
-        XCTAssertTrue(isValidFundIdentity(platform: "robinhood", ticker: "TQQQ"))
-        XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "TQQQ"))
     }
 
     func testFundIdentityPreservesDottedTickers() {
         XCTAssertNil(fundIdentityValidationError(platform: "fidelity", ticker: "BRK.B"))
-        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "BRK.B"))
-        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "brk.b"))
+        XCTAssertNil(fundIdentityValidationError(platform: "fidelity", ticker: "brk.b"))
     }
 
     // MARK: - Bounded Integer Validation
@@ -183,13 +180,11 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(validation.hasError(inTab: 2))
 
         // Viewing General (tab 0): inactive DCA (tab 1) shows error indicator.
-        XCTAssertTrue(validation.hasInactiveTabError(selectedTab: 0))
         XCTAssertEqual(validation.tabTitle("General", tab: 0, selectedTab: 0), "General")
         XCTAssertEqual(validation.tabTitle("DCA", tab: 1, selectedTab: 0), "DCA (!)")
         XCTAssertEqual(validation.tabTitle("Options", tab: 2, selectedTab: 0), "Options")
 
         // Viewing DCA (tab 1): active tab shows inline error, not tab marker.
-        XCTAssertFalse(validation.hasInactiveTabError(selectedTab: 1))
         XCTAssertEqual(validation.tabTitle("DCA", tab: 1, selectedTab: 1), "DCA")
     }
 

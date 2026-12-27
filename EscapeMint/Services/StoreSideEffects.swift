@@ -1,5 +1,3 @@
-import Foundation
-
 /// Owns the post-recompute side effects that used to live inside `FundDataStore`:
 /// background chart precompute (ChartCache) and the debounced services fan-out
 /// (DCA notifications, Spotlight, widget snapshot). Keeping these here means the

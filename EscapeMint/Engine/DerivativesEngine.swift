@@ -1,5 +1,3 @@
-import Foundation
-
 // MARK: - Shared Derivatives Entry Accumulator
 
 /// Running position/PnL state shared by every derivatives entry walk (fund metrics,
