@@ -344,6 +344,51 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    func testChartPalettesAndCategoryTokensPassWCAGSC1411() {
+        var tokens: [(String, Color)] = []
+        for (i, color) in Color.platformPalette.enumerated() {
+            tokens.append(("platformPalette[\(i)]", color))
+        }
+        for (i, color) in Color.fundPalette.enumerated() {
+            tokens.append(("fundPalette[\(i)]", color))
+        }
+        for category in FundCategory.allCases {
+            if let entry = categoryConfig[category] {
+                tokens.append(("categoryConfig[\(category.rawValue)]", entry.color))
+            } else {
+                XCTFail("Missing categoryConfig entry for \(category.rawValue)")
+            }
+        }
+        for fundType in FundType.allCases {
+            if let features = fundTypeFeatures[fundType] {
+                tokens.append(("fundTypeFeatures[\(fundType.rawValue)]", features.color))
+            } else {
+                XCTFail("Missing fundTypeFeatures entry for \(fundType.rawValue)")
+            }
+        }
+
+        for mode in AppearanceMode.allCases {
+            for (name, token) in tokens {
+                let ratio = contrastRatio(foreground: token, background: .bgCard, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    3.0,
+                    "\(mode): \(name) on bgCard contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+        }
+    }
+
+    func testChartReadoutBannerTextContrastPassesWCAGAA() {
+        for mode in AppearanceMode.allCases {
+            let valueRatio = contrastRatio(foreground: .textPrimary, background: .bgInput, mode: mode)
+            XCTAssertGreaterThanOrEqual(
+                valueRatio,
+                4.5,
+                "\(mode): textPrimary on bgInput contrast \(String(format: "%.2f", valueRatio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+            )
+        }
+    }
     // MARK: - System Increase Contrast Adaptation
 
     func testIncreaseContrastStrengthensSemanticTokens() {

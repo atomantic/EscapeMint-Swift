@@ -583,6 +583,129 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertTrue(coordinator.isShowingRestoreAlert)
     }
 
+    func testConfirmBackupImportReusesPreparedPayloadWithoutReReadingURL() async {
+        actor CallCounter {
+            var prepareCount = 0
+            var importPreparedCount = 0
+            var importURLCount = 0
+            var lastPrepared: PreparedBackupImport?
+            var lastReplacing: Bool?
+
+            func recordPrepare() { prepareCount += 1 }
+            func recordImportPrepared(_ prepared: PreparedBackupImport, replacing: Bool) {
+                importPreparedCount += 1
+                lastPrepared = prepared
+                lastReplacing = replacing
+            }
+            func recordImportURL() { importURLCount += 1 }
+        }
+
+        let counter = CallCounter()
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-single-pass.json")
+        let expectedPrepared = PreparedBackupImport(
+            sourceURL: backupURL,
+            funds: [
+                StagedBackupFund(id: "broker-a", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+                StagedBackupFund(id: "broker-b", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let activity = DataActivityTracker()
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in
+                    await counter.recordPrepare()
+                    return expectedPrepared
+                },
+                importPreparedBackup: { prepared, replacing in
+                    await counter.recordImportPrepared(prepared, replacing: replacing)
+                    return prepared.fundCount
+                },
+                importFromBackupJSON: { _, _ in
+                    await counter.recordImportURL()
+                    return 0
+                },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 1 }
+            ),
+            activity: activity
+        )
+
+        let completed = expectation(description: "Backup import completed")
+        coordinator.onImportCompleted = { completed.fulfill() }
+
+        let token = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: token)
+
+        XCTAssertEqual(coordinator.pendingPreparedBackup, expectedPrepared)
+        XCTAssertEqual(coordinator.pendingBackupFundCount, 2)
+        XCTAssertTrue(coordinator.canConfirmRestore)
+
+        coordinator.confirmBackupImport(mode: .replace)
+        // Prepared payload must be released immediately on confirmation.
+        XCTAssertTrue(coordinator.isImporting)
+        XCTAssertTrue(activity.isBusy)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+
+        await fulfillment(of: [completed], timeout: 2)
+        await Task.yield()
+
+        let prepareCount = await counter.prepareCount
+        let importPreparedCount = await counter.importPreparedCount
+        let importURLCount = await counter.importURLCount
+        let lastPrepared = await counter.lastPrepared
+        let lastReplacing = await counter.lastReplacing
+
+        XCTAssertEqual(prepareCount, 1)
+        XCTAssertEqual(importPreparedCount, 1)
+        XCTAssertEqual(importURLCount, 0)
+        XCTAssertEqual(lastPrepared, expectedPrepared)
+        XCTAssertEqual(lastReplacing, true)
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Replaced portfolio with 2 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
+        XCTAssertFalse(coordinator.isImporting)
+        XCTAssertFalse(activity.isBusy)
+    }
+
+    func testPreparedBackupIsReleasedOnCancelLockAndPickerInvalidation() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-release.json")
+        let staged = PreparedBackupImport(
+            sourceURL: backupURL,
+            funds: [StagedBackupFund(id: "broker-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8))]
+        )
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in staged },
+                importPreparedBackup: { prepared, _ in prepared.fundCount },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        // Cancel releases prepared payload.
+        let cancelToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: cancelToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.cancelPendingBackupImport()
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+
+        // Lock suppression releases prepared payload.
+        let lockToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: lockToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        coordinator.setPresentationSuppressed(false)
+
+        // Picker invalidation releases prepared payload.
+        let invalidateToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: invalidateToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.invalidateActivePickers()
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+    }
+
     func testSampleDataBannerRemovalSurfacesErrorWithWorkingRetry() async {
         actor AttemptCounter {
             var attempts = 0
