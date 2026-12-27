@@ -1114,6 +1114,7 @@ struct LegendLine: View {
     }
 }
 
+@MainActor
 private var emChartPlaceholder: some View {
     Text("Not enough data for chart")
         .font(.caption).foregroundStyle(.textMuted)

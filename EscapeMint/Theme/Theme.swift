@@ -163,23 +163,23 @@ extension View {
 struct AdaptiveStack<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    var horizontalAlignment: HorizontalAlignment = .leading
-    var verticalAlignment: VerticalAlignment = .center
-    var horizontalSpacing: CGFloat? = nil
-    var verticalSpacing: CGFloat? = nil
-    @ViewBuilder var content: () -> Content
+    let horizontalAlignment: HorizontalAlignment
+    let verticalAlignment: VerticalAlignment
+    let horizontalSpacing: CGFloat?
+    let verticalSpacing: CGFloat?
+    let content: Content
 
     init(
         horizontalAlignment: HorizontalAlignment = .leading,
         verticalAlignment: VerticalAlignment = .center,
         spacing: CGFloat?,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: () -> Content
     ) {
         self.horizontalAlignment = horizontalAlignment
         self.verticalAlignment = verticalAlignment
         self.horizontalSpacing = spacing
         self.verticalSpacing = spacing
-        self.content = content
+        self.content = content()
     }
 
     init(
@@ -187,23 +187,23 @@ struct AdaptiveStack<Content: View>: View {
         verticalAlignment: VerticalAlignment = .center,
         horizontalSpacing: CGFloat? = nil,
         verticalSpacing: CGFloat? = nil,
-        @ViewBuilder content: @escaping () -> Content
+        @ViewBuilder content: () -> Content
     ) {
         self.horizontalAlignment = horizontalAlignment
         self.verticalAlignment = verticalAlignment
         self.horizontalSpacing = horizontalSpacing
         self.verticalSpacing = verticalSpacing
-        self.content = content
+        self.content = content()
     }
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: horizontalAlignment, spacing: verticalSpacing) {
-                content()
+                content
             }
         } else {
             HStack(alignment: verticalAlignment, spacing: horizontalSpacing) {
-                content()
+                content
             }
         }
     }
