@@ -47,7 +47,7 @@ struct LockScreenView: View {
             if !auth.isEvaluating, let error = auth.authError {
                 Text(error)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.destructiveText)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
