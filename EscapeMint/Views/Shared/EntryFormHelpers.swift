@@ -91,7 +91,7 @@ func cashEntryDetailRows(
     LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: notes)
 }
 
-/// Shared cash-entry form sections used by Quick Entry (`AddEntryView`) and `EditEntryView`.
+/// Shared cash-entry form sections used by Quick Entry (`QuickEntryFormContent`) and `EditEntryView`.
 struct CashEntryFormSection: View {
     @Bindable var model: EntryFormModel
     var separateDateSection: Bool = false
@@ -537,7 +537,7 @@ func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
     return input
 }
 
-/// Per-step formula validation for `GuidedAddEntryView`.
+/// Per-step formula validation for `GuidedAddEntryContent`.
 /// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
 func guidedStepNumbersAreValid(
     step: Int,

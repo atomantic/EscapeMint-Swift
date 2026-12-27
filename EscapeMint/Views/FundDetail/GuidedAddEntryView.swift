@@ -170,21 +170,6 @@ struct GuidedAddEntryContent: View {
     }
 }
 
-struct GuidedAddEntryView: View {
-    let fundId: String
-    var onSaved: () -> Void
-
-    private var fund: FundData? { FundDataStore.shared.fund(byId: fundId) }
-
-    var body: some View {
-        if let fund {
-            EntrySheetView(fund: fund, onSaved: onSaved)
-        } else {
-            ProgressView()
-        }
-    }
-}
-
 // MARK: - Step indicator
 
 struct GuidedStepIndicator: View {
