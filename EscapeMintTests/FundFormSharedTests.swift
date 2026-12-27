@@ -104,6 +104,98 @@ final class FundFormSharedTests: XCTestCase {
         XCTAssertFalse(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("99", .dollarDecimals)], locale: usLocale))
     }
 
+    func testInvalidDCAFieldNamesReportsInvalidFieldsInOrder() {
+        let defaults = FundFormFields()
+        XCTAssertEqual(defaults.invalidDCAFieldNames(locale: usLocale), [])
+
+        var invalid = FundFormFields()
+        invalid.targetApy = "bad"
+        invalid.intervalDays = "-1"
+        invalid.inputMin = ""
+        invalid.inputMid = "12..3"
+        invalid.inputMax = "200"
+        invalid.maxAtPct = "25%"
+        XCTAssertEqual(
+            invalid.invalidDCAFieldNames(locale: usLocale),
+            ["Target APY", "Interval", "Mid DCA", "Max threshold"]
+        )
+    }
+
+    func testInvalidOptionsFieldNamesHandlesExtraAndConditionalFallbackChecks() {
+        var fields = FundFormFields()
+        fields.minProfit = "bad"
+        fields.fallbackEnabled = true
+        fields.fallbackDrawdownPct = "sixty"
+        fields.fallbackMADays = "0"
+
+        let cashCheck: [FundFormFields.NumericCheck] = [
+            .init(label: "Cash balance", value: "nope", kind: .decimal),
+        ]
+
+        // Trading fund with fallback enabled includes Min profit, extra Cash balance, and fallback checks in order.
+        XCTAssertEqual(
+            fields.invalidOptionsFieldNames(isTradingFund: true, extraChecks: cashCheck, locale: usLocale),
+            ["Min profit", "Cash balance", "Drawdown", "Moving average"]
+        )
+
+        // Non-trading fund skips fallback checks even when fallbackEnabled is true.
+        XCTAssertEqual(
+            fields.invalidOptionsFieldNames(isTradingFund: false, extraChecks: cashCheck, locale: usLocale),
+            ["Min profit", "Cash balance"]
+        )
+
+        // Fallback disabled skips fallback checks for trading funds too.
+        fields.fallbackEnabled = false
+        XCTAssertEqual(
+            fields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale),
+            ["Min profit"]
+        )
+
+        // Valid extra cash check and blank fields produce no invalid names.
+        let validFields = FundFormFields()
+        XCTAssertEqual(
+            validFields.invalidOptionsFieldNames(
+                isTradingFund: true,
+                extraChecks: [.init(label: "Cash balance", value: "$1,250.50", kind: .decimal)],
+                locale: usLocale
+            ),
+            []
+        )
+    }
+
+    func testGroupedValidationChecksWorkWithFormTabValidation() {
+        var fields = FundFormFields()
+        fields.targetApy = "bad"
+        fields.fallbackEnabled = true
+        fields.fallbackMADays = "0"
+
+        let createTabs = FormTabValidation.validate(
+            tabs: [
+                0: fields.dcaValidationChecks,
+                1: fields.optionsValidationChecks(
+                    isTradingFund: true,
+                    extraChecks: [.init(label: "Cash balance", value: "100", kind: .decimal)]
+                ),
+            ],
+            locale: usLocale
+        )
+        XCTAssertTrue(createTabs.hasError(inTab: 0))
+        XCTAssertTrue(createTabs.hasError(inTab: 1))
+
+        fields.targetApy = "25"
+        let editTabs = FormTabValidation.validate(
+            tabs: [
+                0: [("2", .dollarDecimals)],
+                1: fields.dcaValidationChecks,
+                2: fields.optionsValidationChecks(isTradingFund: true),
+            ],
+            locale: usLocale
+        )
+        XCTAssertFalse(editTabs.hasError(inTab: 0))
+        XCTAssertFalse(editTabs.hasError(inTab: 1))
+        XCTAssertTrue(editTabs.hasError(inTab: 2))
+    }
+
     // MARK: - Fallback save normalization (Create mode)
 
     func testApplyFallbackCreateModeSkippedWhenDisabledOrNonTrading() {

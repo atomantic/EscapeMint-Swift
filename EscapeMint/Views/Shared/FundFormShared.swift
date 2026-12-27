@@ -67,20 +67,80 @@ extension FundFormFields {
         marginEnabled = defaults.margin_enabled ?? false
     }
 
+    struct NumericCheck: Equatable, Sendable {
+        let label: String
+        let value: String
+        let kind: NumericFieldKind
+    }
+
+    /// Labeled numeric checks for the DCA strategy and amount fields.
+    var dcaChecks: [NumericCheck] {
+        [
+            NumericCheck(label: "Target APY", value: targetApy, kind: .decimal),
+            NumericCheck(label: "Interval", value: intervalDays, kind: .nonNegativeDays),
+            NumericCheck(label: "Min DCA", value: inputMin, kind: .decimal),
+            NumericCheck(label: "Mid DCA", value: inputMid, kind: .decimal),
+            NumericCheck(label: "Max DCA", value: inputMax, kind: .decimal),
+            NumericCheck(label: "Max threshold", value: maxAtPct, kind: .decimal),
+        ]
+    }
+
+    /// Labeled numeric checks for the options tab (Min profit, optional caller checks, and fallback fields when visible).
+    func optionsChecks(
+        isTradingFund: Bool,
+        extraChecks: [NumericCheck] = []
+    ) -> [NumericCheck] {
+        var checks: [NumericCheck] = [
+            NumericCheck(label: "Min profit", value: minProfit, kind: .decimal),
+        ]
+        checks.append(contentsOf: extraChecks)
+        if isTradingFund && fallbackEnabled {
+            checks += [
+                NumericCheck(label: "Drawdown", value: fallbackDrawdownPct, kind: .decimal),
+                NumericCheck(label: "Moving average", value: fallbackMADays, kind: .positiveDays),
+            ]
+        }
+        return checks
+    }
+
+    static func validationPairs(for checks: [NumericCheck]) -> [(String, NumericFieldKind)] {
+        checks.map { ($0.value, $0.kind) }
+    }
+
+    static func invalidFieldNames(in checks: [NumericCheck], locale: Locale = .current) -> [String] {
+        checks.compactMap { isValidNumericInput($0.value, kind: $0.kind, locale: locale) ? nil : $0.label }
+    }
+
+    var dcaValidationChecks: [(String, NumericFieldKind)] {
+        Self.validationPairs(for: dcaChecks)
+    }
+
+    func optionsValidationChecks(
+        isTradingFund: Bool,
+        extraChecks: [NumericCheck] = []
+    ) -> [(String, NumericFieldKind)] {
+        Self.validationPairs(for: optionsChecks(isTradingFund: isTradingFund, extraChecks: extraChecks))
+    }
+
+    func invalidDCAFieldNames(locale: Locale = .current) -> [String] {
+        Self.invalidFieldNames(in: dcaChecks, locale: locale)
+    }
+
+    func invalidOptionsFieldNames(
+        isTradingFund: Bool,
+        extraChecks: [NumericCheck] = [],
+        locale: Locale = .current
+    ) -> [String] {
+        Self.invalidFieldNames(in: optionsChecks(isTradingFund: isTradingFund, extraChecks: extraChecks), locale: locale)
+    }
+
     /// Validates the 7 common DCA/sell fields, caller-specific `extraChecks`, and fallback fields when visible.
     func numericFieldsValid(
         isTradingFund: Bool,
         extraChecks: [(String, NumericFieldKind)] = [],
         locale: Locale = .current
     ) -> Bool {
-        var checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .nonNegativeDays), (inputMin, .decimal),
-            (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
-        ]
-        checks.append(contentsOf: extraChecks)
-        if isTradingFund && fallbackEnabled {
-            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .positiveDays)]
-        }
+        let checks = dcaValidationChecks + optionsValidationChecks(isTradingFund: isTradingFund) + extraChecks
         return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1, locale: locale) }
     }
 

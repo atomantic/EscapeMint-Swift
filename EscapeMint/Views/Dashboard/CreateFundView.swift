@@ -88,21 +88,11 @@ struct CreateFundView: View {
     }
 
     private var platformAccessibilityHint: String {
-        let clean = platform.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty { return "Platform is required." }
-        if !FundStore.isSafeFundID(clean) {
-            return "Platform cannot contain slashes or null characters."
-        }
-        return ""
+        fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: platform)
     }
 
     private var tickerAccessibilityHint: String {
-        let clean = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty { return "Ticker is required." }
-        if !FundStore.isSafeFundID(clean) {
-            return "Ticker cannot contain slashes or null characters."
-        }
-        return ""
+        fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: ticker)
     }
 
     @ViewBuilder
@@ -130,33 +120,17 @@ struct CreateFundView: View {
         }
     }
 
+    private var extraOptionsChecks: [FundFormFields.NumericCheck] {
+        showPlatformCashField ? [.init(label: "Cash balance", value: cashBalance, kind: .decimal)] : []
+    }
+
     /// Invalid numeric field names grouped by tab (0 = DCA, 1 = Options).
     private func invalidFieldNames(in tab: Int) -> [String] {
         switch tab {
         case 0:
-            let checks: [(String, String, NumericFieldKind)] = [
-                ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .nonNegativeDays),
-                ("Min DCA", fields.inputMin, .decimal),
-                ("Mid DCA", fields.inputMid, .decimal),
-                ("Max DCA", fields.inputMax, .decimal),
-                ("Max threshold", fields.maxAtPct, .decimal),
-            ]
-            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+            return fields.invalidDCAFieldNames()
         case 1:
-            var checks: [(String, String, NumericFieldKind)] = [
-                ("Min profit", fields.minProfit, .decimal),
-            ]
-            if showPlatformCashField {
-                checks.append(("Cash balance", cashBalance, .decimal))
-            }
-            if isTradingFund && fields.fallbackEnabled {
-                checks += [
-                    ("Drawdown", fields.fallbackDrawdownPct, .decimal),
-                    ("Moving average", fields.fallbackMADays, .positiveDays),
-                ]
-            }
-            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+            return fields.invalidOptionsFieldNames(isTradingFund: isTradingFund, extraChecks: extraOptionsChecks)
         default:
             return []
         }
@@ -164,20 +138,10 @@ struct CreateFundView: View {
 
     private var tabValidation: FormTabValidation {
         guard isTradingFund else { return FormTabValidation(invalidTabs: []) }
-        let dcaChecks: [(String, NumericFieldKind)] = [
-            (fields.targetApy, .decimal), (fields.intervalDays, .nonNegativeDays), (fields.inputMin, .decimal),
-            (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
-        ]
-        var optionsChecks: [(String, NumericFieldKind)] = [
-            (fields.minProfit, .decimal),
-        ]
-        if showPlatformCashField {
-            optionsChecks.append((cashBalance, .decimal))
-        }
-        if fields.fallbackEnabled {
-            optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .positiveDays)]
-        }
-        return FormTabValidation.validate(tabs: [0: dcaChecks, 1: optionsChecks])
+        return FormTabValidation.validate(tabs: [
+            0: fields.dcaValidationChecks,
+            1: fields.optionsValidationChecks(isTradingFund: isTradingFund, extraChecks: extraOptionsChecks),
+        ])
     }
 
     private var offTabIssues: [TabValidationIssue] {
@@ -197,7 +161,7 @@ struct CreateFundView: View {
 
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
     private var numericFieldsValid: Bool {
-        let extra: [(String, NumericFieldKind)] = showPlatformCashField ? [(cashBalance, .decimal)] : []
+        let extra = FundFormFields.validationPairs(for: extraOptionsChecks)
         return fields.numericFieldsValid(isTradingFund: isTradingFund, extraChecks: extra)
     }
 
