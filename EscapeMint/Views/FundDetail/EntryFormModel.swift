@@ -613,14 +613,19 @@ final class EntryFormModel {
         amount = formatDecimal(amt)
     }
 
+    var canCalcPriceEquity: Bool {
+        canCalcPriceAndEquity(action: action, amount: amount, shares: shares)
+    }
+
     func calcPriceEquity() {
-        guard let result = calcPriceAndEquity(
-            amount: amount,
-            shares: shares,
-            existingEntries: existingEntries,
-            date: date,
-            dollarDecimals: dd
-        ) else { return }
+        guard canCalcPriceEquity,
+              let result = calcPriceAndEquity(
+                  amount: amount,
+                  shares: shares,
+                  existingEntries: existingEntries,
+                  date: date,
+                  dollarDecimals: dd
+              ) else { return }
         price = result.price
         if !result.value.isEmpty {
             equity = result.value

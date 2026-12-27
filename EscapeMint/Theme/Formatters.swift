@@ -26,14 +26,15 @@ private let currencyFullFormatter: NumberFormatter = {
 /// the main thread (view bodies) and detached background tasks (chart computation).
 private let currencyFormatterCacheLock = OSAllocatedUnfairLock(initialState: [Int: NumberFormatter]())
 private func cachedCurrencyFormatter(decimals: Int, pinMinimum: Bool) -> NumberFormatter {
-    let key = pinMinimum ? decimals : -(decimals + 1)
+    let clamped = min(max(decimals, 0), 8)
+    let key = pinMinimum ? clamped : -(clamped + 1)
     return currencyFormatterCacheLock.withLock { cache in
         if let cached = cache[key] { return cached }
         let f = NumberFormatter()
         f.numberStyle = .currency
         f.currencyCode = "USD"
-        if pinMinimum { f.minimumFractionDigits = decimals }
-        f.maximumFractionDigits = decimals
+        if pinMinimum { f.minimumFractionDigits = clamped }
+        f.maximumFractionDigits = clamped
         cache[key] = f
         return f
     }
@@ -48,18 +49,20 @@ private let percentFormatter: NumberFormatter = {
 }()
 
 func formatCurrency(_ value: Double, decimals: Int = 2) -> String {
-    if decimals == 2 {
+    let clamped = min(max(decimals, 0), 8)
+    if clamped == 2 {
         return currencyString(value, using: currencyFormatter)
     }
-    return currencyString(value, using: cachedCurrencyFormatter(decimals: decimals, pinMinimum: false))
+    return currencyString(value, using: cachedCurrencyFormatter(decimals: clamped, pinMinimum: false))
 }
 
 /// Show full precision for nonzero fractions, omitting all-zero decimal places.
 func formatCurrencyFull(_ value: Double, decimals: Int = 2) -> String {
-    if decimals == 2 {
+    let clamped = min(max(decimals, 0), 8)
+    if clamped == 2 {
         return currencyString(value, using: currencyFullFormatter)
     }
-    return currencyString(value, using: cachedCurrencyFormatter(decimals: decimals, pinMinimum: true))
+    return currencyString(value, using: cachedCurrencyFormatter(decimals: clamped, pinMinimum: true))
 }
 
 func formatPercent(_ value: Double) -> String {

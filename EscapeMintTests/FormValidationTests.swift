@@ -16,6 +16,92 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "TQQQ"))
     }
 
+    func testFundIdentityPreservesDottedTickers() {
+        XCTAssertNil(fundIdentityValidationError(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "brk.b"))
+    }
+
+    // MARK: - Bounded Integer Validation
+
+    func testBoundedIntegerValidationRejectsOutOfRangeAndAllowsBlanks() {
+        // Dollar decimals: 0...8
+        XCTAssertNil(numericInputValidationError("", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("   ", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("0", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("2", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("8", kind: .dollarDecimals))
+        XCTAssertEqual(
+            numericInputValidationError("-1", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(
+            numericInputValidationError("99", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(numericInputValidationError("2.5", kind: .dollarDecimals), "Not a number")
+        XCTAssertFalse(isValidNumericInput("-1", kind: .dollarDecimals))
+        XCTAssertFalse(isValidNumericInput("9", kind: .dollarDecimals))
+
+        // Positive days (Interval, Moving average): >= 1
+        XCTAssertNil(numericInputValidationError("", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("200", kind: .positiveDays))
+        XCTAssertEqual(numericInputValidationError("0", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .positiveDays), "Not a number")
+        XCTAssertFalse(isValidNumericInput("0", kind: .positiveDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .positiveDays))
+    }
+
+    // MARK: - Calc Price/Equity Readiness
+
+    func testCanCalcPriceAndEquityRequiresNonHoldAndPositiveInputs() {
+        XCTAssertFalse(canCalcPriceAndEquity(action: .HOLD, amount: "100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "0", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "-100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: ""))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "0"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .SELL, amount: "100", shares: "-2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .SELL, amount: "=100+50", shares: "3"))
+    }
+
+    // MARK: - CreateFundView Category Resolution
+
+    @MainActor
+    func testCreateFundResolvedCategoryPreservesManualSelection() {
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .volatility, ticker: "BTC", hasManualSelection: false),
+            .sov
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .yield, ticker: "BTC", hasManualSelection: true),
+            .yield
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .liquidity, ticker: "TQQQ", hasManualSelection: true),
+            .liquidity
+        )
+    }
+
+    // MARK: - EditEntryView Failure Messages
+
+    @MainActor
+    func testEditEntryFailureKindUsesDistinctCopyForDeleteFailure() {
+        XCTAssertNotEqual(
+            EditEntryView.FailureKind.saveConflict.message,
+            EditEntryView.FailureKind.deleteFailed.message
+        )
+        XCTAssertEqual(EditEntryView.FailureKind.saveConflict.severity, .warning)
+        XCTAssertEqual(EditEntryView.FailureKind.deleteFailed.severity, .error)
+        XCTAssertTrue(
+            EditEntryView.FailureKind.deleteFailed.message.localizedCaseInsensitiveContains("delete")
+        )
+    }
+
     // MARK: - Segmented Tab Validation
 
     func testFormTabValidationMarksInactiveInvalidTabsOnly() {

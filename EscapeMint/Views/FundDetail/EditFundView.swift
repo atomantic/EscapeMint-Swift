@@ -195,9 +195,6 @@ struct EditFundView: View {
                 .noAutoCapitalization()
                 .accessibilityLabel("Ticker")
                 .accessibilityHint(tickerAccessibilityHint)
-                .onChange(of: ticker) { _, newValue in
-                    ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
-                }
             if let identityError {
                 Label(identityError, systemImage: "exclamationmark.triangle")
                     .font(.callout)
@@ -219,7 +216,7 @@ struct EditFundView: View {
         }
 
         Section("Display") {
-            dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .integer)
+            dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .dollarDecimals)
         }
 
         if !isCashFund(fund.config.fund_type) {
@@ -284,11 +281,11 @@ struct EditFundView: View {
     private func invalidNumericFieldNames(in tab: Int) -> [String] {
         switch tab {
         case 0:
-            return isValidNumericInput(dollarDecimals, kind: .integer) ? [] : ["Dollar decimals"]
+            return isValidNumericInput(dollarDecimals, kind: .dollarDecimals) ? [] : ["Dollar decimals"]
         case 1:
             let checks: [(String, String, NumericFieldKind)] = [
                 ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .integer),
+                ("Interval", fields.intervalDays, .positiveDays),
                 ("Min DCA", fields.inputMin, .decimal),
                 ("Mid DCA", fields.inputMid, .decimal),
                 ("Max DCA", fields.inputMax, .decimal),
@@ -302,7 +299,7 @@ struct EditFundView: View {
             if isTradingFund && fields.fallbackEnabled {
                 checks += [
                     ("Drawdown", fields.fallbackDrawdownPct, .decimal),
-                    ("Moving average", fields.fallbackMADays, .integer),
+                    ("Moving average", fields.fallbackMADays, .positiveDays),
                 ]
             }
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
@@ -356,18 +353,18 @@ struct EditFundView: View {
 
     private var tabValidation: FormTabValidation {
         var tabs: [Int: [(String, NumericFieldKind)]] = [
-            0: [(dollarDecimals, .integer)],
+            0: [(dollarDecimals, .dollarDecimals)],
         ]
         if isTradingFund {
             tabs[1] = [
-                (fields.targetApy, .decimal), (fields.intervalDays, .integer), (fields.inputMin, .decimal),
+                (fields.targetApy, .decimal), (fields.intervalDays, .positiveDays), (fields.inputMin, .decimal),
                 (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
             ]
             var optionsChecks: [(String, NumericFieldKind)] = [
                 (fields.minProfit, .decimal),
             ]
             if fields.fallbackEnabled {
-                optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .integer)]
+                optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .positiveDays)]
             }
             tabs[2] = optionsChecks
         }
@@ -391,7 +388,7 @@ struct EditFundView: View {
         config.input_min_usd = parseDecimalInput(fields.inputMin) ?? 0
         config.input_mid_usd = parseDecimalInput(fields.inputMid) ?? 0
         config.input_max_usd = parseDecimalInput(fields.inputMax) ?? 0
-        config.interval_days = parseIntegerInput(fields.intervalDays) ?? 7
+        config.interval_days = max(1, parseIntegerInput(fields.intervalDays) ?? 7)
         config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct)
         config.min_profit_usd = parseDecimalInput(fields.minProfit) ?? 0
         config.category = category
@@ -402,7 +399,7 @@ struct EditFundView: View {
         config.dividend_reinvest = dividendReinvest
         config.interest_reinvest = interestReinvest
         config.expense_from_fund = expenseFromFund
-        let dd = parseIntegerInput(dollarDecimals) ?? 2
+        let dd = FundConfig.clampedDollarDecimals(parseIntegerInput(dollarDecimals) ?? 2)
         config.dollar_decimals = dd == 2 ? nil : dd
         config.equity_input = equityInput == .direct ? nil : equityInput
         let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

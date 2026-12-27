@@ -74,12 +74,12 @@ extension FundFormFields {
         locale: Locale = .current
     ) -> Bool {
         var checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
+            (targetApy, .decimal), (intervalDays, .positiveDays), (inputMin, .decimal),
             (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
         ]
         checks.append(contentsOf: extraChecks)
         if isTradingFund && fallbackEnabled {
-            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .integer)]
+            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .positiveDays)]
         }
         return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1, locale: locale) }
     }
@@ -124,7 +124,7 @@ func fundFormTipField(_ label: String, tip: String, text: Binding<String>, place
     case .grouped:
         dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
     case .macCard:
-        let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
+        let errorText = numericInputValidationError(text.wrappedValue, kind: kind)
         VStack(alignment: .trailing, spacing: 2) {
             HStack(spacing: 12) {
                 InfoTipLabel(label: label, tip: tip)
@@ -188,7 +188,7 @@ struct FundDCAFormSection: View {
     private var strategyRows: some View {
         fundFormTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $fields.targetApy, placeholder: useCreatePlaceholders ? "25" : "0", style: style)
         if style == .macCard { fundFormDivider }
-        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .integer, style: style)
+        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .positiveDays, style: style)
     }
 
     @ViewBuilder
@@ -241,7 +241,20 @@ struct FundFallbackFormSection: View {
         case .grouped:
             Section { rows } header: { Text("Leveraged-fund fallback") } footer: { Text(footer) }
         case .macCard:
-            rows
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Leveraged-fund fallback")
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.textSecondary)
+                VStack(spacing: 0) {
+                    rows
+                }
+                Text(footer)
+                    .font(.caption)
+                    .foregroundStyle(.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 8)
         }
     }
 
@@ -259,7 +272,7 @@ struct FundFallbackFormSection: View {
             if style == .macCard { fundFormDivider }
             fundFormTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fields.fallbackDrawdownPct, placeholder: "60", style: style)
             if style == .macCard { fundFormDivider }
-            fundFormTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fields.fallbackMADays, placeholder: "200", kind: .integer, style: style)
+            fundFormTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fields.fallbackMADays, placeholder: "200", kind: .positiveDays, style: style)
         }
     }
 }
