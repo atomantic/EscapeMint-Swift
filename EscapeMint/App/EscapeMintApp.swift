@@ -813,6 +813,7 @@ struct MacContentView: View {
                 Image(systemName: "leaf.fill")
                     .foregroundStyle(.mint)
                     .font(.title2)
+                    .accessibilityHidden(true)
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)

@@ -11,6 +11,9 @@ struct PlatformsView: View {
     @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @State private var editingPlatform: String? = nil
     @State private var editName: String = ""
+    @State private var focusReturnPlatform: String? = nil
+    @FocusState private var isRenameFieldFocused: Bool
+    @FocusState private var focusedPlatformCard: String?
     @State private var showRenameError = false
     @State private var renameErrorMessage = ""
     @State private var isDeletingPlatform = false
@@ -127,6 +130,18 @@ struct PlatformsView: View {
             cachedPlatformInfos = Self.buildPlatformInfos(from: store.summaries)
             cachedRevision = revision
         }
+        .onChange(of: editingPlatform) { _, newPlatform in
+            if newPlatform != nil {
+                Task { @MainActor in
+                    isRenameFieldFocused = true
+                }
+            } else if let target = focusReturnPlatform {
+                focusReturnPlatform = nil
+                Task { @MainActor in
+                    focusedPlatformCard = target
+                }
+            }
+        }
         .confirmationDialog(
             "Delete Platform?",
             isPresented: Binding(
@@ -208,12 +223,22 @@ struct PlatformsView: View {
                     TextField("Platform name", text: $editName)
                         .textFieldStyle(.roundedBorder)
                         .font(.headline)
+                        .focused($isRenameFieldFocused)
                         .disabled(isRenamingPlatform)
+                        .onSubmit {
+                            renamePlatform(from: info.name, to: editName)
+                        }
+                        .onKeyPress(.escape) {
+                            guard !isRenamingPlatform else { return .ignored }
+                            cancelRename(for: info.name)
+                            return .handled
+                        }
                     Button("Save") { renamePlatform(from: info.name, to: editName) }
                         .buttonStyle(.borderedProminent).tint(.mint)
                         .disabled(isRenamingPlatform || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel") { editingPlatform = nil }
+                    Button("Cancel") { cancelRename(for: info.name) }
                         .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
                         .disabled(isRenamingPlatform)
                 }
             }
@@ -221,26 +246,59 @@ struct PlatformsView: View {
             .background(Color.bgCard)
             .clipShape(.rect(cornerRadius: 12))
         } else {
-            #if os(macOS)
-            Button {
-                NotificationCenter.default.postSelectPlatform(name: info.name)
-            } label: {
-                platformCardContent(info)
+            Group {
+                #if os(macOS)
+                Button {
+                    NotificationCenter.default.postSelectPlatform(name: info.name)
+                } label: {
+                    platformCardContent(info)
+                }
+                .buttonStyle(.plain)
+                .focused($focusedPlatformCard, equals: info.name)
+                #else
+                NavigationLink(destination: PlatformDetailView(platform: info.name)) {
+                    platformCardContent(info)
+                }
+                .buttonStyle(.plain)
+                .focused($focusedPlatformCard, equals: info.name)
+                #endif
             }
-            .buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 6) {
+                    platformActionsMenu(info)
+                    Image(systemName: "chevron.right")
+                        .font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+            }
             .contextMenu {
                 platformContextMenu(info)
             }
-            #else
-            NavigationLink(destination: PlatformDetailView(platform: info.name)) {
-                platformCardContent(info)
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                platformContextMenu(info)
-            }
-            #endif
         }
+    }
+
+    @ViewBuilder
+    private func platformActionsMenu(_ info: PlatformInfo) -> some View {
+        Menu {
+            platformContextMenu(info)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(Color.bgInput.opacity(0.6), in: Circle())
+                .minAccessibleTarget()
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Platform actions for \(info.name.capitalized)")
+        .help("Platform actions for \(info.name.capitalized)")
     }
 
     @ViewBuilder
@@ -256,10 +314,8 @@ struct PlatformsView: View {
                         .font(.caption).foregroundStyle(.textSecondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption).foregroundStyle(.textMuted)
-                    .padding(.top, 4)
             }
+            .padding(.trailing, 64)
 
             Divider()
                 .background(Color.bgInput)
@@ -303,6 +359,7 @@ struct PlatformsView: View {
     @ViewBuilder
     private func platformContextMenu(_ info: PlatformInfo) -> some View {
         Button {
+            focusReturnPlatform = nil
             editName = info.name
             editingPlatform = info.name
         } label: {
@@ -362,12 +419,18 @@ struct PlatformsView: View {
         }
     }
 
+    private func cancelRename(for platform: String) {
+        focusReturnPlatform = platform
+        editingPlatform = nil
+    }
+
     private func renamePlatform(from oldName: String, to newName: String) {
         guard !isRenamingPlatform else { return }
         let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanName.isEmpty else { return }
 
         guard cleanName != oldName else {
+            focusReturnPlatform = oldName
             editingPlatform = nil
             return
         }
@@ -392,6 +455,7 @@ struct PlatformsView: View {
                 .filter { $0.platform == oldName }
                 .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
             if await store.renameFunds(renames) {
+                focusReturnPlatform = cleanName
                 editingPlatform = nil
             } else if store.funds.contains(where: { $0.platform == cleanName }) {
                 // The rollback couldn't finish, and the reload shows funds under both names.

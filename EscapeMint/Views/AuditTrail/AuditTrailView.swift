@@ -55,10 +55,26 @@ struct AuditTrailView: View {
         platformFilter != nil || actionFilter != nil || !tickerSearch.isEmpty || dateFrom != nil || dateTo != nil
     }
 
+    private struct FilterAnnouncementKey: Equatable {
+        let platform: String?
+        let action: FundAction?
+        let ticker: String
+        let dateFrom: String?
+        let dateTo: String?
+    }
+
     var body: some View {
+        let fromString = dateFrom.map { isoDateFormatter.string(from: $0) }
+        let toString = dateTo.map { isoDateFormatter.string(from: $0) }
         let report = Report(allEntries, platform: platformFilter, action: actionFilter, ticker: tickerSearch,
-                            from: dateFrom.map { isoDateFormatter.string(from: $0) },
-                            to: dateTo.map { isoDateFormatter.string(from: $0) })
+                            from: fromString, to: toString)
+        let filterKey = FilterAnnouncementKey(
+            platform: platformFilter,
+            action: actionFilter,
+            ticker: tickerSearch,
+            dateFrom: fromString,
+            dateTo: toString
+        )
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -122,6 +138,15 @@ struct AuditTrailView: View {
         .background(Color.bg)
         .onChange(of: platforms) { _, available in
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
+        }
+        .statusAnnouncement(of: filterKey, debounce: .milliseconds(500)) {
+            StatusAnnouncementFormatter.filteredCount(
+                matching: report.entries.count,
+                total: allEntries.count,
+                singular: "entry",
+                plural: "entries",
+                hasActiveFilters: hasActiveFilters
+            )
         }
         #if os(iOS)
         .navigationTitle("Audit Trail")

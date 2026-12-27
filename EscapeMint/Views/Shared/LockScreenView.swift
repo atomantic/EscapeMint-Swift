@@ -26,6 +26,7 @@ struct LockScreenView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: biometryIcon)
+                        .accessibilityHidden(true)
                     Text("Unlock with \(auth.biometryName)")
                 }
                 .font(.headline)
