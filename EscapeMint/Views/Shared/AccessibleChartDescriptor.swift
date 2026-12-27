@@ -311,10 +311,11 @@ struct AccessibleSeriesSpec<T> {
 
     func resolvedAdditionalAxisIndex(additionalAxesCount: Int) -> Int? {
         guard additionalAxesCount > 0 else { return nil }
-        if let idx = additionalAxisIndex, idx >= 0, idx < additionalAxesCount {
+        if let idx = additionalAxisIndex {
+            guard idx >= 0, idx < additionalAxesCount else { return nil }
             return idx
         }
-        if !usesPrimaryYAxis {
+        if !usesPrimaryYAxis, additionalAxesCount == 1 {
             return 0
         }
         return nil
@@ -379,6 +380,14 @@ extension AccessibleChartDescriptor {
                         x: xValues[i],
                         y: nil,
                         additionalValues: extras,
+                        label: label
+                    )
+                }
+                if !spec.usesPrimaryYAxis {
+                    return AccessibleChartPoint(
+                        x: xValues[i],
+                        y: nil,
+                        additionalValues: [],
                         label: label
                     )
                 }

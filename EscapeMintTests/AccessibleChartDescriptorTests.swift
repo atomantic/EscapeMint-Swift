@@ -116,6 +116,24 @@ final class AccessibleChartDescriptorTests: XCTestCase {
             )
         )
 
+        // Validate app-owned descriptor model mapping before native AXChartDescriptor conversion
+        let expectedCash: [Double?] = [1000.0, 1200.0, 1150.0]
+        let expectedLocked: [Double?] = [250.0, 300.0, 400.0]
+        let expectedLeverage = [2.0, 3.5, 4.8]
+
+        XCTAssertEqual(helper.additionalAxes.count, 1)
+        XCTAssertEqual(helper.additionalAxes[0].title, "Leverage")
+        XCTAssertEqual(helper.additionalAxes[0].format, .leverage)
+        XCTAssertEqual(helper.series[0].points.map(\.y), expectedCash)
+        XCTAssertTrue(helper.series[0].points.allSatisfy(\.additionalValues.isEmpty))
+        XCTAssertEqual(helper.series[1].points.map(\.y), expectedLocked)
+        XCTAssertTrue(helper.series[1].points.allSatisfy(\.additionalValues.isEmpty))
+        XCTAssertEqual(helper.series[2].points.count, expectedLeverage.count)
+        for (point, expected) in zip(helper.series[2].points, expectedLeverage) {
+            XCTAssertNil(point.y, "Leverage point must not plot on the primary Capital dollar Y-axis")
+            XCTAssertEqual(point.additionalValues, [expected], "Leverage point must bind to additionalAxes[0]")
+        }
+
         let ax = helper.makeChartDescriptor()
         XCTAssertEqual(ax.series.count, 3)
         XCTAssertEqual(ax.series[0].name, "Cash")
@@ -132,28 +150,24 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         // Secondary axis formats leverage with "x"
         let levAxis = try XCTUnwrap(ax.additionalAxes.first as? AXNumericDataAxisDescriptor)
         XCTAssertEqual(levAxis.title, "Leverage")
+        XCTAssertEqual(levAxis.range, 0...6.0)
         XCTAssertEqual(levAxis.valueDescriptionProvider(4.8), "4.80x")
 
         // Primary series (Cash & Margin Locked) plot on the Capital dollar Y-axis
         for point in ax.series[0].dataPoints {
             XCTAssertNotNil(point.yValue)
-            XCTAssertTrue(point.additionalValues.isEmpty)
         }
         for point in ax.series[1].dataPoints {
             XCTAssertNotNil(point.yValue)
-            XCTAssertTrue(point.additionalValues.isEmpty)
         }
 
-        // Leverage data points bind to additionalAxes[0] via additionalValues and do not plot on Capital Y-axis
-        let expectedLeverage = [2.0, 3.5, 4.8]
+        // Native AXDataPoint does not expose a public getter for additionalValues; verify via public API
+        // that Leverage points omit the primary Y-axis value and carry formatted leverage labels.
         XCTAssertEqual(ax.series[2].dataPoints.count, expectedLeverage.count)
         for (point, expected) in zip(ax.series[2].dataPoints, expectedLeverage) {
             XCTAssertNil(point.yValue, "Leverage point must not plot on the primary Capital dollar Y-axis")
-            XCTAssertEqual(point.additionalValues.count, 1, "Leverage point must supply one additionalValues entry")
-            let boundValue = try XCTUnwrap(point.additionalValues.first).__number
-            XCTAssertEqual(boundValue, expected, accuracy: 0.001)
+            XCTAssertTrue(point.label?.contains(String(format: "%.2fx", expected)) == true)
         }
-        XCTAssertTrue(ax.series[2].dataPoints.last?.label?.contains("4.80x") == true)
     }
 
     func testExplicitAdditionalAxisIndexBindsAdditionalValuesAndPreservesEquatable() throws {
@@ -182,13 +196,140 @@ final class AccessibleChartDescriptorTests: XCTestCase {
             )
         )
 
-        XCTAssertEqual(descriptor.series[1].points[0], AccessibleChartPoint(x: baseDate.timeIntervalSinceReferenceDate, y: nil, additionalValues: [1.5], label: "\(formatTooltipDate("2025-02-01")): 1.50x"))
+        XCTAssertEqual(descriptor.series[0].points.map(\.y), [5000.0, 5500.0])
+        XCTAssertTrue(descriptor.series[0].points.allSatisfy(\.additionalValues.isEmpty))
+        XCTAssertEqual(
+            descriptor.series[1].points[0],
+            AccessibleChartPoint(
+                x: baseDate.timeIntervalSinceReferenceDate,
+                y: nil,
+                additionalValues: [1.5],
+                label: "\(formatTooltipDate("2025-02-01")): 1.50x"
+            )
+        )
+        XCTAssertEqual(
+            descriptor.series[1].points[1],
+            AccessibleChartPoint(
+                x: baseDate.addingTimeInterval(86_400).timeIntervalSinceReferenceDate,
+                y: nil,
+                additionalValues: [2.25],
+                label: "\(formatTooltipDate("2025-02-02")): 2.25x"
+            )
+        )
         XCTAssertNotEqual(descriptor.series[1].points[0], descriptor.series[1].points[1])
 
         let ax = descriptor.makeChartDescriptor()
+        XCTAssertEqual(ax.additionalAxes.count, 1)
+        let levAxis = try XCTUnwrap(ax.additionalAxes.first as? AXNumericDataAxisDescriptor)
+        XCTAssertEqual(levAxis.title, "Leverage")
+        XCTAssertEqual(levAxis.range, 0...5.0)
+        XCTAssertNotNil(ax.series[0].dataPoints.last?.yValue)
         let leveragePoint = try XCTUnwrap(ax.series[1].dataPoints.last)
         XCTAssertNil(leveragePoint.yValue)
-        XCTAssertEqual(try XCTUnwrap(leveragePoint.additionalValues.first).__number, 2.25, accuracy: 0.001)
+        XCTAssertTrue(leveragePoint.label?.contains("2.25x") == true)
+    }
+
+    func testInvalidOrAmbiguousAdditionalAxisIndexDoesNotFallBackToIndexZero() throws {
+        let baseDate = parseISODate("2025-03-01")
+        let rows = [
+            (date: baseDate, label: "2025-03-01", cash: 1000.0, leverage: 2.0, fundingRate: 0.05),
+            (date: baseDate.addingTimeInterval(86_400), label: "2025-03-02", cash: 1200.0, leverage: 3.0, fundingRate: 0.08),
+        ]
+
+        let negativeSpec = AccessibleSeriesSpec<(date: Date, label: String, cash: Double, leverage: Double, fundingRate: Double)>(
+            name: "NegativeIdx",
+            format: .percent,
+            additionalAxisIndex: -1
+        ) { $0.fundingRate }
+        let outOfBoundsSpec = AccessibleSeriesSpec<(date: Date, label: String, cash: Double, leverage: Double, fundingRate: Double)>(
+            name: "OutOfBoundsIdx",
+            format: .percent,
+            additionalAxisIndex: 2
+        ) { $0.fundingRate }
+
+        XCTAssertNil(negativeSpec.resolvedAdditionalAxisIndex(additionalAxesCount: 1))
+        XCTAssertNil(outOfBoundsSpec.resolvedAdditionalAxisIndex(additionalAxesCount: 1))
+
+        let singleAxisDescriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "Capital & Leverage",
+                summary: "Invalid index safety.",
+                points: rows,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "Capital",
+                yFormat: .currency(decimals: 2),
+                additionalAxes: [
+                    AccessibleChartNumericAxis(title: "Leverage", range: 0...5.0, format: .leverage)
+                ],
+                series: [
+                    AccessibleSeriesSpec(name: "Cash") { $0.cash },
+                    AccessibleSeriesSpec(name: "Leverage", format: .leverage, additionalAxisIndex: 0) { $0.leverage },
+                    negativeSpec,
+                    outOfBoundsSpec,
+                ]
+            )
+        )
+
+        XCTAssertEqual(singleAxisDescriptor.series[1].points.map(\.additionalValues), [[2.0], [3.0]])
+        for invalidSeriesIndex in [2, 3] {
+            for point in singleAxisDescriptor.series[invalidSeriesIndex].points {
+                XCTAssertNil(point.y, "Invalid additionalAxisIndex must not plot on the primary Y-axis")
+                XCTAssertTrue(point.additionalValues.isEmpty, "Invalid additionalAxisIndex must not silently fall back to index 0")
+                XCTAssertTrue(point.label?.contains("%") == true)
+            }
+        }
+
+        let singleAX = singleAxisDescriptor.makeChartDescriptor()
+        let primaryY = try XCTUnwrap(singleAX.yAxis)
+        XCTAssertEqual(primaryY.range.lowerBound, 1000.0, accuracy: 0.01)
+        XCTAssertEqual(primaryY.range.upperBound, 1200.0, accuracy: 0.01)
+        for invalidSeriesIndex in [2, 3] {
+            for point in singleAX.series[invalidSeriesIndex].dataPoints {
+                XCTAssertNil(point.yValue)
+            }
+        }
+
+        // When multiple additional axes exist, omitting additionalAxisIndex must not silently guess index 0
+        let ambiguousSpec = AccessibleSeriesSpec<(date: Date, label: String, cash: Double, leverage: Double, fundingRate: Double)>(
+            name: "Ambiguous",
+            format: .percent,
+            usesPrimaryYAxis: false
+        ) { $0.fundingRate }
+        let explicitSecondSpec = AccessibleSeriesSpec<(date: Date, label: String, cash: Double, leverage: Double, fundingRate: Double)>(
+            name: "Funding Rate",
+            format: .percent,
+            additionalAxisIndex: 1
+        ) { $0.fundingRate }
+
+        XCTAssertNil(ambiguousSpec.resolvedAdditionalAxisIndex(additionalAxesCount: 2))
+        XCTAssertEqual(explicitSecondSpec.resolvedAdditionalAxisIndex(additionalAxesCount: 2), 1)
+
+        let multiAxisDescriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "Capital, Leverage & Funding",
+                summary: "Multi-additional-axis chart.",
+                points: rows,
+                date: { $0.date },
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "Capital",
+                yFormat: .currency(decimals: 2),
+                additionalAxes: [
+                    AccessibleChartNumericAxis(title: "Leverage", range: 0...5.0, format: .leverage),
+                    AccessibleChartNumericAxis(title: "Funding", range: 0...0.2, format: .percent),
+                ],
+                series: [
+                    AccessibleSeriesSpec(name: "Cash") { $0.cash },
+                    AccessibleSeriesSpec(name: "Leverage", format: .leverage, additionalAxisIndex: 0) { $0.leverage },
+                    explicitSecondSpec,
+                    ambiguousSpec,
+                ]
+            )
+        )
+
+        XCTAssertEqual(multiAxisDescriptor.series[2].points.map(\.additionalValues), [[0.0, 0.05], [0.0, 0.08]])
+        XCTAssertTrue(multiAxisDescriptor.series[2].points.allSatisfy { $0.y == nil })
+        XCTAssertTrue(multiAxisDescriptor.series[3].points.allSatisfy { $0.y == nil && $0.additionalValues.isEmpty })
     }
 
     // MARK: - Categorical Sector / Pie Chart (No 6-Slice Truncation)
