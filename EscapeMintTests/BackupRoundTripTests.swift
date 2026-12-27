@@ -479,4 +479,72 @@ final class BackupRoundTripTests: XCTestCase {
         XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
         XCTAssertLessThan(elapsed, .seconds(10), "40-fund preflight + merge + replace took too long: \(elapsed)")
     }
+
+    /// Replace All on an iCloud store writes `.synced-funds` from staged bytes and records
+    /// live `localFunds` metadata in `sync-manifest` so subsequent migration hits the fast path.
+    func testReplaceAllRecordsLiveLocalMetadataForICloudSyncFastPath() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-icloud-replace-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let cloud = dir.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = dir.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        let backupFunds = [
+            BackupFund(
+                id: "\(platform!)-sync1",
+                platform: platform,
+                ticker: "sync1",
+                config: config,
+                entries: [FundEntry(date: "2025-01-01", value: 100, action: .BUY, amount: 100)]
+            ),
+            BackupFund(
+                id: "\(platform!)-sync2",
+                platform: platform,
+                ticker: "sync2",
+                config: config,
+                entries: [FundEntry(date: "2025-01-02", value: 250, action: .BUY, amount: 250)]
+            )
+        ]
+        let backupURL = dir.appending(path: "icloud-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: backupFunds, backupDate: "2025-02-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let fm = BackupICloudDocumentsFileManager(localDocuments: localDocuments)
+        let iCloudStore = FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm)
+        let prepared = try await iCloudStore.prepareBackupImport(from: backupURL)
+        try FileManager.default.removeItem(at: backupURL)
+
+        let replaced = try await iCloudStore.replaceAllFunds(from: prepared)
+        XCTAssertEqual(replaced, 2)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: synced.appending(path: "sync-manifest", directoryHint: .notDirectory).path(percentEncoded: false)
+        ))
+
+        try await iCloudStore.migrateToICloudIfNeeded()
+        let stats = await iCloudStore.lastMigrationStats
+        XCTAssertEqual(stats.fastPathSkippedFunds, 2, "Replace All must record live local metadata so next migration skips unchanged funds")
+        XCTAssertEqual(stats.contentByteReads, 0)
+        XCTAssertEqual(stats.configJSONDecodes, 0)
+    }
+}
+
+private final class BackupICloudDocumentsFileManager: FileManager, @unchecked Sendable {
+    private let localDocuments: URL
+
+    init(localDocuments: URL) {
+        self.localDocuments = localDocuments
+        super.init()
+    }
+
+    override func urls(
+        for directory: FileManager.SearchPathDirectory,
+        in domainMask: FileManager.SearchPathDomainMask
+    ) -> [URL] {
+        directory == .documentDirectory ? [localDocuments] : super.urls(for: directory, in: domainMask)
+    }
 }

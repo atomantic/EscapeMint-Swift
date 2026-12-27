@@ -1526,7 +1526,7 @@ actor FundStore {
 
     /// The local copy and iCloud were just written with the same funds.
     private func recordAllFundsSynced(_ funds: [StagedBackupFund]) {
-        guard isICloud, let synced = syncedCopyDirectory() else { return }
+        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory() else { return }
         do {
             if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) { try fileManager.removeItem(at: synced) }
             try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
