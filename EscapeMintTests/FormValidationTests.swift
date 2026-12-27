@@ -22,6 +22,41 @@ final class FormValidationTests: XCTestCase {
         XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "brk.b"))
     }
 
+    func testFundIdentityFieldAccessibilityHintCoversEmptyUnsafeAndValidValues() {
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: ""),
+            "Platform is required."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: " \n\t "),
+            "Platform is required."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: "   "),
+            "Ticker is required."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: "robin/hood"),
+            "Platform cannot contain slashes or null characters."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: "tqqq\\x"),
+            "Ticker cannot contain slashes or null characters."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: "tq\0qq"),
+            "Ticker cannot contain slashes or null characters."
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: "robinhood"),
+            ""
+        )
+        XCTAssertEqual(
+            fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: "BRK.B"),
+            ""
+        )
+    }
+
     // MARK: - Bounded Integer Validation
 
     func testBoundedIntegerValidationRejectsOutOfRangeAndAllowsBlanks() {

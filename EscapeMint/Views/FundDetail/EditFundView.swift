@@ -280,21 +280,11 @@ struct EditFundView: View {
     }
 
     private var platformAccessibilityHint: String {
-        let clean = platform.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty { return "Platform is required." }
-        if !FundStore.isSafeFundID(clean) {
-            return "Platform cannot contain slashes or null characters."
-        }
-        return ""
+        fundIdentityFieldAccessibilityHint(fieldName: "Platform", value: platform)
     }
 
     private var tickerAccessibilityHint: String {
-        let clean = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty { return "Ticker is required." }
-        if !FundStore.isSafeFundID(clean) {
-            return "Ticker cannot contain slashes or null characters."
-        }
-        return ""
+        fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: ticker)
     }
 
     private func invalidNumericFieldNames(in tab: Int) -> [String] {
@@ -302,26 +292,9 @@ struct EditFundView: View {
         case 0:
             return isValidNumericInput(dollarDecimals, kind: .dollarDecimals) ? [] : ["Dollar decimals"]
         case 1:
-            let checks: [(String, String, NumericFieldKind)] = [
-                ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .nonNegativeDays),
-                ("Min DCA", fields.inputMin, .decimal),
-                ("Mid DCA", fields.inputMid, .decimal),
-                ("Max DCA", fields.inputMax, .decimal),
-                ("Max threshold", fields.maxAtPct, .decimal),
-            ]
-            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+            return fields.invalidDCAFieldNames()
         case 2:
-            var checks: [(String, String, NumericFieldKind)] = [
-                ("Min profit", fields.minProfit, .decimal),
-            ]
-            if isTradingFund && fields.fallbackEnabled {
-                checks += [
-                    ("Drawdown", fields.fallbackDrawdownPct, .decimal),
-                    ("Moving average", fields.fallbackMADays, .positiveDays),
-                ]
-            }
-            return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
+            return fields.invalidOptionsFieldNames(isTradingFund: isTradingFund)
         default:
             return []
         }
@@ -375,17 +348,8 @@ struct EditFundView: View {
             0: [(dollarDecimals, .dollarDecimals)],
         ]
         if isTradingFund {
-            tabs[1] = [
-                (fields.targetApy, .decimal), (fields.intervalDays, .nonNegativeDays), (fields.inputMin, .decimal),
-                (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
-            ]
-            var optionsChecks: [(String, NumericFieldKind)] = [
-                (fields.minProfit, .decimal),
-            ]
-            if fields.fallbackEnabled {
-                optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .positiveDays)]
-            }
-            tabs[2] = optionsChecks
+            tabs[1] = fields.dcaValidationChecks
+            tabs[2] = fields.optionsValidationChecks(isTradingFund: isTradingFund)
         }
         return FormTabValidation.validate(
             tabs: tabs,

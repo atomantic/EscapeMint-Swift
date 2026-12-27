@@ -359,6 +359,16 @@ func fundIdentityValidationError(platform: String, ticker: String) -> String? {
     return nil
 }
 
+/// VoiceOver accessibility hint for a fund identity field (Platform or Ticker), shared by create and edit forms.
+func fundIdentityFieldAccessibilityHint(fieldName: String, value: String) -> String {
+    let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if clean.isEmpty { return "\(fieldName) is required." }
+    if !FundStore.isSafeFundID(clean) {
+        return "\(fieldName) cannot contain slashes or null characters."
+    }
+    return ""
+}
+
 /// Represents a validation problem on an inactive form tab so the active tab can summarize it
 /// and offer a quick jump action (WCAG 2.2 SC 3.3.1).
 struct TabValidationIssue: Identifiable, Equatable {
