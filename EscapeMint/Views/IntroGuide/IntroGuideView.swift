@@ -200,7 +200,7 @@ struct IntroGuideView: View {
         case .crossBullet(let str):
             HStack(alignment: .top, spacing: 8) {
                 Text("\u{2717}")
-                    .font(.body).foregroundStyle(.red)
+                    .font(.body).foregroundStyle(.destructiveText)
                 Text(str)
                     .font(.body).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -218,23 +218,23 @@ struct IntroGuideView: View {
         case .warning(let str):
             HStack(alignment: .top, spacing: 8) {
                 Text("!")
-                    .font(.callout).fontWeight(.bold).foregroundStyle(.orange)
+                    .font(.callout).fontWeight(.bold).foregroundStyle(.warningText)
                     .frame(width: 20, height: 20)
-                    .background(Color.orange.opacity(0.2))
+                    .background(Color.warningText.opacity(0.15))
                     .clipShape(.rect(cornerRadius: 4))
                 Text(str)
-                    .font(.callout).foregroundStyle(.orange)
+                    .font(.callout).foregroundStyle(.warningText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(12)
-            .background(Color.orange.opacity(0.1))
-            .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+            .background(Color.warningText.opacity(0.1))
+            .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.warningText.opacity(0.35), lineWidth: 1) }
             .clipShape(.rect(cornerRadius: 8))
 
         case .link(let text, let label):
             HStack(spacing: 4) {
                 Text(text).font(.body).foregroundStyle(.textSecondary)
-                Text(label).font(.body).foregroundStyle(.blue)
+                Text(label).font(.body).foregroundStyle(.infoText)
             }
         }
     }
@@ -242,8 +242,8 @@ struct IntroGuideView: View {
     private func labelColor(_ c: IntroLabelColor) -> Color {
         switch c {
         case .green: return .mint
-        case .blue: return .blue
-        case .amber: return .orange
+        case .blue: return .infoText
+        case .amber: return .warningText
         }
     }
 
@@ -277,19 +277,19 @@ struct IntroGuideView: View {
     private var disclaimerBanner: some View {
         HStack(alignment: .top, spacing: 10) {
             Text("!")
-                .font(.title3).fontWeight(.bold).foregroundStyle(.orange)
+                .font(.title3).fontWeight(.bold).foregroundStyle(.warningText)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Financial Disclaimer")
-                    .font(.callout).fontWeight(.semibold).foregroundStyle(.orange)
+                    .font(.callout).fontWeight(.semibold).foregroundStyle(.warningText)
                 Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
                     .font(.caption).foregroundStyle(.textSecondary)
                 Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
-                    .font(.caption).fontWeight(.medium).foregroundStyle(.orange)
+                    .font(.caption).fontWeight(.medium).foregroundStyle(.warningText)
             }
         }
         .padding(12)
-        .background(Color.orange.opacity(0.1))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+        .background(Color.warningText.opacity(0.1))
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.warningText.opacity(0.35), lineWidth: 1) }
         .clipShape(.rect(cornerRadius: 8))
     }
 
@@ -345,7 +345,7 @@ struct IntroGuideView: View {
                         Text("Next \u{2192}")
                             .font(.callout).fontWeight(.medium)
                     }
-                    .buttonStyle(.borderedProminent).tint(.mint)
+                    .prominentMintButton()
                 } else {
                     Button {
                         introCompleted = true
@@ -367,7 +367,7 @@ struct IntroGuideView: View {
                         Text("Go to Dashboard \u{2192}")
                             .font(.callout).fontWeight(.medium)
                     }
-                    .buttonStyle(.borderedProminent).tint(.mint)
+                    .prominentMintButton()
                 }
             }
             .padding(.horizontal, 20).padding(.vertical, 10)

@@ -48,7 +48,7 @@ struct StatBox: View {
     HStack {
         StatBox(label: "Size", value: "$1,510")
         StatBox(label: "Realized", value: "+18.4%", color: .mint, trend: .gain)
-        StatBox(label: "Liquid", value: "-3.1%", color: .red, trend: .loss)
+        StatBox(label: "Liquid", value: "-3.1%", color: .destructiveText, trend: .loss)
     }
     .padding()
     .background(Color.bg)

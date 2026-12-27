@@ -41,7 +41,7 @@ struct ClosedFundStateCard: View {
                 }
                 GridRow {
                     StatBox(label: "Duration", value: "\(cm.durationDays) days", showCard: false)
-                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .red : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
+                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .destructiveText : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
                 }
             }
         }
@@ -174,14 +174,14 @@ struct ChartBoundsButton: View {
                     }
                 }
                 if let errorText {
-                    Text(errorText).font(.caption2).foregroundStyle(Color.red)
+                    Text(errorText).font(.caption2).foregroundStyle(.destructiveText)
                 }
                 HStack {
                     Button("Clear") {
                         saveBounds(ChartBounds())
                         showPopover = false
                     }
-                    .font(.caption).foregroundStyle(.red)
+                    .font(.caption).foregroundStyle(.destructiveText)
                     Spacer()
                     Button("Apply") {
                         guard case .success(let newBounds) = input else { return }

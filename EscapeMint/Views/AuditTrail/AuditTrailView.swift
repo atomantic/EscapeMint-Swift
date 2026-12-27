@@ -136,7 +136,7 @@ struct AuditTrailView: View {
         let netFlow = s.buys - s.sells
         MetricCard(label: "Entries", value: "\(s.entries.count)")
         MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+        MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .destructiveText, trend: s.sells > 0 ? .outflow : .neutral)
         MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
         MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
     }

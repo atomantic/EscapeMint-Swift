@@ -273,7 +273,7 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
                     .font(.caption2).fontWeight(.bold)
                     .foregroundStyle(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(badge.isBuy ? Color.accentFill : Color.red)
+                    .background(badge.isBuy ? Color.accentFill : Color.destructiveFill)
                     .clipShape(.rect(cornerRadius: 3))
                     .position(x: plotArea.origin.x + xPos,
                               y: plotArea.origin.y + yPos + (badge.isBuy ? 16 : -16))
@@ -889,12 +889,12 @@ struct ModeComparisonChart: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(spacing: 12) {
                         modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {
                         modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 }
 

@@ -140,7 +140,7 @@ func fundFormTipField(_ label: String, tip: String, text: Binding<String>, place
                     .accessibilityHint(errorText ?? "")
             }
             if let errorText {
-                Text(errorText).font(.caption).foregroundStyle(Color.red)
+                Text(errorText).font(.caption).foregroundStyle(.destructiveText)
             }
         }
         .frame(maxWidth: .infinity)

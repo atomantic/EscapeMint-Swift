@@ -61,7 +61,7 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
 
 @MainActor @ViewBuilder
 func cashEntryAmountFooter(errorMessage: String? = nil) -> some View {
-    if let errorMessage { Text(errorMessage).foregroundStyle(.red) }
+    if let errorMessage { Text(errorMessage).foregroundStyle(.destructiveText) }
     else { Text("Positive amount = deposit, negative = withdraw") }
 }
 
@@ -243,7 +243,7 @@ struct FormValidationBanner: View {
                         HStack(alignment: .center, spacing: 8) {
                             Label(issue.message, systemImage: "exclamationmark.triangle.fill")
                                 .font(.callout)
-                                .foregroundStyle(Color.red)
+                                .foregroundStyle(.destructiveText)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
                             Button("Go to \(issue.tabName)") {
@@ -394,7 +394,7 @@ func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholde
                 .accessibilityHint(errorText ?? "")
         }
         if let errorText {
-            Text(errorText).font(.caption).foregroundStyle(Color.red)
+            Text(errorText).font(.caption).foregroundStyle(.destructiveText)
         }
     }
     .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })

@@ -311,7 +311,7 @@ private struct BannerCardView: View {
                                 .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                                .background(Color.bannerPillFill, in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -328,7 +328,7 @@ private struct BannerCardView: View {
                                 .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                                .background(Color.bannerPillEmphasisFill, in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

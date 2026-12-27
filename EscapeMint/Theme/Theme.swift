@@ -71,6 +71,52 @@ extension Color {
         dark: Color(red: 153/255, green: 27/255, blue: 27/255)     // red-800
     )
     static let bannerBorder = Color.white.opacity(0.18)
+
+    /// Dark translucent pill fills over semantic banner backgrounds so Copy and Retry
+    /// pills exceed WCAG 2.2 SC 1.4.3 (>= 8.12:1 with white text across all severities).
+    static let bannerPillFill = Color(
+        light: Color.black.opacity(0.28),
+        dark: Color.black.opacity(0.28),
+        lightHighContrast: Color.black.opacity(0.42),
+        darkHighContrast: Color.black.opacity(0.42)
+    )
+    static let bannerPillEmphasisFill = Color(
+        light: Color.black.opacity(0.40),
+        dark: Color.black.opacity(0.40),
+        lightHighContrast: Color.black.opacity(0.55),
+        darkHighContrast: Color.black.opacity(0.55)
+    )
+
+    /// Unfilled track color for custom sliders and inactive step indicators
+    /// (>= 3.63:1 against `bg` and `bgCard` in Light and Dark modes).
+    static let sliderTrackBackground = Color(
+        light: Color(red: 118/255, green: 132/255, blue: 152/255),          // #768498
+        dark: Color(red: 110/255, green: 128/255, blue: 152/255),           // #6E8098
+        lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255), // #475569
+        darkHighContrast: Color(red: 148/255, green: 163/255, blue: 184/255) // #94A3B8
+    )
+
+    // Adaptive chart series tokens (>= 3.0:1 SC 1.4.11 on bg and bgCard)
+    static let chartGold = Color(
+        light: Color(red: 161/255, green: 98/255, blue: 7/255),     // #A16207 (yellow-700)
+        dark: Color(red: 250/255, green: 204/255, blue: 21/255)     // #FACC15 (yellow-400)
+    )
+    private static let chartPink = Color(
+        light: Color(red: 190/255, green: 24/255, blue: 93/255),    // #BE185D (pink-700)
+        dark: Color(red: 244/255, green: 114/255, blue: 182/255)    // #F472B6 (pink-400)
+    )
+    private static let chartCyan = Color(
+        light: Color(red: 14/255, green: 116/255, blue: 144/255),   // #0E7490 (cyan-700)
+        dark: Color(red: 34/255, green: 211/255, blue: 238/255)     // #22D3EE (cyan-400)
+    )
+    private static let chartGreen = Color(
+        light: Color(red: 21/255, green: 128/255, blue: 61/255),    // #15803D (green-700)
+        dark: Color(red: 74/255, green: 222/255, blue: 128/255)     // #4ADE80 (green-400)
+    )
+    private static let chartIndigo = Color(
+        light: Color(red: 67/255, green: 56/255, blue: 202/255),    // #4338CA (indigo-700)
+        dark: Color(red: 129/255, green: 140/255, blue: 248/255)    // #818CF8 (indigo-400)
+    )
 }
 
 // MARK: - ShapeStyle Theme Accessors
@@ -78,15 +124,17 @@ extension Color {
 /// Forward app `Color` palette tokens onto `ShapeStyle` so callers can use
 /// concise dot-syntax in `ShapeStyle`-based modifiers (e.g. `.foregroundStyle(.textPrimary)`).
 /// Shared tokens (`mint`, `brandMint`, `accentFill`, `onAccentFill`, `mintDark`,
-/// `bgInput`, `textSecondary`) are forwarded in `Shared/DesignTokens.swift`.
+/// `destructiveText`, `destructiveFill`, `warningText`, `infoText`, `bgInput`,
+/// `textSecondary`) are forwarded in `Shared/DesignTokens.swift`.
 extension ShapeStyle where Self == Color {
     // Backgrounds
     static var bg: Color { Color.bg }
     static var bgCard: Color { Color.bgCard }
 
-    // Borders
+    // Borders & tracks
     static var controlBorder: Color { Color.controlBorder }
     static var cardBorder: Color { Color.cardBorder }
+    static var sliderTrackBackground: Color { Color.sliderTrackBackground }
 
     // Text
     static var textPrimary: Color { Color.textPrimary }
@@ -94,6 +142,7 @@ extension ShapeStyle where Self == Color {
 
     // Charts
     static var investedPurple: Color { Color.investedPurple }
+    static var chartGold: Color { Color.chartGold }
 
     // Semantic banners
     static var bannerSuccess: Color { Color.bannerSuccess }
@@ -101,6 +150,8 @@ extension ShapeStyle where Self == Color {
     static var bannerWarning: Color { Color.bannerWarning }
     static var bannerError: Color { Color.bannerError }
     static var bannerBorder: Color { Color.bannerBorder }
+    static var bannerPillFill: Color { Color.bannerPillFill }
+    static var bannerPillEmphasisFill: Color { Color.bannerPillEmphasisFill }
 }
 
 // MARK: - Chart Color Palettes
@@ -111,9 +162,11 @@ extension Color {
         .blue, .green, .orange, .purple, .pink, .cyan, .brown, .indigo
     ]
 
-    /// Distinct hues for per-fund time-series series, cycled by index.
+    /// Distinct adaptive hues for per-fund time-series series, cycled by index.
+    /// Every entry meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) on `bg` and `bgCard`.
     static let fundPalette: [Color] = [
-        .blue, .mint, .orange, .purple, .pink, .cyan, .yellow, .green, .red, .indigo
+        .infoText, .mint, .warningText, .investedPurple, .chartPink,
+        .chartCyan, .chartGold, .chartGreen, .destructiveText, .chartIndigo
     ]
 }
 
@@ -264,6 +317,19 @@ extension View {
                 alignment: alignment
             )
             .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Prominent Accent Buttons
+
+extension View {
+    /// Standardized prominent primary button using `accentFill` background and
+    /// `onAccentFill` foreground (>= 6.44:1 standard, >= 6.99:1 Increase Contrast).
+    func prominentMintButton() -> some View {
+        self
+            .buttonStyle(.borderedProminent)
+            .tint(.accentFill)
+            .foregroundStyle(.onAccentFill)
     }
 }
 

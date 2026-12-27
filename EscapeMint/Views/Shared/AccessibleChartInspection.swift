@@ -156,14 +156,18 @@ struct ChartReadoutBanner: View {
                         HStack(spacing: 3) {
                             Circle()
                                 .fill(line.color)
-                                .frame(width: 5, height: 5)
+                                .overlay {
+                                    Circle()
+                                        .stroke(Color.controlBorder, lineWidth: 0.75)
+                                }
+                                .frame(width: 6, height: 6)
                             Text("\(line.label):")
                                 .font(.caption2)
                                 .foregroundStyle(.textMuted)
                             Text(line.value)
                                 .font(.caption2.weight(.medium))
                                 .monospacedDigit()
-                                .foregroundStyle(line.color)
+                                .foregroundStyle(.textPrimary)
                         }
                         .fixedSize()
                     }

@@ -134,7 +134,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     } label: {
                         Text("Normalize to 100%")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                             .tagBadge(background: Color.orange.opacity(0.16))
@@ -148,7 +148,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             if showNormalizeButton {
                 Text("Weights are automatically normalized to 100% in simulation.")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("allocation-normalize-note")
             }
@@ -191,7 +191,6 @@ struct BacktestConfigPanel: View, SizeClassAware {
     private var allocationBar: some View {
         let segments = allocationBarSegments
         let scale = max(1.0, draftConfig.totalAllocation)
-        let narrowSegments = segments.filter { ($0.pct / scale) < 0.15 }
 
         VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
@@ -206,23 +205,6 @@ struct BacktestConfigPanel: View, SizeClassAware {
                                 ZStack {
                                     Rectangle().fill(segment.color)
                                     Rectangle().stroke(Color.bgCard.opacity(0.6), lineWidth: 0.75)
-                                    // The bar is a fixed 20pt tall, so its labels can't scale with
-                                    // Dynamic Type. Show text inline on wide slices and list narrow
-                                    // slices (< 15%) in the compact legend below so no slice relies
-                                    // on color alone.
-                                    if fraction >= 0.20 {
-                                        Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
-                                            .font(.caption2.weight(.bold))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                            .foregroundStyle(.white)
-                                    } else if fraction >= 0.15 {
-                                        Text("\(Int((segment.pct * 100).rounded()))%")
-                                            .font(.caption2.weight(.bold))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.8)
-                                            .foregroundStyle(.white)
-                                    }
                                 }
                                 .frame(width: width)
                             }
@@ -230,16 +212,16 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     }
                 }
             }
-            .frame(height: 20)
+            .frame(height: 12)
             .clipShape(.rect(cornerRadius: 4))
 
-            if !narrowSegments.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 6)], alignment: .leading, spacing: 3) {
-                    ForEach(narrowSegments, id: \.label) { segment in
-                        HStack(spacing: 3) {
+            if !segments.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 3) {
+                    ForEach(segments, id: \.label) { segment in
+                        HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(segment.color)
-                                .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.textPrimary.opacity(0.35), lineWidth: 0.75) }
+                                .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.controlBorder, lineWidth: 0.75) }
                                 .frame(width: 8, height: 8)
                             Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
@@ -570,7 +552,7 @@ private struct CompactSlider: View {
 
             ZStack(alignment: .leading) {
                 // Track background
-                Capsule().fill(Color.textMuted.opacity(0.15))
+                Capsule().fill(Color.sliderTrackBackground)
                     .frame(height: trackH)
                 // Filled track
                 Capsule().fill(tint)

@@ -108,7 +108,7 @@ struct CreateFundView: View {
             let showAsError = hasEditedIdentity || !platform.isEmpty || !ticker.isEmpty
             Label(identityError, systemImage: showAsError ? "exclamationmark.triangle" : "info.circle")
                 .font(.callout)
-                .foregroundStyle(showAsError ? Color.red : Color.textSecondary)
+                .foregroundStyle(showAsError ? Color.destructiveText : Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -122,7 +122,7 @@ struct CreateFundView: View {
         if let creationConflict {
             Label(creationConflict, systemImage: "exclamationmark.triangle")
                 .font(.callout)
-                .foregroundStyle(Color.red)
+                .foregroundStyle(Color.destructiveText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -468,8 +468,7 @@ struct CreateFundView: View {
                 Button("Create Fund") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate || isSaving)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
             }
             .padding(16)
         }

@@ -185,7 +185,7 @@ struct PlatformsView: View {
                 Label("Add Fund", systemImage: "plus.circle.fill")
                     .font(.callout).fontWeight(.medium)
             }
-            .buttonStyle(.borderedProminent).tint(.mint)
+            .prominentMintButton()
         }
     }
 
@@ -210,7 +210,7 @@ struct PlatformsView: View {
                         .font(.headline)
                         .disabled(isRenamingPlatform)
                     Button("Save") { renamePlatform(from: info.name, to: editName) }
-                        .buttonStyle(.borderedProminent).tint(.mint)
+                        .prominentMintButton()
                         .disabled(isRenamingPlatform || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") { editingPlatform = nil }
                         .buttonStyle(.bordered)

@@ -227,7 +227,7 @@ struct SettingsView: View {
             if let error = auth.settingError {
                 Text(error)
                     .font(.footnote)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.destructiveText)
             }
         } header: {
             Text("Security")
@@ -303,7 +303,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Label(monitoringError, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                         Button("Retry Live Sync") {
                             ICloudSyncMonitor.shared.retryMonitoring()
                         }

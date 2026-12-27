@@ -144,13 +144,13 @@ struct GuidedAddEntryContent: View {
                     .fontWeight(.semibold)
                     .padding(.horizontal, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentMintButton()
                 .disabled(isSaving || !model.currentStepNumbersValid || (model.step == 1 && !model.canAdvanceFromStep1))
             } else {
                 if model.withdrawalIsTooLarge {
                     Text(cashWithdrawalTooLargeMessage)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.destructiveText)
                 }
                 Button {
                     onSave()
@@ -159,7 +159,7 @@ struct GuidedAddEntryContent: View {
                         .fontWeight(.semibold)
                         .padding(.horizontal, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentMintButton()
                 .disabled(isSaving || !model.canSave)
             }
         }
@@ -318,7 +318,7 @@ private struct BigDollarInput: View {
             if !isValid {
                 Text("Check number")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.destructiveText)
                     .padding(.horizontal, 4)
             }
         }

@@ -827,7 +827,7 @@ struct MacContentView: View {
                                 ProgressView().controlSize(.small)
                             } else if ICloudSyncMonitor.shared.monitoringError != nil {
                                 Image(systemName: "exclamationmark.icloud")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(.warningText)
                                     .font(.callout)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
@@ -851,7 +851,7 @@ struct MacContentView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(monitoringError, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry Live Sync") {
                         ICloudSyncMonitor.shared.retryMonitoring()
@@ -871,9 +871,9 @@ struct MacContentView: View {
                     if store.actionableFunds.count > 0 {
                         Spacer()
                         Text("\(store.actionableFunds.count)")
-                            .font(.caption2).fontWeight(.bold).foregroundStyle(.white)
+                            .font(.caption2).fontWeight(.bold).foregroundStyle(.onAccentFill)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.red, in: .rect(cornerRadius: 8))
+                            .background(Color.destructiveFill, in: .rect(cornerRadius: 8))
                     }
                 }
                 .tag(NavItem.dashboard)

@@ -58,7 +58,7 @@ struct NumericFieldRow: View {
             if let validationError {
                 Text(validationError)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.destructiveText)
             } else if let formulaHint {
                 Text(formulaHint)
                     .font(.caption)
@@ -151,7 +151,7 @@ struct QuickEntryFormContent: View {
                         .foregroundStyle(.textPrimary)
                 } else {
                     Text("—")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.destructiveText)
                 }
             }
         } footer: {

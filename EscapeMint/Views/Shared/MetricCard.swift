@@ -4,16 +4,16 @@ import SwiftUI
 
 enum MetricAccessibility {
     /// VoiceOver announces gain/loss direction so it isn't conveyed by color alone.
-    /// When the value is colored `.mint` (gain) or `.red` (loss), append a spoken
-    /// direction derived from the leading `"-"` in the value string. Callers that
-    /// want explicit wording can pass `explicitDirection`.
+    /// When the value is colored `.mint` (gain) or `.destructiveText`/`.red` (loss),
+    /// append a spoken direction derived from the leading `"-"` in the value string.
+    /// Callers that want explicit wording can pass `explicitDirection`.
     static func directionSuffix(
         value: String,
         color: Color?,
         explicitDirection: String? = nil
     ) -> String {
         if let explicitDirection { return ", \(explicitDirection)" }
-        guard color == .mint || color == .red else { return "" }
+        guard color == .mint || color == .destructiveText || color == .red else { return "" }
         return value.trimmingCharacters(in: .whitespaces).hasPrefix("-") ? ", loss" : ", gain"
     }
 
@@ -165,7 +165,7 @@ struct MetricCard: View {
     HStack {
         MetricCard(label: "Total Value", value: "$12,480", sub: "+$1,240", tooltip: "Current market value of all positions")
         MetricCard(label: "Liquid APY", value: "24.8%", color: .mint, trend: .gain)
-        MetricCard(label: "Drawdown", value: "-8.2%", color: .red, trend: .loss)
+        MetricCard(label: "Drawdown", value: "-8.2%", color: .destructiveText, trend: .loss)
     }
     .padding()
     .background(Color.bg)
