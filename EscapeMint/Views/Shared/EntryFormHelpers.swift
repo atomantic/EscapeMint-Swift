@@ -431,7 +431,7 @@ func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
     return input
 }
 
-/// Per-step formula validation for `GuidedAddEntryView`.
+/// Per-step formula validation for `GuidedAddEntryContent`.
 /// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
 func guidedStepNumbersAreValid(
     step: Int,
