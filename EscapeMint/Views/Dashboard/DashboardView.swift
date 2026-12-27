@@ -234,6 +234,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var cashFundCount: Int = 0
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var tableColumnScaleMetric: CGFloat = 100
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -1120,15 +1121,23 @@ struct DashboardView: View, SizeClassAware {
     private func fundTable(summaries: [FundSummary]) -> some View {
         if !summaries.isEmpty {
             let cols = tableColumns
+            let scale = tableColumnScaleMetric / 100
+            let scaledWidths = cols.map { ($0.minWidth * scale).rounded() }
+            let totalMinWidth = max(
+                (Self.fundTableMinWidth * scale).rounded(),
+                scaledWidths.reduce(CGFloat(0), +)
+                    + CGFloat(max(cols.count - 1, 0)) * 8
+                    + 24
+            )
             ScrollView(.horizontal, showsIndicators: true) {
                 VStack(spacing: 0) {
                     // Header
                     Grid(horizontalSpacing: 8) {
                         GridRow {
-                            ForEach(cols, id: \.label) { col in
+                            ForEach(Array(cols.enumerated()), id: \.offset) { index, col in
                                 Text(col.label)
                                     .lineLimit(1)
-                                    .frame(minWidth: col.minWidth, maxWidth: .infinity, alignment: col.alignment)
+                                    .frame(minWidth: scaledWidths[index], maxWidth: .infinity, alignment: col.alignment)
                             }
                         }
                     }
@@ -1153,52 +1162,52 @@ struct DashboardView: View, SizeClassAware {
                                                 .background(Color.bgInput, in: .rect(cornerRadius: 3))
                                         }
                                     }
-                                    .frame(minWidth: cols[0].minWidth, maxWidth: .infinity, alignment: .leading)
+                                    .frame(minWidth: scaledWidths[0], maxWidth: .infinity, alignment: .leading)
                                     Text(s.fund.platform)
                                         .foregroundStyle(.textSecondary)
                                         .lineLimit(1)
-                                        .frame(minWidth: cols[1].minWidth, maxWidth: .infinity, alignment: .leading)
+                                        .frame(minWidth: scaledWidths[1], maxWidth: .infinity, alignment: .leading)
                                     Text(s.features.label)
                                         .foregroundStyle(.textMuted)
                                         .lineLimit(1)
-                                        .frame(minWidth: cols[2].minWidth, maxWidth: .infinity, alignment: .leading)
+                                        .frame(minWidth: scaledWidths[2], maxWidth: .infinity, alignment: .leading)
                                     Text(formatCurrency(s.metrics.fundSize))
                                         .lineLimit(1)
                                         .monospacedDigit()
-                                        .frame(minWidth: cols[3].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                        .frame(minWidth: scaledWidths[3], maxWidth: .infinity, alignment: .trailing)
                                     Text(formatCurrency(s.currentValue))
                                         .lineLimit(1)
                                         .monospacedDigit()
-                                        .frame(minWidth: cols[4].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                        .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
                                     trendTableCell(
                                         value: formatCurrencySigned(s.metrics.realizedGains),
                                         color: Color.gain(s.metrics.realizedGains, includingZero: false),
                                         trend: MetricTrend.forValue(s.metrics.realizedGains),
-                                        minWidth: cols[5].minWidth
+                                        minWidth: scaledWidths[5]
                                     )
                                     trendTableCell(
                                         value: formatPercentSigned(s.realizedAPY),
                                         color: Color.gain(s.realizedAPY, includingZero: false),
                                         trend: MetricTrend.forValue(s.realizedAPY),
-                                        minWidth: cols[6].minWidth
+                                        minWidth: scaledWidths[6]
                                     )
                                     trendTableCell(
                                         value: formatCurrencySigned(s.liquidGain),
                                         color: Color.gain(s.liquidGain),
                                         trend: MetricTrend.forValue(s.liquidGain),
-                                        minWidth: cols[7].minWidth
+                                        minWidth: scaledWidths[7]
                                     )
                                     trendTableCell(
                                         value: formatPercentSigned(s.liquidAPY),
                                         color: Color.gain(s.liquidAPY, includingZero: false),
                                         trend: MetricTrend.forValue(s.liquidAPY),
-                                        minWidth: cols[8].minWidth
+                                        minWidth: scaledWidths[8]
                                     )
                                     Text("\(s.fund.entries.count)")
                                         .foregroundStyle(.textMuted)
                                         .lineLimit(1)
                                         .monospacedDigit()
-                                        .frame(minWidth: cols[9].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                        .frame(minWidth: scaledWidths[9], maxWidth: .infinity, alignment: .trailing)
                                 }
                             }
                             .font(.caption)
@@ -1215,9 +1224,10 @@ struct DashboardView: View, SizeClassAware {
                     }
                 }
                 .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                    max(length, Self.fundTableMinWidth)
+                    max(length, totalMinWidth)
                 }
             }
+            .scrollIndicators(.visible)
             .clipShape(.rect(cornerRadius: 8))
         }
     }

@@ -10,7 +10,7 @@ struct EMChartLoadingPlaceholder: View {
     var body: some View {
         ProgressView()
             .frame(maxWidth: .infinity)
-            .frame(height: Layout.chartFrameHeight)
+            .scaledChartHeight(Layout.chartFrameHeight)
     }
 }
 
@@ -23,7 +23,7 @@ struct EMChartEmptyState: View {
             .font(.caption)
             .foregroundStyle(.textMuted)
             .frame(maxWidth: .infinity)
-            .frame(height: Layout.chartFrameHeight)
+            .scaledChartHeight(Layout.chartFrameHeight)
     }
 }
 
@@ -341,7 +341,7 @@ struct ValueChartView: View {
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                         let d = config.dollarDec
                         return [
@@ -513,7 +513,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                     .chartYScale(domain: domain)
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
                         [
                             ChartReadoutLine(label: primary.label, value: formatValue(primary.value(pt)), color: primary.color),
@@ -770,7 +770,7 @@ struct CapturedProfitChartView: View {
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                         let dd = config.dollarDec
                         var lines: [ChartReadoutLine] = []

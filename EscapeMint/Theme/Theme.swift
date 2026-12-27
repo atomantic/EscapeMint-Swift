@@ -237,6 +237,82 @@ enum Layout {
     #endif
 }
 
+// MARK: - Scaled Chart Height
+
+/// Scales a chart plot or placeholder minimum height with Dynamic Type so
+/// plots expand vertically when text grows instead of clipping axis labels.
+struct ScaledChartHeight: ViewModifier {
+    @ScaledMetric private var minHeight: CGFloat
+
+    init(_ baseHeight: CGFloat, relativeTo textStyle: Font.TextStyle = .body) {
+        self._minHeight = ScaledMetric(wrappedValue: baseHeight, relativeTo: textStyle)
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(minHeight: minHeight)
+    }
+}
+
+extension View {
+    /// Applies a Dynamic Type-scaled `minHeight:` to a chart plot or placeholder.
+    func scaledChartHeight(_ baseHeight: CGFloat, relativeTo textStyle: Font.TextStyle = .body) -> some View {
+        modifier(ScaledChartHeight(baseHeight, relativeTo: textStyle))
+    }
+}
+
+// MARK: - Adaptive Stack
+
+/// Horizontal stack at standard Dynamic Type sizes that automatically reflows
+/// into a vertical stack when an accessibility text size is active.
+struct AdaptiveStack<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let horizontalAlignment: HorizontalAlignment
+    let verticalAlignment: VerticalAlignment
+    let horizontalSpacing: CGFloat?
+    let verticalSpacing: CGFloat?
+    let content: Content
+
+    init(
+        horizontalAlignment: HorizontalAlignment = .leading,
+        verticalAlignment: VerticalAlignment = .center,
+        spacing: CGFloat?,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.horizontalAlignment = horizontalAlignment
+        self.verticalAlignment = verticalAlignment
+        self.horizontalSpacing = spacing
+        self.verticalSpacing = spacing
+        self.content = content()
+    }
+
+    init(
+        horizontalAlignment: HorizontalAlignment = .leading,
+        verticalAlignment: VerticalAlignment = .center,
+        horizontalSpacing: CGFloat? = nil,
+        verticalSpacing: CGFloat? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.horizontalAlignment = horizontalAlignment
+        self.verticalAlignment = verticalAlignment
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+        self.content = content()
+    }
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: horizontalAlignment, spacing: verticalSpacing) {
+                content
+            }
+        } else {
+            HStack(alignment: verticalAlignment, spacing: horizontalSpacing) {
+                content
+            }
+        }
+    }
+}
+
 // MARK: - Wrapping Flow Layout
 
 /// Horizontal wrapping layout for chart legends and chip groups so items stay

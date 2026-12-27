@@ -126,6 +126,9 @@ struct ChartBoundsButton: View {
     @State private var showPopover = false
     @State private var minText = ""
     @State private var maxText = ""
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var fieldMinWidth: CGFloat = 90
+    @ScaledMetric(relativeTo: .body) private var popoverMinWidth: CGFloat = 220
 
     private var hasCustomBounds: Bool { bounds?.yMin != nil || bounds?.yMax != nil }
 
@@ -179,6 +182,7 @@ struct ChartBoundsButton: View {
             Image(systemName: "slider.horizontal.3")
                 .font(.caption)
                 .foregroundStyle(hasCustomBounds ? .mint : .textMuted)
+                .minAccessibleTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Adjust Y-axis bounds")
@@ -189,7 +193,7 @@ struct ChartBoundsButton: View {
             let unit = Self.boundsUnit(isPercent: isPercent)
             VStack(alignment: .leading, spacing: 8) {
                 Text("Y-Axis Bounds (\(unit))").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
-                HStack(spacing: 8) {
+                AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Self.minFieldLabel(isPercent: isPercent))
                             .font(.caption2)
@@ -197,7 +201,7 @@ struct ChartBoundsButton: View {
                             .accessibilityHidden(true)
                         TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $minText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
                             .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: true, isPercent: isPercent))
                             .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
@@ -209,7 +213,7 @@ struct ChartBoundsButton: View {
                             .accessibilityHidden(true)
                         TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $maxText)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
+                            .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                             .font(.caption)
                             .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: false, isPercent: isPercent))
                             .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
@@ -217,6 +221,7 @@ struct ChartBoundsButton: View {
                 }
                 if let errorText {
                     Text(errorText).font(.caption2).foregroundStyle(.destructiveText)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     Button("Clear") {
@@ -224,6 +229,7 @@ struct ChartBoundsButton: View {
                         showPopover = false
                     }
                     .font(.caption).foregroundStyle(.destructiveText)
+                    .minAccessibleTarget()
                     Spacer()
                     Button("Apply") {
                         guard case .success(let newBounds) = input else { return }
@@ -233,10 +239,11 @@ struct ChartBoundsButton: View {
                     .font(.caption).fontWeight(.medium)
                     .foregroundStyle(errorText == nil ? Color.mint : Color.textMuted)
                     .disabled(errorText != nil)
+                    .minAccessibleTarget()
                 }
             }
             .padding(12)
-            .frame(minWidth: 220)
+            .frame(minWidth: popoverMinWidth)
             .debouncedErrorAnnouncement(errorText)
             .onAppear {
                 minText = chartBoundsInputText(bounds?.yMin, isPercent: isPercent)
@@ -283,7 +290,6 @@ extension ClosedRange<Double> {
 }
 
 // MARK: - P&L & APY Charts (Derivatives)
-
 struct DerivativesPLChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
@@ -413,7 +419,7 @@ struct DerivativesValueChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
@@ -543,7 +549,7 @@ struct DerivativesPriceChart: View {
                     .chartYScale(domain: prepared.domain)
                     .chartPlotStyle { $0.clipped() }
                     .chartLegend(.hidden)
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Price & Liquidation",
                         entries: prepared.withPosition,
@@ -688,7 +694,7 @@ struct DerivativesMarginChart: View {
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
-                    .frame(height: Layout.chartFrameHeight)
+                    .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(
                         title: "Capital & Leverage",
                         entries: points,
@@ -807,7 +813,7 @@ struct DerivativesCapturedProfitChart: View {
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
-                .frame(height: Layout.chartFrameHeight)
+                .scaledChartHeight(Layout.chartFrameHeight)
                 .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [

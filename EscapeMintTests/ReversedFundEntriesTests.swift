@@ -98,6 +98,19 @@ final class ReversedFundEntriesTests: XCTestCase {
         XCTAssertEqual(EntryTableLayout.contentWidth(for: pair), 85 + 60 + 6 + EntryTableLayout.editColumnWidth)
     }
 
+    func testContentWidthScalesWithDynamicTypeFactor() {
+        let pair = [
+            EntryTableColumn(id: "date", label: "Date"),
+            EntryTableColumn(id: "action", label: "Action")
+        ]
+        XCTAssertEqual(EntryTableLayout.columnWidth("date", scale: 2), 170)
+        XCTAssertEqual(EntryTableLayout.columnWidth("action", scale: 2), 120)
+        XCTAssertEqual(
+            EntryTableLayout.contentWidth(for: pair, scale: 2),
+            170 + 120 + EntryTableLayout.columnSpacing + EntryTableLayout.editColumnWidth
+        )
+    }
+
     func testComputedEntryRowEquatable() {
         let rowA = ComputedEntryRow(
             extracted: 100,
