@@ -156,11 +156,13 @@ final class FundDataStore {
     private(set) var actionableFunds: [ActionableFund] = []
     private(set) var platforms: [String] = []
 
-    /// Per-fund metrics cache. Keyed by fundId → (version, metrics, state).
+    /// Per-fund metrics, summary, and date-bounds cache. Keyed by fundId →
+    /// (version, asOfDate, metrics, state, summary, earliestDate, latestDate).
     /// `fundVersions[fundId]` is bumped on any mutation to that fund's entries or
-    /// config. On recompute, funds whose cached version matches the current
-    /// version skip `computeFundMetricsForFund` entirely — so adding one entry
-    /// to one fund no longer walks every other fund's full history.
+    /// config. On recompute, funds whose cached version and date match skip
+    /// `computeFundMetricsForFund`, closed-metrics hashing, leveraged fallback
+    /// evaluation, and entry date scans — so adding one entry to one fund scales
+    /// with changed funds rather than total portfolio history.
     private var fundVersions: [String: Int] = [:]
     private struct CachedFundMetrics {
         let version: Int
@@ -168,6 +170,9 @@ final class FundDataStore {
         let asOfDate: String
         let metrics: FundMetrics
         let state: FundState
+        var summary: FundSummary
+        let earliestDate: String?
+        let latestDate: String?
     }
     private var fundMetricsCache: [String: CachedFundMetrics] = [:]
 
@@ -689,9 +694,16 @@ final class FundDataStore {
     func filteredPortfolio(platform: String?) -> PortfolioMetrics {
         guard let platform else { return portfolio }
         let matching = summaries.filter { $0.fund.platform == platform }
+        let dateBounds: [(earliest: String?, latest: String?)] = matching.map { summary in
+            if let cached = fundMetricsCache[summary.fund.id] {
+                return (cached.earliestDate, cached.latestDate)
+            }
+            return computeFundDateBounds(summary.fund)
+        }
         return computePortfolioAggregate(
             matching.map { $0.fund },
-            perFundMetrics: matching.map { ($0.metrics, $0.state) }
+            perFundMetrics: matching.map { ($0.metrics, $0.state) },
+            perFundDateBounds: dateBounds
         )
     }
 
@@ -1313,6 +1325,7 @@ final class FundDataStore {
         let actionableFunds: [ActionableFund]
         let platforms: [String]
         let freshMetrics: [(FundMetrics, FundState)]
+        let freshDateBounds: [(earliest: String?, latest: String?)]
     }
 
     /// Date of the derived state on screen, or nil before the first recompute.
@@ -1322,7 +1335,7 @@ final class FundDataStore {
     /// Due status, targets, and APY move with the date even when no file changes.
     func refreshForNewDay(today: String = todayString()) async {
         guard isLoaded, let computedDate, computedDate != today else { return }
-        await recompute()
+        await recompute(asOfDate: today)
     }
 
     private func observeDayChange() {
@@ -1334,8 +1347,8 @@ final class FundDataStore {
         }
     }
 
-    private func recompute() async {
-        await recomputeWith(funds, generation: mutationGeneration)
+    private func recompute(asOfDate: String? = nil) async {
+        await recomputeWith(funds, generation: mutationGeneration, asOfDate: asOfDate)
     }
 
 #if DEBUG
@@ -1346,7 +1359,11 @@ final class FundDataStore {
     func seedForPreview(_ sampleFunds: [FundData], asOfDate: String) {
         let perFund = sampleFunds.map { computeFundMetricsForFund($0, asOfDate: asOfDate) }
         let portfolioMetrics = computePortfolioAggregate(sampleFunds, perFundMetrics: perFund)
-        let computedSummaries = computeSummariesFromPortfolio(funds: sampleFunds, portfolio: portfolioMetrics)
+        let computedSummaries = computeSummariesFromPortfolio(
+            funds: sampleFunds,
+            portfolio: portfolioMetrics,
+            asOfDate: asOfDate
+        )
             .sorted { $0.currentValue > $1.currentValue }
         var map: [String: FundSummary] = [:]
         for s in computedSummaries { map[s.fund.id] = s }
@@ -1366,20 +1383,24 @@ final class FundDataStore {
     }
 #endif
 
-    /// Per-fund metrics are cached by `(fundId, version)`. Funds whose version
-    /// is unchanged since the last recompute reuse their cached metrics — so
-    /// appending one entry to one fund only walks that fund's entries, not the
-    /// entire portfolio's.
-    private func recomputeWith(_ snapshot: [FundData], generation: Int? = nil) async {
+    /// Per-fund metrics, summaries, and date bounds are cached by `(fundId, version, asOfDate)`.
+    /// Funds whose version and date are unchanged since the last recompute reuse their cached
+    /// metrics, summary, and entry date bounds — so appending one entry to one fund only walks
+    /// that fund's entries, not the entire portfolio's.
+    private func recomputeWith(_ snapshot: [FundData], generation: Int? = nil, asOfDate: String? = nil) async {
         let expectedGeneration = generation ?? mutationGeneration
-        let today = todayString()
+        let today = asOfDate ?? todayString()
         var cachedPerFund: [(FundMetrics, FundState)?] = Array(repeating: nil, count: snapshot.count)
+        var cachedSummaries: [FundSummary?] = Array(repeating: nil, count: snapshot.count)
+        var cachedDateBounds: [(earliest: String?, latest: String?)?] = Array(repeating: nil, count: snapshot.count)
         var stale: [(index: Int, fundId: String, version: Int)] = []
         stale.reserveCapacity(snapshot.count)
         for (i, fund) in snapshot.enumerated() {
             let version = fundVersions[fund.id, default: 0]
             if let cached = fundMetricsCache[fund.id], cached.version == version, cached.asOfDate == today {
                 cachedPerFund[i] = (cached.metrics, cached.state)
+                cachedSummaries[i] = cached.summary
+                cachedDateBounds[i] = (cached.earliestDate, cached.latestDate)
             } else {
                 stale.append((i, fund.id, version))
             }
@@ -1387,21 +1408,42 @@ final class FundDataStore {
 
         let staleIndices = stale.map(\.index)
         let staleFunds = staleIndices.map { snapshot[$0] }
+        let cachedPerFundSnapshot = cachedPerFund
+        let cachedSummariesSnapshot = cachedSummaries
+        let cachedDateBoundsSnapshot = cachedDateBounds
         let result: ComputeResult = await Task.detached(priority: .userInitiated) {
             let fresh = staleFunds.map { computeFundMetricsForFund($0, asOfDate: today) }
+            let freshBounds = staleFunds.map { computeFundDateBounds($0) }
             var perFund: [(FundMetrics, FundState)] = []
             perFund.reserveCapacity(snapshot.count)
+            var dateBounds: [(earliest: String?, latest: String?)] = []
+            dateBounds.reserveCapacity(snapshot.count)
             var freshIter = fresh.makeIterator()
-            for slot in cachedPerFund {
-                if let slot { perFund.append(slot) }
-                else if let next = freshIter.next() { perFund.append(next) }
+            var boundsIter = freshBounds.makeIterator()
+            for i in snapshot.indices {
+                if let slot = cachedPerFundSnapshot[i], let bounds = cachedDateBoundsSnapshot[i] {
+                    perFund.append(slot)
+                    dateBounds.append(bounds)
+                } else if let next = freshIter.next(), let nextBounds = boundsIter.next() {
+                    perFund.append(next)
+                    dateBounds.append(nextBounds)
+                }
             }
-            let portfolio = computePortfolioAggregate(snapshot, perFundMetrics: perFund)
-            let summaries = computeSummariesFromPortfolio(funds: snapshot, portfolio: portfolio)
+            let portfolio = computePortfolioAggregate(
+                snapshot,
+                perFundMetrics: perFund,
+                perFundDateBounds: dateBounds
+            )
+            let summaries = computeSummariesFromPortfolio(
+                funds: snapshot,
+                portfolio: portfolio,
+                asOfDate: today,
+                cachedSummaries: cachedSummariesSnapshot
+            )
                 .sorted { $0.currentValue > $1.currentValue }
             var map: [String: FundSummary] = [:]
             for s in summaries { map[s.fund.id] = s }
-            let actionable = computeActionableFunds(snapshot)
+            let actionable = computeActionableFunds(snapshot, asOfDate: today)
             let platforms = Array(Set(snapshot.map(\.platform))).sorted()
             return ComputeResult(
                 portfolio: portfolio,
@@ -1409,7 +1451,8 @@ final class FundDataStore {
                 summaryMap: map,
                 actionableFunds: actionable,
                 platforms: platforms,
-                freshMetrics: fresh
+                freshMetrics: fresh,
+                freshDateBounds: freshBounds
             )
         }.value
 
@@ -1422,10 +1465,54 @@ final class FundDataStore {
         // older snapshot (and never schedule persistence from it).
         guard isCurrentMutation(expectedGeneration) else { return }
 
-        // Update per-fund cache with fresh metrics, drop entries for vanished funds.
+        // Carry forward any `history_cache` patched into `funds` by an earlier
+        // `persistHistoryCachesIfNeeded` task while `Task.detached` was running, so
+        // published summaries, `fundMetricsCache`, and `funds` remain consistent and
+        // we don't schedule a redundant disk write for an already-persisted cache.
+        var publishedSummaries = result.summaries
+        var publishedSummaryMap = result.summaryMap
+        let liveHistoryCaches = Dictionary(
+            funds.compactMap { fund -> (String, FundHistoryCache)? in
+                guard let cache = fund.config.history_cache else { return nil }
+                return (fund.id, cache)
+            },
+            uniquingKeysWith: { _, last in last }
+        )
+        if !liveHistoryCaches.isEmpty {
+            for idx in publishedSummaries.indices {
+                let summary = publishedSummaries[idx]
+                guard let liveCache = liveHistoryCaches[summary.fund.id],
+                      summary.closedHistoryFingerprint == liveCache.entryFingerprint,
+                      summary.fund.config.history_cache != liveCache else { continue }
+                let patched = summaryWithPatchedHistoryCache(summary, cache: liveCache)
+                publishedSummaries[idx] = patched
+                publishedSummaryMap[summary.fund.id] = patched
+            }
+        }
+
+        // Update per-fund cache with fresh metrics, summaries, and date bounds;
+        // refresh reused cached summaries (platform cash, share weights, history_cache patches);
+        // drop entries for vanished funds.
+        var staleIds: Set<String> = []
+        staleIds.reserveCapacity(stale.count)
         for (j, entry) in stale.enumerated() {
             let (m, s) = result.freshMetrics[j]
-            fundMetricsCache[entry.fundId] = CachedFundMetrics(version: entry.version, asOfDate: today, metrics: m, state: s)
+            let bounds = result.freshDateBounds[j]
+            staleIds.insert(entry.fundId)
+            if let summary = publishedSummaryMap[entry.fundId] {
+                fundMetricsCache[entry.fundId] = CachedFundMetrics(
+                    version: entry.version,
+                    asOfDate: today,
+                    metrics: m,
+                    state: s,
+                    summary: summary,
+                    earliestDate: bounds.earliest,
+                    latestDate: bounds.latest
+                )
+            }
+        }
+        for (id, summary) in publishedSummaryMap where !staleIds.contains(id) {
+            fundMetricsCache[id]?.summary = summary
         }
         let liveIds = Set(snapshot.map(\.id))
         fundMetricsCache = fundMetricsCache.filter { liveIds.contains($0.key) }
@@ -1436,8 +1523,8 @@ final class FundDataStore {
         // install derived state here; assigning the captured snapshot would make
         // recompute another authoritative mutation path.
         portfolio = result.portfolio
-        summaries = result.summaries
-        summaryMap = result.summaryMap
+        summaries = publishedSummaries
+        summaryMap = publishedSummaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
         publishedSummariesGeneration = expectedGeneration
@@ -1450,7 +1537,7 @@ final class FundDataStore {
         historyCacheTask?.cancel()
         historyCacheTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.persistHistoryCachesIfNeeded(from: result.summaries)
+            await self.persistHistoryCachesIfNeeded(from: publishedSummaries)
         }
 
         // Hand the new derived state to registered observers (chart precompute, the
@@ -1481,6 +1568,42 @@ final class FundDataStore {
                 store.requestPendingICloudDownloads()
             }.value
             downloadRequestTask = nil
+        }
+    }
+
+    /// Waits for any in-flight `persistHistoryCachesIfNeeded` task to finish.
+    func waitForHistoryCachePersistence() async {
+        await historyCacheTask?.value
+    }
+
+    private func summaryWithPatchedHistoryCache(_ summary: FundSummary, cache: FundHistoryCache) -> FundSummary {
+        var updatedFund = summary.fund
+        updatedFund.config.history_cache = cache
+        return FundSummary(
+            reusing: summary,
+            fund: updatedFund,
+            metrics: summary.metrics,
+            state: summary.state
+        )
+    }
+
+    private func patchSummaryHistoryCache(fundId: String, cache: FundHistoryCache) {
+        if let idx = summaries.firstIndex(where: { $0.fund.id == fundId }),
+           summaries[idx].closedHistoryFingerprint == cache.entryFingerprint,
+           summaries[idx].fund.config.history_cache != cache {
+            let patched = summaryWithPatchedHistoryCache(summaries[idx], cache: cache)
+            summaries[idx] = patched
+            summaryMap[fundId] = patched
+        } else if let existing = summaryMap[fundId],
+                  existing.closedHistoryFingerprint == cache.entryFingerprint,
+                  existing.fund.config.history_cache != cache {
+            summaryMap[fundId] = summaryWithPatchedHistoryCache(existing, cache: cache)
+        }
+        if var cached = fundMetricsCache[fundId],
+           cached.summary.closedHistoryFingerprint == cache.entryFingerprint,
+           cached.summary.fund.config.history_cache != cache {
+            cached.summary = summaryWithPatchedHistoryCache(cached.summary, cache: cache)
+            fundMetricsCache[fundId] = cached
         }
     }
 
@@ -1517,6 +1640,7 @@ final class FundDataStore {
                     if let idx = funds.firstIndex(where: { $0.id == item.id }) {
                         funds[idx].config.history_cache = item.cache
                     }
+                    patchSummaryHistoryCache(fundId: item.id, cache: item.cache)
                 }
             } catch {
                 recordDiskError("persisting history cache", error)
