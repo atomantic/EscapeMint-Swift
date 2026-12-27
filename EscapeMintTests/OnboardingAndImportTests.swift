@@ -753,4 +753,258 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertFalse(activity.isBusy)
         XCTAssertNil(activity.activeOperation)
     }
+
+    // MARK: - Backup Export Coordinator
+
+    @MainActor
+    private final class ExportTestState {
+        var isUnlocked = true
+        var cancelInvokedCount = 0
+        var panelPresented = false
+    }
+
+    func testBackupExportLockCancelsActiveSavePanelAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-temp.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("saved-backup.json")
+
+        let panelOpened = ImportGate()
+        let panelFinished = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, registerCancel in
+                registerCancel {
+                    state.cancelInvokedCount += 1
+                    Task { await panelFinished.open() }
+                }
+                await panelOpened.open()
+                await panelFinished.wait()
+                return nil
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await panelOpened.wait()
+        coordinator.setPresentationSuppressed(true)
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertEqual(state.cancelInvokedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportRejectsStaleSaveResultAfterLockUnlockAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-stale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-stale.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("stale-destination.json")
+
+        let panelOpened = ImportGate()
+        let panelResultReady = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, registerCancel in
+                registerCancel {
+                    state.cancelInvokedCount += 1
+                }
+                await panelOpened.open()
+                await panelResultReady.wait()
+                return destinationURL
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await panelOpened.wait()
+
+        // Lock cancels the active presentation, then unlock happens before the stale
+        // completion handler finishes asynchronously.
+        state.isUnlocked = false
+        coordinator.setPresentationSuppressed(true)
+        state.isUnlocked = true
+        coordinator.setPresentationSuppressed(false)
+
+        await panelResultReady.open()
+        let outcome = try await exportTask.value
+
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertEqual(state.cancelInvokedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportLockDuringBackupGenerationSkipsSavePanelAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-io-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-io.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+
+        let ioStarted = ImportGate()
+        let ioRelease = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: {
+                    await ioStarted.open()
+                    await ioRelease.wait()
+                    return tempBackupURL
+                },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in
+                state.panelPresented = true
+                return tempDir.appendingPathComponent("should-not-write.json")
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await ioStarted.wait()
+        // Lock and unlock while exportToBackupJSON() is still awaiting I/O.
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        await ioRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(state.panelPresented)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportRejectsWriteWhenAuthReportsLockedAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-auth.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("locked-destination.json")
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in
+                state.isUnlocked = false
+                return destinationURL
+            }
+        )
+
+        let outcome = try await coordinator.exportBackup()
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportUnlockedSuccessAndCancelBothCleanUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-ok-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("{\"funds\":[{\"id\":\"test\"}]}".utf8)
+        let tempBackupURL1 = tempDir.appendingPathComponent("escapemint-backup-ok.json")
+        try payload.write(to: tempBackupURL1)
+        let destinationURL = tempDir.appendingPathComponent("final-backup.json")
+
+        let successCoordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL1 },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { suggestedName, _ in
+                XCTAssertEqual(suggestedName, tempBackupURL1.lastPathComponent)
+                return destinationURL
+            }
+        )
+
+        let savedOutcome = try await successCoordinator.exportBackup()
+        XCTAssertEqual(savedOutcome, .saved(destinationURL))
+        XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL1.path))
+
+        let tempBackupURL2 = tempDir.appendingPathComponent("escapemint-backup-cancel.json")
+        try payload.write(to: tempBackupURL2)
+        let cancelCoordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL2 },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in nil }
+        )
+
+        let cancelOutcome = try await cancelCoordinator.exportBackup()
+        XCTAssertEqual(cancelOutcome, .cancelled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path))
+    }
 }
