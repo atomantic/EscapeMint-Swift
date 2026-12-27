@@ -50,6 +50,7 @@ struct MetricCard: View {
     var trend: MetricTrend = .neutral
     var accessibilityDirection: String? = nil
     @State private var showTooltip = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var hasTooltip: Bool {
         guard let tooltip else { return false }
@@ -79,11 +80,13 @@ struct MetricCard: View {
 
     @ViewBuilder
     private var cardContent: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: isAccessibility ? 4 : 2) {
+            HStack(alignment: .top, spacing: 4) {
                 Text(label).font(.caption2).foregroundStyle(.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .lineLimit(isAccessibility ? nil : 1)
+                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.85)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
                 if hasTooltip {
                     Spacer(minLength: 2)
                     Image(systemName: "info.circle")
@@ -101,13 +104,15 @@ struct MetricCard: View {
                 }
                 Text(value).font(.callout).fontWeight(.bold).foregroundStyle(color ?? .textPrimary)
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .lineLimit(isAccessibility ? nil : 1)
+                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.65)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
             }
             if let sub {
                 Text(sub).font(.caption2).foregroundStyle(.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .lineLimit(isAccessibility ? nil : 1)
+                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.8)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
             }
         }
         .metricCardSurface(showCard: true, padding: 8)
@@ -123,29 +128,10 @@ struct MetricCard: View {
             .buttonStyle(.plain)
             #if os(macOS)
             .help(tooltip)
-            .popover(isPresented: $showTooltip) {
-                Text(tooltip)
-                    .font(.callout)
-                    .foregroundStyle(.textPrimary)
-                    .padding()
-                    .frame(maxWidth: 300)
-            }
-            #else
-            .popover(isPresented: $showTooltip) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(label)
-                        .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(.textPrimary)
-                    Text(tooltip)
-                        .font(.callout)
-                        .foregroundStyle(.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .frame(minWidth: 220, idealWidth: 260, maxWidth: 300, alignment: .leading)
-                .presentationCompactAdaptation(.popover)
-            }
             #endif
+            .popover(isPresented: $showTooltip) {
+                HelpPopoverContent(title: label, message: tooltip)
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabelText)
             .accessibilityHint(accessibilityHintText)

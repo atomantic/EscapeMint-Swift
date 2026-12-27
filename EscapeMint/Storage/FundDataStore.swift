@@ -58,6 +58,9 @@ final class FundDataStore {
     /// so the UI must not present them as an iCloud download.
     var unreadableFundIds: Set<String> { pendingFundIds.intersection(downloadedPendingIDs) }
     private(set) var readError: String?
+    /// Pre-rename funds whose rename is still being written. Their identities stay
+    /// reserved, because a failed write restores them.
+    private var renamingFrom: [UUID: [FundData]] = [:]
     private var startupTask: Task<Void, Never>?
 
     private(set) var isLoaded = false
@@ -189,8 +192,10 @@ final class FundDataStore {
         notifyFundInvalidated(fundId)
     }
 
-    /// Audit entries are computed lazily — only when first accessed after a recompute
+    /// Pre-computed during background recompute; falls back synchronously only if
+    /// accessed before the first recompute or after `seedForPreview`.
     private var _auditEntries: [AuditEntry]?
+    var hasCachedAuditEntries: Bool { _auditEntries != nil }
     var auditEntries: [AuditEntry] {
         if let cached = _auditEntries { return cached }
         let entries = Self.buildAuditEntries(from: funds)
@@ -727,23 +732,21 @@ final class FundDataStore {
         return count
     }
 
+    /// Inspect and stage a backup JSON once during preflight so confirmation can
+    /// commit the validated payload without re-reading or re-parsing the file.
+    func prepareBackupImport(_ url: URL) async throws -> PreparedBackupImport {
+        try await store.prepareBackupImport(from: url)
+    }
+
     /// Inspect a backup JSON without importing — used to validate the file before a replace/merge.
     func backupJSONFundCount(_ url: URL) async throws -> Int {
         try await store.backupJSONFundCount(url)
     }
 
-    /// Import funds from a backup JSON. Replacement is performed inside the storage
-    /// actor as one staged transaction, so a malformed/empty backup cannot erase the
-    /// current portfolio before its usable records are known.
-    /// Returns the imported fund count.
-    func importFromBackupJSON(_ url: URL, replacingExisting: Bool) async throws -> Int {
+    private func commitBackupImport(_ operation: () async throws -> Int) async throws -> Int {
         let count: Int
         do {
-            if replacingExisting {
-                count = try await store.replaceAllFundsFromBackupJSON(url)
-            } else {
-                count = try await store.importFromBackupJSON(url)
-            }
+            count = try await operation()
         } catch {
             // A failed rollback can still change disk state; reconcile before the
             // caller reports the error rather than leaving a stale portfolio visible.
@@ -754,6 +757,31 @@ final class FundDataStore {
         ICloudSyncMonitor.shared.markLocalWrite()
         await reload()
         return count
+    }
+
+    /// Commit a previously staged backup payload, reloading in-memory state after disk writes.
+    func importPreparedBackup(_ prepared: PreparedBackupImport, replacingExisting: Bool) async throws -> Int {
+        try await commitBackupImport {
+            if replacingExisting {
+                try await store.replaceAllFunds(from: prepared)
+            } else {
+                try await store.importPreparedBackup(prepared)
+            }
+        }
+    }
+
+    /// Import funds from a backup JSON. Replacement is performed inside the storage
+    /// actor as one staged transaction, so a malformed/empty backup cannot erase the
+    /// current portfolio before its usable records are known.
+    /// Returns the imported fund count.
+    func importFromBackupJSON(_ url: URL, replacingExisting: Bool) async throws -> Int {
+        try await commitBackupImport {
+            if replacingExisting {
+                try await store.replaceAllFundsFromBackupJSON(url)
+            } else {
+                try await store.importFromBackupJSON(url)
+            }
+        }
     }
 
     /// Export all funds to a single backup JSON file, returning its URL.
@@ -804,9 +832,60 @@ final class FundDataStore {
     func creationConflict(for ids: [String]) -> String? {
         if readError != nil { return "Refresh the portfolio before creating a fund." }
         var reserved = Set(funds.map { $0.id.lowercased() })
+        // A renamed fund keeps its old ID, so reserve its current identity too.
+        reserved.formUnion((funds + renamingFrom.values.joined()).map { "\($0.platform)-\($0.ticker)".lowercased() })
         reserved.formUnion(pendingFundIds.map { $0.lowercased() })
         for id in ids where !reserved.insert(id.lowercased()).inserted {
             return "A fund named \(id) already exists or is waiting to sync."
+        }
+        return nil
+    }
+
+    /// Why `oldId` can't take this platform/ticker, or `nil` when it can. Checks loaded
+    /// and still-pending funds, ignoring `excluding` (by default, the fund being renamed).
+    /// Keeping the current identity is always allowed.
+    func renameConflict(oldId: String, platform: String, ticker: String, excluding: Set<String>? = nil) -> String? {
+        let cleanPlatform = Self.normalizedName(platform)
+        let cleanTicker = Self.normalizedName(ticker)
+        func matches(_ other: FundData) -> Bool {
+            Self.normalizedName(other.platform) == cleanPlatform && Self.normalizedName(other.ticker) == cleanTicker
+        }
+        if let current = fund(byId: oldId), matches(current) { return nil }
+        let excluded = excluding ?? [oldId]
+        let identity = "\(cleanPlatform)-\(cleanTicker)"
+        let taken = funds.contains { !excluded.contains($0.id) && matches($0) }
+            || renamingFrom.values.joined().contains { !excluded.contains($0.id) && matches($0) }
+            || pendingFunds.values.contains { !excluded.contains($0.id) && matches($0) }
+            // An unreadable config has no platform or ticker; its filename is all we know.
+            || unavailableConfigIDs.contains { $0 != oldId && $0.lowercased() == identity }
+        return taken ? "A fund named \(identity) already exists or is waiting to sync." : nil
+    }
+
+    /// Imported metadata can carry padding, so stored names need this too.
+    private nonisolated static func normalizedName(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// Conflict for a whole rename batch: against funds outside it, and between its members.
+    private func renameConflict(for edits: [(oldId: String, newFund: FundData)]) -> String? {
+        let batchIds = Set(edits.map(\.oldId))
+        let reservedIds = Set(funds.map(\.id)).union(pendingFundIds).subtracting(batchIds)
+        var targets: [String: String] = [:]
+        for (oldId, newFund) in edits {
+            if let conflict = renameConflict(oldId: oldId, platform: newFund.platform,
+                                             ticker: newFund.ticker, excluding: batchIds) {
+                return conflict
+            }
+            if newFund.id != oldId, reservedIds.contains(newFund.id) {
+                return "A fund with the ID \(newFund.id) already exists or is waiting to sync."
+            }
+            guard let live = fund(byId: oldId) else { continue }
+            // Funds already sharing a name may move together; that adds no duplicate.
+            let source = Self.normalizedName(live.platform) + "\n" + Self.normalizedName(live.ticker)
+            let target = Self.normalizedName(newFund.platform) + "\n" + Self.normalizedName(newFund.ticker)
+            if let other = targets.updateValue(source, forKey: target), other != source {
+                return "Two funds can't be renamed to \(newFund.platform)-\(newFund.ticker)."
+            }
         }
         return nil
     }
@@ -887,7 +966,8 @@ final class FundDataStore {
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
     /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
-    /// Returns `true` when the disk write succeeded. A failed write reloads from disk.
+    /// Returns `true` when the disk write succeeded, or `false` on conflict or write failure.
+    /// A failed write restores the previous funds and then reloads what is on disk.
     @discardableResult
     func renameFunds(_ renames: [FundRename]) async -> Bool {
         // Resolve against live state with no suspension before the commit below.
@@ -897,8 +977,19 @@ final class FundDataStore {
                                            config: rename.config, entries: live.entries))
         }
         guard !edits.isEmpty else { return false }
-        let generation = beginPersistedMutation()
         let preparedEdits = Self.prepareRenameEdits(edits)
+        if let conflict = renameConflict(for: preparedEdits) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = conflict
+            return false
+        }
+        let originals = preparedEdits.compactMap { edit in
+            fund(byId: edit.oldId).map { (oldId: edit.newFund.id, newFund: $0) }
+        }
+        let generation = beginPersistedMutation()
+        let renameToken = UUID()
+        renamingFrom[renameToken] = originals.map(\.newFund)
+        defer { renamingFrom[renameToken] = nil }
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
             forgetFund(id: oldId)
@@ -910,7 +1001,17 @@ final class FundDataStore {
             try await store.renameFunds(preparedEdits)
         } catch {
             recordDiskError("renaming funds", error)
-            // Some pairs may have moved; show what is actually on disk.
+            // Restore even if another save landed meanwhile, keeping any entries it added.
+            // This holds if the reload below can't read the disk.
+            for (newId, original) in originals {
+                guard let idx = funds.firstIndex(where: { $0.id == newId }) else { continue }
+                var restored = original
+                restored.entries = funds[idx].entries
+                forgetFund(id: newId)
+                funds[idx] = restored
+                bumpFundVersion(restored.id)
+            }
+            await recomputeCommittedState(generation: beginMutation())
             finishPersistedMutation()
             await reload()
             return false
@@ -1324,6 +1425,7 @@ final class FundDataStore {
         let summaryMap: [String: FundSummary]
         let actionableFunds: [ActionableFund]
         let platforms: [String]
+        let auditEntries: [AuditEntry]
         let freshMetrics: [(FundMetrics, FundState)]
         let freshDateBounds: [(earliest: String?, latest: String?)]
     }
@@ -1445,12 +1547,14 @@ final class FundDataStore {
             for s in summaries { map[s.fund.id] = s }
             let actionable = computeActionableFunds(snapshot, asOfDate: today)
             let platforms = Array(Set(snapshot.map(\.platform))).sorted()
+            let auditEntries = FundDataStore.buildAuditEntries(from: snapshot)
             return ComputeResult(
                 portfolio: portfolio,
                 summaries: summaries,
                 summaryMap: map,
                 actionableFunds: actionable,
                 platforms: platforms,
+                auditEntries: auditEntries,
                 freshMetrics: fresh,
                 freshDateBounds: freshBounds
             )
@@ -1527,10 +1631,8 @@ final class FundDataStore {
         summaryMap = publishedSummaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
+        _auditEntries = result.auditEntries
         publishedSummariesGeneration = expectedGeneration
-
-        // Invalidate lazy audit cache
-        _auditEntries = nil
 
         revision += 1
 
@@ -1650,7 +1752,7 @@ final class FundDataStore {
         if anyWritten { ICloudSyncMonitor.shared.markLocalWrite() }
     }
 
-    static func buildAuditEntries(from funds: [FundData]) -> [AuditEntry] {
+    nonisolated static func buildAuditEntries(from funds: [FundData]) -> [AuditEntry] {
         var entries: [AuditEntry] = []
         entries.reserveCapacity(funds.reduce(0) { $0 + $1.entries.count })
         for fund in funds {

@@ -613,4 +613,60 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertEqual(center.removeAllCallCount, 4, "Post-cancelAll reconcile must rebuild")
         XCTAssertEqual(center.addCallCount, 3)
     }
+
+    // MARK: - Schedule metadata
+
+    /// `scheduleMetadata` exposes the 9:00 AM local fire time, stock trading-day shift,
+    /// and accurate counts of eligible vs excluded ineligible funds.
+    func testScheduleMetadataReportsFireTimeAndSkippedIneligibleFunds() {
+        let center = FakeNotificationCenter()
+        let closed = fund(platform: "coinbase", ticker: "CLOSED", type: .crypto, intervalDays: 7,
+                          status: .closed, lastEntryDate: "2020-01-01")
+        let cash = fund(platform: "bank", ticker: "USD", type: .cash, intervalDays: 7,
+                        lastEntryDate: "2020-01-01")
+        let derivatives = fund(platform: "ibkr", ticker: "ES", type: .derivatives, intervalDays: 7,
+                               lastEntryDate: "2020-01-01")
+        let noInterval = fund(platform: "coinbase", ticker: "NOINT", type: .crypto, intervalDays: nil,
+                              lastEntryDate: "2020-01-01")
+        let zeroInterval = fund(platform: "coinbase", ticker: "ZERO", type: .crypto, intervalDays: 0,
+                                lastEntryDate: "2020-01-01")
+        let eligible = fund(platform: "vanguard", ticker: "VTI", type: .stock, intervalDays: 14,
+                            lastEntryDate: "2020-01-01")
+
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [closed, cash, derivatives, noInterval, zeroInterval, eligible] }
+        )
+
+        let metadata = manager.scheduleMetadata
+        XCTAssertEqual(metadata.reminderHour, 9)
+        XCTAssertEqual(metadata.reminderMinute, 0)
+        XCTAssertTrue(metadata.shiftsStocksToNextTradingDay)
+        XCTAssertEqual(metadata.eligibleFundCount, 1)
+        XCTAssertEqual(metadata.skippedClosedCount, 1)
+        XCTAssertEqual(metadata.skippedCashCount, 1)
+        XCTAssertEqual(metadata.skippedDerivativesCount, 1)
+        XCTAssertEqual(metadata.skippedMissingIntervalCount, 2)
+        XCTAssertEqual(metadata.skippedIneligibleFundCount, 5)
+        XCTAssertTrue(metadata.scheduleDescription.contains("local time"))
+        XCTAssertTrue(metadata.scheduleDescription.contains("next trading day for stocks"))
+        XCTAssertEqual(
+            metadata.skippedSummary,
+            "5 funds excluded (cash, derivatives, closed, or missing an interval)."
+        )
+    }
+
+    /// When all funds are eligible, `skippedSummary` is `nil`.
+    func testScheduleMetadataOmitsSkippedSummaryWhenAllFundsEligible() {
+        let center = FakeNotificationCenter()
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        let metadata = manager.scheduleMetadata
+        XCTAssertEqual(metadata.eligibleFundCount, 1)
+        XCTAssertEqual(metadata.skippedIneligibleFundCount, 0)
+        XCTAssertNil(metadata.skippedSummary)
+    }
 }

@@ -71,6 +71,15 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @State private var showAllAssets = false
     @State private var revealedZeroAssets: Set<String> = []
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var allocationLabelMinWidth: CGFloat = 42
+    @ScaledMetric(relativeTo: .caption) private var allocationPctMinWidth: CGFloat = 34
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 85
+    #else
+    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 70
+    #endif
+    @ScaledMetric(relativeTo: .caption) private var styledSliderValueMinWidth: CGFloat = 72
 
     init(
         config: Binding<BacktestConfig>,
@@ -113,19 +122,32 @@ struct BacktestConfigPanel: View, SizeClassAware {
     var body: some View {
         VStack(spacing: 0) {
             #if os(macOS)
-            HStack(alignment: .top, spacing: 16) {
-                allocationColumn
-                Divider()
-                strategyColumn
-                Divider()
-                dcaTiersColumn
-                Divider()
-                fundModeColumn
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 12) {
+                    allocationColumn
+                    Divider()
+                    strategyColumn
+                    Divider()
+                    dcaTiersColumn
+                    Divider()
+                    fundModeColumn
+                }
+                .padding(12)
+            } else {
+                HStack(alignment: .top, spacing: 16) {
+                    allocationColumn
+                    Divider()
+                    strategyColumn
+                    Divider()
+                    dcaTiersColumn
+                    Divider()
+                    fundModeColumn
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(12)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
             #else
-            if isWide {
+            if isWide && !dynamicTypeSize.isAccessibilitySize {
                 // iPad: 2x2 grid layout
                 HStack(alignment: .top, spacing: 16) {
                     VStack(spacing: 12) {
@@ -518,6 +540,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
         )
     }
 
+    @ViewBuilder
     private func allocationSlider(_ asset: AllocationAsset) -> some View {
         let value = Binding<Double>(
             get: { draftConfig[keyPath: asset.keyPath] },
@@ -532,25 +555,46 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
         )
         let pctValue = Int((value.wrappedValue * 100).rounded())
-        return HStack(spacing: 4) {
-            Circle().fill(asset.color).frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            Text(asset.label)
-                .font(.caption).foregroundStyle(.textSecondary)
-                .frame(width: 42, alignment: .leading)
-                .lineLimit(1)
-            CompactSlider(value: value, range: 0...1, step: 0.05, tint: asset.color) {
-                commitDraft()
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(asset.color).frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(asset.label)
+                        .font(.caption).foregroundStyle(.textSecondary)
+                    Spacer(minLength: 8)
+                    Text("\(pctValue)%")
+                        .font(.caption.monospaced()).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                }
+                CompactSlider(value: value, range: 0...1, step: 0.05, tint: asset.color) {
+                    commitDraft()
+                }
+                .accessibilityLabel("\(asset.label) allocation")
+                .accessibilityValue("\(pctValue) percent")
+                .accessibilityIdentifier("slider-\(asset.label.lowercased())")
             }
-            .accessibilityLabel("\(asset.label) allocation")
-            .accessibilityValue("\(pctValue) percent")
-            .accessibilityIdentifier("slider-\(asset.label.lowercased())")
-            Text("\(pctValue)%")
-                .font(.caption.monospaced()).foregroundStyle(.textMuted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 34, alignment: .trailing)
-                .accessibilityHidden(true)
+        } else {
+            HStack(spacing: 4) {
+                Circle().fill(asset.color).frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(asset.label)
+                    .font(.caption).foregroundStyle(.textSecondary)
+                    .frame(minWidth: allocationLabelMinWidth, alignment: .leading)
+                    .lineLimit(1)
+                CompactSlider(value: value, range: 0...1, step: 0.05, tint: asset.color) {
+                    commitDraft()
+                }
+                .accessibilityLabel("\(asset.label) allocation")
+                .accessibilityValue("\(pctValue) percent")
+                .accessibilityIdentifier("slider-\(asset.label.lowercased())")
+                Text("\(pctValue)%")
+                    .font(.caption.monospaced()).foregroundStyle(.textMuted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(minWidth: allocationPctMinWidth, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -714,10 +758,18 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 Spacer()
             }
 
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
-            LazyVGrid(columns: columns, spacing: 4) {
-                ForEach(BacktestPreset.allCases) { preset in
-                    presetChipButton(preset, fillWidth: true)
+            if dynamicTypeSize.isAccessibilitySize {
+                FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                    ForEach(BacktestPreset.allCases) { preset in
+                        presetChipButton(preset, fillWidth: false)
+                    }
+                }
+            } else {
+                let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 5)
+                LazyVGrid(columns: columns, spacing: 4) {
+                    ForEach(BacktestPreset.allCases) { preset in
+                        presetChipButton(preset, fillWidth: true)
+                    }
                 }
             }
         }
@@ -728,6 +780,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     private func presetChipButton(_ preset: BacktestPreset, fillWidth: Bool) -> some View {
         let isSelected = selectedPreset == preset
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
         let cornerRadius: CGFloat = fillWidth ? 4 : 6
         return Button {
             applyPreset(preset)
@@ -740,12 +793,12 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 }
                 Text(preset.rawValue)
                     .font(.caption2.weight(isSelected ? .bold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .lineLimit(isAccessibility ? nil : 1)
+                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.75)
             }
             .frame(maxWidth: fillWidth ? .infinity : nil)
-            .padding(.vertical, fillWidth ? 4 : 6)
-            .padding(.horizontal, fillWidth ? 2 : 10)
+            .padding(.vertical, (isAccessibility || !fillWidth) ? 6 : 4)
+            .padding(.horizontal, (isAccessibility || !fillWidth) ? 10 : 2)
             .background(isSelected ? Color.accentFill : Color.bgInput)
             .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
             .clipShape(.rect(cornerRadius: cornerRadius))
@@ -763,30 +816,47 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
     // MARK: - Styled Slider Helper
 
+    @ViewBuilder
     private func styledSlider(_ label: String, value: Binding<Double>,
                               range: ClosedRange<Double>, step: Double,
                               format: @escaping (Double) -> String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption).foregroundStyle(.textMuted)
-                #if os(macOS)
-                .frame(width: 85, alignment: .leading)
-                #else
-                .frame(width: 70, alignment: .leading)
-                #endif
-                .lineLimit(1)
-            CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
-                commitDraft()
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(label)
+                        .font(.caption).foregroundStyle(.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Text(format(value.wrappedValue))
+                        .font(.caption.monospaced()).foregroundStyle(.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
+                    commitDraft()
+                }
+                .accessibilityLabel(label)
+                .accessibilityValue(format(value.wrappedValue))
+                .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
             }
-            .accessibilityLabel(label)
-            .accessibilityValue(format(value.wrappedValue))
-            .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
-            Text(format(value.wrappedValue))
-                .font(.caption.monospaced()).foregroundStyle(.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(width: 72, alignment: .trailing)
-                .accessibilityHidden(true)
+        } else {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.caption).foregroundStyle(.textMuted)
+                    .frame(minWidth: styledSliderLabelMinWidth, alignment: .leading)
+                    .lineLimit(1)
+                CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
+                    commitDraft()
+                }
+                .accessibilityLabel(label)
+                .accessibilityValue(format(value.wrappedValue))
+                .accessibilityIdentifier("slider-\(label.lowercased().replacingOccurrences(of: " ", with: "-"))")
+                Text(format(value.wrappedValue))
+                    .font(.caption.monospaced()).foregroundStyle(.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(minWidth: styledSliderValueMinWidth, alignment: .trailing)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

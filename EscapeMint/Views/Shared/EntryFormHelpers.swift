@@ -77,8 +77,7 @@ func cashEntryDetailRows(
         NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
         NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
     }
-    TextField("Notes", text: notes)
-        .accessibilityLabel("Notes")
+    LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: notes)
 }
 
 @MainActor @ViewBuilder
@@ -122,8 +121,7 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
             NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
         }
         afterMargin()
-        TextField("Notes", text: notes)
-            .accessibilityLabel("Notes")
+        LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: notes)
     } header: {
         if showOptionalChevron {
             CollapsibleSectionHeader(isExpanded: showOptional.wrappedValue) {
@@ -230,24 +228,60 @@ struct TabValidationIssue: Identifiable, Equatable {
     var id: String { "\(tabIndex)-\(message)" }
 }
 
-/// Inline validation summary banner rendered on the active tab when another tab has errors.
+/// A single item shown inside `FormValidationBanner` with an inline recovery action.
+struct FormValidationBannerItem: Identifiable, Equatable {
+    let id: String
+    let message: String
+    let actionTitle: String
+    let actionIndex: Int
+}
+
+/// Inline validation summary banner rendered when an inactive tab or collapsed section has errors.
 struct FormValidationBanner: View {
-    let issues: [TabValidationIssue]
-    let onSelectTab: (Int) -> Void
+    let items: [FormValidationBannerItem]
+    let onAction: (Int) -> Void
+
+    init(issues: [TabValidationIssue], onSelectTab: @escaping (Int) -> Void) {
+        self.items = issues.map {
+            FormValidationBannerItem(
+                id: $0.id,
+                message: $0.message,
+                actionTitle: "Go to \($0.tabName)",
+                actionIndex: $0.tabIndex
+            )
+        }
+        self.onAction = onSelectTab
+    }
+
+    init(message: String?, actionTitle: String, onAction: @escaping () -> Void) {
+        if let message, !message.isEmpty {
+            self.items = [
+                FormValidationBannerItem(
+                    id: message,
+                    message: message,
+                    actionTitle: actionTitle,
+                    actionIndex: 0
+                )
+            ]
+        } else {
+            self.items = []
+        }
+        self.onAction = { _ in onAction() }
+    }
 
     var body: some View {
-        if !issues.isEmpty {
+        if !items.isEmpty {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(issues) { issue in
+                    ForEach(items) { item in
                         HStack(alignment: .center, spacing: 8) {
-                            Label(issue.message, systemImage: "exclamationmark.triangle.fill")
+                            Label(item.message, systemImage: "exclamationmark.triangle.fill")
                                 .font(.callout)
                                 .foregroundStyle(Color.red)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            Button("Go to \(issue.tabName)") {
-                                onSelectTab(issue.tabIndex)
+                            Button(item.actionTitle) {
+                                onAction(item.actionIndex)
                             }
                             .font(.callout.weight(.semibold))
                             .buttonStyle(.borderless)
@@ -257,6 +291,48 @@ struct FormValidationBanner: View {
                 }
                 .padding(.vertical, 2)
             }
+        }
+    }
+}
+
+/// A text field row with a persistent visible leading label so field cues remain visible
+/// after text entry on iOS and macOS (WCAG 2.2 SC 3.3.2).
+struct LabeledTextFieldRow: View {
+    let label: String
+    var placeholder: String = ""
+    @Binding var text: String
+    var accessibilityHint: String = ""
+    var disableAutocorrection: Bool = false
+    var disableAutoCapitalization: Bool = false
+
+    var body: some View {
+        HStack {
+            Text(label)
+                .foregroundStyle(.textPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
+            Spacer()
+            textField
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel(label)
+                .accessibilityHint(accessibilityHint)
+                #if os(macOS)
+                .frame(maxWidth: 200)
+                .textFieldStyle(.roundedBorder)
+                #endif
+        }
+    }
+
+    @ViewBuilder
+    private var textField: some View {
+        if disableAutoCapitalization {
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+                .autocorrectionDisabled(disableAutocorrection)
+                .noAutoCapitalization()
+        } else {
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+                .autocorrectionDisabled(disableAutocorrection)
         }
     }
 }
@@ -377,33 +453,55 @@ func cleanShares(_ val: Double?) -> String {
 
 // MARK: - DCA Form Helpers
 
+private struct DCATipFieldView: View {
+    let label: String
+    let tip: String
+    @Binding var text: String
+    let placeholder: String
+    let kind: NumericFieldKind
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 100
+
+    var body: some View {
+        let errorText = isValidNumericInput(text, kind: kind) ? nil : "Not a number"
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: 2) {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 4) {
+                InfoTipLabel(label: label, tip: tip)
+                if !isAccessibility {
+                    Spacer()
+                }
+                TextField("", text: $text, prompt: Text(placeholder))
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
+                    .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
+                    .numericKeyboard()
+                    .accessibilityLabel(label)
+                    .accessibilityHint(errorText ?? "")
+            }
+            if let errorText {
+                Text(errorText).font(.caption).foregroundStyle(Color.red)
+            }
+        }
+        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    }
+}
+
 /// A labeled text field with an info tip tooltip. Shows "Not a number" under the
 /// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
-    let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
-    VStack(alignment: .leading, spacing: 2) {
-        HStack {
-            InfoTipLabel(label: label, tip: tip)
-            Spacer()
-            TextField("", text: text, prompt: Text(placeholder))
-                .multilineTextAlignment(.trailing)
-                .frame(width: 100)
-                .numericKeyboard()
-                .accessibilityLabel(label)
-                .accessibilityHint(errorText ?? "")
-        }
-        if let errorText {
-            Text(errorText).font(.caption).foregroundStyle(Color.red)
-        }
-    }
-    .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    DCATipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)
 }
 
-/// A labeled toggle with an info tip tooltip.
+/// A labeled toggle with an info tip tooltip rendered as independent sibling controls.
 @MainActor @ViewBuilder
 func dcaTipToggle(_ label: String, tip: String, isOn: Binding<Bool>) -> some View {
-    Toggle(isOn: isOn) {
+    HStack {
         InfoTipLabel(label: label, tip: tip)
+        Spacer()
+        Toggle("", isOn: isOn)
+            .labelsHidden()
+            .accessibilityLabel(label)
     }
 }

@@ -78,6 +78,53 @@ struct SystemNotificationCenter: NotificationScheduling {
 final class DCANotificationManager {
     static let shared = DCANotificationManager()
 
+    /// Read-only summary of the DCA reminder schedule and ineligible funds for UI display.
+    struct ScheduleMetadata: Equatable, Sendable {
+        let reminderHour: Int
+        let reminderMinute: Int
+        let shiftsStocksToNextTradingDay: Bool
+        let eligibleFundCount: Int
+        let skippedClosedCount: Int
+        let skippedCashCount: Int
+        let skippedDerivativesCount: Int
+        let skippedMissingIntervalCount: Int
+
+        var skippedIneligibleFundCount: Int {
+            skippedClosedCount + skippedCashCount + skippedDerivativesCount + skippedMissingIntervalCount
+        }
+
+        /// Localized fire time string (e.g. "9:00 AM").
+        var formattedReminderTime: String {
+            var components = DateComponents()
+            components.hour = reminderHour
+            components.minute = reminderMinute
+            if let date = Calendar.current.date(from: components) {
+                return date.formatted(date: .omitted, time: .shortened)
+            }
+            return "9:00 AM"
+        }
+
+        /// Human-readable description of the fixed local fire time and trading-day shift.
+        var scheduleDescription: String {
+            if shiftsStocksToNextTradingDay {
+                return "Fires at \(formattedReminderTime) local time (next trading day for stocks)."
+            }
+            return "Fires at \(formattedReminderTime) local time."
+        }
+
+        /// Human-readable count of skipped ineligible funds, or `nil` when all funds are eligible.
+        var skippedSummary: String? {
+            let total = skippedIneligibleFundCount
+            guard total > 0 else { return nil }
+            let noun = total == 1 ? "fund" : "funds"
+            return "\(total) \(noun) excluded (cash, derivatives, closed, or missing an interval)."
+        }
+    }
+
+    static let defaultReminderHour = 9
+    static let defaultReminderMinute = 0
+    static let shiftsStocksToNextTradingDay = true
+
     private(set) var isAuthorized = false
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     var isPermissionDenied: Bool { authorizationStatus == .denied }
@@ -226,6 +273,55 @@ final class DCANotificationManager {
     /// Identifiers of notifications scheduled in the current session. Exposed for tests
     /// to assert scheduling correctness; production code only mutates it internally.
     var scheduledIdentifiers: [String] { pendingIdentifiers }
+
+    /// Read-only schedule metadata derived from the current portfolio snapshot:
+    /// 9:00 AM local fire time, stock trading-day shift, and ineligible fund counts.
+    var scheduleMetadata: ScheduleMetadata {
+        Self.scheduleMetadata(for: fundsProvider())
+    }
+
+    static func scheduleMetadata(for funds: [FundData]) -> ScheduleMetadata {
+        var eligible = 0
+        var closed = 0
+        var cash = 0
+        var derivatives = 0
+        var missingInterval = 0
+
+        for fund in funds {
+            if fund.config.status == .closed {
+                closed += 1
+                continue
+            }
+            guard let fundType = fund.config.fund_type else {
+                missingInterval += 1
+                continue
+            }
+            if isCashFund(fundType) {
+                cash += 1
+                continue
+            }
+            if fundType == .derivatives {
+                derivatives += 1
+                continue
+            }
+            guard let intervalDays = fund.config.interval_days, intervalDays > 0 else {
+                missingInterval += 1
+                continue
+            }
+            eligible += 1
+        }
+
+        return ScheduleMetadata(
+            reminderHour: defaultReminderHour,
+            reminderMinute: defaultReminderMinute,
+            shiftsStocksToNextTradingDay: shiftsStocksToNextTradingDay,
+            eligibleFundCount: eligible,
+            skippedClosedCount: closed,
+            skippedCashCount: cash,
+            skippedDerivativesCount: derivatives,
+            skippedMissingIntervalCount: missingInterval
+        )
+    }
 
     /// Clears and rebuilds all pending reminders from scratch. Used when enabling
     /// reminders, after a day rollover, on biometric lock transitions, or when callers
@@ -412,8 +508,8 @@ final class DCANotificationManager {
 
     private func atNineAM(_ date: Date) -> Date? {
         var components = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        components.hour = 9
-        components.minute = 0
+        components.hour = Self.defaultReminderHour
+        components.minute = Self.defaultReminderMinute
         return Calendar.current.date(from: components)
     }
 }

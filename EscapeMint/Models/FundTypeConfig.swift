@@ -16,25 +16,25 @@ let fundTypeFeatures: [FundType: FundTypeFeatures] = [
         allowsTrading: false, allowsRecommendations: false,
         supportsDividends: false, supportsCashInterest: true,
         supportsShares: false, supportsMargin: false,
-        label: "Cash", color: .blue
+        label: "Cash", color: .chartBlue
     ),
     .stock: FundTypeFeatures(
         allowsTrading: true, allowsRecommendations: true,
         supportsDividends: true, supportsCashInterest: true,
         supportsShares: true, supportsMargin: true,
-        label: "Stock", color: .green
+        label: "Stock", color: .chartGreen
     ),
     .crypto: FundTypeFeatures(
         allowsTrading: true, allowsRecommendations: true,
         supportsDividends: false, supportsCashInterest: true,
         supportsShares: true, supportsMargin: false,
-        label: "Crypto", color: .yellow
+        label: "Crypto", color: .chartAmber
     ),
     .derivatives: FundTypeFeatures(
         allowsTrading: true, allowsRecommendations: false,
         supportsDividends: false, supportsCashInterest: true,
         supportsShares: false, supportsMargin: true,
-        label: "Futures", color: .orange
+        label: "Futures", color: .chartOrange
     ),
 ]
 
@@ -70,10 +70,10 @@ let fundTypeDefaults: [FundType: FundConfig] = [
 ]
 
 let categoryConfig: [FundCategory: (label: String, shortLabel: String, color: Color)] = [
-    .liquidity: ("Liquidity", "Liq", .blue),
-    .yield: ("Yield", "Yld", .green),
-    .sov: ("Store of Value", "SoV", .yellow),
-    .volatility: ("Volatility", "Vol", .red),
+    .liquidity: ("Liquidity", "Liq", .chartBlue),
+    .yield: ("Yield", "Yld", .chartGreen),
+    .sov: ("Store of Value", "SoV", .chartAmber),
+    .volatility: ("Volatility", "Vol", .chartRed),
 ]
 
 func isCashFund(_ type: FundType?) -> Bool {

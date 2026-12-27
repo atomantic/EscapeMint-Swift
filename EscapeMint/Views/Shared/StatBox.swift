@@ -25,7 +25,11 @@ struct StatBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2).foregroundStyle(.textMuted)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             HStack(spacing: 3) {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)
@@ -33,10 +37,16 @@ struct StatBox: View {
                         .foregroundStyle(color)
                         .accessibilityHidden(true)
                 }
-                Text(value).font(.callout).fontWeight(.semibold).foregroundStyle(color)
+                Text(value)
+                    .font(.callout)
+                    .fontWeight(.bold)
+                    .foregroundStyle(color)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
             }
         }
-        .metricCardSurface(showCard: showCard, padding: 10)
+        .metricCardSurface(showCard: showCard, padding: 8)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityValue(accessibilityValueText)

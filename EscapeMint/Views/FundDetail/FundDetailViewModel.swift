@@ -74,17 +74,29 @@ enum EntryColumnPreferences {
         return cols
     }
 
+    private static let legacyDerivativesColumnMap: [String: String] = [
+        "cash": "deriv_cash",
+        "unrealized": "unrealized_pnl",
+    ]
+
+    private static func migrateColumnId(_ id: String, for fundType: FundType) -> String {
+        guard fundType == .derivatives else { return id }
+        return legacyDerivativesColumnMap[id] ?? id
+    }
+
     static func load(
         fundId: String,
         fundType: FundType?,
         defaults: UserDefaults = .standard
     ) -> (visible: Set<String>, order: [String]) {
+        let ft = fundType ?? .stock
         let available = availableColumns(for: fundType)
         let availableIds = Set(available.map(\.id))
 
         let visible: Set<String>
         if let saved = defaults.stringArray(forKey: prefsKey(fundId: fundId, suffix: "visible")) {
-            let validSaved = Set(saved).intersection(availableIds)
+            let migrated = saved.map { migrateColumnId($0, for: ft) }
+            let validSaved = Set(migrated).intersection(availableIds)
             visible = validSaved.isEmpty ? defaultVisibleColumns(for: fundType) : validSaved
         } else {
             visible = defaultVisibleColumns(for: fundType)
@@ -92,7 +104,15 @@ enum EntryColumnPreferences {
 
         let order: [String]
         if let savedOrder = defaults.stringArray(forKey: prefsKey(fundId: fundId, suffix: "order")), !savedOrder.isEmpty {
-            order = savedOrder
+            var seen = Set<String>()
+            var prunedOrder: [String] = []
+            for rawId in savedOrder {
+                let id = migrateColumnId(rawId, for: ft)
+                if availableIds.contains(id), seen.insert(id).inserted {
+                    prunedOrder.append(id)
+                }
+            }
+            order = prunedOrder.isEmpty ? available.map(\.id) : prunedOrder
         } else {
             order = available.map(\.id)
         }

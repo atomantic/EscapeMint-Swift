@@ -178,7 +178,7 @@ struct FundDetailView: View {
                         chartsGridMac(fund: fund, summary: summary)
                         #else
                         stateCard(summary: summary)
-                        if fund.entries.count >= 3 || summary.closedMetrics != nil {
+                        if shouldShowCharts(fund: fund, summary: summary) {
                             chartsStackIOS(fund: fund)
                         }
                         #endif
@@ -376,40 +376,64 @@ struct FundDetailView: View {
 
     // MARK: - Charts (macOS - 2 columns)
 
+    private func shouldShowCharts(fund: FundData, summary: FundSummary) -> Bool {
+        fund.entries.count >= 3 || summary.closedMetrics != nil
+    }
+
+    private func loadingChartCard(title: String) -> some View {
+        EMChartCard(title: title) {
+            EmptyView()
+        } chart: {
+            EMChartLoadingPlaceholder()
+        }
+    }
+
     @ViewBuilder
     private func chartsGridMac(fund: FundData, summary: FundSummary) -> some View {
-        // First row: 3 columns (Current State + P&L + APY)
-        LazyVGrid(columns: Array(repeating: .init(.flexible()), count: 3), spacing: 12) {
+        if shouldShowCharts(fund: fund, summary: summary) {
+            // First row: 3 columns (Current State + P&L + APY)
+            LazyVGrid(columns: Array(repeating: .init(.flexible()), count: 3), spacing: 12) {
+                stateCard(summary: summary)
+                if fund.config.fund_type == .derivatives {
+                    if let pts = derivPoints {
+                        let cb = fund.config.chart_bounds
+                        let d = dd
+                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
+                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
+                    } else {
+                        loadingChartCard(title: "P&L")
+                        loadingChartCard(title: "APY")
+                    }
+                } else {
+                    PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                }
+            }
+            // Remaining rows: 2 columns
+            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+                if fund.config.fund_type == .derivatives {
+                    if let pts = derivPoints {
+                        let cb = fund.config.chart_bounds
+                        let d = dd
+                        DerivativesValueChart(points: pts, dollarDecimals: d)
+                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
+                        DerivativesMarginChart(points: pts, dollarDecimals: d)
+                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+                    } else {
+                        loadingChartCard(title: "Value & Allocation")
+                        loadingChartCard(title: "Price & Liquidation")
+                        loadingChartCard(title: "Capital & Leverage")
+                        loadingChartCard(title: "Captured Profit")
+                    }
+                } else {
+                    ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
+                        CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    }
+                }
+            }
+        } else {
             stateCard(summary: summary)
-            if fund.config.fund_type == .derivatives {
-                if let pts = derivPoints {
-                    let cb = fund.config.chart_bounds
-                    let d = dd
-                    DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-                    DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
-                }
-            } else {
-                PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-            }
-        }
-        // Remaining rows: 2 columns
-        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
-            if fund.config.fund_type == .derivatives {
-                if let pts = derivPoints {
-                    let cb = fund.config.chart_bounds
-                    let d = dd
-                    DerivativesValueChart(points: pts, dollarDecimals: d)
-                    DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-                    DerivativesMarginChart(points: pts, dollarDecimals: d)
-                    DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
-                }
-            } else {
-                ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-                    CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                }
-            }
         }
     }
 
@@ -787,19 +811,21 @@ enum EntryTableLayout {
         max(30, Layout.minAccessibleTargetSize)
     }
 
-    static func columnWidth(_ id: String) -> CGFloat {
+    static func columnWidth(_ id: String, scale: CGFloat = 1) -> CGFloat {
+        let base: CGFloat
         switch id {
-        case "date": return 85
-        case "action": return 60
-        case "notes": return 120
-        case "realized_apy": return 90
-        case "liquid_apy": return 80
-        case "liquid_pnl": return 85
-        case "sum_shares": return 80
-        case "sum_extracted", "sum_dividends": return 90
-        case "margin_available", "margin_borrowed": return 95
-        default: return 80
+        case "date": base = 85
+        case "action": base = 60
+        case "notes": base = 120
+        case "realized_apy": base = 90
+        case "liquid_apy": base = 80
+        case "liquid_pnl": base = 85
+        case "sum_shares": base = 80
+        case "sum_extracted", "sum_dividends": base = 90
+        case "margin_available", "margin_borrowed": base = 95
+        default: base = 80
         }
+        return (base * scale).rounded()
     }
 
     static func columnAlignment(_ id: String) -> Alignment {
@@ -809,10 +835,20 @@ enum EntryTableLayout {
         }
     }
 
-    static func contentWidth(for columns: [EntryTableColumn]) -> CGFloat {
-        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id) }
+    static func contentWidth(for columns: [EntryTableColumn], scale: CGFloat = 1) -> CGFloat {
+        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id, scale: scale) }
             + CGFloat(max(columns.count - 1, 0)) * columnSpacing
             + editColumnWidth
+    }
+
+    /// Resolves the displayed Unrealized P&L for a derivatives entry row:
+    /// broker-supplied `entry.unrealized_pnl` takes precedence when present,
+    /// otherwise falls back to the engine's mark-to-market `computed.unrealized`.
+    static func resolvedDerivativesUnrealizedPnL(
+        entry: FundEntry,
+        computed: ComputedEntryRow?
+    ) -> Double? {
+        entry.unrealized_pnl ?? computed?.unrealized
     }
 }
 
@@ -855,6 +891,9 @@ private struct FundEntriesTableView: View, Equatable {
     let dollarDecimals: Int
     let columns: [EntryTableColumn]
     let onEdit: (FundEntry, Int) -> Void
+    @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
 
     nonisolated static func == (lhs: FundEntriesTableView, rhs: FundEntriesTableView) -> Bool {
         lhs.fundId == rhs.fundId
@@ -869,7 +908,8 @@ private struct FundEntriesTableView: View, Equatable {
     }
 
     var body: some View {
-        let contentWidth = EntryTableLayout.contentWidth(for: columns)
+        let scale = columnScale
+        let contentWidth = EntryTableLayout.contentWidth(for: columns, scale: scale)
         let rows = computedRows
 
         ScrollView(.horizontal, showsIndicators: true) {
@@ -878,7 +918,7 @@ private struct FundEntriesTableView: View, Equatable {
                 HStack(spacing: EntryTableLayout.columnSpacing) {
                     ForEach(columns) { col in
                         Text(col.label)
-                            .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                            .frame(width: EntryTableLayout.columnWidth(col.id, scale: scale), alignment: EntryTableLayout.columnAlignment(col.id))
                     }
                     Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
@@ -901,6 +941,7 @@ private struct FundEntriesTableView: View, Equatable {
                             entryIndex: item.actualIndex,
                             columns: columns,
                             dollarDecimals: dollarDecimals,
+                            columnScale: scale,
                             isEven: item.isEven,
                             computed: computed,
                             onEdit: onEdit
@@ -920,6 +961,7 @@ private struct EntryRowView: View, Equatable {
     let entryIndex: Int
     let columns: [EntryTableColumn]
     let dollarDecimals: Int
+    let columnScale: CGFloat
     let isEven: Bool
     let computed: ComputedEntryRow?
     let onEdit: (FundEntry, Int) -> Void
@@ -929,6 +971,7 @@ private struct EntryRowView: View, Equatable {
             && lhs.entryIndex == rhs.entryIndex
             && lhs.columns == rhs.columns
             && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.columnScale == rhs.columnScale
             && lhs.isEven == rhs.isEven
             && lhs.computed == rhs.computed
     }
@@ -943,7 +986,7 @@ private struct EntryRowView: View, Equatable {
             HStack(spacing: EntryTableLayout.columnSpacing) {
                 ForEach(columns) { col in
                     entryCell(columnId: col.id)
-                        .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                        .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
                 }
                 Image(systemName: "ellipsis.circle")
                     .font(.caption).foregroundStyle(.secondary)
@@ -962,7 +1005,7 @@ private struct EntryRowView: View, Equatable {
         HStack(spacing: EntryTableLayout.columnSpacing) {
             ForEach(columns) { col in
                 entryCell(columnId: col.id)
-                    .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                    .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
             }
             Button {
                 onEdit(entry, entryIndex)
@@ -1070,8 +1113,9 @@ private struct EntryRowView: View, Equatable {
             if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "unrealized_pnl":
-            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up)) }
-            else { Self.dash }
+            if let up = EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entry, computed: computed) {
+                Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up))
+            } else { Self.dash }
         case "position":
             if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundStyle(.textSecondary) }
             else { Self.dash }

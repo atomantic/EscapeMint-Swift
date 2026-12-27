@@ -53,7 +53,7 @@ final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
 /// system prompt returning success after the app has been backgrounded.
 @MainActor
 private final class DeferredAuthenticationContext: AuthenticationContext {
-    let biometryType: LABiometryType = .none
+    var biometryType: LABiometryType = .none
     var biometricsAvailable = false
     private(set) var wasInvalidated = false
     private(set) var evaluationCount = 0
@@ -66,6 +66,7 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
 
     func evaluatePolicy(_ policy: LAPolicy, localizedReason: String) async throws {
         evaluationCount += 1
+        hasFinished = false
         defer {
             hasFinished = true
             finishedWaiter?.resume()
@@ -232,7 +233,7 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(auth.setEnabled(true))
         XCTAssertEqual(events, ["persisted", "sharing-updated"])
         XCTAssertTrue(auth.isEnabled)
-        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(auth.isUnlocked, "Enabling lock from an unlocked session must keep the session unlocked")
         XCTAssertNil(auth.settingError)
     }
 
@@ -289,7 +290,7 @@ final class ServicesTests: XCTestCase {
 
         XCTAssertTrue(auth.setEnabled(true))
         XCTAssertTrue(auth.isEnabled)
-        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(auth.isUnlocked, "Enabling lock from an unlocked session must keep the session unlocked")
         XCTAssertEqual(persistedValues, [false, true])
         XCTAssertEqual(readCount, 1)
     }
@@ -493,6 +494,263 @@ final class ServicesTests: XCTestCase {
         XCTAssertFalse(auth.isUnlocked, "A late success after explicit lock must not unlock")
     }
 
+    @MainActor
+    func testSetEnabledTruePreservesLockedStateWhenAlreadyLocked() {
+        let auth = makeAuth(isEnabled: true)
+        XCTAssertFalse(auth.isUnlocked)
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked, "Enabling lock while already locked must never unlock the session")
+    }
+
+    @MainActor
+    func testAuthManagerSetsAuthErrorOnCancellationAndFailure() async {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNotNil(auth.authError, "User cancellation must surface a retry message")
+
+        factory.context.biometricsAvailable = false
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.authenticationFailed))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNotNil(auth.authError, "Passcode failure must surface a retry message")
+    }
+
+    @MainActor
+    func testAuthManagerClearsAuthErrorOnRetryLockAndDisable() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        // Failure sets authError.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        // Retrying clears authError immediately while evaluating, and success keeps it cleared.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        XCTAssertNil(auth.authError, "Starting a retry must clear the previous auth error")
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError)
+
+        // Re-lock and fail again, then verify lock() clears authError.
+        auth.lock()
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.authenticationFailed))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        auth.lock()
+        XCTAssertNil(auth.authError, "lock() must clear any previous auth error")
+
+        // Fail again, then verify setEnabled(false) clears authError.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError, "Disabling biometric lock must clear authError")
+    }
+
+    @MainActor
+    func testAuthManagerLockDoesNotSetAuthErrorOnInvalidatedAttempt() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        auth.lock()
+
+        factory.context.fail(LAError(.appCancel))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNil(auth.authError, "Background/lock invalidation must not surface a user-facing auth error")
+    }
+
+    @MainActor
+    func testAuthManagerUnlockButtonTitleReflectsBiometryAvailability() {
+        let factory = DeferredAuthenticationContextFactory()
+
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        let noBiometry = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(noBiometry.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertFalse(noBiometry.biometryName.isEmpty)
+
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .faceID
+        let unavailableFaceID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(unavailableFaceID.unlockButtonTitle, "Unlock with Passcode")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .none
+        let noneType = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(noneType.unlockButtonTitle, "Unlock with Passcode")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        let faceID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(faceID.unlockButtonTitle, "Unlock with Face ID")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .touchID
+        let touchID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(touchID.unlockButtonTitle, "Unlock with Touch ID")
+    }
+
+    #if os(macOS)
+    // MARK: - StoreDockBadge
+
+    @MainActor
+    func testStoreDockBadgeSuppressesLabelWhenLocked() {
+        var applied: [String?] = []
+        let zeroLocked = StoreDockBadge.update(actionableCount: 0, locked: true) { applied.append($0) }
+        let oneLocked = StoreDockBadge.update(actionableCount: 1, locked: true) { applied.append($0) }
+        let manyLocked = StoreDockBadge.update(actionableCount: 5, locked: true) { applied.append($0) }
+
+        XCTAssertNil(zeroLocked)
+        XCTAssertNil(oneLocked)
+        XCTAssertNil(manyLocked)
+        XCTAssertEqual(applied, [nil, nil, nil])
+    }
+
+    @MainActor
+    func testStoreDockBadgeOutputsCountWhenUnlockedAndPositive() {
+        var applied: [String?] = []
+        let negative = StoreDockBadge.update(actionableCount: -1, locked: false) { applied.append($0) }
+        let zero = StoreDockBadge.update(actionableCount: 0, locked: false) { applied.append($0) }
+        let one = StoreDockBadge.update(actionableCount: 1, locked: false) { applied.append($0) }
+        let four = StoreDockBadge.update(actionableCount: 4, locked: false) { applied.append($0) }
+
+        XCTAssertNil(negative)
+        XCTAssertNil(zero)
+        XCTAssertEqual(one, "1")
+        XCTAssertEqual(four, "4")
+        XCTAssertEqual(applied, [nil, nil, "1", "4"])
+    }
+
+    @MainActor
+    func testAuthManagerLockClearsDockBadgeOnlyWhenEnabled() {
+        var appliedLabels: [String?] = []
+        let disabledAuth = AuthManager(
+            isEnabled: false,
+            contextFactory: DeferredAuthenticationContextFactory(),
+            dockBadgeUpdate: { count, locked in
+                StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
+            },
+            actionableCount: { 2 }
+        )
+
+        disabledAuth.lock()
+        XCTAssertTrue(appliedLabels.isEmpty, "lock() must be a no-op when biometric lock is disabled")
+
+        let enabledAuth = AuthManager(
+            isEnabled: true,
+            contextFactory: DeferredAuthenticationContextFactory(),
+            dockBadgeUpdate: { count, locked in
+                StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
+            },
+            actionableCount: { 2 }
+        )
+
+        enabledAuth.lock()
+        XCTAssertEqual(appliedLabels, [nil], "lock() must clear the macOS Dock badge")
+    }
+
+    @MainActor
+    func testAuthManagerSetEnabledClearsAndRestoresDockBadge() {
+        var appliedLabels: [String?] = []
+        var loadedCount: Int? = 3
+        var shouldFailWrite = false
+        let auth = AuthManager(
+            isEnabled: false,
+            contextFactory: DeferredAuthenticationContextFactory(),
+            persistEnabled: { _ in
+                if shouldFailWrite {
+                    throw NSError(domain: "DockBadgeTests", code: 1)
+                }
+            },
+            dockBadgeUpdate: { count, locked in
+                StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
+            },
+            actionableCount: { loadedCount }
+        )
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertEqual(appliedLabels, [nil], "Enabling biometric lock must clear the Dock badge")
+
+        shouldFailWrite = true
+        XCTAssertFalse(auth.setEnabled(false))
+        XCTAssertEqual(appliedLabels, [nil], "Failed persistence must not restore the Dock badge")
+
+        shouldFailWrite = false
+        loadedCount = nil
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertEqual(appliedLabels, [nil], "Disabling lock before store loads must not write a stale badge")
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertEqual(appliedLabels, [nil, nil])
+
+        loadedCount = 3
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertEqual(appliedLabels, [nil, nil, "3"], "Disabling biometric lock must restore the Dock badge when loaded")
+    }
+
+    @MainActor
+    func testAuthManagerFailClosedInitClearsDockBadgeUntilConfirmedDisabled() {
+        var readResult: Result<Bool?, Error> = .failure(
+            KeychainHelper.KeychainError.secError(errSecInteractionNotAllowed)
+        )
+        var appliedLabels: [String?] = []
+
+        let auth = AuthManager(
+            readEnabled: { try readResult.get() },
+            contextFactory: DeferredAuthenticationContextFactory(),
+            defaults: makeScratchDefaults(),
+            dockBadgeUpdate: { count, locked in
+                StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
+            },
+            actionableCount: { 2 }
+        )
+
+        XCTAssertEqual(appliedLabels, [nil], "Fail-closed startup must clear the Dock badge")
+
+        // Still unreadable — badge must remain cleared.
+        auth.reconcileDeferredLockState()
+        XCTAssertEqual(appliedLabels, [nil])
+
+        // Confirmed disabled — badge must be restored.
+        readResult = .success(false)
+        auth.reconcileDeferredLockState()
+        XCTAssertEqual(appliedLabels, [nil, "2"], "Confirming disabled after Keychain recovery must restore the Dock badge")
+    }
+    #endif
+
     // MARK: - DCANotificationManager
 
     /// A future-dated last entry (today + interval ahead of `now`) means the next DCA
@@ -551,6 +809,25 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(PendingFundLink.take(), "broker-vti")
         XCTAssertNil(PendingFundLink.take())
     }
+
+    func testPostSelectPlatformsNotification() {
+        let center = NotificationCenter()
+        let exp = expectation(forNotification: .selectPlatforms, object: nil, notificationCenter: center)
+        center.postSelectPlatforms()
+        wait(for: [exp], timeout: 1.0)
+    }
+
+    #if os(iOS)
+    func testFundDestinationRouteEqualityAndDefaults() {
+        let defaultRoute = FundDestination(fundId: "coinbase-btc")
+        XCTAssertEqual(defaultRoute.fundId, "coinbase-btc")
+        XCTAssertFalse(defaultRoute.autoShowAddEntry)
+
+        let autoShowRoute = FundDestination(fundId: "coinbase-btc", autoShowAddEntry: true)
+        XCTAssertNotEqual(defaultRoute, autoShowRoute)
+        XCTAssertEqual(Set([defaultRoute, autoShowRoute]).count, 2)
+    }
+    #endif
 
     /// No entries → schedule tomorrow at 09:00. Pinned relative to `now` as a fixed
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).

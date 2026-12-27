@@ -302,12 +302,14 @@ final class OnboardingAndImportTests: XCTestCase {
         let mergeReplacing = await recorder.lastReplacingExisting
         XCTAssertEqual(mergeURL, backupURL)
         XCTAssertEqual(mergeReplacing, false)
-        XCTAssertEqual(coordinator.statusMessage, "Merged 3 fund(s) from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Merged 3 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
 
         await coordinator.performBackupImport(from: backupURL, mode: .replace)
         let replaceReplacing = await recorder.lastReplacingExisting
         XCTAssertEqual(replaceReplacing, true)
-        XCTAssertEqual(coordinator.statusMessage, "Replaced data with 3 fund(s) from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Replaced portfolio with 3 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
     }
 
     func testPerformDirectoryImportSuccessAndError() async {
@@ -329,8 +331,8 @@ final class OnboardingAndImportTests: XCTestCase {
         await successCoordinator.performDirectoryImport(from: folderURL)
         let recordedDir = await recorder.lastDirectoryURL
         XCTAssertEqual(recordedDir, folderURL)
-        XCTAssertEqual(successCoordinator.statusMessage, "Imported 5 funds from folder")
-        XCTAssertNil(successCoordinator.directoryImportErrorMessage)
+        XCTAssertEqual(successCoordinator.bannerMessage?.message, "Imported 5 funds from folder")
+        XCTAssertEqual(successCoordinator.bannerMessage?.severity, .success)
 
         let failingCoordinator = PortfolioImportCoordinator(
             operations: .init(
@@ -342,7 +344,30 @@ final class OnboardingAndImportTests: XCTestCase {
         )
 
         await failingCoordinator.performDirectoryImport(from: folderURL)
-        XCTAssertEqual(failingCoordinator.directoryImportErrorMessage, "No fund files found")
+        XCTAssertEqual(failingCoordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(failingCoordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(failingCoordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertNotNil(failingCoordinator.bannerMessage?.copyText)
+        XCTAssertTrue(failingCoordinator.bannerMessage?.message.contains("No fund files found") == true)
+    }
+
+    func testPerformBackupImportFailureEmitsPersistentErrorBannerWithCopy() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-bad.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 1 },
+                importFromBackupJSON: { _, _ in throw MockImportError.unreadableBackup },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        await coordinator.performBackupImport(from: backupURL, mode: .merge)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.bannerMessage?.copyText, coordinator.bannerMessage?.message)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Invalid backup JSON") == true)
     }
 
     func testReentrantImportRequestsAreIgnoredWhileImporting() async {
@@ -379,6 +404,7 @@ final class OnboardingAndImportTests: XCTestCase {
         // Busy and reset synchronously, before the import task has had a chance to run.
         XCTAssertTrue(coordinator.isImporting)
         XCTAssertTrue(activity.isBusy)
+        XCTAssertEqual(activity.activeOperation, .importBackup)
         XCTAssertNil(coordinator.pendingBackupImportURL)
         XCTAssertNil(coordinator.pendingBackupFundCount)
         XCTAssertFalse(coordinator.pendingBackupCountFailed)
@@ -404,6 +430,7 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(directoryURL)
         XCTAssertFalse(coordinator.isImporting)
         XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
     }
 
     func testImportIsRefusedWhileAnotherOperationHoldsTheSharedSlot() async {
@@ -423,7 +450,10 @@ final class OnboardingAndImportTests: XCTestCase {
             activity: activity
         )
 
-        XCTAssertTrue(activity.begin())
+        XCTAssertTrue(activity.begin(.exportBackup))
+        XCTAssertEqual(activity.activeOperation, .exportBackup)
+        XCTAssertFalse(activity.begin(.clearAllData))
+        XCTAssertEqual(activity.activeOperation, .exportBackup)
         coordinator.pickImport(mode: .backupOrFolder)
         XCTAssertFalse(coordinator.isPresentingFileImporter)
         await coordinator.performDirectoryImport(from: folderURL)
@@ -432,13 +462,17 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(refusedURL)
         XCTAssertFalse(coordinator.isImporting)
         XCTAssertTrue(activity.isBusy)
-        XCTAssertNotNil(coordinator.statusMessage)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
 
         activity.end()
+        XCTAssertNil(activity.activeOperation)
         await coordinator.performDirectoryImport(from: folderURL)
         let importedURL = await recorder.lastDirectoryURL
         XCTAssertEqual(importedURL, folderURL)
         XCTAssertFalse(activity.isBusy)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
     }
 
     func testBackupCheckIsVisibleThroughTheSharedTracker() async {
@@ -499,12 +533,13 @@ final class OnboardingAndImportTests: XCTestCase {
 
         // An import already underway that fails while locked keeps its error hidden until unlock.
         await coordinator.performDirectoryImport(from: folderURL)
-        XCTAssertEqual(coordinator.directoryImportErrorMessage, "No fund files found")
-        XCTAssertFalse(coordinator.isShowingDirectoryImportError)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("No fund files found") == true)
+        XCTAssertFalse(coordinator.isShowingBanner)
 
         // Unlocking unsuppresses presentation so the deferred error surfaces.
         coordinator.setPresentationSuppressed(false)
-        XCTAssertTrue(coordinator.isShowingDirectoryImportError)
+        XCTAssertTrue(coordinator.isShowingBanner)
     }
 
     func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {
@@ -546,5 +581,430 @@ final class OnboardingAndImportTests: XCTestCase {
         await coordinator.validateBackupImport(from: backupURL, token: freshToken)
         XCTAssertEqual(coordinator.pendingBackupFundCount, 5)
         XCTAssertTrue(coordinator.isShowingRestoreAlert)
+    }
+
+    func testConfirmBackupImportReusesPreparedPayloadWithoutReReadingURL() async {
+        actor CallCounter {
+            var prepareCount = 0
+            var importPreparedCount = 0
+            var importURLCount = 0
+            var lastPrepared: PreparedBackupImport?
+            var lastReplacing: Bool?
+
+            func recordPrepare() { prepareCount += 1 }
+            func recordImportPrepared(_ prepared: PreparedBackupImport, replacing: Bool) {
+                importPreparedCount += 1
+                lastPrepared = prepared
+                lastReplacing = replacing
+            }
+            func recordImportURL() { importURLCount += 1 }
+        }
+
+        let counter = CallCounter()
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-single-pass.json")
+        let expectedPrepared = PreparedBackupImport(
+            sourceURL: backupURL,
+            funds: [
+                StagedBackupFund(id: "broker-a", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+                StagedBackupFund(id: "broker-b", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let activity = DataActivityTracker()
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in
+                    await counter.recordPrepare()
+                    return expectedPrepared
+                },
+                importPreparedBackup: { prepared, replacing in
+                    await counter.recordImportPrepared(prepared, replacing: replacing)
+                    return prepared.fundCount
+                },
+                importFromBackupJSON: { _, _ in
+                    await counter.recordImportURL()
+                    return 0
+                },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 1 }
+            ),
+            activity: activity
+        )
+
+        let completed = expectation(description: "Backup import completed")
+        coordinator.onImportCompleted = { completed.fulfill() }
+
+        let token = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: token)
+
+        XCTAssertEqual(coordinator.pendingPreparedBackup, expectedPrepared)
+        XCTAssertEqual(coordinator.pendingBackupFundCount, 2)
+        XCTAssertTrue(coordinator.canConfirmRestore)
+
+        coordinator.confirmBackupImport(mode: .replace)
+        // Prepared payload must be released immediately on confirmation.
+        XCTAssertTrue(coordinator.isImporting)
+        XCTAssertTrue(activity.isBusy)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+
+        await fulfillment(of: [completed], timeout: 2)
+        await Task.yield()
+
+        let prepareCount = await counter.prepareCount
+        let importPreparedCount = await counter.importPreparedCount
+        let importURLCount = await counter.importURLCount
+        let lastPrepared = await counter.lastPrepared
+        let lastReplacing = await counter.lastReplacing
+
+        XCTAssertEqual(prepareCount, 1)
+        XCTAssertEqual(importPreparedCount, 1)
+        XCTAssertEqual(importURLCount, 0)
+        XCTAssertEqual(lastPrepared, expectedPrepared)
+        XCTAssertEqual(lastReplacing, true)
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Replaced portfolio with 2 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
+        XCTAssertFalse(coordinator.isImporting)
+        XCTAssertFalse(activity.isBusy)
+    }
+
+    func testPreparedBackupIsReleasedOnCancelLockAndPickerInvalidation() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-release.json")
+        let staged = PreparedBackupImport(
+            sourceURL: backupURL,
+            funds: [StagedBackupFund(id: "broker-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8))]
+        )
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in staged },
+                importPreparedBackup: { prepared, _ in prepared.fundCount },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        // Cancel releases prepared payload.
+        let cancelToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: cancelToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.cancelPendingBackupImport()
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+
+        // Lock suppression releases prepared payload.
+        let lockToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: lockToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        coordinator.setPresentationSuppressed(false)
+
+        // Picker invalidation releases prepared payload.
+        let invalidateToken = coordinator.beginBackupValidation(for: backupURL)
+        await coordinator.validateBackupImport(from: backupURL, token: invalidateToken)
+        XCTAssertEqual(coordinator.pendingPreparedBackup, staged)
+        coordinator.invalidateActivePickers()
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+    }
+
+    func testSampleDataBannerRemovalSurfacesErrorWithWorkingRetry() async {
+        actor AttemptCounter {
+            var attempts = 0
+            func next() -> Int {
+                attempts += 1
+                return attempts
+            }
+        }
+
+        let counter = AttemptCounter()
+        let activity = DataActivityTracker()
+        var removedCount: Int?
+        var capturedError: Error?
+        var capturedRetry: (@MainActor () -> Void)?
+        let retrySucceeded = expectation(description: "retry succeeded")
+
+        await SampleDataBanner.performRemoval(
+            activity: activity,
+            deleteTestFunds: {
+                let attempt = await counter.next()
+                if attempt == 1 {
+                    throw MockImportError.directoryFailed
+                }
+                return 5
+            },
+            onRemoved: { count in
+                removedCount = count
+                retrySucceeded.fulfill()
+            },
+            onError: { error, retry in
+                capturedError = error
+                capturedRetry = retry
+            }
+        )
+
+        XCTAssertNil(removedCount)
+        XCTAssertNotNil(capturedError)
+        XCTAssertNotNil(capturedRetry)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+
+        capturedRetry?()
+        await fulfillment(of: [retrySucceeded], timeout: 5)
+        XCTAssertEqual(removedCount, 5)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+    }
+
+    // MARK: - Backup Export Coordinator
+
+    @MainActor
+    private final class ExportTestState {
+        var isUnlocked = true
+        var cancelInvokedCount = 0
+        var panelPresented = false
+    }
+
+    func testBackupExportLockCancelsActiveSavePanelAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-temp.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("saved-backup.json")
+
+        let panelOpened = ImportGate()
+        let panelFinished = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, registerCancel in
+                registerCancel {
+                    state.cancelInvokedCount += 1
+                    Task { await panelFinished.open() }
+                }
+                await panelOpened.open()
+                await panelFinished.wait()
+                return nil
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await panelOpened.wait()
+        coordinator.setPresentationSuppressed(true)
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertEqual(state.cancelInvokedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportRejectsStaleSaveResultAfterLockUnlockAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-stale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-stale.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("stale-destination.json")
+
+        let panelOpened = ImportGate()
+        let panelResultReady = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, registerCancel in
+                registerCancel {
+                    state.cancelInvokedCount += 1
+                }
+                await panelOpened.open()
+                await panelResultReady.wait()
+                return destinationURL
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await panelOpened.wait()
+
+        // Lock cancels the active presentation, then unlock happens before the stale
+        // completion handler finishes asynchronously.
+        state.isUnlocked = false
+        coordinator.setPresentationSuppressed(true)
+        state.isUnlocked = true
+        coordinator.setPresentationSuppressed(false)
+
+        await panelResultReady.open()
+        let outcome = try await exportTask.value
+
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertEqual(state.cancelInvokedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportLockDuringBackupGenerationSkipsSavePanelAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-io-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-io.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+
+        let ioStarted = ImportGate()
+        let ioRelease = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: {
+                    await ioStarted.open()
+                    await ioRelease.wait()
+                    return tempBackupURL
+                },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in
+                state.panelPresented = true
+                return tempDir.appendingPathComponent("should-not-write.json")
+            }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await ioStarted.wait()
+        // Lock and unlock while exportToBackupJSON() is still awaiting I/O.
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        await ioRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(state.panelPresented)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportRejectsWriteWhenAuthReportsLockedAndCleansUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appendingPathComponent("escapemint-backup-auth.json")
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appendingPathComponent("locked-destination.json")
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in
+                state.isUnlocked = false
+                return destinationURL
+            }
+        )
+
+        let outcome = try await coordinator.exportBackup()
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path))
+    }
+
+    func testBackupExportUnlockedSuccessAndCancelBothCleanUpTempFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("escapemint-export-ok-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let payload = Data("{\"funds\":[{\"id\":\"test\"}]}".utf8)
+        let tempBackupURL1 = tempDir.appendingPathComponent("escapemint-backup-ok.json")
+        try payload.write(to: tempBackupURL1)
+        let destinationURL = tempDir.appendingPathComponent("final-backup.json")
+
+        let successCoordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL1 },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { suggestedName, _ in
+                XCTAssertEqual(suggestedName, tempBackupURL1.lastPathComponent)
+                return destinationURL
+            }
+        )
+
+        let savedOutcome = try await successCoordinator.exportBackup()
+        XCTAssertEqual(savedOutcome, .saved(destinationURL))
+        XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL1.path))
+
+        let tempBackupURL2 = tempDir.appendingPathComponent("escapemint-backup-cancel.json")
+        try payload.write(to: tempBackupURL2)
+        let cancelCoordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL2 },
+                writeBackupAtomically: { source, dest in
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in nil }
+        )
+
+        let cancelOutcome = try await cancelCoordinator.exportBackup()
+        XCTAssertEqual(cancelOutcome, .cancelled)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path))
     }
 }
