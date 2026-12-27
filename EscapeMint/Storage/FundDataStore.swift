@@ -875,7 +875,7 @@ final class FundDataStore {
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
     /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
-    /// Returns `true` when the disk write succeeded.
+    /// Returns `true` when the disk write succeeded. A failed write reloads from disk.
     @discardableResult
     func renameFunds(_ renames: [FundRename]) async -> Bool {
         // Resolve against live state with no suspension before the commit below.
@@ -886,7 +886,6 @@ final class FundDataStore {
         }
         guard !edits.isEmpty else { return false }
         let generation = beginPersistedMutation()
-        defer { finishPersistedMutation() }
         let preparedEdits = Self.prepareRenameEdits(edits)
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
@@ -895,17 +894,20 @@ final class FundDataStore {
         }
         funds = snapshot
         loadedFundCount = funds.count
-        var wrote = false
         do {
             try await store.renameFunds(preparedEdits)
-            ICloudSyncMonitor.shared.markLocalWrite()
-            wrote = true
-            EntryColumnPreferences.migrate(preparedEdits.map { (from: $0.oldId, to: $0.newFund.id) })
         } catch {
             recordDiskError("renaming funds", error)
+            // Some pairs may have moved; show what is actually on disk.
+            finishPersistedMutation()
+            await reload()
+            return false
         }
+        defer { finishPersistedMutation() }
+        ICloudSyncMonitor.shared.markLocalWrite()
+        EntryColumnPreferences.migrate(preparedEdits.map { (from: $0.oldId, to: $0.newFund.id) })
         await recomputeCommittedState(generation: generation)
-        return wrote
+        return true
     }
 
     private func forgetFund(id: String) {
