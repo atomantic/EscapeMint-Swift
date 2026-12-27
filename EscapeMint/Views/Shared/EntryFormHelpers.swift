@@ -33,9 +33,19 @@ func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
 
 /// Round a currency value to `decimals` decimal places (defaults to 2 for cents).
 func roundedCurrency(_ value: Double, decimals: Int = 2) -> Double {
-    let factor = pow(10.0, Double(decimals))
+    let dd = FundConfig.clampedDollarDecimals(decimals)
+    let factor = pow(10.0, Double(dd))
     return (value * factor).rounded() / factor
 }
+
+/// Returns true when `Calc Price/Equity` has the inputs needed to compute a unit price:
+/// a non-HOLD action and positive amount and shares values.
+func canCalcPriceAndEquity(action: FundAction, amount: String, shares: String) -> Bool {
+    guard action != .HOLD else { return false }
+    return parseFormulaValue(amount) > 0 && parseFormulaValue(shares) > 0
+}
+
+let calcPriceAndEquityDisabledHint = "Enter a non-HOLD action with positive Amount and Shares/Units to calculate price and equity."
 
 /// Calculate price from amount/shares and derive equity from prior shares.
 /// Returns (price, equity) or nil if inputs are invalid.
@@ -46,7 +56,8 @@ func calcPriceAndEquity(amount: String, shares: String, existingEntries: [FundEn
 
     let selectedDate = isoDateFormatter.string(from: date)
     let calculatedPrice = amountVal / abs(sharesVal)
-    let fmt = "%.\(dollarDecimals)f"
+    let dd = FundConfig.clampedDollarDecimals(dollarDecimals)
+    let fmt = "%.\(dd)f"
     let priceStr = String(format: fmt, calculatedPrice)
 
     let prior = getCumulativeShares(entries: existingEntries, beforeDate: selectedDate)
@@ -105,14 +116,19 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
     }
     Section(isExpanded: showOptional) {
         if features.supportsShares {
+            let canCalc = canCalcPriceAndEquity(action: action.wrappedValue, amount: amount.wrappedValue, shares: shares.wrappedValue)
             NumericFieldRow(label: "Shares/Units", text: shares)
             NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price)
             Button("Calc Price/Equity") {
-                guard let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }
+                guard canCalc,
+                      let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }
                 price.wrappedValue = result.price
                 if !result.value.isEmpty { value.wrappedValue = result.value }
             }
-            .font(.callout).foregroundStyle(.mint)
+            .font(.callout)
+            .foregroundStyle(canCalc ? .mint : .textMuted)
+            .disabled(!canCalc)
+            .accessibilityHint(canCalc ? "" : calcPriceAndEquityDisabledHint)
         }
         if features.supportsDividends { NumericFieldRow(label: "Dividend ($)", text: dividend) }
         afterDividend()
@@ -143,10 +159,18 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
 // MARK: - Form Number Input
 
 /// What a form text field must contain to be saved.
-enum NumericFieldKind {
+enum NumericFieldKind: Equatable, Sendable {
     case decimal   // Double, comma or dot separator, optional leading "$"
     case integer   // whole number
+    case boundedInteger(min: Int? = nil, max: Int? = nil)
     case text      // free text, never invalid
+
+    static let dollarDecimals: NumericFieldKind = .boundedInteger(
+        min: FundConfig.dollarDecimalsRange.lowerBound,
+        max: FundConfig.dollarDecimalsRange.upperBound
+    )
+    static let nonNegativeDays: NumericFieldKind = .boundedInteger(min: 0, max: nil)
+    static let positiveDays: NumericFieldKind = .boundedInteger(min: 1, max: nil)
 }
 
 /// Parse a typed amount or percentage. Accepts a leading "$" and, in locales that use a
@@ -182,15 +206,36 @@ func parseIntegerInput(_ text: String) -> Int? {
     Int(text.trimmingCharacters(in: .whitespaces))
 }
 
+/// Inline validation error for a numeric form field.
+/// Returns `nil` when the field is blank (documented defaults apply) or satisfies `kind`.
+func numericInputValidationError(_ text: String, kind: NumericFieldKind, locale: Locale = .current) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty { return nil }
+    switch kind {
+    case .decimal:
+        return parseDecimalInput(trimmed, locale: locale) != nil ? nil : "Not a number"
+    case .integer:
+        return parseIntegerInput(trimmed) != nil ? nil : "Not a number"
+    case .boundedInteger(let min, let max):
+        guard let value = parseIntegerInput(trimmed) else { return "Not a number" }
+        if let min, let max, !(min...max).contains(value) {
+            return "Enter a whole number from \(min) to \(max)"
+        }
+        if let min, value < min {
+            return "Must be at least \(min)"
+        }
+        if let max, value > max {
+            return "Must be at most \(max)"
+        }
+        return nil
+    case .text:
+        return nil
+    }
+}
+
 /// True when the field is blank (the documented default applies) or readable as `kind`.
 func isValidNumericInput(_ text: String, kind: NumericFieldKind, locale: Locale = .current) -> Bool {
-    let trimmed = text.trimmingCharacters(in: .whitespaces)
-    if trimmed.isEmpty { return true }
-    switch kind {
-    case .decimal: return parseDecimalInput(trimmed, locale: locale) != nil
-    case .integer: return parseIntegerInput(trimmed) != nil
-    case .text: return true
-    }
+    numericInputValidationError(text, kind: kind, locale: locale) == nil
 }
 
 /// Fund identity rule shared by the create and edit forms.
@@ -464,7 +509,7 @@ private struct DCATipFieldView: View {
     @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 100
 
     var body: some View {
-        let errorText = isValidNumericInput(text, kind: kind) ? nil : "Not a number"
+        let errorText = numericInputValidationError(text, kind: kind)
         let isAccessibility = dynamicTypeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 2) {
             AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 4) {
@@ -487,8 +532,8 @@ private struct DCATipFieldView: View {
     }
 }
 
-/// A labeled text field with an info tip tooltip. Shows "Not a number" under the
-/// field when its text can't be read as `kind`; the form's Save stays disabled until fixed.
+/// A labeled text field with an info tip tooltip. Shows an inline validation message under the
+/// field when its text doesn't satisfy `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
     DCATipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)

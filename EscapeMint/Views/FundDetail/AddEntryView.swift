@@ -303,7 +303,9 @@ struct QuickEntryFormContent: View {
                 NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price)
                 Button("Calc Price/Equity") { model.calcPriceEquity() }
                     .font(.callout)
-                    .foregroundStyle(.mint)
+                    .foregroundStyle(model.canCalcPriceEquity ? .mint : .textMuted)
+                    .disabled(!model.canCalcPriceEquity)
+                    .accessibilityHint(model.canCalcPriceEquity ? "" : calcPriceAndEquityDisabledHint)
             }
             if model.features.supportsDividends {
                 NumericFieldRow(label: "Dividend ($)", text: $model.dividend)
