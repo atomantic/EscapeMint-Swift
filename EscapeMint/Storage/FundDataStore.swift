@@ -192,8 +192,10 @@ final class FundDataStore {
         notifyFundInvalidated(fundId)
     }
 
-    /// Audit entries are computed lazily — only when first accessed after a recompute
+    /// Pre-computed during background recompute; falls back synchronously only if
+    /// accessed before the first recompute or after `seedForPreview`.
     private var _auditEntries: [AuditEntry]?
+    var hasCachedAuditEntries: Bool { _auditEntries != nil }
     var auditEntries: [AuditEntry] {
         if let cached = _auditEntries { return cached }
         let entries = Self.buildAuditEntries(from: funds)
@@ -1423,6 +1425,7 @@ final class FundDataStore {
         let summaryMap: [String: FundSummary]
         let actionableFunds: [ActionableFund]
         let platforms: [String]
+        let auditEntries: [AuditEntry]
         let freshMetrics: [(FundMetrics, FundState)]
         let freshDateBounds: [(earliest: String?, latest: String?)]
     }
@@ -1544,12 +1547,14 @@ final class FundDataStore {
             for s in summaries { map[s.fund.id] = s }
             let actionable = computeActionableFunds(snapshot, asOfDate: today)
             let platforms = Array(Set(snapshot.map(\.platform))).sorted()
+            let auditEntries = FundDataStore.buildAuditEntries(from: snapshot)
             return ComputeResult(
                 portfolio: portfolio,
                 summaries: summaries,
                 summaryMap: map,
                 actionableFunds: actionable,
                 platforms: platforms,
+                auditEntries: auditEntries,
                 freshMetrics: fresh,
                 freshDateBounds: freshBounds
             )
@@ -1626,10 +1631,8 @@ final class FundDataStore {
         summaryMap = publishedSummaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
+        _auditEntries = result.auditEntries
         publishedSummariesGeneration = expectedGeneration
-
-        // Invalidate lazy audit cache
-        _auditEntries = nil
 
         revision += 1
 
@@ -1749,7 +1752,7 @@ final class FundDataStore {
         if anyWritten { ICloudSyncMonitor.shared.markLocalWrite() }
     }
 
-    static func buildAuditEntries(from funds: [FundData]) -> [AuditEntry] {
+    nonisolated static func buildAuditEntries(from funds: [FundData]) -> [AuditEntry] {
         var entries: [AuditEntry] = []
         entries.reserveCapacity(funds.reduce(0) { $0 + $1.entries.count })
         for fund in funds {
