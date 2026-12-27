@@ -94,4 +94,92 @@ final class WidgetAccessibilityTests: XCTestCase {
             "CASH, $42.50, +0.0%, action due"
         )
     }
+
+    // MARK: - Widget Freshness Label
+
+    private func makeUTCDate(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int = 0
+    ) throws -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let components = DateComponents(
+            year: year,
+            month: month,
+            day: day,
+            hour: hour,
+            minute: minute,
+            second: second
+        )
+        return try XCTUnwrap(calendar.date(from: components))
+    }
+
+    private func normalizedSpaces(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    func testFormatWidgetFreshnessSameDayUsesShortTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 16, minute: 45)
+        let morning = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 9, minute: 5)
+        let afternoon = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 14, minute: 30)
+
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(morning, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated 9:05 AM"
+        )
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(afternoon, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated 2:30 PM"
+        )
+    }
+
+    func testFormatWidgetFreshnessPriorDaysUseMonthDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 10, minute: 0)
+        let yesterday = try makeUTCDate(year: 2026, month: 10, day: 14, hour: 18, minute: 30)
+        let earlierMonth = try makeUTCDate(year: 2026, month: 3, day: 5, hour: 8, minute: 15)
+
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(yesterday, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated Oct 14"
+        )
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(earlierMonth, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated Mar 5"
+        )
+    }
+
+    func testFormatWidgetFreshnessMidnightBoundaryTransitions() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let justBeforeMidnight = try makeUTCDate(year: 2026, month: 10, day: 14, hour: 23, minute: 59, second: 59)
+        let exactlyMidnight = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 0, minute: 0, second: 0)
+        let lateSameDay = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 23, minute: 59, second: 59)
+
+        // Crossing midnight from Oct 14 23:59:59 to Oct 15 00:00:00 switches to month + day.
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(justBeforeMidnight, relativeTo: exactlyMidnight, calendar: calendar, locale: locale)),
+            "Updated Oct 14"
+        )
+        // Staying on Oct 15 from 00:00:00 to 23:59:59 stays on short time.
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(exactlyMidnight, relativeTo: lateSameDay, calendar: calendar, locale: locale)),
+            "Updated 12:00 AM"
+        )
+    }
 }

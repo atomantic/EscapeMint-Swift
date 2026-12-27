@@ -175,3 +175,25 @@ func widgetFundAccessibilityLabel(_ fund: WidgetFundSnapshot) -> String {
     }
     return parts.joined(separator: ", ")
 }
+
+/// Format a widget snapshot timestamp as a clear freshness label:
+/// `"Updated <short time>"` when `updatedAt` is on the same calendar day as `now`,
+/// or `"Updated <month day>"` for older dates.
+func formatWidgetFreshness(
+    _ updatedAt: Date,
+    relativeTo now: Date = Date(),
+    calendar: Calendar = .current,
+    locale: Locale = .current
+) -> String {
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.timeZone = calendar.timeZone
+    formatter.locale = locale
+    if calendar.isDate(updatedAt, inSameDayAs: now) {
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+    } else {
+        formatter.setLocalizedDateFormatFromTemplate("MMM d")
+    }
+    return "Updated \(formatter.string(from: updatedAt))"
+}
