@@ -171,6 +171,56 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(closingCols[1].value, "closed")
     }
 
+    func testEntryTableColumnsDerivativesUnrealizedPnLFallbackAndOverride() {
+        let computed = ComputedEntryRow(
+            extracted: 0,
+            realized: 0,
+            liquidPnl: 0,
+            realizedApy: 0,
+            liquidApy: 0,
+            isClosingEntry: false,
+            invested: 0,
+            unrealized: -145.5,
+            sumShares: 2,
+            sumExtracted: 0,
+            sumExpenses: 0,
+            sumCashInterest: 0,
+            sumDividends: 0
+        )
+        let column = [EntryTableColumn(id: "unrealized_pnl", label: "Unrealized")]
+
+        // Falls back to computed mark-to-market when broker unrealized_pnl is absent.
+        let fallbackEntry = FundEntry(date: "2026-04-02", value: 0)
+        let fallbackCols = EntryTableAccessibility.columns(
+            for: fallbackEntry,
+            computed: computed,
+            columns: column,
+            dollarDecimals: 2
+        )
+        XCTAssertEqual(fallbackCols[0].name, "Unrealized")
+        XCTAssertEqual(fallbackCols[0].value, "\(formatCurrencySigned(-145.5, decimals: 2)), loss")
+
+        // Broker-supplied unrealized_pnl takes precedence over computed mark-to-market.
+        var overrideEntry = FundEntry(date: "2026-04-02", value: 0)
+        overrideEntry.unrealized_pnl = 85
+        let overrideCols = EntryTableAccessibility.columns(
+            for: overrideEntry,
+            computed: computed,
+            columns: column,
+            dollarDecimals: 2
+        )
+        XCTAssertEqual(overrideCols[0].value, "\(formatCurrencySigned(85, decimals: 2)), gain")
+
+        // Normalizes to "none" when both broker unrealized_pnl and computed row are nil.
+        let emptyCols = EntryTableAccessibility.columns(
+            for: fallbackEntry,
+            computed: nil,
+            columns: column,
+            dollarDecimals: 2
+        )
+        XCTAssertEqual(emptyCols[0].value, "none")
+    }
+
     // MARK: - BacktestTransactions Row Builder
 
     func testBacktestRowColumnsExpandNamesNormalizePlaceholdersAndSignMetrics() {
