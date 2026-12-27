@@ -22,9 +22,8 @@ struct CollapsibleSectionHeader<Label: View>: View {
         Button(action: action) {
             label()
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.accessiblePlain(alignment: .leading))
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }

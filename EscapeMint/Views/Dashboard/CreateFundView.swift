@@ -433,7 +433,7 @@ struct CreateFundView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title3).foregroundStyle(.textMuted)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .disabled(isSaving)
                 .accessibilityLabel("Close")
             }

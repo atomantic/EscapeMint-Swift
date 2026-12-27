@@ -149,7 +149,7 @@ struct ChartBoundsButton: View {
                 .font(.caption)
                 .foregroundStyle(hasCustomBounds ? .mint : .textMuted)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.accessiblePlain)
         .accessibilityLabel("Adjust Y-axis bounds")
         .accessibilityValue(Self.boundsAccessibilityValue(bounds: bounds, isPercent: isPercent))
         .popover(isPresented: $showPopover) {

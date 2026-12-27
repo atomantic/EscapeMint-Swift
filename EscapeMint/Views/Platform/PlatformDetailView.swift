@@ -154,7 +154,7 @@ struct PlatformDetailView: View {
                     } label: {
                         Text("Dashboard").font(.caption).foregroundStyle(.mint)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
                     Text(platform.capitalized).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                 }

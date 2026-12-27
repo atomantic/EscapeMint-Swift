@@ -267,6 +267,30 @@ extension View {
     }
 }
 
+/// Plain button style that enforces WCAG 2.2 SC 2.5.8 / Apple HIG minimum
+/// interactive target dimensions (`Layout.minAccessibleTargetSize`) and a
+/// rectangular hit-testing shape without adding bordered chrome.
+struct AccessiblePlainButtonStyle: ButtonStyle {
+    var alignment: Alignment = .center
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .minAccessibleTarget(alignment: alignment)
+    }
+}
+
+extension ButtonStyle where Self == AccessiblePlainButtonStyle {
+    /// Plain button style enforcing `Layout.minAccessibleTargetSize` with centered alignment.
+    static var accessiblePlain: AccessiblePlainButtonStyle {
+        AccessiblePlainButtonStyle()
+    }
+
+    /// Plain button style enforcing `Layout.minAccessibleTargetSize` with custom alignment.
+    static func accessiblePlain(alignment: Alignment = .center) -> AccessiblePlainButtonStyle {
+        AccessiblePlainButtonStyle(alignment: alignment)
+    }
+}
+
 // MARK: - Status / Action Badges
 
 extension View {

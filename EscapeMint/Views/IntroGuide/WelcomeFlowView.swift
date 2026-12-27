@@ -289,7 +289,7 @@ struct WelcomeFlowView: View {
                     .foregroundStyle(.mintDark)
                     .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain)
         }
     }
 
@@ -381,7 +381,7 @@ struct WelcomeFlowView: View {
                             .font(.callout)
                             .foregroundStyle(.textSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                 }
 
                 Spacer()
@@ -393,7 +393,7 @@ struct WelcomeFlowView: View {
                         .font(.callout)
                         .foregroundStyle(.textMuted)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .padding(.trailing, 12)
 
                 if let next = WelcomeStep(rawValue: currentStep.rawValue + 1) {
