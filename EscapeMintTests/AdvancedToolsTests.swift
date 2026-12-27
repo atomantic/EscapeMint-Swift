@@ -266,6 +266,214 @@ final class AdvancedToolsTests: XCTestCase {
         XCTAssertEqual(result[2].date, "2025-02-01")
     }
 
+    func testInterpolateSameDayDuplicateDates() {
+        let entries = [
+            FundEntry(date: "2025-01-10", value: 100),                  // missing on duplicate date (before known)
+            FundEntry(date: "2025-01-10", value: 110, fund_size: 1000), // first known on Jan 10
+            FundEntry(date: "2025-01-10", value: 120, fund_size: 1500), // last known on Jan 10
+            FundEntry(date: "2025-01-10", value: 130),                  // missing on duplicate date (after known)
+            FundEntry(date: "2025-01-15", value: 150),                  // midpoint between Jan 10 and Jan 20
+            FundEntry(date: "2025-01-20", value: 200, fund_size: 2000),
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 3)
+        XCTAssertEqual(stats.knownValues, 3)
+        XCTAssertEqual(stats.totalEntries, 6)
+        // Missing entries sharing Jan 10 pick the last known value on that day (1500)
+        XCTAssertEqual(result[0].fund_size!, 1500, accuracy: 0.01)
+        XCTAssertEqual(result[3].fund_size!, 1500, accuracy: 0.01)
+        // Jan 15 interpolates halfway between last known on Jan 10 (1500) and Jan 20 (2000)
+        XCTAssertEqual(result[4].fund_size!, 1750, accuracy: 0.01)
+    }
+
+    func testInterpolateLeadingAndTrailingMissingRuns() {
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 10),
+            FundEntry(date: "2025-01-02", value: 20),
+            FundEntry(date: "2025-01-04", value: 30),
+            FundEntry(date: "2025-01-05", value: 40, fund_size: 1000),
+            FundEntry(date: "2025-01-10", value: 50),
+            FundEntry(date: "2025-01-15", value: 60, fund_size: 2000),
+            FundEntry(date: "2025-01-16", value: 70),
+            FundEntry(date: "2025-01-20", value: 80),
+            FundEntry(date: "2025-01-25", value: 90),
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 7)
+        XCTAssertEqual(stats.knownValues, 2)
+        // Leading run extrapolates from first known (1000)
+        XCTAssertEqual(result[0].fund_size!, 1000, accuracy: 0.01)
+        XCTAssertEqual(result[1].fund_size!, 1000, accuracy: 0.01)
+        XCTAssertEqual(result[2].fund_size!, 1000, accuracy: 0.01)
+        // Interior midpoint
+        XCTAssertEqual(result[4].fund_size!, 1500, accuracy: 0.01)
+        // Trailing run extrapolates from last known (2000)
+        XCTAssertEqual(result[6].fund_size!, 2000, accuracy: 0.01)
+        XCTAssertEqual(result[7].fund_size!, 2000, accuracy: 0.01)
+        XCTAssertEqual(result[8].fund_size!, 2000, accuracy: 0.01)
+    }
+
+    func testInterpolateTSVParsedDateWithTrailingWhitespace() {
+        let headers = ["date", "value", "fund_size"]
+        let entries = [
+            parseEntry("2025-01-01\t100\t1000", headers: headers),
+            parseEntry("2025-01-06 \t150", headers: ["date", "value"]),
+            parseEntry("2025-01-11\t200\t2000", headers: headers),
+        ]
+
+        // Verify the TSV parser preserves the trailing space in the date field
+        XCTAssertEqual(entries[1].date, "2025-01-06 ")
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 3)
+        XCTAssertEqual(result[1].date, "2025-01-06 ")
+        XCTAssertEqual(result[1].fund_size!, 1500, accuracy: 0.01)
+    }
+
+    func testInterpolateTSVParsedNoncanonicalDates() {
+        let headers = ["date", "value", "fund_size"]
+        let entries = [
+            parseEntry(" 2025-01-01\r\t100\t1000", headers: headers),
+            parseEntry("2025-1-6\t150", headers: ["date", "value"]),
+            parseEntry("2025-1-11 \t200\t2000", headers: headers),
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 3)
+        // Original date strings preserved, interior single-digit date interpolated to exact midpoint
+        XCTAssertEqual(result[0].date, " 2025-01-01\r")
+        XCTAssertEqual(result[1].date, "2025-1-6")
+        XCTAssertEqual(result[2].date, "2025-1-11 ")
+        XCTAssertEqual(result[1].fund_size!, 1500, accuracy: 0.01)
+    }
+
+    func testInterpolateMalformedDateStrings() {
+        let entries = [
+            FundEntry(date: "2025-01-11", value: 300, fund_size: 2000),
+            FundEntry(date: "not-a-date", value: 10),                   // invalid -> skipped
+            FundEntry(date: "2025-01-06", value: 200),                  // valid midpoint
+            FundEntry(date: "2025-02-29", value: 20),                   // invalid leap day -> skipped
+            FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
+            FundEntry(date: "", value: 30),                             // empty -> skipped
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(stats.knownValues, 2)
+        XCTAssertEqual(stats.totalEntries, 6)
+        // Original order preserved
+        XCTAssertEqual(result.map(\.date), ["2025-01-11", "not-a-date", "2025-01-06", "2025-02-29", "2025-01-01", ""])
+        // Truly invalid dates are left untouched rather than silently extrapolated
+        XCTAssertNil(result[1].fund_size)
+        XCTAssertNil(result[3].fund_size)
+        XCTAssertNil(result[5].fund_size)
+        // Valid midpoint still interpolates cleanly
+        XCTAssertEqual(result[2].fund_size!, 1500, accuracy: 0.01)
+
+        // A known entry with a malformed date is not used as an anchor point and does not corrupt valid entries
+        let withMalformedKnown = [
+            FundEntry(date: "bad-known", value: 10, fund_size: 500),
+            FundEntry(date: "bad-missing", value: 20),
+            FundEntry(date: "2024-12-20", value: 50),
+            FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
+        ]
+        let (malformedResult, malformedStats) = interpolateColumn(.fund_size, entries: withMalformedKnown)
+        XCTAssertEqual(malformedStats.interpolated, 1)
+        XCTAssertEqual(malformedStats.knownValues, 1)
+        XCTAssertEqual(malformedResult[0].fund_size, 500)
+        XCTAssertNil(malformedResult[1].fund_size)
+        // Valid leading entry extrapolates from 2025-01-01 (1000), unaffected by bad-known (500)
+        XCTAssertEqual(malformedResult[2].fund_size!, 1000, accuracy: 0.01)
+    }
+
+    func testInterpolateUnsortedInputs() {
+        let entries = [
+            FundEntry(date: "2025-01-25", value: 600),                  // trailing missing -> 3000
+            FundEntry(date: "2025-01-16", value: 400),                  // 1/2 between Jan 11 (2000) & Jan 21 (3000) -> 2500
+            FundEntry(date: "2025-01-01", value: 100, fund_size: 1000),
+            FundEntry(date: "2024-12-25", value: 50),                   // leading missing -> 1000
+            FundEntry(date: "2025-01-21", value: 500, fund_size: 3000),
+            FundEntry(date: "2025-01-06", value: 200),                  // 1/2 between Jan 1 (1000) & Jan 11 (2000) -> 1500
+            FundEntry(date: "2025-01-11", value: 300, fund_size: 2000),
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 4)
+        XCTAssertEqual(stats.knownValues, 3)
+        XCTAssertEqual(result.map(\.date), [
+            "2025-01-25", "2025-01-16", "2025-01-01", "2024-12-25",
+            "2025-01-21", "2025-01-06", "2025-01-11",
+        ])
+        XCTAssertEqual(result[0].fund_size!, 3000, accuracy: 0.01)
+        XCTAssertEqual(result[1].fund_size!, 2500, accuracy: 0.01)
+        XCTAssertEqual(result[2].fund_size!, 1000, accuracy: 0.01)
+        XCTAssertEqual(result[3].fund_size!, 1000, accuracy: 0.01)
+        XCTAssertEqual(result[4].fund_size!, 3000, accuracy: 0.01)
+        XCTAssertEqual(result[5].fund_size!, 1500, accuracy: 0.01)
+        XCTAssertEqual(result[6].fund_size!, 2000, accuracy: 0.01)
+    }
+
+    func testInterpolateAcrossDSTBoundaryHasNoHourSkew() {
+        // 2025-03-09 is US DST spring-forward (23-hour local day); calendar-day
+        // ordinals must still produce the exact 50% midpoint.
+        let entries = [
+            FundEntry(date: "2025-03-08", value: 100, fund_size: 1000),
+            FundEntry(date: "2025-03-09", value: 200),
+            FundEntry(date: "2025-03-10", value: 300, fund_size: 2000),
+        ]
+
+        let (result, stats) = interpolateColumn(.fund_size, entries: entries)
+
+        XCTAssertEqual(stats.interpolated, 1)
+        XCTAssertEqual(result[1].fund_size!, 1500, accuracy: 0.001)
+    }
+
+    func testInterpolateColumnBenchmark5000EntriesHalfMissing() {
+        let count = 5_000
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = calendar.date(from: DateComponents(year: 2010, month: 1, day: 1))!
+
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(count)
+        for i in 0..<count {
+            let date = calendar.date(byAdding: .day, value: i, to: start)!
+            let comps = calendar.dateComponents([.year, .month, .day], from: date)
+            let dateStr = String(format: "%04d-%02d-%02d", comps.year!, comps.month!, comps.day!)
+            let fundSize: Double? = (i % 2 == 0) ? Double(1000 + i * 10) : nil
+            entries.append(FundEntry(date: dateStr, value: Double(i), fund_size: fundSize))
+        }
+
+        let clock = ContinuousClock()
+        var output: (entries: [FundEntry], result: InterpolateResult)!
+        let elapsed = clock.measure {
+            output = interpolateColumn(.fund_size, entries: entries)
+        }
+
+        XCTAssertEqual(output.result.totalEntries, count)
+        XCTAssertEqual(output.result.knownValues, count / 2)
+        XCTAssertEqual(output.result.interpolated, count / 2)
+        // Verify linear interpolation accuracy on first, middle, and last missing entries
+        XCTAssertEqual(output.entries[1].fund_size!, 1010, accuracy: 0.01)
+        XCTAssertEqual(output.entries[2501].fund_size!, 26_010, accuracy: 0.01)
+        // Last entry (index 4999) is after the last known entry (index 4998 -> 50980), so it extrapolates
+        XCTAssertEqual(output.entries[count - 1].fund_size!, 50_980, accuracy: 0.01)
+        // Guard against O(M * K) quadratic regressions (previously >200s; linear sweep is <50ms)
+        XCTAssertLessThan(elapsed, .seconds(1), "interpolateColumn took \(elapsed) on \(count) entries")
+    }
+
     // MARK: - InterpolatableColumn
 
     func testInterpolatableColumnLabels() {

@@ -24,6 +24,15 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
     }
 }
 
+enum DataOperationKind: Equatable, Sendable {
+    case importBackup
+    case exportBackup
+    case loadTestData
+    case removeTestData
+    case clearAllData
+    case other
+}
+
 /// Admits one portfolio data operation at a time. Shared app-wide so other screens, and a
 /// recreated view (tab switch, or the macOS Settings window), see work already running.
 @MainActor
@@ -31,7 +40,8 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
 final class DataActivityTracker {
     static let shared = DataActivityTracker()
 
-    private(set) var isBusy = false
+    private(set) var activeOperation: DataOperationKind?
+    var isBusy: Bool { activeOperation != nil }
     /// Backup validations still reading. They don't hold the slot, since the user can cancel
     /// and pick again, but destructive actions wait for them.
     private var backupCheckCount = 0
@@ -42,13 +52,13 @@ final class DataActivityTracker {
     func endBackupCheck() { backupCheckCount -= 1 }
 
     /// Claims the operation slot. Returns `false` if another operation holds it.
-    func begin() -> Bool {
-        guard !isBusy else { return false }
-        isBusy = true
+    func begin(_ operation: DataOperationKind = .other) -> Bool {
+        guard activeOperation == nil else { return false }
+        activeOperation = operation
         return true
     }
 
-    func end() { isBusy = false }
+    func end() { activeOperation = nil }
 }
 
 /// Reusable coordinator for JSON backup validation, Merge vs. Replace confirmation,
@@ -84,8 +94,7 @@ final class PortfolioImportCoordinator {
     var pendingBackupFundCount: Int?
     var pendingBackupCountFailed = false
     var existingFundCount = 0
-    var statusMessage: String?
-    var directoryImportErrorMessage: String?
+    var bannerMessage: BannerMessage?
     /// True from the moment an import is accepted until its completion handler returns.
     private(set) var isImporting = false
     /// True while a lock screen or parent suppression gate blocks modal/alert presentation.
@@ -125,8 +134,8 @@ final class PortfolioImportCoordinator {
             && (pendingBackupFundCount != nil || pendingBackupCountFailed)
     }
 
-    var isShowingDirectoryImportError: Bool {
-        !isPresentationSuppressed && directoryImportErrorMessage != nil
+    var isShowingBanner: Bool {
+        !isPresentationSuppressed && bannerMessage != nil
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
@@ -185,7 +194,7 @@ final class PortfolioImportCoordinator {
         guard let backupCount = pendingBackupFundCount, backupCount > 0 else {
             return "This backup has no funds that can be restored."
         }
-        return "This backup has \(backupCount) \(backupCount == 1 ? "fund" : "funds"). You have \(existingFundCount) now.\n\nMerge adds the backup into your current funds and overwrites matching fund IDs. Replace All validates and stages the backup before replacing current data."
+        return "This backup has \(backupCount) \(backupCount == 1 ? "fund" : "funds"). You have \(existingFundCount) now.\n\nMerge adds these funds to your current portfolio and updates any matching funds. Replace All swaps your current portfolio with this backup."
     }
 
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
@@ -309,8 +318,14 @@ final class PortfolioImportCoordinator {
     /// is ignored silently; one blocked by another operation says so.
     private func beginImport() -> Bool {
         guard !isImporting else { return false }
-        guard activity.begin() else {
-            statusMessage = "Couldn’t import while another data operation is running. Try again when it finishes."
+        guard activity.begin(.importBackup) else {
+            let message = "Couldn’t import while another data operation is running. Try again when it finishes."
+            bannerMessage = BannerMessage(
+                message: message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error"
+            )
             return false
         }
         isImporting = true
@@ -343,10 +358,19 @@ final class PortfolioImportCoordinator {
 
         do {
             let count = try await operations.importFromBackupJSON(url, mode == .replace)
-            let action = mode == .replace ? "Replaced data with" : "Merged"
-            statusMessage = "\(action) \(count) fund(s) from backup"
+            let fundWord = count == 1 ? "fund" : "funds"
+            let message = mode == .replace
+                ? "Replaced portfolio with \(count) \(fundWord) from backup"
+                : "Merged \(count) \(fundWord) from backup"
+            bannerMessage = BannerMessage(message: message, severity: .success)
         } catch {
-            statusMessage = "Import failed: \(error.localizedDescription)"
+            let message = "Import failed: \(error.localizedDescription)"
+            bannerMessage = BannerMessage(
+                message: message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error"
+            )
         }
         await onImportCompleted?()
     }
@@ -371,10 +395,20 @@ final class PortfolioImportCoordinator {
 
         do {
             let count = try await operations.importFromDirectory(url)
-            statusMessage = "Imported \(count) fund\(count == 1 ? "" : "s") from folder"
+            let fundWord = count == 1 ? "fund" : "funds"
+            bannerMessage = BannerMessage(
+                message: "Imported \(count) \(fundWord) from folder",
+                severity: .success
+            )
         } catch {
             importLogger.error("Directory import failed: \(error.localizedDescription)")
-            directoryImportErrorMessage = error.localizedDescription
+            let message = "Import failed: \(error.localizedDescription). Choose a valid EscapeMint .json backup file or a folder containing .tsv and .json fund files, then try again."
+            bannerMessage = BannerMessage(
+                message: message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error"
+            )
         }
         await onImportCompleted?()
     }
@@ -427,47 +461,23 @@ private struct PortfolioImportPresenter: ViewModifier {
             } message: {
                 Text(coordinator.restoreBackupMessage)
             }
-            .alert(
-                "Import failed",
-                isPresented: Binding(
-                    get: { coordinator.isShowingDirectoryImportError },
-                    set: { if !$0 && !coordinator.isPresentationSuppressed { coordinator.directoryImportErrorMessage = nil } }
-                )
-            ) {
-                Button("OK", role: .cancel) {
-                    coordinator.directoryImportErrorMessage = nil
-                }
-            } message: {
-                Text("\(coordinator.directoryImportErrorMessage ?? "")\n\nChoose a valid EscapeMint .json backup file or a folder containing .tsv and .json fund files, then try again.")
-            }
-            .modifier(OptionalToastModifier(
+            .modifier(OptionalBannerModifier(
                 enabled: showToast && !coordinator.isPresentationSuppressed,
-                message: Binding(
-                    get: { coordinator.statusMessage },
-                    set: { if $0 != nil || !coordinator.isPresentationSuppressed { coordinator.statusMessage = $0 } }
+                banner: Binding(
+                    get: { coordinator.bannerMessage },
+                    set: { if $0 != nil || !coordinator.isPresentationSuppressed { coordinator.bannerMessage = $0 } }
                 )
             ))
     }
 }
 
-private struct OptionalToastModifier: ViewModifier {
+private struct OptionalBannerModifier: ViewModifier {
     let enabled: Bool
-    @Binding var message: String?
+    @Binding var banner: BannerMessage?
 
     func body(content: Content) -> some View {
         if enabled {
-            let text = message ?? ""
-            let isError = text.lowercased().contains("fail") || text.lowercased().contains("couldn")
-            content.banner(
-                isPresented: Binding(
-                    get: { message != nil },
-                    set: { if !$0 { message = nil } }
-                ),
-                message: text,
-                severity: isError ? .error : .success,
-                copyText: isError ? text : nil,
-                copyLabel: "Copy Error"
-            )
+            content.banner($banner)
         } else {
             content
         }

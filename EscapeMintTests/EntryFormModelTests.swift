@@ -280,6 +280,112 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertNil(editView.validatedUpdatedEntry(amount: "-150", notes: ""))
     }
 
+    func testCanAdvanceFromStep2CashWithdrawalValidation() {
+        let fund = cashFund(balance: 100)
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 2)
+
+        // Valid partial withdrawal
+        model.action = .WITHDRAW
+        model.amount = "40"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 60, accuracy: 0.001)
+
+        // Exact-balance withdrawal stays valid and projects 0.00
+        model.amount = "100"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 0, accuracy: 0.001)
+
+        // Overdraw blocks Step 2 Next
+        model.amount = "100.01"
+        XCTAssertFalse(model.canAdvanceFromStep2)
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+        XCTAssertNil(model.projectedCashBalanceAfter)
+
+        // Negative withdrawal string exceeding balance also blocks Step 2 Next
+        model.amount = "-150"
+        XCTAssertFalse(model.canAdvanceFromStep2)
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+
+        // Switching to DEPOSIT clears overdraw
+        model.action = .DEPOSIT
+        model.amount = "150"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 250, accuracy: 0.001)
+
+        // Switching to HOLD ignores amount text and stays valid
+        model.action = .HOLD
+        model.amount = "500"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+        XCTAssertEqual(model.projectedCashBalanceAfter ?? -1, 100, accuracy: 0.001)
+
+        // Trading funds are never blocked by cash overdraw validation
+        let trading = EntryFormModel.forCreate(fund: stockFund(), startInQuickLayout: false)
+        trading.advanceGuidedStep()
+        XCTAssertTrue(trading.canAdvanceFromStep2)
+    }
+
+    func testSyncEquityAfterFromAmountAndBeforeCashOverdrawAndNegativeWithdrawal() {
+        let fund = cashFund(balance: 100)
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        model.advanceGuidedStep()
+
+        // Valid withdrawal updates equityAfter
+        model.action = .WITHDRAW
+        model.amount = "40"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "60.00")
+
+        // Negative withdrawal string uses abs() and subtracts rather than adding
+        model.amount = "-50"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "50.00")
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+
+        // Exact-balance withdrawal displays 0.00 without triggering overdraw
+        model.amount = "100"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "0.00")
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+
+        // Overdrawn withdrawal clears equityAfter instead of clamping to 0.00
+        model.amount = "150"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "")
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+
+        // Negative overdrawn withdrawal also clears equityAfter
+        model.amount = "-150"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "")
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+
+        // Lowering Cash Balance Before on Step 3 into an overdraw clears equityAfter and blocks save
+        model.equity = "100"
+        model.amount = "80"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "20.00")
+        XCTAssertTrue(model.canSave)
+
+        model.equity = "50"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "")
+        XCTAssertTrue(model.withdrawalIsTooLarge)
+        XCTAssertFalse(model.canSave)
+
+        // Switching to DEPOSIT restores projected balance and re-enables save
+        model.action = .DEPOSIT
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "130.00")
+        XCTAssertFalse(model.withdrawalIsTooLarge)
+        XCTAssertTrue(model.canSave)
+    }
+
     // MARK: - Dollar Decimals Clamping & Calc Price/Equity
 
     func testDollarDecimalsClampingProtectsModelAndFormatters() {
