@@ -18,7 +18,7 @@ enum WelcomeAction: Equatable, Sendable {
 /// 3-card first-run welcome sheet:
 /// 1. Core two-way DCA summary + financial disclaimer
 /// 2. Interval tracking & Harvest vs. Accumulate modes
-/// 3. Direct action launchpad (Create First Fund, Import JSON Backup, Explore Sample Data)
+/// 3. Direct action launchpad (Create First Fund, Import Backup or Folder, Explore Sample Data)
 struct WelcomeFlowView: View {
     @Binding var isPresented: Bool
     var onAction: ((WelcomeAction) -> Void)? = nil
@@ -176,7 +176,7 @@ struct WelcomeFlowView: View {
             .padding(14)
             .cardStyle()
 
-            financialDisclaimerBanner
+            FinancialDisclaimerBanner()
         }
     }
 
@@ -242,75 +242,16 @@ struct WelcomeFlowView: View {
 
     @ViewBuilder
     private var getStartedCard: some View {
-        VStack(spacing: 20) {
-            VStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(Color.mint.opacity(0.18))
-                        .frame(width: 60, height: 60)
-                    Image(systemName: "leaf.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.mint)
-                }
-                .accessibilityHidden(true)
-
-                Text("Start your portfolio")
-                    .font(.title2).fontWeight(.bold)
-                    .foregroundStyle(.textPrimary)
-                    .multilineTextAlignment(.center)
-                    .sectionHeading()
-                    .accessibilityFocused($isStepTitleFocused)
-
-                Text("Create your first fund, restore a backup, or explore with sample data.")
-                    .font(.subheadline)
-                    .foregroundStyle(.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
-            }
-
-            VStack(spacing: 12) {
-                PortfolioActionCard(
-                    title: "Create First Fund",
-                    subtitle: "Set up a fund with your target return and DCA rules",
-                    systemImage: "plus.circle",
-                    isPrimary: true
-                ) {
-                    trigger(.createFund)
-                }
-                .disabled(isLoadingSampleData)
-
-                PortfolioActionCard(
-                    title: "Import JSON Backup",
-                    subtitle: "Restore a .json backup or folder of fund files",
-                    systemImage: "square.and.arrow.down"
-                ) {
-                    trigger(.importBackup)
-                }
-                .disabled(isLoadingSampleData)
-
-                PortfolioActionCard(
-                    title: isLoadingSampleData ? "Loading Sample Data…" : "Explore Sample Data",
-                    subtitle: isLoadingSampleData
-                        ? "Creating 5 demo funds with 5 years of simulated history"
-                        : "Load 5 demo funds with 5 years of simulated history",
-                    systemImage: "flask",
-                    isLoading: isLoadingSampleData
-                ) {
-                    handleExploreSampleData()
-                }
-            }
-
-            Button {
-                trigger(.openStrategyGuide)
-            } label: {
-                Label("Read the 14-step Strategy Guide", systemImage: "book")
-                    .font(.subheadline).fontWeight(.semibold)
-                    .foregroundStyle(.mint)
-                    .padding(.vertical, 6)
-            }
-            .buttonStyle(.accessiblePlain)
-            .disabled(isLoadingSampleData)
-        }
+        PortfolioEmptyStateView(
+            isLoadingSampleData: isLoadingSampleData,
+            showsFooterDisclaimer: false,
+            usesCompactLayout: true,
+            titleFocus: $isStepTitleFocused,
+            onCreateFund: { trigger(.createFund) },
+            onImport: { trigger(.importBackup) },
+            onExploreSampleData: { handleExploreSampleData() },
+            onOpenStrategyGuide: { trigger(.openStrategyGuide) }
+        )
     }
 
     // MARK: - Subviews
@@ -358,33 +299,6 @@ struct WelcomeFlowView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardStyle()
-    }
-
-    @ViewBuilder
-    private var financialDisclaimerBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.warningText)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Financial Disclaimer")
-                    .font(.callout).fontWeight(.semibold)
-                    .foregroundStyle(.warningText)
-                Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
-                    .font(.caption)
-                    .foregroundStyle(.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
-                    .font(.caption).fontWeight(.medium)
-                    .foregroundStyle(.warningText)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .background(Color.warningText.opacity(0.1))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.warningText.opacity(0.35), lineWidth: 1) }
-        .clipShape(.rect(cornerRadius: 8))
     }
 
     // MARK: - Footer
