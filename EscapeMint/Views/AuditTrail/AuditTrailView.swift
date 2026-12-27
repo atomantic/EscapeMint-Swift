@@ -31,6 +31,13 @@ struct AuditTrailView: View {
     private var platforms: [String] { store.platforms }
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
+
+    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
+        (base * columnScale).rounded()
+    }
 
     static let tickerDebounceDelay: Duration = .milliseconds(200)
 
@@ -569,48 +576,62 @@ struct AuditTrailView: View {
     // MARK: - macOS Entries Table
 
     private func macEntriesTable(_ filteredEntries: [AuditEntry]) -> some View {
-        LazyVStack(spacing: 0) {
-            HStack(spacing: 0) {
-                headerCell("Date", width: 100)
-                headerCell("Fund", width: 80)
-                headerCell("Platform", width: 100)
-                headerCell("Value", width: 100, alignment: .trailing)
-                headerCell("Action", width: 80)
-                headerCell("Amount", width: 100, alignment: .trailing)
-                headerCell("Dividend", width: 90, alignment: .trailing)
-                headerCell("Notes", width: nil)
-            }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 12)
-            .background(Color.bgCard.opacity(0.8))
-            .accessibilityHidden(true)
+        let dateW = scaledColumnWidth(100)
+        let fundW = scaledColumnWidth(80)
+        let platformW = scaledColumnWidth(100)
+        let valueW = scaledColumnWidth(100)
+        let actionW = scaledColumnWidth(80)
+        let amountW = scaledColumnWidth(100)
+        let dividendW = scaledColumnWidth(90)
+        let notesMinW = scaledColumnWidth(140)
+        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + notesMinW + 24
 
-            Divider()
-
-            ForEach(filteredEntries) { entry in
-                Button {
-                    NotificationCenter.default.postSelectFund(id: entry.fundId)
-                } label: {
-                    HStack(spacing: 0) {
-                        textCell(entry.date, width: 100, color: .textSecondary)
-                        tickerCell(entry.ticker, width: 80)
-                        textCell(entry.platform.capitalized, width: 100, color: .textSecondary)
-                        textCell(formatCurrency(entry.value), width: 100, alignment: .trailing)
-                        actionCell(entry.action, width: 80)
-                        textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: 100, alignment: .trailing)
-                        textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: 90, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
-                        textCell(entry.notes ?? "", width: nil, color: .textMuted)
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 12)
-                    .background(Color.bgCard)
+        return ScrollView(.horizontal, showsIndicators: true) {
+            LazyVStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    headerCell("Date", width: dateW)
+                    headerCell("Fund", width: fundW)
+                    headerCell("Platform", width: platformW)
+                    headerCell("Value", width: valueW, alignment: .trailing)
+                    headerCell("Action", width: actionW)
+                    headerCell("Amount", width: amountW, alignment: .trailing)
+                    headerCell("Dividend", width: dividendW, alignment: .trailing)
+                    headerCell("Notes", width: nil, minWidth: notesMinW)
                 }
-                .buttonStyle(.plain)
-                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(Color.bgCard.opacity(0.8))
+                .accessibilityHidden(true)
 
-                Divider().opacity(0.5)
+                Divider()
+
+                ForEach(filteredEntries) { entry in
+                    Button {
+                        NotificationCenter.default.postSelectFund(id: entry.fundId)
+                    } label: {
+                        HStack(spacing: 0) {
+                            textCell(entry.date, width: dateW, color: .textSecondary)
+                            tickerCell(entry.ticker, width: fundW)
+                            textCell(entry.platform.capitalized, width: platformW, color: .textSecondary)
+                            textCell(formatCurrency(entry.value), width: valueW, alignment: .trailing)
+                            actionCell(entry.action, width: actionW)
+                            textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
+                            textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
+                            textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .background(Color.bgCard)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+
+                    Divider().opacity(0.5)
+                }
             }
+            .frame(minWidth: minTableWidth)
         }
+        .scrollIndicators(.visible)
         .background(Color.bgCard)
         .clipShape(.rect(cornerRadius: 8))
     }
@@ -685,21 +706,21 @@ struct AuditTrailView: View {
 
     // MARK: - Cell Helpers
 
-    private func headerCell(_ title: String, width: CGFloat?, alignment: Alignment = .leading) -> some View {
+    private func headerCell(_ title: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
             .foregroundStyle(.textMuted)
             .frame(width: width, alignment: alignment)
-            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
     }
 
-    private func textCell(_ text: String, width: CGFloat?, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
+    private func textCell(_ text: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
         Text(text)
             .font(.system(.caption, design: .monospaced))
             .foregroundStyle(color)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .frame(width: width, alignment: alignment)
-            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
     }
 
     private func tickerCell(_ ticker: String, width: CGFloat) -> some View {

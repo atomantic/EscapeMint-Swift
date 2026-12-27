@@ -811,19 +811,21 @@ enum EntryTableLayout {
         max(30, Layout.minAccessibleTargetSize)
     }
 
-    static func columnWidth(_ id: String) -> CGFloat {
+    static func columnWidth(_ id: String, scale: CGFloat = 1) -> CGFloat {
+        let base: CGFloat
         switch id {
-        case "date": return 85
-        case "action": return 60
-        case "notes": return 120
-        case "realized_apy": return 90
-        case "liquid_apy": return 80
-        case "liquid_pnl": return 85
-        case "sum_shares": return 80
-        case "sum_extracted", "sum_dividends": return 90
-        case "margin_available", "margin_borrowed": return 95
-        default: return 80
+        case "date": base = 85
+        case "action": base = 60
+        case "notes": base = 120
+        case "realized_apy": base = 90
+        case "liquid_apy": base = 80
+        case "liquid_pnl": base = 85
+        case "sum_shares": base = 80
+        case "sum_extracted", "sum_dividends": base = 90
+        case "margin_available", "margin_borrowed": base = 95
+        default: base = 80
         }
+        return (base * scale).rounded()
     }
 
     static func columnAlignment(_ id: String) -> Alignment {
@@ -833,8 +835,8 @@ enum EntryTableLayout {
         }
     }
 
-    static func contentWidth(for columns: [EntryTableColumn]) -> CGFloat {
-        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id) }
+    static func contentWidth(for columns: [EntryTableColumn], scale: CGFloat = 1) -> CGFloat {
+        columns.reduce(CGFloat(0)) { $0 + columnWidth($1.id, scale: scale) }
             + CGFloat(max(columns.count - 1, 0)) * columnSpacing
             + editColumnWidth
     }
@@ -889,6 +891,9 @@ private struct FundEntriesTableView: View, Equatable {
     let dollarDecimals: Int
     let columns: [EntryTableColumn]
     let onEdit: (FundEntry, Int) -> Void
+    @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
 
     nonisolated static func == (lhs: FundEntriesTableView, rhs: FundEntriesTableView) -> Bool {
         lhs.fundId == rhs.fundId
@@ -903,7 +908,8 @@ private struct FundEntriesTableView: View, Equatable {
     }
 
     var body: some View {
-        let contentWidth = EntryTableLayout.contentWidth(for: columns)
+        let scale = columnScale
+        let contentWidth = EntryTableLayout.contentWidth(for: columns, scale: scale)
         let rows = computedRows
 
         ScrollView(.horizontal, showsIndicators: true) {
@@ -912,7 +918,7 @@ private struct FundEntriesTableView: View, Equatable {
                 HStack(spacing: EntryTableLayout.columnSpacing) {
                     ForEach(columns) { col in
                         Text(col.label)
-                            .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                            .frame(width: EntryTableLayout.columnWidth(col.id, scale: scale), alignment: EntryTableLayout.columnAlignment(col.id))
                     }
                     Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
@@ -935,6 +941,7 @@ private struct FundEntriesTableView: View, Equatable {
                             entryIndex: item.actualIndex,
                             columns: columns,
                             dollarDecimals: dollarDecimals,
+                            columnScale: scale,
                             isEven: item.isEven,
                             computed: computed,
                             onEdit: onEdit
@@ -954,6 +961,7 @@ private struct EntryRowView: View, Equatable {
     let entryIndex: Int
     let columns: [EntryTableColumn]
     let dollarDecimals: Int
+    let columnScale: CGFloat
     let isEven: Bool
     let computed: ComputedEntryRow?
     let onEdit: (FundEntry, Int) -> Void
@@ -963,6 +971,7 @@ private struct EntryRowView: View, Equatable {
             && lhs.entryIndex == rhs.entryIndex
             && lhs.columns == rhs.columns
             && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.columnScale == rhs.columnScale
             && lhs.isEven == rhs.isEven
             && lhs.computed == rhs.computed
     }
@@ -977,7 +986,7 @@ private struct EntryRowView: View, Equatable {
             HStack(spacing: EntryTableLayout.columnSpacing) {
                 ForEach(columns) { col in
                     entryCell(columnId: col.id)
-                        .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                        .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
                 }
                 Image(systemName: "ellipsis.circle")
                     .font(.caption).foregroundStyle(.secondary)
@@ -996,7 +1005,7 @@ private struct EntryRowView: View, Equatable {
         HStack(spacing: EntryTableLayout.columnSpacing) {
             ForEach(columns) { col in
                 entryCell(columnId: col.id)
-                    .frame(width: EntryTableLayout.columnWidth(col.id), alignment: EntryTableLayout.columnAlignment(col.id))
+                    .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
             }
             Button {
                 onEdit(entry, entryIndex)
