@@ -1,7 +1,32 @@
 import SwiftUI
 
-/// A label with a tappable info icon that shows a popover/alert with help text.
-/// Parent rows must reserve at least 44 points of height for the help button.
+/// Shared titled help-popover content used by both `MetricCard` and `InfoTipLabel`
+/// on iOS and macOS so help guidance renders consistently across platforms.
+struct HelpPopoverContent: View {
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundStyle(.textPrimary)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(minWidth: 220, idealWidth: 260, maxWidth: 300, alignment: .leading)
+        #if os(iOS)
+        .presentationCompactAdaptation(.popover)
+        #endif
+    }
+}
+
+/// A label with a tappable info icon that shows a titled help popover.
+/// Uses `.minAccessibleTarget()` (44pt on iOS, 28pt on macOS) for the help button.
 struct InfoTipLabel: View {
     let label: String
     let tip: String
@@ -15,30 +40,17 @@ struct InfoTipLabel: View {
                 Image(systemName: "info.circle")
                     .font(.caption2)
                     .foregroundStyle(.textMuted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .minAccessibleTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("More information about \(label)")
             .accessibilityHint("Shows help for \(label)")
-            #if os(iOS)
-            .popover(isPresented: $showTip) {
-                Text(tip)
-                    .font(.callout)
-                    .foregroundStyle(.textPrimary)
-                    .padding()
-                    .frame(maxWidth: 300)
-                    .presentationCompactAdaptation(.popover)
-            }
-            #else
-            .popover(isPresented: $showTip) {
-                Text(tip)
-                    .font(.callout)
-                    .foregroundStyle(.textPrimary)
-                    .padding()
-                    .frame(maxWidth: 300)
-            }
+            #if os(macOS)
+            .help(tip)
             #endif
+            .popover(isPresented: $showTip) {
+                HelpPopoverContent(title: label, message: tip)
+            }
         }
     }
 }
@@ -59,7 +71,13 @@ enum DCAHelp {
     static let interestReinvest = "When on, cash interest is reinvested into the fund. When off, it is paid out as cash."
     static let expenseFromFund = "When on, expenses are paid from the fund's value. When off, they are paid from outside the fund."
     static let category = "Categories group your funds by investment strategy: Liquidity (cash access), Yield (stable income), Store of Value (inflation hedge), Volatility (market swings)."
-    static let fallback = "For a daily-reset 3x fund in a long bear. When this is on, a new buy goes to the 1x ticker once the 3x fund is down past the threshold or the underlying is below its moving average, and back when the trend recovers. Shares you already hold are not sold, so a fund that falls toward a total loss can still be closed or reverse-split with you in it. A one-day 33% index drop would wipe a 3x fund out. Treat that as a stress test: these indexes have not had a day that large. This never borrows — do not turn on margin."
+    static let fallback = """
+    For a daily-reset 3x fund in a long bear. When on, new buys go to the 1x ticker once the 3x fund is down past the threshold or the underlying is below its moving average, and return when the trend recovers.
+
+    Shares you already hold are not sold, so a fund that falls toward a total loss can still be closed or reverse-split with you in it. A one-day 33% index drop would wipe a 3x fund out (treat that as a stress test — these indexes have not had a day that large).
+
+    This never borrows — do not turn on margin.
+    """
     static let fallbackTicker = "Where new buys go while the fallback is active. TQQQ uses QQQ, SOXL uses SOXX, SPXL uses SPY."
     static let fallbackDrawdown = "How far the 3x fund must fall before new buys leave it. 60 means down 60% from the peak of the current uptrend, or 60% below what you paid."
     static let fallbackMA = "Length of the underlying moving average, in days. 200 is the default. Bundled sample prices are weekly, so 200 days is read as a 40-week average."
