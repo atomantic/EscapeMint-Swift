@@ -149,7 +149,60 @@ enum CollapsedPlatformsStore {
     }
 }
 
+/// Resolves a persisted dashboard platform filter against currently available platforms.
+/// Waits for a complete portfolio snapshot before resetting a missing platform to All (`nil`),
+/// preventing cold launches or partial iCloud loads from wiping the saved selection.
+enum DashboardFilterPersistence {
+    static func resolvePersistedPlatform(
+        stored: String,
+        availablePlatforms: [String],
+        isCompleteSnapshot: Bool
+    ) -> (effectivePlatform: String?, shouldResetStored: Bool) {
+        guard !stored.isEmpty else {
+            return (nil, false)
+        }
+        if availablePlatforms.contains(stored) {
+            return (stored, false)
+        }
+        return (nil, isCompleteSnapshot)
+    }
+}
+
+/// Reason why portfolio charts cannot currently be rendered for the active dashboard scope.
+enum DashboardChartsEmptyReason: Equatable, Sendable {
+    case closedOnly(platform: String?)
+    case noEntries
+
+    var icon: String {
+        switch self {
+        case .closedOnly: return "archivebox"
+        case .noEntries: return "chart.pie"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .closedOnly: return "Charts Unavailable for Closed Funds"
+        case .noEntries: return "No Analytics Data Yet"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .closedOnly(let platform):
+            if let platform {
+                return "\(platform.capitalized) only has closed funds. Charts require active funds with entries."
+            }
+            return "All funds are closed. Charts require active funds with entries."
+        case .noEntries:
+            return "Add entries to your active funds to view allocation breakdowns and performance trends."
+        }
+    }
+}
+
 struct DashboardView: View, SizeClassAware {
+    nonisolated static let defaultShowCharts = false
+
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
     @State private var showCreateFund = false
@@ -159,10 +212,11 @@ struct DashboardView: View, SizeClassAware {
     @State private var isLoadingSampleData = false
     @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
-    @AppStorage(AppStorageKeys.dashboardShowCharts) private var showCharts = true
+    @AppStorage(AppStorageKeys.dashboardShowCharts) private var showCharts = DashboardView.defaultShowCharts
     @AppStorage(AppStorageKeys.dashboardSegment) private var selectedSegment: DashboardSegment = .funds
-    @State private var platformFilter: String? = nil
-    @State private var viewMode: ViewMode = .grid
+    @AppStorage(AppStorageKeys.dashboardPlatformFilter) private var storedPlatformFilter = ""
+    @AppStorage(AppStorageKeys.dashboardViewMode) private var viewMode: ViewMode = .grid
+    @State private var closedTableCollapsedOverride: Bool? = nil
     @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
     @State private var alertStatusAnnouncement: String?
     @State private var alertStatusToken = 0
@@ -189,21 +243,38 @@ struct DashboardView: View, SizeClassAware {
         case analytics = "Analytics"
     }
 
-    enum ViewMode: String, CaseIterable {
+    enum ViewMode: String, CaseIterable, Sendable {
         case grid = "Grid"
         case table = "Table"
     }
 
+    private var resolvedPlatformFilter: (effectivePlatform: String?, shouldResetStored: Bool) {
+        DashboardFilterPersistence.resolvePersistedPlatform(
+            stored: storedPlatformFilter,
+            availablePlatforms: platforms,
+            isCompleteSnapshot: hasCompleteCollapsedSnapshot
+        )
+    }
+
     private var dashboardScope: DashboardScope {
-        DashboardScope(revision: store.revision, platform: platformFilter, availablePlatforms: platforms)
+        DashboardScope(
+            revision: store.revision,
+            platform: resolvedPlatformFilter.effectivePlatform,
+            availablePlatforms: platforms
+        )
     }
 
     private var platformSelection: Binding<String?> {
-        Binding(get: { dashboardScope.platform }, set: { platformFilter = $0 })
+        Binding(
+            get: { dashboardScope.platform },
+            set: { storedPlatformFilter = $0 ?? "" }
+        )
     }
 
     private func refreshGroupings(for scope: DashboardScope) {
-        platformFilter = scope.platform
+        if resolvedPlatformFilter.shouldResetStored {
+            storedPlatformFilter = ""
+        }
         let allSummaries = store.summaries
         var active: [FundSummary] = []
         var closed: [FundSummary] = []
@@ -234,6 +305,45 @@ struct DashboardView: View, SizeClassAware {
 
     private var chartDataAvailable: Bool {
         store.isLoaded && activeSummaries.contains { !$0.fund.entries.isEmpty }
+    }
+
+    nonisolated static func chartsEmptyReason(
+        isLoaded: Bool,
+        hasActiveFunds: Bool,
+        hasClosedFunds: Bool,
+        chartDataAvailable: Bool,
+        platformFilter: String?
+    ) -> DashboardChartsEmptyReason? {
+        guard isLoaded, !chartDataAvailable else { return nil }
+        if !hasActiveFunds && hasClosedFunds {
+            return .closedOnly(platform: platformFilter)
+        }
+        if hasActiveFunds || hasClosedFunds {
+            return .noEntries
+        }
+        return nil
+    }
+
+    private var currentChartsEmptyReason: DashboardChartsEmptyReason? {
+        Self.chartsEmptyReason(
+            isLoaded: store.isLoaded,
+            hasActiveFunds: !activeSummaries.isEmpty,
+            hasClosedFunds: !closedSummaries.isEmpty,
+            chartDataAvailable: chartDataAvailable,
+            platformFilter: dashboardScope.platform
+        )
+    }
+
+    private var isTableMode: Bool {
+        #if os(macOS)
+        viewMode == .table
+        #else
+        false
+        #endif
+    }
+
+    private var isClosedTableCollapsed: Bool {
+        closedTableCollapsedOverride ?? !activeSummaries.isEmpty
     }
 
     private var dismissedAlertCount: Int {
@@ -322,7 +432,12 @@ struct DashboardView: View, SizeClassAware {
             }
         }
         .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
-            if complete { loadDashCollapsedState() }
+            if complete {
+                loadDashCollapsedState()
+                if resolvedPlatformFilter.shouldResetStored {
+                    storedPlatformFilter = ""
+                }
+            }
         }
         .portfolioImportPresenter(coordinator: importCoordinator)
         .sheet(isPresented: $showStrategyGuide) {
@@ -429,20 +544,30 @@ struct DashboardView: View, SizeClassAware {
                         metricsGrid
                     }
                 }
-                if let chartScope {
-                    if let points = cache.dashboardTimeSeries[chartScope] {
-                        let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                        dashboardCharts(points: points, marginPoints: marginPoints)
-                    } else {
-                        chartLoadingIndicator
+                if !activeSummaries.isEmpty || !closedSummaries.isEmpty { toolbarRow }
+                fundList
+                if store.isLoaded && !store.funds.isEmpty {
+                    if let chartScope {
+                        if let points = cache.dashboardTimeSeries[chartScope] {
+                            let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
+                            dashboardCharts(points: points, marginPoints: marginPoints)
+                        } else {
+                            chartLoadingIndicator
+                        }
+                    } else if let reason = currentChartsEmptyReason, shouldDisplayMacChartsEmptyState(for: reason) {
+                        chartsEmptyStateCard(for: reason)
                     }
                 }
-                if !activeSummaries.isEmpty { toolbarRow }
-                fundList
             }
             .padding()
         }
         .background(Color.bg, ignoresSafeAreaEdges: .all)
+    }
+
+    private func shouldDisplayMacChartsEmptyState(for reason: DashboardChartsEmptyReason) -> Bool {
+        if showCharts { return true }
+        if case .closedOnly = reason { return true }
+        return false
     }
 
     // MARK: - iOS Dashboard
@@ -503,11 +628,9 @@ struct DashboardView: View, SizeClassAware {
                             } else {
                                 chartLoadingIndicator
                             }
-                        } else if !hasEntryData {
-                            Text("Add entries to view analytics")
-                                .font(.subheadline)
-                                .foregroundStyle(.textSecondary)
-                                .padding(.vertical, 32)
+                        } else if let reason = currentChartsEmptyReason {
+                            chartsEmptyStateCard(for: reason)
+                                .padding(.horizontal)
                         }
                     }
                 } else {
@@ -727,7 +850,7 @@ struct DashboardView: View, SizeClassAware {
                 .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
             }
 
-            if chartDataAvailable {
+            if store.isLoaded && !store.funds.isEmpty {
                 // Charts toggle
                 Toggle(isOn: $showCharts) {
                     if !compact {
@@ -808,9 +931,13 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
-        // Allocation pie charts row (only when there are active funds)
+        // Allocation pie charts — adaptive grid so columns reflow cleanly on narrow macOS panes
         if !activeSummaries.isEmpty {
-            HStack(alignment: .top, spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 260), spacing: 8, alignment: .top)],
+                alignment: .leading,
+                spacing: 8
+            ) {
                 FundAllocationChart(summaries: activeSummaries)
                 PortfolioAllocationChart(summaries: activeSummaries)
                 PlatformAllocationChart(summaries: activeSummaries)
@@ -821,6 +948,40 @@ struct DashboardView: View, SizeClassAware {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
             timeSeriesCharts(points: points, marginPoints: marginPoints)
         }
+    }
+
+    @ViewBuilder
+    private func chartsEmptyStateCard(for reason: DashboardChartsEmptyReason) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: reason.icon)
+                .font(.title2)
+                .foregroundStyle(.textMuted)
+                .accessibilityHidden(true)
+
+            Text(reason.title)
+                .font(.headline)
+                .foregroundStyle(.textPrimary)
+                .multilineTextAlignment(.center)
+                .sectionHeading()
+
+            Text(reason.message)
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 460)
+
+            if case .closedOnly(let platform) = reason, platform != nil {
+                Button("Show All Platforms") {
+                    storedPlatformFilter = ""
+                }
+                .buttonStyle(.bordered)
+                .tint(.mint)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .cardStyle()
     }
 
     // MARK: - Toolbar Row
@@ -845,15 +1006,49 @@ struct DashboardView: View, SizeClassAware {
     private var fundList: some View {
         if store.funds.isEmpty {
             if !showsLoadingBanner { emptyState }
-        } else {
-            if viewMode == .table {
-                fundTable
-            } else {
-                fundCardSections(grouped: activeSummariesByPlatform, closed: false)
+        } else if isTableMode {
+            if !activeSummaries.isEmpty {
+                fundTable(summaries: activeSummaries)
             }
+            if !closedSummaries.isEmpty {
+                closedFundTableSection
+            }
+        } else {
+            fundCardSections(grouped: activeSummariesByPlatform, closed: false)
             if !closedSummaries.isEmpty {
                 fundCardSections(grouped: closedSummariesByPlatform, closed: true)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var closedFundTableSection: some View {
+        let collapsed = isClosedTableCollapsed
+        Section {
+            if !collapsed {
+                fundTable(summaries: closedSummaries)
+            }
+        } header: {
+            CollapsibleSectionHeader(isExpanded: !collapsed) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                    closedTableCollapsedOverride = !collapsed
+                }
+            } label: {
+                HStack {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .frame(width: 12)
+                        .accessibilityHidden(true)
+                    Text("Closed Funds")
+                        .font(.caption).fontWeight(.semibold)
+                        .foregroundStyle(.textMuted)
+                    Spacer()
+                    Text("\(closedSummaries.count) \(closedSummaries.count == 1 ? "fund" : "funds")")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                }
+            }
+            .sectionHeading()
+            .padding(.top, 8)
         }
     }
 
@@ -922,98 +1117,159 @@ struct DashboardView: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private var fundTable: some View {
-        if !activeSummaries.isEmpty {
+    private func fundTable(summaries: [FundSummary]) -> some View {
+        if !summaries.isEmpty {
             let cols = tableColumns
-            VStack(spacing: 0) {
-                // Header
-                Grid(horizontalSpacing: 8) {
-                    GridRow {
-                        ForEach(cols, id: \.label) { col in
-                            Text(col.label)
-                                .frame(maxWidth: .infinity, alignment: col.alignment)
-                        }
-                    }
-                }
-                .font(.caption2).fontWeight(.semibold)
-                .foregroundStyle(.textMuted)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.bgInput.opacity(0.5))
-                .accessibilityHidden(true)
-
-                ForEach(activeSummaries, id: \.fund.id) { s in
-                    Button {
-                        navigateToFund(s.fund.id)
-                    } label: {
-                        Grid(horizontalSpacing: 8) {
-                            GridRow {
-                                Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.fund.platform)
-                                    .foregroundStyle(.textSecondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.features.label)
-                                    .foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(formatCurrency(s.metrics.fundSize))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.currentValue))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.metrics.realizedGains))
-                                    .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.realizedAPY))
-                                    .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.liquidGain))
-                                    .foregroundStyle(Color.gain(s.liquidGain))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.liquidAPY))
-                                    .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text("\(s.fund.entries.count)")
-                                    .foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(spacing: 0) {
+                    // Header
+                    Grid(horizontalSpacing: 8) {
+                        GridRow {
+                            ForEach(cols, id: \.label) { col in
+                                Text(col.label)
+                                    .lineLimit(1)
+                                    .frame(minWidth: col.minWidth, maxWidth: .infinity, alignment: col.alignment)
                             }
                         }
-                        .font(.caption)
-                        .foregroundStyle(.textPrimary)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.bgCard)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(.textMuted)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.bgInput.opacity(0.5))
+                    .accessibilityHidden(true)
 
-                    Divider().background(Color.bgInput)
+                    ForEach(summaries, id: \.fund.id) { s in
+                        Button {
+                            navigateToFund(s.fund.id)
+                        } label: {
+                            Grid(horizontalSpacing: 8) {
+                                GridRow {
+                                    HStack(spacing: 4) {
+                                        Text(s.fund.ticker.uppercased()).fontWeight(.medium)
+                                            .lineLimit(1)
+                                        if s.fund.config.status == .closed {
+                                            Text("Closed").font(.caption2).foregroundStyle(.textMuted)
+                                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                                .background(Color.bgInput, in: .rect(cornerRadius: 3))
+                                        }
+                                    }
+                                    .frame(minWidth: cols[0].minWidth, maxWidth: .infinity, alignment: .leading)
+                                    Text(s.fund.platform)
+                                        .foregroundStyle(.textSecondary)
+                                        .lineLimit(1)
+                                        .frame(minWidth: cols[1].minWidth, maxWidth: .infinity, alignment: .leading)
+                                    Text(s.features.label)
+                                        .foregroundStyle(.textMuted)
+                                        .lineLimit(1)
+                                        .frame(minWidth: cols[2].minWidth, maxWidth: .infinity, alignment: .leading)
+                                    Text(formatCurrency(s.metrics.fundSize))
+                                        .lineLimit(1)
+                                        .monospacedDigit()
+                                        .frame(minWidth: cols[3].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                    Text(formatCurrency(s.currentValue))
+                                        .lineLimit(1)
+                                        .monospacedDigit()
+                                        .frame(minWidth: cols[4].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                    trendTableCell(
+                                        value: formatCurrencySigned(s.metrics.realizedGains),
+                                        color: Color.gain(s.metrics.realizedGains, includingZero: false),
+                                        trend: MetricTrend.forValue(s.metrics.realizedGains),
+                                        minWidth: cols[5].minWidth
+                                    )
+                                    trendTableCell(
+                                        value: formatPercentSigned(s.realizedAPY),
+                                        color: Color.gain(s.realizedAPY, includingZero: false),
+                                        trend: MetricTrend.forValue(s.realizedAPY),
+                                        minWidth: cols[6].minWidth
+                                    )
+                                    trendTableCell(
+                                        value: formatCurrencySigned(s.liquidGain),
+                                        color: Color.gain(s.liquidGain),
+                                        trend: MetricTrend.forValue(s.liquidGain),
+                                        minWidth: cols[7].minWidth
+                                    )
+                                    trendTableCell(
+                                        value: formatPercentSigned(s.liquidAPY),
+                                        color: Color.gain(s.liquidAPY, includingZero: false),
+                                        trend: MetricTrend.forValue(s.liquidAPY),
+                                        minWidth: cols[8].minWidth
+                                    )
+                                    Text("\(s.fund.entries.count)")
+                                        .foregroundStyle(.textMuted)
+                                        .lineLimit(1)
+                                        .monospacedDigit()
+                                        .frame(minWidth: cols[9].minWidth, maxWidth: .infinity, alignment: .trailing)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.textPrimary)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.bgCard)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
+
+                        Divider().background(Color.bgInput)
+                    }
+                }
+                .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                    max(length, Self.fundTableMinWidth)
                 }
             }
             .clipShape(.rect(cornerRadius: 8))
         }
     }
 
+    @ViewBuilder
+    private func trendTableCell(value: String, color: Color, trend: MetricTrend, minWidth: CGFloat) -> some View {
+        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        HStack(spacing: 2) {
+            if let symbolName = trend.symbolName {
+                Image(systemName: symbolName)
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(value)
+                .lineLimit(1)
+                .monospacedDigit()
+        }
+        .foregroundStyle(color)
+        .frame(minWidth: minWidth, maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(value)\(suffix)")
+    }
+
     private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
-        [
+        var columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased()),
             AccessibleTableColumn("Platform", value: s.fund.platform),
+        ]
+        if s.fund.config.status == .closed {
+            columns.append(AccessibleTableColumn("Status", value: "Closed"))
+        }
+        columns.append(contentsOf: [
             AccessibleTableColumn("Type", value: s.features.label),
             AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
             AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
-            .signed("Realized", formattedValue: formatCurrency(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
-            .signed("Realized APY", formattedValue: formatPercent(s.realizedAPY), numericValue: s.realizedAPY),
-            .signed("Liquid", formattedValue: formatCurrency(s.liquidGain), numericValue: s.liquidGain),
-            .signed("Liquid APY", formattedValue: formatPercent(s.liquidAPY), numericValue: s.liquidAPY),
+            .signed("Realized", formattedValue: formatCurrencySigned(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
+            .signed("Realized APY", formattedValue: formatPercentSigned(s.realizedAPY), numericValue: s.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrencySigned(s.liquidGain), numericValue: s.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercentSigned(s.liquidAPY), numericValue: s.liquidAPY),
             AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
-        ]
+        ])
+        return columns
     }
 
-    private var tableColumns: [(label: String, alignment: Alignment)] {
+    private static let fundTableMinWidth: CGFloat = 960
+
+    private var tableColumns: [(label: String, alignment: Alignment, minWidth: CGFloat)] {
         [
-            ("Fund", .leading), ("Platform", .leading), ("Type", .leading),
-            ("Size", .trailing), ("Value", .trailing), ("Realized", .trailing),
-            ("R.APY", .trailing), ("Liquid", .trailing), ("L.APY", .trailing),
-            ("Entries", .trailing)
+            ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
+            ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
+            ("R.APY", .trailing, 80), ("Liquid", .trailing, 100), ("L.APY", .trailing, 80),
+            ("Entries", .trailing, 55)
         ]
     }
 

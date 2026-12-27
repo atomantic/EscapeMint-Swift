@@ -53,7 +53,7 @@ final class SpySearchableIndex: SearchableIndexing, @unchecked Sendable {
 /// system prompt returning success after the app has been backgrounded.
 @MainActor
 private final class DeferredAuthenticationContext: AuthenticationContext {
-    let biometryType: LABiometryType = .none
+    var biometryType: LABiometryType = .none
     var biometricsAvailable = false
     private(set) var wasInvalidated = false
     private(set) var evaluationCount = 0
@@ -66,6 +66,7 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
 
     func evaluatePolicy(_ policy: LAPolicy, localizedReason: String) async throws {
         evaluationCount += 1
+        hasFinished = false
         defer {
             hasFinished = true
             finishedWaiter?.resume()
@@ -232,7 +233,7 @@ final class ServicesTests: XCTestCase {
         XCTAssertTrue(auth.setEnabled(true))
         XCTAssertEqual(events, ["persisted", "sharing-updated"])
         XCTAssertTrue(auth.isEnabled)
-        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(auth.isUnlocked, "Enabling lock from an unlocked session must keep the session unlocked")
         XCTAssertNil(auth.settingError)
     }
 
@@ -289,7 +290,7 @@ final class ServicesTests: XCTestCase {
 
         XCTAssertTrue(auth.setEnabled(true))
         XCTAssertTrue(auth.isEnabled)
-        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(auth.isUnlocked, "Enabling lock from an unlocked session must keep the session unlocked")
         XCTAssertEqual(persistedValues, [false, true])
         XCTAssertEqual(readCount, 1)
     }
@@ -491,6 +492,135 @@ final class ServicesTests: XCTestCase {
         factory.context.succeed()
         await factory.context.waitForEvaluationToFinish()
         XCTAssertFalse(auth.isUnlocked, "A late success after explicit lock must not unlock")
+    }
+
+    @MainActor
+    func testSetEnabledTruePreservesLockedStateWhenAlreadyLocked() {
+        let auth = makeAuth(isEnabled: true)
+        XCTAssertFalse(auth.isUnlocked)
+
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked, "Enabling lock while already locked must never unlock the session")
+    }
+
+    @MainActor
+    func testAuthManagerSetsAuthErrorOnCancellationAndFailure() async {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNotNil(auth.authError, "User cancellation must surface a retry message")
+
+        factory.context.biometricsAvailable = false
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.authenticationFailed))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNotNil(auth.authError, "Passcode failure must surface a retry message")
+    }
+
+    @MainActor
+    func testAuthManagerClearsAuthErrorOnRetryLockAndDisable() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        // Failure sets authError.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        // Retrying clears authError immediately while evaluating, and success keeps it cleared.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        XCTAssertNil(auth.authError, "Starting a retry must clear the previous auth error")
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError)
+
+        // Re-lock and fail again, then verify lock() clears authError.
+        auth.lock()
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.authenticationFailed))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        auth.lock()
+        XCTAssertNil(auth.authError, "lock() must clear any previous auth error")
+
+        // Fail again, then verify setEnabled(false) clears authError.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertNotNil(auth.authError)
+
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError, "Disabling biometric lock must clear authError")
+    }
+
+    @MainActor
+    func testAuthManagerLockDoesNotSetAuthErrorOnInvalidatedAttempt() async {
+        let factory = DeferredAuthenticationContextFactory()
+        let auth = AuthManager(isEnabled: true, contextFactory: factory)
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        auth.lock()
+
+        factory.context.fail(LAError(.appCancel))
+        await factory.context.waitForEvaluationToFinish()
+
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.isEvaluating)
+        XCTAssertNil(auth.authError, "Background/lock invalidation must not surface a user-facing auth error")
+    }
+
+    @MainActor
+    func testAuthManagerUnlockButtonTitleReflectsBiometryAvailability() {
+        let factory = DeferredAuthenticationContextFactory()
+
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        let noBiometry = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(noBiometry.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertFalse(noBiometry.biometryName.isEmpty)
+
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .faceID
+        let unavailableFaceID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(unavailableFaceID.unlockButtonTitle, "Unlock with Passcode")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .none
+        let noneType = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(noneType.unlockButtonTitle, "Unlock with Passcode")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        let faceID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(faceID.unlockButtonTitle, "Unlock with Face ID")
+
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .touchID
+        let touchID = AuthManager(isEnabled: true, contextFactory: factory)
+        XCTAssertEqual(touchID.unlockButtonTitle, "Unlock with Touch ID")
     }
 
     #if os(macOS)
