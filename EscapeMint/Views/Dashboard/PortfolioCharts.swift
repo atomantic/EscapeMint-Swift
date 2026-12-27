@@ -49,7 +49,12 @@ struct FundAllocationChart: View {
     }
 
     var body: some View {
-        AllocationPieChart(title: "Fund Allocation", slices: slices)
+        let slices = self.slices
+        AllocationPieChart(
+            title: "Fund Allocation",
+            slices: slices,
+            preserveTrailingSliceInLegend: slices.count > Self.maxIndividualSlices
+        )
     }
 }
 
@@ -224,9 +229,27 @@ struct PortfolioAllocationChart: View {
     }
 }
 
-private struct AllocationPieChart: View {
+struct AllocationPieChart: View {
+    nonisolated static let maxVisibleLegendSlices = 6
+
     let title: String
     let slices: [(label: String, value: Double, color: Color)]
+    var preserveTrailingSliceInLegend: Bool = false
+
+    nonisolated static func compactLegendSlices(
+        from slices: [(label: String, value: Double, color: Color)],
+        maxCount: Int = maxVisibleLegendSlices,
+        preserveTrailingSlice: Bool = false
+    ) -> (visible: [(label: String, value: Double, color: Color)], omittedCount: Int) {
+        guard maxCount > 0 else { return ([], slices.count) }
+        guard slices.count > maxCount else { return (slices, 0) }
+        if preserveTrailingSlice, maxCount >= 2, let trailing = slices.last {
+            let visible = Array(slices.prefix(maxCount - 1)) + [trailing]
+            return (visible, slices.count - visible.count)
+        }
+        let visible = Array(slices.prefix(maxCount))
+        return (visible, slices.count - visible.count)
+    }
 
     private var total: Double { slices.reduce(0) { $0 + $1.value } }
 
@@ -279,9 +302,13 @@ private struct AllocationPieChart: View {
                     lazyDescriptor: descriptor
                 )
 
+                let legend = Self.compactLegendSlices(
+                    from: slices,
+                    preserveTrailingSlice: preserveTrailingSliceInLegend
+                )
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(slices.prefix(6).indices, id: \.self) { i in
-                        let slice = slices[i]
+                    ForEach(legend.visible.indices, id: \.self) { i in
+                        let slice = legend.visible[i]
                         let pct = total > 0 ? slice.value / total : 0
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 4) {
@@ -300,8 +327,8 @@ private struct AllocationPieChart: View {
                             .frame(height: 4)
                         }
                     }
-                    if slices.count > 6 {
-                        Text("+ \(slices.count - 6) more")
+                    if legend.omittedCount > 0 {
+                        Text("+ \(legend.omittedCount) more")
                             .font(.caption2).foregroundStyle(.textMuted)
                     }
                 }

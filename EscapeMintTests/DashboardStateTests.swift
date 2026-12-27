@@ -267,6 +267,47 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertEqual(slices.map(\.color), Array(Color.fundPalette.prefix(2)))
     }
 
+    func testAllocationCompactLegendExposesOtherSliceWhenPresent() {
+        let values: [Double] = [1200, 1100, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100]
+        let summaries = values.enumerated().map { index, value in
+            makeSummary(
+                ticker: String(format: "f%02d", index + 1),
+                value: value,
+                category: .volatility
+            )
+        }
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+
+        let legend = AllocationPieChart.compactLegendSlices(
+            from: slices,
+            preserveTrailingSlice: slices.count > FundAllocationChart.maxIndividualSlices
+        )
+        XCTAssertEqual(legend.visible.count, AllocationPieChart.maxVisibleLegendSlices)
+        XCTAssertEqual(legend.visible.map(\.label), ["F01", "F02", "F03", "F04", "F05", "Other"])
+        XCTAssertEqual(legend.visible.last?.value ?? 0, 300, accuracy: 0.001)
+        XCTAssertEqual(legend.visible.last?.color, FundAllocationChart.otherSliceColor)
+        XCTAssertEqual(legend.omittedCount, 5)
+    }
+
+    func testAllocationCompactLegendStandardTruncationWithoutOtherSlice() {
+        let values: [Double] = [800, 700, 600, 500, 400, 300, 200, 100]
+        let summaries = values.enumerated().map { index, value in
+            makeSummary(
+                ticker: String(format: "f%02d", index + 1),
+                value: value,
+                category: .volatility
+            )
+        }
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+
+        let legend = AllocationPieChart.compactLegendSlices(
+            from: slices,
+            preserveTrailingSlice: slices.count > FundAllocationChart.maxIndividualSlices
+        )
+        XCTAssertEqual(legend.visible.map(\.label), ["F01", "F02", "F03", "F04", "F05", "F06"])
+        XCTAssertEqual(legend.omittedCount, 2)
+    }
+
     // MARK: - CollapsedPlatformsStore
 
     func testCollapsedPlatformsSnapshotCompletenessRejectsRecoveryAndPendingStates() {
