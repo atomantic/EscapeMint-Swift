@@ -33,7 +33,7 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-CI runs both the iOS and macOS test suites on every PR, with `SWIFT_TREAT_WARNINGS_AS_ERRORS: YES` enabled in `project.yml`.
+CI runs the macOS test suite and compiles the iOS app and tests on every PR, then runs the iOS test suite on `main` after merging, with `SWIFT_TREAT_WARNINGS_AS_ERRORS: YES` enabled in `project.yml`.
 
 ## Linting & Pre-commit
 

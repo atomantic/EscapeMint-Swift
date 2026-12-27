@@ -109,7 +109,7 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-CI runs iOS + macOS tests on every PR — see `.github/workflows/ci.yml`.
+CI runs the macOS tests and compiles iOS on every PR, then runs the iOS tests on `main` — see `.github/workflows/ci.yml`.
 
 TestFlight releases are cut locally with `./deploy.sh` (iOS + macOS by default); there is no CI release workflow. See [CONTRIBUTING.md](CONTRIBUTING.md#releases).
 

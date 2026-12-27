@@ -178,7 +178,10 @@ jobs:
             -skipPackagePluginValidation \
             -skipMacroValidation
 
+      # Pull requests only compile iOS; the macOS job runs the same test sources.
+      # The simulator boot and iOS test run happen on pushes to main.
       - name: Select iOS simulator
+        if: github.event_name != 'pull_request'
         run: |
           DEVICE_ID=""
           while IFS= read -r device; do
@@ -196,9 +199,11 @@ jobs:
           echo "IOS_DEVICE_ID=$DEVICE_ID" >> "$GITHUB_ENV"
 
       - name: Boot iOS simulator
+        if: github.event_name != 'pull_request'
         run: xcrun simctl bootstatus "$IOS_DEVICE_ID" -b
 
       - name: Run iOS tests
+        if: github.event_name != 'pull_request'
         run: |
           xcodebuild test-without-building \
             -project EscapeMint.xcodeproj \
