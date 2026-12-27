@@ -155,8 +155,9 @@ struct DashboardView: View, SizeClassAware {
     @State private var showCreateFund = false
     @State private var showStrategyGuide = false
     @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var activity = DataActivityTracker.shared
     @State private var isLoadingSampleData = false
-    @State private var toastMessage: String?
+    @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @AppStorage(AppStorageKeys.dashboardShowCharts) private var showCharts = true
     @AppStorage(AppStorageKeys.dashboardSegment) private var selectedSegment: DashboardSegment = .funds
@@ -317,14 +318,7 @@ struct DashboardView: View, SizeClassAware {
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)
         }
-        .banner(
-            isPresented: Binding(
-                get: { toastMessage != nil },
-                set: { if !$0 { toastMessage = nil } }
-            ),
-            message: toastMessage ?? "",
-            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
-        )
+        .banner($activeBanner)
     }
 
     @ViewBuilder
@@ -398,10 +392,25 @@ struct DashboardView: View, SizeClassAware {
                     if sampleFundCount > 0 && !sampleDataBannerDismissed {
                         SampleDataBanner(
                             sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed
-                        ) { deleted in
-                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
-                        }
+                            isDismissed: $sampleDataBannerDismissed,
+                            onRemoved: { deleted in
+                                presentBanner(BannerMessage(
+                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
+                                    severity: .success
+                                ))
+                            },
+                            onError: { error, retry in
+                                let message = "Failed to remove sample data. \(error.localizedDescription)"
+                                presentBanner(BannerMessage(
+                                    message: message,
+                                    severity: .error,
+                                    copyText: message,
+                                    copyLabel: "Copy Error",
+                                    retryLabel: "Retry",
+                                    onRetry: retry
+                                ))
+                            }
+                        )
                     }
                     if !filteredAlerts.isEmpty {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
@@ -441,10 +450,25 @@ struct DashboardView: View, SizeClassAware {
                     if sampleFundCount > 0 && !sampleDataBannerDismissed {
                         SampleDataBanner(
                             sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed
-                        ) { deleted in
-                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
-                        }
+                            isDismissed: $sampleDataBannerDismissed,
+                            onRemoved: { deleted in
+                                presentBanner(BannerMessage(
+                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
+                                    severity: .success
+                                ))
+                            },
+                            onError: { error, retry in
+                                let message = "Failed to remove sample data. \(error.localizedDescription)"
+                                presentBanner(BannerMessage(
+                                    message: message,
+                                    severity: .error,
+                                    copyText: message,
+                                    copyLabel: "Copy Error",
+                                    retryLabel: "Retry",
+                                    onRetry: retry
+                                ))
+                            }
+                        )
                         .padding(.horizontal)
                     }
                     switch selectedSegment {
@@ -985,8 +1009,8 @@ struct DashboardView: View, SizeClassAware {
 
     private var emptyState: some View {
         PortfolioEmptyStateView(
-            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isDataBusy,
-            isLoadingSampleData: isLoadingSampleData,
+            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isImporting || activity.activeOperation == .importBackup,
+            isLoadingSampleData: isLoadingSampleData || activity.activeOperation == .loadTestData,
             onCreateFund: { showCreateFund = true },
             onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
             onExploreSampleData: { exploreSampleData() },
@@ -1049,17 +1073,37 @@ struct DashboardView: View, SizeClassAware {
 
     // MARK: - Actions
 
+    private func presentBanner(_ incoming: BannerMessage) {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
     private func exploreSampleData() {
-        guard !isLoadingSampleData else { return }
+        guard !isLoadingSampleData, !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
         isLoadingSampleData = true
         Task {
-            defer { isLoadingSampleData = false }
+            defer {
+                isLoadingSampleData = false
+                activity.end()
+            }
             do {
                 let count = try await store.loadTestData()
                 sampleDataBannerDismissed = false
-                toastMessage = "Loaded \(count) sample funds"
+                presentBanner(BannerMessage(
+                    message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                    severity: .success
+                ))
             } catch {
-                toastMessage = "Failed to load sample data"
+                let message = "Failed to load sample data. \(error.localizedDescription)"
+                presentBanner(BannerMessage(
+                    message: message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { exploreSampleData() }
+                ))
             }
         }
     }

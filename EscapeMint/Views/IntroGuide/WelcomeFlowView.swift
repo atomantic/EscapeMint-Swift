@@ -21,9 +21,11 @@ enum WelcomeAction: Equatable, Sendable {
 /// 3. Direct action launchpad (Create First Fund, Import JSON Backup, Explore Sample Data)
 struct WelcomeFlowView: View {
     @Binding var isPresented: Bool
-    var onAction: ((WelcomeAction) -> Void)?
+    var onAction: ((WelcomeAction) -> Void)? = nil
+    var onExploreSampleData: (@MainActor () async -> Void)? = nil
 
     @State private var currentStep: WelcomeStep = .overview
+    @State private var isLoadingSampleData = false
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -56,6 +58,7 @@ struct WelcomeFlowView: View {
             footer
         }
         .background(Color.bg)
+        .interactiveDismissDisabled(isLoadingSampleData)
         #if os(macOS)
         .frame(minWidth: 560, idealWidth: 640, minHeight: 540, idealHeight: 620)
         #endif
@@ -107,6 +110,7 @@ struct WelcomeFlowView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(isLoadingSampleData)
                 .accessibilityLabel("Step \(step.rawValue) of \(totalSteps)")
                 .accessibilityValue(step == currentStep ? "Current step" : "")
                 .accessibilityAddTraits(step == currentStep ? .isSelected : [])
@@ -261,6 +265,7 @@ struct WelcomeFlowView: View {
                 ) {
                     trigger(.createFund)
                 }
+                .disabled(isLoadingSampleData)
 
                 PortfolioActionCard(
                     title: "Import JSON Backup",
@@ -269,13 +274,17 @@ struct WelcomeFlowView: View {
                 ) {
                     trigger(.importBackup)
                 }
+                .disabled(isLoadingSampleData)
 
                 PortfolioActionCard(
-                    title: "Explore Sample Data",
-                    subtitle: "Load 5 demo funds with 5 years of simulated history",
-                    systemImage: "flask"
+                    title: isLoadingSampleData ? "Loading Sample Data…" : "Explore Sample Data",
+                    subtitle: isLoadingSampleData
+                        ? "Creating 5 demo funds with 5 years of simulated history"
+                        : "Load 5 demo funds with 5 years of simulated history",
+                    systemImage: "flask",
+                    isLoading: isLoadingSampleData
                 ) {
-                    trigger(.exploreSampleData)
+                    handleExploreSampleData()
                 }
             }
 
@@ -288,6 +297,7 @@ struct WelcomeFlowView: View {
                     .padding(.vertical, 6)
             }
             .buttonStyle(.plain)
+            .disabled(isLoadingSampleData)
         }
     }
 
@@ -380,21 +390,23 @@ struct WelcomeFlowView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.plain)
+                    .disabled(isLoadingSampleData)
                 }
 
                 Spacer()
 
-                Button {
-                    dismissWelcome()
-                } label: {
-                    Text(currentStep == .getStarted ? "Close" : "Skip")
-                        .font(.callout)
-                        .foregroundStyle(.textMuted)
-                }
-                .buttonStyle(.plain)
-                .padding(.trailing, 12)
-
                 if let next = WelcomeStep(rawValue: currentStep.rawValue + 1) {
+                    Button {
+                        dismissWelcome()
+                    } label: {
+                        Text("Skip")
+                            .font(.callout)
+                            .foregroundStyle(.textMuted)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoadingSampleData)
+                    .padding(.trailing, 12)
+
                     Button {
                         setStep(next)
                     } label: {
@@ -402,6 +414,7 @@ struct WelcomeFlowView: View {
                             .font(.callout).fontWeight(.medium)
                     }
                     .prominentMintButton()
+                    .disabled(isLoadingSampleData)
                 } else {
                     Button {
                         dismissWelcome()
@@ -410,6 +423,7 @@ struct WelcomeFlowView: View {
                             .font(.callout).fontWeight(.medium)
                     }
                     .prominentMintButton()
+                    .disabled(isLoadingSampleData)
                 }
             }
             .padding(.horizontal, 20)
@@ -436,14 +450,31 @@ struct WelcomeFlowView: View {
     }
 
     private func dismissWelcome() {
+        guard !isLoadingSampleData else { return }
         introCompleted = true
         isPresented = false
     }
 
     private func trigger(_ action: WelcomeAction) {
+        guard !isLoadingSampleData else { return }
         introCompleted = true
         onAction?(action)
         isPresented = false
+    }
+
+    private func handleExploreSampleData() {
+        guard !isLoadingSampleData else { return }
+        guard let onExploreSampleData else {
+            trigger(.exploreSampleData)
+            return
+        }
+        isLoadingSampleData = true
+        Task {
+            await onExploreSampleData()
+            isLoadingSampleData = false
+            introCompleted = true
+            isPresented = false
+        }
     }
 }
 
