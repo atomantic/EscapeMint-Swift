@@ -59,6 +59,8 @@ struct ActionableFundsBanner: View {
     let actionableFunds: [ActionableFund]
     @Binding var dismissedIds: Set<String>
     @State private var showDismissed = false
+    @State private var pendingStatusAnnouncement: String?
+    @State private var statusAnnouncementToken = 0
 
     nonisolated static func visibleFunds(
         from actionableFunds: [ActionableFund],
@@ -98,43 +100,69 @@ struct ActionableFundsBanner: View {
         )
     }
 
-    var body: some View {
-        if !visibleFunds.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: "bell.badge.fill")
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-                    Text(Self.headerTitle(count: headerCount))
-                        .font(.headline).foregroundStyle(.textPrimary)
-                    Spacer()
-                    if dismissedCount > 0 {
-                        Button {
-                            showDismissed.toggle()
-                        } label: {
-                            Text(showDismissed ? "Hide dismissed" : "Show \(dismissedCount) dismissed")
-                                .font(.caption2).foregroundStyle(.textSecondary)
-                                .minAccessibleTarget()
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    private func announceStatus(_ message: String) {
+        pendingStatusAnnouncement = message
+        statusAnnouncementToken += 1
+    }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(visibleFunds) { af in
-                            ActionableFundCard(actionableFund: af, isDismissed: dismissedIds.contains(af.id)) {
-                                if !dismissedIds.insert(af.id).inserted {
-                                    dismissedIds.remove(af.id)
+    var body: some View {
+        Group {
+            if !visibleFunds.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Image(systemName: "bell.badge.fill")
+                            .foregroundStyle(.warningText)
+                            .accessibilityHidden(true)
+                        Text(Self.headerTitle(count: headerCount))
+                            .font(.headline).foregroundStyle(.textPrimary)
+                            .sectionHeading()
+                        Spacer()
+                        if dismissedCount > 0 {
+                            Button {
+                                showDismissed.toggle()
+                                announceStatus(StatusAnnouncementFormatter.dismissedVisibilityChanged(
+                                    showingDismissed: showDismissed,
+                                    dismissedCount: dismissedCount
+                                ))
+                            } label: {
+                                Text(showDismissed ? "Hide dismissed" : "Show \(dismissedCount) dismissed")
+                                    .font(.caption2).foregroundStyle(.textSecondary)
+                                    .minAccessibleTarget()
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(visibleFunds) { af in
+                                ActionableFundCard(actionableFund: af, isDismissed: dismissedIds.contains(af.id)) {
+                                    let wasSnoozed = dismissedIds.insert(af.id).inserted
+                                    if !wasSnoozed {
+                                        dismissedIds.remove(af.id)
+                                    }
+                                    if dismissedCount == 0 { showDismissed = false }
+                                    let remainingVisible = Self.visibleFunds(
+                                        from: actionableFunds,
+                                        dismissedIds: dismissedIds,
+                                        showDismissed: false
+                                    ).count
+                                    announceStatus(StatusAnnouncementFormatter.alertToggled(
+                                        ticker: af.fund.ticker,
+                                        snoozed: wasSnoozed,
+                                        remainingVisible: remainingVisible
+                                    ))
                                 }
-                                if dismissedCount == 0 { showDismissed = false }
                             }
                         }
                     }
                 }
+                .padding(12)
+                .cardStyle()
             }
-            .padding(12)
-            .cardStyle()
+        }
+        .statusAnnouncement(of: statusAnnouncementToken) {
+            pendingStatusAnnouncement
         }
     }
 }
@@ -169,7 +197,7 @@ struct ActionableFundCard: View {
                 NotificationCenter.default.postShowAddEntry(id: actionableFund.fund.id)
             } label: { cardContent }
             #else
-            NavigationLink(destination: FundDetailView(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
+            NavigationLink(value: FundDestination(fundId: actionableFund.fund.id, autoShowAddEntry: true)) {
                 cardContent
             }
             #endif
@@ -199,7 +227,7 @@ struct ActionableFundCard: View {
                     .font(.caption).foregroundStyle(.textSecondary)
             }
             Text(statusText)
-                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .orange : .textSecondary)
+                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .warningText : .textSecondary)
             if !actionableFund.needsCashDeposit {
                 Text("\(actionableFund.intervalDays)d interval")
                     .font(.caption2).foregroundStyle(.textSecondary)

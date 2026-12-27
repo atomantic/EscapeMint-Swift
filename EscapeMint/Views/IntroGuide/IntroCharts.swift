@@ -273,7 +273,7 @@ private func badgeOverlay(badges: [BuySellBadge], data: [PriceTargetPoint], visi
                     .font(.caption2).fontWeight(.bold)
                     .foregroundStyle(.onAccentFill)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(badge.isBuy ? Color.accentFill : Color.red)
+                    .background(badge.isBuy ? Color.accentFill : Color.destructiveFill)
                     .clipShape(.rect(cornerRadius: 3))
                     .position(x: plotArea.origin.x + xPos,
                               y: plotArea.origin.y + yPos + (badge.isBuy ? 16 : -16))
@@ -386,7 +386,7 @@ struct MarketGrowthChart: View {
                 }
             }
             .chartYAxis { introDollarAxis() }
-            .frame(height: 220)
+            .scaledChartHeight(220)
             .accessibleChart(descriptor: chartDescriptor)
 
             if visibleCount >= data.count {
@@ -486,7 +486,7 @@ struct VolatilityComparisonChart: View {
             .chartYScale(domain: yMin...yMax)
             .chartYAxis { introDollarAxis() }
             .chartLegend(.hidden)
-            .frame(height: 220)
+            .scaledChartHeight(220)
             .accessibleChart(descriptor: chartDescriptor)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
@@ -546,7 +546,7 @@ private struct PriceTargetZoneChart<Legend: View>: View {
                 }
                 .accessibilityHidden(true)
             }
-            .frame(height: 220)
+            .scaledChartHeight(220)
             .accessibleChart(descriptor: chartDescriptor)
 
             FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
@@ -814,7 +814,7 @@ struct LeverageComparisonChart: View {
             .chartYScale(domain: fullRange)
             .chartYAxis { introKAxis() }
             .chartLegend(.hidden)
-            .frame(height: 220)
+            .scaledChartHeight(220)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? "Leverage Comparison. Loading historical data.",
                 lazyDescriptor: descriptor
@@ -881,7 +881,6 @@ struct LeverageComparisonChart: View {
 struct ModeComparisonChart: View {
     var preloader: ModeComparisonPreloader
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var chartMinHeight: CGFloat = 180
 
     var body: some View {
         VStack(spacing: 12) {
@@ -889,12 +888,12 @@ struct ModeComparisonChart: View {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(spacing: 12) {
                         modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {
                         modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .blue)
+                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 }
 
@@ -907,7 +906,8 @@ struct ModeComparisonChart: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 ProgressView("Loading backtest data...")
-                    .frame(minHeight: chartMinHeight).frame(maxWidth: .infinity)
+                    .scaledChartHeight(180)
+                    .frame(maxWidth: .infinity)
             }
         }
         .introCardStyle()
@@ -1028,7 +1028,7 @@ struct ModeComparisonChart: View {
             .chartYScale(domain: 0...yMax)
             .chartYAxis { introKAxis(desiredCount: 4) }
             .chartLegend(.hidden)
-            .frame(minHeight: chartMinHeight)
+            .scaledChartHeight(180)
             .accessibleChart(
                 label: descriptor?.accessibilityLabel ?? title,
                 lazyDescriptor: descriptor
@@ -1142,7 +1142,8 @@ struct PathRiskChart: View {
                 Text(summary.isEmpty ? "Loading the 1999–2012 scenario…" : summary)
                     .font(.caption)
                     .foregroundStyle(.textSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .frame(maxWidth: .infinity)
+                    .scaledChartHeight(220)
             } else {
                 let visibleCount = reduceMotion ? points.count : max(1, Int(animationProgress * Double(points.count)))
                 let visible = Array(points.prefix(visibleCount))
@@ -1208,7 +1209,7 @@ struct PathRiskChart: View {
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { introKAxis() }
                 .chartLegend(.hidden)
-                .frame(height: 220)
+                .scaledChartHeight(220)
                 .accessibleChart(
                     label: descriptor?.accessibilityLabel ?? summary,
                     lazyDescriptor: descriptor

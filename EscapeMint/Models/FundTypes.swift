@@ -121,8 +121,14 @@ struct FundHistoryCache: Codable, Equatable {
 }
 
 extension FundConfig {
-    /// Effective dollar decimal places (defaults to 2)
-    var dollarDec: Int { dollar_decimals ?? 2 }
+    static let dollarDecimalsRange: ClosedRange<Int> = 0...8
+
+    static func clampedDollarDecimals(_ value: Int) -> Int {
+        min(max(value, dollarDecimalsRange.lowerBound), dollarDecimalsRange.upperBound)
+    }
+
+    /// Effective dollar decimal places (defaults to 2, clamped to 0...8)
+    var dollarDec: Int { Self.clampedDollarDecimals(dollar_decimals ?? 2) }
 
     /// Whether this fund manages its own cash pool (defaults to true).
     /// When false, cash lives in the platform's shared cash fund.

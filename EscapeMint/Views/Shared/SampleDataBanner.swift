@@ -23,7 +23,7 @@ struct SampleDataBanner: View {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: "flask.fill")
                     .font(.title3)
-                    .foregroundStyle(.mintDark)
+                    .foregroundStyle(.mint)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -55,7 +55,7 @@ struct SampleDataBanner: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .tint(.red)
+                .tint(.destructiveText)
                 .disabled(isBusy)
                 .accessibilityLabel(isRemovingSampleData ? "Removing sample data" : "Remove sample data")
 

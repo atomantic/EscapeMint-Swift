@@ -268,7 +268,7 @@ struct ContentView: View {
     @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
-    @State private var activeBanner: BannerMessage?
+    @State private var bannerCoordinator = BannerCoordinator()
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -323,6 +323,7 @@ struct ContentView: View {
                 .tint(.mint)
                 .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
                     selectedTab = 0
+                    dashboardPath = NavigationPath()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
                     selectedTab = 1
@@ -332,31 +333,6 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && store.lastDiskWriteError != nil },
-                set: {
-                    if !$0 && !isLocked {
-                        store.lastDiskWriteError = nil
-                        store.lastDiskWriteSeverity = .error
-                    }
-                }
-            ),
-            message: store.lastDiskWriteError ?? "",
-            severity: store.lastDiskWriteSeverity,
-            copyText: store.lastDiskWriteError,
-            copyLabel: "Copy Details"
-        )
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && ICloudSyncMonitor.shared.lastManualSyncMessage != nil },
-                set: { if !$0 && !isLocked { ICloudSyncMonitor.shared.lastManualSyncMessage = nil } }
-            ),
-            message: ICloudSyncMonitor.shared.lastManualSyncMessage ?? "",
-            severity: store.readError != nil
-                ? .error
-                : (!store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 ? .warning : .success)
-        )
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
@@ -397,15 +373,27 @@ struct ContentView: View {
             CreateFundView {}
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
-        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
-            guard let incoming = importCoordinator.bannerMessage else { return }
-            presentBanner(incoming)
-            importCoordinator.bannerMessage = nil
+        .onChange(
+            of: DiskWriteBannerState(message: store.lastDiskWriteError, severity: store.lastDiskWriteSeverity),
+            initial: true
+        ) { _, _ in
+            Self.reconcileDiskWriteBanner(coordinator: bannerCoordinator, store: store)
         }
-        .banner(Binding(
-            get: { isLocked ? nil : activeBanner },
-            set: { if $0 != nil || !isLocked { activeBanner = $0 } }
-        ))
+        .onChange(of: ICloudSyncMonitor.shared.lastManualSyncMessage, initial: true) { _, _ in
+            Self.reconcileManualSyncBanner(
+                coordinator: bannerCoordinator,
+                syncMonitor: ICloudSyncMonitor.shared,
+                severity: Self.manualSyncBannerSeverity(
+                    readError: store.readError,
+                    unreadableFundCount: store.unreadableFundIds.count,
+                    pendingFundCount: store.pendingFundCount
+                )
+            )
+        }
+        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
+            Self.reconcileImportBanner(coordinator: bannerCoordinator, importCoordinator: importCoordinator)
+        }
+        .banner(bannerCoordinator.binding(isSuppressed: isLocked))
         .onChange(of: isLocked, initial: true) { _, locked in
             importCoordinator.setPresentationSuppressed(locked)
             if locked {
@@ -485,9 +473,109 @@ struct ContentView: View {
         }
     }
 
-    private func presentBanner(_ incoming: BannerMessage) {
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
+    enum RootBannerSource: String, Sendable {
+        case diskWrite
+        case manualSync
+        case portfolioImport
+        case sampleData
+    }
+
+    private struct DiskWriteBannerState: Equatable {
+        let message: String?
+        let severity: BannerSeverity
+    }
+
+    nonisolated static func manualSyncBannerSeverity(
+        readError: String?,
+        unreadableFundCount: Int,
+        pendingFundCount: Int
+    ) -> BannerSeverity {
+        if readError != nil { return .error }
+        return (unreadableFundCount > 0 || pendingFundCount > 0) ? .warning : .success
+    }
+
+    @MainActor
+    static func reconcileDiskWriteBanner(
+        coordinator: BannerCoordinator,
+        store: FundDataStore
+    ) {
+        guard let error = store.lastDiskWriteError else {
+            coordinator.clearSource(RootBannerSource.diskWrite.rawValue)
+            return
+        }
+        let severity = store.lastDiskWriteSeverity
+        coordinator.present(
+            error,
+            severity: severity,
+            sourceID: RootBannerSource.diskWrite.rawValue,
+            copyText: error,
+            copyLabel: "Copy Details",
+            onDismiss: {
+                if store.lastDiskWriteError == error && store.lastDiskWriteSeverity == severity {
+                    store.lastDiskWriteError = nil
+                    store.lastDiskWriteSeverity = .error
+                }
+            }
+        )
+    }
+
+    @MainActor
+    static func reconcileManualSyncBanner(
+        coordinator: BannerCoordinator,
+        syncMonitor: ICloudSyncMonitor,
+        severity: BannerSeverity
+    ) {
+        guard let message = syncMonitor.lastManualSyncMessage else {
+            coordinator.clearSource(RootBannerSource.manualSync.rawValue)
+            return
+        }
+        let banner = BannerMessage(
+            sourceID: RootBannerSource.manualSync.rawValue,
+            message: message,
+            severity: severity,
+            onDismiss: {
+                if syncMonitor.lastManualSyncMessage == message {
+                    syncMonitor.lastManualSyncMessage = nil
+                }
+            }
+        )
+        let presented = coordinator.present(banner)
+        if !presented && !banner.isPersistent && syncMonitor.lastManualSyncMessage == message {
+            syncMonitor.lastManualSyncMessage = nil
+        }
+    }
+
+    @MainActor
+    static func reconcileImportBanner(
+        coordinator: BannerCoordinator,
+        importCoordinator: PortfolioImportCoordinator
+    ) {
+        guard let incoming = importCoordinator.bannerMessage else {
+            coordinator.clearSource(RootBannerSource.portfolioImport.rawValue)
+            return
+        }
+        let incomingID = incoming.id
+        let existingOnDismiss = incoming.onDismiss
+        let banner = BannerMessage(
+            id: incomingID,
+            sourceID: RootBannerSource.portfolioImport.rawValue,
+            message: incoming.message,
+            severity: incoming.severity,
+            persistent: incoming.isPersistent,
+            copyText: incoming.copyText,
+            copyLabel: incoming.copyLabel,
+            retryLabel: incoming.retryLabel,
+            onRetry: incoming.onRetry,
+            onDismiss: {
+                if importCoordinator.bannerMessage?.id == incomingID {
+                    importCoordinator.bannerMessage = nil
+                }
+                existingOnDismiss?()
+            }
+        )
+        let presented = coordinator.present(banner)
+        if !presented && !banner.isPersistent && importCoordinator.bannerMessage?.id == incomingID {
+            importCoordinator.bannerMessage = nil
         }
     }
 
@@ -499,20 +587,22 @@ struct ContentView: View {
             let count = try await store.loadTestData()
             UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
             NotificationCenter.default.postSelectDashboard()
-            presentBanner(BannerMessage(
-                message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                severity: .success
-            ))
+            bannerCoordinator.present(
+                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                severity: .success,
+                sourceID: RootBannerSource.sampleData.rawValue
+            )
         } catch {
             let message = "Failed to load sample data. \(error.localizedDescription)"
-            presentBanner(BannerMessage(
-                message: message,
+            bannerCoordinator.present(
+                message,
                 severity: .error,
+                sourceID: RootBannerSource.sampleData.rawValue,
                 copyText: message,
                 copyLabel: "Copy Error",
                 retryLabel: "Retry",
                 onRetry: { Task { await loadSampleDataFromWelcome() } }
-            ))
+            )
         }
     }
 
@@ -573,7 +663,7 @@ struct ContentView: View {
         if let fundId = Self.launchValue(after: "-selectFund", environmentKey: "ESCAPEMINT_SELECT_FUND") {
             selectedTab = 0
             dashboardPath = NavigationPath()
-            dashboardPath.append(fundId)
+            dashboardPath.append(FundDestination(fundId: fundId))
         }
     }
 
@@ -581,7 +671,7 @@ struct ContentView: View {
         _ = PendingFundLink.take()
         selectedTab = 0
         dashboardPath = NavigationPath()
-        dashboardPath.append(id)
+        dashboardPath.append(FundDestination(fundId: id))
     }
 
     @ViewBuilder
@@ -591,8 +681,11 @@ struct ContentView: View {
                 Tab("Dashboard", systemImage: "chart.bar.fill", value: 0) {
                     NavigationStack(path: $dashboardPath) {
                         DashboardView()
-                            .navigationDestination(for: String.self) { fundId in
-                                FundDetailView(fundId: fundId)
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
                             }
                     }
                 }
@@ -616,8 +709,11 @@ struct ContentView: View {
             TabView(selection: $selectedTab) {
                 NavigationStack(path: $dashboardPath) {
                     DashboardView()
-                        .navigationDestination(for: String.self) { fundId in
-                            FundDetailView(fundId: fundId)
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
                         }
                 }
                     .tabItem { Label("Dashboard", systemImage: "chart.bar.fill") }
@@ -643,6 +739,16 @@ struct ContentView: View {
 }
 
 #if os(iOS)
+struct FundDestination: Hashable {
+    let fundId: String
+    let autoShowAddEntry: Bool
+
+    init(fundId: String, autoShowAddEntry: Bool = false) {
+        self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+    }
+}
+
 private extension View {
     /// Adopts the iOS 26 liquid-glass tab bar polish: the floating glass tab
     /// bar minimizes as the user scrolls down, giving content more room and a
@@ -683,6 +789,11 @@ struct MacContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var pendingAddEntryFundId: String?
 
+    enum PlatformSection: String, Hashable {
+        case active
+        case closed
+    }
+
     enum NavItem: Hashable {
         case dashboard
         case backtest
@@ -690,7 +801,7 @@ struct MacContentView: View {
         case platforms
         case settings
         case fund(String)
-        case platform(String)
+        case platform(String, section: PlatformSection)
 
         var id: String {
             switch self {
@@ -700,9 +811,16 @@ struct MacContentView: View {
             case .platforms: return "platforms"
             case .settings: return "settings"
             case .fund(let id): return "fund-\(id)"
-            case .platform(let name): return "platform-\(name)"
+            case .platform(let name, let section): return "platform-\(section.rawValue)-\(name)"
             }
         }
+    }
+
+    nonisolated static func defaultPlatformSection(
+        for platform: String,
+        activePlatforms: Set<String>
+    ) -> PlatformSection {
+        activePlatforms.contains(platform) ? .active : .closed
     }
 
     // Read from the store's pre-computed summaries rather than recomputing per
@@ -819,8 +937,15 @@ struct MacContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
             selectedNav = .backtest
         }
+        .onReceive(NotificationCenter.default.publisher(for: .selectPlatforms)) { _ in
+            selectedNav = .platforms
+        }
         .onReceive(NotificationCenter.default.selectPlatformPublisher()) { name in
-            selectedNav = .platform(name)
+            let section = Self.defaultPlatformSection(
+                for: name,
+                activePlatforms: Set(activeFunds.map(\.platform))
+            )
+            selectedNav = .platform(name, section: section)
         }
         .onChange(of: selectedNav) { _, newNav in
             // Clear stale pending add-entry if user navigated elsewhere
@@ -838,6 +963,7 @@ struct MacContentView: View {
                 Image(systemName: "leaf.fill")
                     .foregroundStyle(.mint)
                     .font(.title2)
+                    .accessibilityHidden(true)
                 Text("EscapeMint")
                     .font(.title3).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
@@ -852,7 +978,7 @@ struct MacContentView: View {
                                 ProgressView().controlSize(.small)
                             } else if ICloudSyncMonitor.shared.monitoringError != nil {
                                 Image(systemName: "exclamationmark.icloud")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(.warningText)
                                     .font(.callout)
                             } else {
                                 Image(systemName: "arrow.triangle.2.circlepath.icloud")
@@ -876,7 +1002,7 @@ struct MacContentView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(monitoringError, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry Live Sync") {
                         ICloudSyncMonitor.shared.retryMonitoring()
@@ -897,9 +1023,9 @@ struct MacContentView: View {
                     if store.actionableFunds.count > 0 {
                         Spacer()
                         Text("\(store.actionableFunds.count)")
-                            .font(.caption2).fontWeight(.bold).foregroundStyle(.white)
+                            .font(.caption2).fontWeight(.bold).foregroundStyle(.onAccentFill)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Color.red, in: .rect(cornerRadius: 8))
+                            .background(Color.destructiveFill, in: .rect(cornerRadius: 8))
                     }
                 }
                 .tag(NavItem.dashboard)
@@ -968,7 +1094,7 @@ struct MacContentView: View {
                                 Text("Demo")
                                     .font(.caption2).fontWeight(.semibold)
                                     .tagBadge(background: Color.mint.opacity(0.18))
-                                    .foregroundStyle(.mintDark)
+                                    .foregroundStyle(.mint)
                             }
                             if !closed {
                                 Spacer()
@@ -997,7 +1123,8 @@ struct MacContentView: View {
 
     @ViewBuilder
     private func sidebarPlatformHeader(platform: String, count: Int, closed: Bool) -> some View {
-        let isSelected = selectedNav == .platform(platform)
+        let targetNav: NavItem = .platform(platform, section: closed ? .closed : .active)
+        let isSelected = selectedNav == targetNav
         let isCollapsed = isSidebarCollapsed(platform, closed: closed)
         HStack(spacing: 4) {
             Button {
@@ -1011,7 +1138,7 @@ struct MacContentView: View {
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
             Button {
-                selectedNav = .platform(platform)
+                selectedNav = targetNav
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: isSelected ? "building.2.fill" : "building.2")
@@ -1066,7 +1193,7 @@ struct MacContentView: View {
                 FundDetailView(fundId: id, autoShowAddEntry: pendingAddEntryFundId == id)
                     .id(id)
                     .onAppear { pendingAddEntryFundId = nil }
-            case .platform(let name):
+            case .platform(let name, _):
                 PlatformDetailView(platform: name)
             }
         }

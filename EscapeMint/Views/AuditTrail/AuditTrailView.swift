@@ -24,11 +24,20 @@ struct AuditTrailView: View {
     @State private var dateTo: Date? = nil
     @State private var reportState = ReportState()
     @State private var recomputeNonce: Int = 0
+    @State private var filterAnnouncementText: String? = nil
+    @State private var filterAnnouncementToken: Int = 0
 
     private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
+
+    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
+        (base * columnScale).rounded()
+    }
 
     static let tickerDebounceDelay: Duration = .milliseconds(200)
 
@@ -39,6 +48,14 @@ struct AuditTrailView: View {
         let ticker: String
         let dateFrom: Date?
         let dateTo: Date?
+
+        func hasSameFilters(as other: FilterKey) -> Bool {
+            platform == other.platform
+                && action == other.action
+                && ticker == other.ticker
+                && dateFrom == other.dateFrom
+                && dateTo == other.dateTo
+        }
     }
 
     private struct ComputeTaskID: Equatable {
@@ -121,7 +138,7 @@ struct AuditTrailView: View {
              ticker: String = "", from: String? = nil, to: String? = nil) {
             for entry in source {
                 if let platform, entry.platform != platform { continue }
-                if let action, entry.action != action { continue }
+                if let action, (entry.action ?? .HOLD) != action { continue }
                 if !ticker.isEmpty && !entry.ticker.localizedCaseInsensitiveContains(ticker) { continue }
                 if let from, entry.date < from { continue }
                 if let to, entry.date > to { continue }
@@ -135,6 +152,49 @@ struct AuditTrailView: View {
 
     private var hasActiveFilters: Bool {
         platformFilter != nil || actionFilter != nil || !tickerSearch.isEmpty || dateFrom != nil || dateTo != nil
+    }
+
+    private var isDateRangeInverted: Bool {
+        Self.isDateRangeInverted(from: dateFrom, to: dateTo)
+    }
+
+    /// Default `From` date when the user enables the start-date filter: earliest valid
+    /// ISO date in `entries`, falling back to 30 days before `dateTo` (or `referenceDate`),
+    /// and clamped to `dateTo` when set.
+    static func defaultFromDate(
+        for entries: [AuditEntry],
+        dateTo: Date? = nil,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date {
+        let earliest = entries
+            .map { parseISODate($0.date, fallback: .distantFuture) }
+            .filter { $0 != .distantFuture }
+            .min()
+        let anchor = dateTo ?? referenceDate
+        let fallback = calendar.date(byAdding: .day, value: -30, to: anchor) ?? anchor
+        return clampedFromDate(earliest ?? fallback, dateTo: dateTo)
+    }
+
+    /// Default `To` date when the user enables the end-date filter, clamped so it never
+    /// precedes `dateFrom`.
+    static func defaultToDate(dateFrom: Date? = nil, referenceDate: Date = Date()) -> Date {
+        clampedToDate(referenceDate, dateFrom: dateFrom)
+    }
+
+    static func clampedFromDate(_ date: Date, dateTo: Date?) -> Date {
+        guard let dateTo else { return date }
+        return min(date, dateTo)
+    }
+
+    static func clampedToDate(_ date: Date, dateFrom: Date?) -> Date {
+        guard let dateFrom else { return date }
+        return max(date, dateFrom)
+    }
+
+    static func isDateRangeInverted(from dateFrom: Date?, to dateTo: Date?) -> Bool {
+        guard let dateFrom, let dateTo else { return false }
+        return isoDateFormatter.string(from: dateFrom) > isoDateFormatter.string(from: dateTo)
     }
 
     /// Debounces a ticker query by `delay`, returning immediately for empty strings
@@ -209,20 +269,7 @@ struct AuditTrailView: View {
                 // Entries
                 if let report = currentReport {
                     if report.entries.isEmpty {
-                        VStack(spacing: 12) {
-                            Image(systemName: "list.clipboard")
-                                .font(.largeTitle).foregroundStyle(.mint)
-                                .accessibilityHidden(true)
-                            Text("No entries found")
-                                .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
-                                .sectionHeading()
-                            Text("Adjust your filters or add entries to your funds.")
-                                .font(.subheadline).foregroundStyle(.textSecondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 200)
-                        .background(Color.bgCard)
-                        .clipShape(.rect(cornerRadius: 8))
+                        emptyStateCard
                     } else {
                         #if os(macOS)
                         macEntriesTable(report.entries)
@@ -239,6 +286,9 @@ struct AuditTrailView: View {
         .background(Color.bg)
         .onChange(of: platforms) { _, available in
             if let platformFilter, !available.contains(platformFilter) { self.platformFilter = nil }
+        }
+        .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
+            filterAnnouncementText
         }
         .task(id: tickerSearch) {
             guard let settled = await Self.debouncedQuery(for: tickerSearch) else { return }
@@ -262,7 +312,19 @@ struct AuditTrailView: View {
                 from: fromStr,
                 to: toStr
             ) {
-                reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey)
+                let previousKey = reportState.completedKey
+                if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
+                   let previousKey,
+                   !previousKey.hasSameFilters(as: capturedKey) {
+                    filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
+                        matching: computed.entries.count,
+                        total: allEntries.count,
+                        singular: "entry",
+                        plural: "entries",
+                        hasActiveFilters: hasActiveFilters
+                    )
+                    filterAnnouncementToken &+= 1
+                }
             }
         }
         #if os(iOS)
@@ -279,7 +341,7 @@ struct AuditTrailView: View {
             let netFlow = s.buys - s.sells
             MetricCard(label: "Entries", value: "\(s.entries.count)")
             MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .destructiveText, trend: s.sells > 0 ? .outflow : .neutral)
             MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
             MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
         } else {
@@ -319,7 +381,7 @@ struct AuditTrailView: View {
             Picker("Platform", selection: $platformFilter) {
                 Text("All Platforms").tag(String?.none)
                 ForEach(platforms, id: \.self) { p in
-                    Text(p).tag(Optional(p))
+                    Text(p.capitalized).tag(Optional(p))
                 }
             }
             .frame(maxWidth: 180)
@@ -336,8 +398,8 @@ struct AuditTrailView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 200)
 
-            dateFilter("From", selection: $dateFrom)
-            dateFilter("To", selection: $dateTo)
+            fromDateFilter
+            toDateFilter
 
             if hasActiveFilters {
                 Button {
@@ -393,28 +455,107 @@ struct AuditTrailView: View {
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    dateFilter("From", selection: $dateFrom)
-                    dateFilter("To", selection: $dateTo)
+                    fromDateFilter
+                    toDateFilter
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    dateFilter("From", selection: $dateFrom)
-                    dateFilter("To", selection: $dateTo)
+                    fromDateFilter
+                    toDateFilter
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func dateFilter(_ label: String, selection: Binding<Date?>) -> some View {
+    private var emptyStateCard: some View {
+        VStack(spacing: 12) {
+            if allEntries.isEmpty {
+                Image(systemName: "list.clipboard")
+                    .font(.largeTitle).foregroundStyle(.mint)
+                    .accessibilityHidden(true)
+                Text("No entries yet")
+                    .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                Text("Add entries to your funds to see your audit trail here.")
+                    .font(.subheadline).foregroundStyle(.textSecondary)
+                    .multilineTextAlignment(.center)
+                if hasActiveFilters {
+                    Button("Clear Filters") { clearFilters() }
+                        .buttonStyle(.bordered)
+                }
+            } else {
+                Image(systemName: isDateRangeInverted ? "calendar.badge.exclamationmark" : "line.3.horizontal.decrease.circle")
+                    .font(.largeTitle)
+                    .foregroundStyle(isDateRangeInverted ? .warningText : .mint)
+                    .accessibilityHidden(true)
+                Text(isDateRangeInverted ? "Invalid date range" : "No matching entries")
+                    .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                Text(
+                    isDateRangeInverted
+                        ? "The start date is after the end date. Adjust the date range or clear filters."
+                        : "No entries match your current filters."
+                )
+                .font(.subheadline).foregroundStyle(.textSecondary)
+                .multilineTextAlignment(.center)
+                if hasActiveFilters {
+                    Button("Clear Filters") { clearFilters() }
+                        .prominentMintButton()
+                }
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, minHeight: 200)
+        .background(Color.bgCard)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private var fromDateFilter: some View {
+        dateFilter("From", selection: $dateFrom, maxDate: dateTo) {
+            Self.defaultFromDate(for: allEntries, dateTo: dateTo)
+        }
+    }
+
+    @ViewBuilder
+    private var toDateFilter: some View {
+        dateFilter("To", selection: $dateTo, minDate: dateFrom) {
+            Self.defaultToDate(dateFrom: dateFrom)
+        }
+    }
+
+    @ViewBuilder
+    private func dateFilter(
+        _ label: String,
+        selection: Binding<Date?>,
+        minDate: Date? = nil,
+        maxDate: Date? = nil,
+        defaultDate: @escaping () -> Date
+    ) -> some View {
         if let date = selection.wrappedValue {
+            let boundSelection = Binding<Date>(
+                get: { selection.wrappedValue ?? date },
+                set: { newDate in
+                    let afterMin = Self.clampedToDate(newDate, dateFrom: minDate)
+                    selection.wrappedValue = Self.clampedFromDate(afterMin, dateTo: maxDate)
+                }
+            )
             HStack(spacing: 8) {
-                DatePicker(label, selection: Binding(
-                    get: { selection.wrappedValue ?? date },
-                    set: { selection.wrappedValue = $0 }
-                ), displayedComponents: .date)
-                .fixedSize()
+                if let minDate, let maxDate {
+                    DatePicker(label, selection: boundSelection, in: minDate...max(minDate, maxDate), displayedComponents: .date)
+                        .fixedSize()
+                } else if let minDate {
+                    DatePicker(label, selection: boundSelection, in: minDate..., displayedComponents: .date)
+                        .fixedSize()
+                } else if let maxDate {
+                    DatePicker(label, selection: boundSelection, in: ...maxDate, displayedComponents: .date)
+                        .fixedSize()
+                } else {
+                    DatePicker(label, selection: boundSelection, displayedComponents: .date)
+                        .fixedSize()
+                }
                 Button { selection.wrappedValue = nil } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.textSecondary)
@@ -424,7 +565,7 @@ struct AuditTrailView: View {
                 .accessibilityLabel("Clear \(label.lowercased()) date")
             }
         } else {
-            Button { selection.wrappedValue = Date() } label: {
+            Button { selection.wrappedValue = defaultDate() } label: {
                 Label("\(label) date", systemImage: "calendar")
             }
             .buttonStyle(.bordered)
@@ -434,48 +575,62 @@ struct AuditTrailView: View {
     // MARK: - macOS Entries Table
 
     private func macEntriesTable(_ filteredEntries: [AuditEntry]) -> some View {
-        LazyVStack(spacing: 0) {
-            HStack(spacing: 0) {
-                headerCell("Date", width: 100)
-                headerCell("Fund", width: 80)
-                headerCell("Platform", width: 100)
-                headerCell("Value", width: 100, alignment: .trailing)
-                headerCell("Action", width: 80)
-                headerCell("Amount", width: 100, alignment: .trailing)
-                headerCell("Dividend", width: 90, alignment: .trailing)
-                headerCell("Notes", width: nil)
-            }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 12)
-            .background(Color.bgCard.opacity(0.8))
-            .accessibilityHidden(true)
+        let dateW = scaledColumnWidth(100)
+        let fundW = scaledColumnWidth(80)
+        let platformW = scaledColumnWidth(100)
+        let valueW = scaledColumnWidth(100)
+        let actionW = scaledColumnWidth(80)
+        let amountW = scaledColumnWidth(100)
+        let dividendW = scaledColumnWidth(90)
+        let notesMinW = scaledColumnWidth(140)
+        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + notesMinW + 24
 
-            Divider()
-
-            ForEach(filteredEntries) { entry in
-                Button {
-                    NotificationCenter.default.postSelectFund(id: entry.fundId)
-                } label: {
-                    HStack(spacing: 0) {
-                        textCell(entry.date, width: 100, color: .textSecondary)
-                        tickerCell(entry.ticker, width: 80)
-                        textCell(entry.platform, width: 100, color: .textSecondary)
-                        textCell(formatCurrency(entry.value), width: 100, alignment: .trailing)
-                        actionCell(entry.action, width: 80)
-                        textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: 100, alignment: .trailing)
-                        textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: 90, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
-                        textCell(entry.notes ?? "", width: nil, color: .textMuted)
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 12)
-                    .background(Color.bgCard)
+        return ScrollView(.horizontal, showsIndicators: true) {
+            LazyVStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    headerCell("Date", width: dateW)
+                    headerCell("Fund", width: fundW)
+                    headerCell("Platform", width: platformW)
+                    headerCell("Value", width: valueW, alignment: .trailing)
+                    headerCell("Action", width: actionW)
+                    headerCell("Amount", width: amountW, alignment: .trailing)
+                    headerCell("Dividend", width: dividendW, alignment: .trailing)
+                    headerCell("Notes", width: nil, minWidth: notesMinW)
                 }
-                .buttonStyle(.plain)
-                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+                .padding(.vertical, 8)
+                .padding(.horizontal, 12)
+                .background(Color.bgCard.opacity(0.8))
+                .accessibilityHidden(true)
 
-                Divider().opacity(0.5)
+                Divider()
+
+                ForEach(filteredEntries) { entry in
+                    Button {
+                        NotificationCenter.default.postSelectFund(id: entry.fundId)
+                    } label: {
+                        HStack(spacing: 0) {
+                            textCell(entry.date, width: dateW, color: .textSecondary)
+                            tickerCell(entry.ticker, width: fundW)
+                            textCell(entry.platform.capitalized, width: platformW, color: .textSecondary)
+                            textCell(formatCurrency(entry.value), width: valueW, alignment: .trailing)
+                            actionCell(entry.action, width: actionW)
+                            textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
+                            textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
+                            textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
+                        }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 12)
+                        .background(Color.bgCard)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+
+                    Divider().opacity(0.5)
+                }
             }
+            .frame(minWidth: minTableWidth)
         }
+        .scrollIndicators(.visible)
         .background(Color.bgCard)
         .clipShape(.rect(cornerRadius: 8))
     }
@@ -484,9 +639,9 @@ struct AuditTrailView: View {
         var columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Date", value: entry.date),
             AccessibleTableColumn("Fund", value: entry.ticker.uppercased()),
-            AccessibleTableColumn("Platform", value: entry.platform),
+            AccessibleTableColumn("Platform", value: entry.platform.capitalized),
             AccessibleTableColumn("Value", value: formatCurrency(entry.value)),
-            AccessibleTableColumn("Action", value: entry.action?.rawValue),
+            AccessibleTableColumn("Action", value: (entry.action ?? .HOLD).rawValue),
             AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
             AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) })
         ]
@@ -503,7 +658,8 @@ struct AuditTrailView: View {
         LazyVStack(spacing: 6) {
             ForEach(filteredEntries) { entry in
                 NavigationLink(destination: FundDetailView(fundId: entry.fundId)) {
-                    VStack(spacing: 4) {
+                    let resolvedAction = entry.action ?? .HOLD
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(entry.ticker.uppercased())
                                 .font(.callout).fontWeight(.semibold).foregroundStyle(.mint)
@@ -514,22 +670,27 @@ struct AuditTrailView: View {
                                 .font(.caption).foregroundStyle(.textMuted)
                         }
                         HStack {
-                            if let action = entry.action {
-                                Text(action.rawValue)
-                                    .font(.caption).fontWeight(.medium)
-                                    .foregroundStyle(Color.forAction(action))
-                            }
-                            Text(formatCurrency(entry.value))
+                            Text(resolvedAction.rawValue)
+                                .font(.caption).fontWeight(.medium)
+                                .foregroundStyle(Color.forAction(resolvedAction))
+                            Text("Value \(formatCurrency(entry.value))")
                                 .font(.caption).foregroundStyle(.textPrimary)
                             Spacer()
                             if let amt = entry.amount {
-                                Text(formatCurrency(amt))
+                                Text("Amount \(formatCurrency(amt))")
                                     .font(.caption).foregroundStyle(.textSecondary)
                             }
                             if let div = entry.dividend, div > 0 {
                                 Text("+\(formatCurrency(div))")
                                     .font(.caption).foregroundStyle(.mint)
                             }
+                        }
+                        if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                            Text(notes)
+                                .font(.caption)
+                                .foregroundStyle(.textMuted)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     .padding(10)
@@ -544,25 +705,25 @@ struct AuditTrailView: View {
 
     // MARK: - Cell Helpers
 
-    private func headerCell(_ title: String, width: CGFloat?, alignment: Alignment = .leading) -> some View {
+    private func headerCell(_ title: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading) -> some View {
         Text(title)
             .font(.caption.weight(.semibold))
             .foregroundStyle(.textMuted)
             .frame(width: width, alignment: alignment)
-            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
     }
 
-    private func textCell(_ text: String, width: CGFloat?, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
+    private func textCell(_ text: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
         Text(text)
             .font(.system(.caption, design: .monospaced))
             .foregroundStyle(color)
-            .lineLimit(1)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .frame(width: width, alignment: alignment)
-            .frame(maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
     }
 
     private func tickerCell(_ ticker: String, width: CGFloat) -> some View {
-        Text(ticker)
+        Text(ticker.uppercased())
             .font(.caption.weight(.semibold))
             .foregroundStyle(.mint)
             .lineLimit(1)
@@ -570,10 +731,10 @@ struct AuditTrailView: View {
     }
 
     private func actionCell(_ action: FundAction?, width: CGFloat) -> some View {
-        let label = action?.rawValue ?? "-"
-        return Text(label)
+        let resolved = action ?? .HOLD
+        return Text(resolved.rawValue)
             .font(.caption.weight(.medium))
-            .foregroundStyle(Color.forAction(action))
+            .foregroundStyle(Color.forAction(resolved))
             .frame(width: width, alignment: .leading)
     }
 

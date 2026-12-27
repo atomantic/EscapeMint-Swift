@@ -93,6 +93,39 @@ extension Color {
     static let onAccentFill = Color(red: 1, green: 1, blue: 1)      // #FFFFFF
     static let mintDark = Color.accentFill
 
+    /// Adaptive foreground text/icon token for losses, fees, expenses, and errors
+    /// (>= 5.46:1 on bg, bgCard, and bgInput in Light and Dark modes).
+    static let destructiveText = Color(
+        light: Color(red: 185/255, green: 28/255, blue: 28/255),            // #B91C1C (red-700)
+        dark: Color(red: 252/255, green: 165/255, blue: 165/255),           // #FCA5A5 (red-300)
+        lightHighContrast: Color(red: 153/255, green: 27/255, blue: 27/255), // #991B1B (red-800)
+        darkHighContrast: Color(red: 254/255, green: 202/255, blue: 202/255) // #FECACA (red-200)
+    )
+    /// Solid destructive surface for error counters and SELL/WITHDRAW badges
+    /// (6.47:1 standard, 8.31:1 in Increase Contrast with `onAccentFill`).
+    static let destructiveFill = Color(
+        light: Color(red: 185/255, green: 28/255, blue: 28/255),            // #B91C1C (red-700)
+        dark: Color(red: 185/255, green: 28/255, blue: 28/255),             // #B91C1C (red-700)
+        lightHighContrast: Color(red: 153/255, green: 27/255, blue: 27/255), // #991B1B (red-800)
+        darkHighContrast: Color(red: 153/255, green: 27/255, blue: 27/255)   // #991B1B (red-800)
+    )
+    /// Adaptive foreground text/icon token for warnings, disclaimers, and alerts
+    /// (>= 6.14:1 on bg, bgCard, bgInput, and >= 5.96:1 on tinted warning surfaces).
+    static let warningText = Color(
+        light: Color(red: 154/255, green: 52/255, blue: 18/255),            // #9A3412 (orange-800)
+        dark: Color(red: 253/255, green: 186/255, blue: 116/255),           // #FDBA74 (orange-300)
+        lightHighContrast: Color(red: 124/255, green: 45/255, blue: 18/255), // #7C2D12 (orange-900)
+        darkHighContrast: Color(red: 254/255, green: 215/255, blue: 170/255) // #FED7AA (orange-200)
+    )
+    /// Adaptive foreground text/icon token for informational labels, links, and highlights
+    /// (>= 5.74:1 on bg, bgCard, and bgInput in Light and Dark modes).
+    static let infoText = Color(
+        light: Color(red: 29/255, green: 78/255, blue: 216/255),            // #1D4ED8 (blue-700)
+        dark: Color(red: 147/255, green: 197/255, blue: 253/255),           // #93C5FD (blue-300)
+        lightHighContrast: Color(red: 30/255, green: 64/255, blue: 175/255), // #1E40AF (blue-800)
+        darkHighContrast: Color(red: 191/255, green: 219/255, blue: 254/255) // #BFDBFE (blue-200)
+    )
+
     // Shared surface & neutral text tokens used by action helpers
     static let bgInput = Color(
         light: Color(red: 241/255, green: 245/255, blue: 249/255),  // slate-100
@@ -104,11 +137,11 @@ extension Color {
     )
 
     /// Gain/loss tint used throughout the metrics and widget UI: `.mint` for
-    /// non-negative values, `.red` otherwise. Pass `includingZero: false` when
-    /// exactly zero should read as a loss (matches the call sites that used `> 0`).
+    /// non-negative values, `.destructiveText` otherwise. Pass `includingZero: false`
+    /// when exactly zero should read as a loss (matches the call sites that used `> 0`).
     static func gain(_ value: Double, includingZero: Bool = true) -> Color {
         let isPositive = includingZero ? value >= 0 : value > 0
-        return isPositive ? .mint : .red
+        return isPositive ? .mint : .destructiveText
     }
 
     /// Foreground tint for an action name (`"BUY"`, `"DEPOSIT"`, `"SELL"`,
@@ -117,9 +150,9 @@ extension Color {
     static func forAction(_ actionName: String?) -> Color {
         switch actionName?.uppercased() {
         case "BUY", "DEPOSIT": return .mint
-        case "SELL", "WITHDRAW": return .red
+        case "SELL", "WITHDRAW": return .destructiveText
         case "HOLD": return .textSecondary
-        default: return .orange
+        default: return .warningText
         }
     }
 
@@ -128,7 +161,7 @@ extension Color {
     static func backgroundForAction(_ actionName: String?) -> Color {
         switch actionName?.uppercased() {
         case "BUY", "DEPOSIT": return .accentFill
-        case "SELL", "WITHDRAW": return .red
+        case "SELL", "WITHDRAW": return .destructiveFill
         default: return .bgInput
         }
     }
@@ -143,6 +176,12 @@ extension ShapeStyle where Self == Color {
     static var accentFill: Color { Color.accentFill }
     static var onAccentFill: Color { Color.onAccentFill }
     static var mintDark: Color { Color.mintDark }
+
+    // Semantic status tokens
+    static var destructiveText: Color { Color.destructiveText }
+    static var destructiveFill: Color { Color.destructiveFill }
+    static var warningText: Color { Color.warningText }
+    static var infoText: Color { Color.infoText }
 
     // Shared surface & neutral text tokens
     static var bgInput: Color { Color.bgInput }

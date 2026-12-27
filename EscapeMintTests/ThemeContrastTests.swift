@@ -143,6 +143,24 @@ final class ThemeContrastTests: XCTestCase {
         return (lighter + 0.05) / (darker + 0.05)
     }
 
+    private func contrastRatio(
+        foreground: Color,
+        overOverlay overlay: Color,
+        onBackground background: Color,
+        mode: AppearanceMode
+    ) -> Double {
+        let base = resolveSRGB(background, mode: mode)
+        let midRaw = resolveSRGB(overlay, mode: mode)
+        let compositeBg = midRaw.a < 1.0 ? composite(midRaw, over: base) : midRaw
+        let fgRaw = resolveSRGB(foreground, mode: mode)
+        let fg = fgRaw.a < 1.0 ? composite(fgRaw, over: compositeBg) : fgRaw
+        let l1 = relativeLuminance(fg)
+        let l2 = relativeLuminance(compositeBg)
+        let lighter = max(l1, l2)
+        let darker = min(l1, l2)
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
     // MARK: - WCAG 2.2 SC 1.4.3 (Normal Text >= 4.5:1)
 
     func testTextPairingsPassWCAGAAInLightAndDarkModes() {
@@ -150,7 +168,10 @@ final class ThemeContrastTests: XCTestCase {
             ("textPrimary", .textPrimary),
             ("textSecondary", .textSecondary),
             ("textMuted", .textMuted),
-            ("mint", .brandMint)
+            ("mint", .brandMint),
+            ("destructiveText", .destructiveText),
+            ("warningText", .warningText),
+            ("infoText", .infoText)
         ]
         let backgrounds: [(String, Color)] = [
             ("bg", .bg),
@@ -172,7 +193,26 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    // MARK: - Solid Accent Surfaces (6.44:1 Standard, 6.99:1 High Contrast)
+    func testSemanticTextOnTintedSurfacesPassesWCAGAA() {
+        let tintedSurfaces: [(String, Color, Color, Color)] = [
+            ("warningText on warningTint(bg)", .warningText, Color.warningText.opacity(0.1), .bg),
+            ("warningText on warningTint(bgCard)", .warningText, Color.warningText.opacity(0.1), .bgCard),
+            ("infoText on infoTint(bgCard)", .infoText, Color.infoText.opacity(0.15), .bgCard)
+        ]
+
+        for mode in [AppearanceMode.light, .dark] {
+            for (label, fg, overlay, base) in tintedSurfaces {
+                let ratio = contrastRatio(foreground: fg, overOverlay: overlay, onBackground: base, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(mode): \(label) contrast \(String(format: "%.2f", ratio)):1 failed WCAG AA (4.5:1)"
+                )
+            }
+        }
+    }
+
+    // MARK: - Solid Accent & Destructive Surfaces (>= 4.5:1)
 
     func testSolidAccentControlsPassWCAGAA() {
         let surfaces: [(String, Color)] = [
@@ -205,12 +245,65 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    func testSolidDestructiveControlsPassWCAGAA() {
+        let surfaces: [(String, Color)] = [
+            ("destructiveFill", .destructiveFill),
+            ("backgroundForAction(.SELL)", Color.backgroundForAction(.SELL)),
+            ("backgroundForAction(.WITHDRAW)", Color.backgroundForAction(.WITHDRAW))
+        ]
+
+        for (name, surface) in surfaces {
+            for mode in AppearanceMode.allCases {
+                let ratio = contrastRatio(foreground: .onAccentFill, background: surface, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(mode): onAccentFill on \(name) contrast \(String(format: "%.2f", ratio)):1 failed WCAG AA (4.5:1)"
+                )
+            }
+        }
+    }
+
+    func testBannerPillPairingsPassWCAGAA() {
+        let banners: [(String, Color)] = [
+            ("bannerSuccess", .bannerSuccess),
+            ("bannerInfo", .bannerInfo),
+            ("bannerWarning", .bannerWarning),
+            ("bannerError", .bannerError)
+        ]
+        let pills: [(String, Color)] = [
+            ("bannerPillFill", .bannerPillFill),
+            ("bannerPillEmphasisFill", .bannerPillEmphasisFill)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (bannerName, bannerBg) in banners {
+                for (pillName, pillFill) in pills {
+                    let ratio = contrastRatio(
+                        foreground: .onAccentFill,
+                        overOverlay: pillFill,
+                        onBackground: bannerBg,
+                        mode: mode
+                    )
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        4.5,
+                        "\(mode): white on \(pillName) over \(bannerName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG AA (4.5:1)"
+                    )
+                }
+            }
+        }
+    }
+
     // MARK: - WCAG 2.2 SC 1.4.11 (Non-Text Graphics & Borders >= 3.0:1)
 
     func testNonTextGraphicsAndControlBordersPassWCAGSC1411() {
         let graphics: [(String, Color)] = [
             ("investedPurple", .investedPurple),
-            ("controlBorder", .controlBorder)
+            ("controlBorder", .controlBorder),
+            ("sliderTrackBackground", .sliderTrackBackground),
+            ("stepIndicatorActive", .brandMint),
+            ("stepIndicatorInactive", .sliderTrackBackground)
         ]
         let backgrounds: [(String, Color)] = [
             ("bg", .bg),
@@ -231,6 +324,71 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    func testFundPalettePassesWCAGSC1411() {
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in [AppearanceMode.light, .dark] {
+            for (index, seriesColor) in Color.fundPalette.enumerated() {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: seriesColor, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        3.0,
+                        "\(mode): fundPalette[\(index)] on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testChartPalettesAndCategoryTokensPassWCAGSC1411() {
+        var tokens: [(String, Color)] = []
+        for (i, color) in Color.platformPalette.enumerated() {
+            tokens.append(("platformPalette[\(i)]", color))
+        }
+        for (i, color) in Color.fundPalette.enumerated() {
+            tokens.append(("fundPalette[\(i)]", color))
+        }
+        for category in FundCategory.allCases {
+            if let entry = categoryConfig[category] {
+                tokens.append(("categoryConfig[\(category.rawValue)]", entry.color))
+            } else {
+                XCTFail("Missing categoryConfig entry for \(category.rawValue)")
+            }
+        }
+        for fundType in FundType.allCases {
+            if let features = fundTypeFeatures[fundType] {
+                tokens.append(("fundTypeFeatures[\(fundType.rawValue)]", features.color))
+            } else {
+                XCTFail("Missing fundTypeFeatures entry for \(fundType.rawValue)")
+            }
+        }
+
+        for mode in AppearanceMode.allCases {
+            for (name, token) in tokens {
+                let ratio = contrastRatio(foreground: token, background: .bgCard, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    3.0,
+                    "\(mode): \(name) on bgCard contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+        }
+    }
+
+    func testChartReadoutBannerTextContrastPassesWCAGAA() {
+        for mode in AppearanceMode.allCases {
+            let valueRatio = contrastRatio(foreground: .textPrimary, background: .bgInput, mode: mode)
+            XCTAssertGreaterThanOrEqual(
+                valueRatio,
+                4.5,
+                "\(mode): textPrimary on bgInput contrast \(String(format: "%.2f", valueRatio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+            )
+        }
+    }
     // MARK: - System Increase Contrast Adaptation
 
     func testIncreaseContrastStrengthensSemanticTokens() {
@@ -240,7 +398,7 @@ final class ThemeContrastTests: XCTestCase {
         ]
 
         for (standard, highContrast) in pairs {
-            // 1. accentFill strengthens under Increase Contrast
+            // 1. accentFill & destructiveFill strengthen under Increase Contrast
             let standardAccent = contrastRatio(foreground: .onAccentFill, background: .accentFill, mode: standard)
             let highAccent = contrastRatio(foreground: .onAccentFill, background: .accentFill, mode: highContrast)
             XCTAssertGreaterThan(
@@ -249,18 +407,66 @@ final class ThemeContrastTests: XCTestCase {
                 "\(highContrast): accentFill contrast (\(highAccent)) should exceed \(standard) (\(standardAccent))"
             )
 
-            // 2. textMuted strengthens on all surfaces under Increase Contrast
-            for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard), ("bgInput", Color.bgInput)] {
-                let standardMuted = contrastRatio(foreground: .textMuted, background: bg, mode: standard)
-                let highMuted = contrastRatio(foreground: .textMuted, background: bg, mode: highContrast)
+            let standardDestructiveFill = contrastRatio(foreground: .onAccentFill, background: .destructiveFill, mode: standard)
+            let highDestructiveFill = contrastRatio(foreground: .onAccentFill, background: .destructiveFill, mode: highContrast)
+            XCTAssertGreaterThan(
+                highDestructiveFill,
+                standardDestructiveFill,
+                "\(highContrast): destructiveFill contrast (\(highDestructiveFill)) should exceed \(standard) (\(standardDestructiveFill))"
+            )
+
+            // 2. Semantic text tokens strengthen on all surfaces under Increase Contrast
+            let adaptiveTextTokens: [(String, Color)] = [
+                ("textMuted", .textMuted),
+                ("destructiveText", .destructiveText),
+                ("warningText", .warningText),
+                ("infoText", .infoText)
+            ]
+            for (tokenName, token) in adaptiveTextTokens {
+                for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard), ("bgInput", Color.bgInput)] {
+                    let standardRatio = contrastRatio(foreground: token, background: bg, mode: standard)
+                    let highRatio = contrastRatio(foreground: token, background: bg, mode: highContrast)
+                    XCTAssertGreaterThan(
+                        highRatio,
+                        standardRatio,
+                        "\(highContrast): \(tokenName) on \(bgName) (\(highRatio)) should exceed \(standard) (\(standardRatio))"
+                    )
+                }
+            }
+
+            // 3. sliderTrackBackground strengthens on bg and bgCard under Increase Contrast
+            for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard)] {
+                let standardTrack = contrastRatio(foreground: .sliderTrackBackground, background: bg, mode: standard)
+                let highTrack = contrastRatio(foreground: .sliderTrackBackground, background: bg, mode: highContrast)
                 XCTAssertGreaterThan(
-                    highMuted,
-                    standardMuted,
-                    "\(highContrast): textMuted on \(bgName) (\(highMuted)) should exceed \(standard) (\(standardMuted))"
+                    highTrack,
+                    standardTrack,
+                    "\(highContrast): sliderTrackBackground on \(bgName) (\(highTrack)) should exceed \(standard) (\(standardTrack))"
                 )
             }
 
-            // 3. cardBorder raises to match controlBorder and meets >= 3:1 under Increase Contrast
+            // 4. Banner pills strengthen under Increase Contrast
+            for (bannerName, bannerBg) in [("bannerSuccess", Color.bannerSuccess), ("bannerWarning", Color.bannerWarning)] {
+                let standardPill = contrastRatio(
+                    foreground: .onAccentFill,
+                    overOverlay: .bannerPillFill,
+                    onBackground: bannerBg,
+                    mode: standard
+                )
+                let highPill = contrastRatio(
+                    foreground: .onAccentFill,
+                    overOverlay: .bannerPillFill,
+                    onBackground: bannerBg,
+                    mode: highContrast
+                )
+                XCTAssertGreaterThan(
+                    highPill,
+                    standardPill,
+                    "\(highContrast): bannerPillFill on \(bannerName) (\(highPill)) should exceed \(standard) (\(standardPill))"
+                )
+            }
+
+            // 5. cardBorder raises to match controlBorder and meets >= 3:1 under Increase Contrast
             let highCardBorder = resolveSRGB(.cardBorder, mode: highContrast)
             let controlBorder = resolveSRGB(.controlBorder, mode: highContrast)
             XCTAssertEqual(highCardBorder.r, controlBorder.r, accuracy: 0.005, "\(highContrast): cardBorder.r should match controlBorder.r")
@@ -285,17 +491,24 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    // MARK: - Color Equality (StatBox VoiceOver Guard)
+    // MARK: - Color Equality (StatBox / MetricCard VoiceOver Guard)
 
     func testColorEqualityPreservedForVoiceOverAnnouncements() {
         XCTAssertEqual(Color.brandMint, .brandMint)
         XCTAssertEqual(Color.gain(10), .brandMint)
         XCTAssertEqual(Color.gain(0, includingZero: true), .brandMint)
-        XCTAssertEqual(Color.gain(-10), .red)
+        XCTAssertEqual(Color.gain(-10), .destructiveText)
         XCTAssertEqual(Color.forAction(.BUY), .brandMint)
         XCTAssertEqual(Color.forAction(.DEPOSIT), .brandMint)
+        XCTAssertEqual(Color.forAction(.SELL), .destructiveText)
+        XCTAssertEqual(Color.forAction(.WITHDRAW), .destructiveText)
+        XCTAssertEqual(Color.forAction(nil as FundAction?), .warningText)
         XCTAssertEqual(Color.mintDark, .accentFill)
         XCTAssertEqual(Color.backgroundForAction(.BUY), .accentFill)
         XCTAssertEqual(Color.backgroundForAction(.DEPOSIT), .accentFill)
+        XCTAssertEqual(Color.backgroundForAction(.SELL), .destructiveFill)
+        XCTAssertEqual(Color.backgroundForAction(.WITHDRAW), .destructiveFill)
+        XCTAssertEqual(MetricAccessibility.directionSuffix(value: "+5.0%", color: Color.gain(5)), ", gain")
+        XCTAssertEqual(MetricAccessibility.directionSuffix(value: "-5.0%", color: Color.gain(-5)), ", loss")
     }
 }

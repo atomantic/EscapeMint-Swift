@@ -4,12 +4,15 @@ struct CreateFundView: View {
     private static let fallbackFooter = "Off by default. For a 3x fund in a long bear, new buys can go to the 1x ticker after a deep drop or a broken trend, then back when it recovers. Shares already held stay put. Do not use margin."
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var macRowMinHeight: CGFloat = 34
     let onCreated: () -> Void
 
     @State private var platform: String
     @State private var ticker = ""
     @State private var fundType: FundType = .stock
     @State private var category: FundCategory = .volatility
+    @State private var hasManuallySelectedCategory = false
     @State private var fields: FundFormFields
     @State private var cashBalance = ""
     @State private var selectedTab = 0
@@ -108,7 +111,7 @@ struct CreateFundView: View {
             let showAsError = hasEditedIdentity || !platform.isEmpty || !ticker.isEmpty
             Label(identityError, systemImage: showAsError ? "exclamationmark.triangle" : "info.circle")
                 .font(.callout)
-                .foregroundStyle(showAsError ? Color.red : Color.textSecondary)
+                .foregroundStyle(showAsError ? Color.destructiveText : Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -122,7 +125,7 @@ struct CreateFundView: View {
         if let creationConflict {
             Label(creationConflict, systemImage: "exclamationmark.triangle")
                 .font(.callout)
-                .foregroundStyle(Color.red)
+                .foregroundStyle(Color.destructiveText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -133,7 +136,7 @@ struct CreateFundView: View {
         case 0:
             let checks: [(String, String, NumericFieldKind)] = [
                 ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .integer),
+                ("Interval", fields.intervalDays, .nonNegativeDays),
                 ("Min DCA", fields.inputMin, .decimal),
                 ("Mid DCA", fields.inputMid, .decimal),
                 ("Max DCA", fields.inputMax, .decimal),
@@ -150,7 +153,7 @@ struct CreateFundView: View {
             if isTradingFund && fields.fallbackEnabled {
                 checks += [
                     ("Drawdown", fields.fallbackDrawdownPct, .decimal),
-                    ("Moving average", fields.fallbackMADays, .integer),
+                    ("Moving average", fields.fallbackMADays, .positiveDays),
                 ]
             }
             return checks.compactMap { isValidNumericInput($0.1, kind: $0.2) ? nil : $0.0 }
@@ -162,7 +165,7 @@ struct CreateFundView: View {
     private var tabValidation: FormTabValidation {
         guard isTradingFund else { return FormTabValidation(invalidTabs: []) }
         let dcaChecks: [(String, NumericFieldKind)] = [
-            (fields.targetApy, .decimal), (fields.intervalDays, .integer), (fields.inputMin, .decimal),
+            (fields.targetApy, .decimal), (fields.intervalDays, .nonNegativeDays), (fields.inputMin, .decimal),
             (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
         ]
         var optionsChecks: [(String, NumericFieldKind)] = [
@@ -172,7 +175,7 @@ struct CreateFundView: View {
             optionsChecks.append((cashBalance, .decimal))
         }
         if fields.fallbackEnabled {
-            optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .integer)]
+            optionsChecks += [(fields.fallbackDrawdownPct, .decimal), (fields.fallbackMADays, .positiveDays)]
         }
         return FormTabValidation.validate(tabs: [0: dcaChecks, 1: optionsChecks])
     }
@@ -228,12 +231,16 @@ struct CreateFundView: View {
 
     // MARK: - Auto-category
 
-    private func autoCategory(for t: String) -> FundCategory {
+    static func autoCategory(for t: String) -> FundCategory {
         let lower = t.lowercased()
         if lower == "btc" || lower == "bitcoin" { return .sov }
         if lower == "strc" { return .yield }
         if lower == "cash" || lower == "savings" { return .liquidity }
         return .volatility
+    }
+
+    static func resolvedCategory(current: FundCategory, ticker: String, hasManualSelection: Bool) -> FundCategory {
+        hasManualSelection ? current : autoCategory(for: ticker)
     }
 
     // MARK: - Shared Form Content
@@ -253,21 +260,25 @@ struct CreateFundView: View {
                 .accessibilityLabel(label)
                 .accessibilityHint(accessibilityHint)
         case .macCard:
-            HStack(spacing: 12) {
+            let isAccessibility = dynamicTypeSize.isAccessibilitySize
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 Text(label)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
-                Spacer(minLength: 12)
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
                 TextField("", text: text, prompt: Text(macPlaceholder))
                     .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
                     .foregroundStyle(.textPrimary)
+                    .frame(minHeight: Layout.minAccessibleTargetSize)
                     .accessibilityLabel(label)
                     .accessibilityHint(accessibilityHint)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(minHeight: max(macRowMinHeight, Layout.minAccessibleTargetSize))
         }
     }
 
@@ -282,19 +293,23 @@ struct CreateFundView: View {
         case .grouped:
             Picker(label, selection: selection) { content() }
         case .macCard:
-            HStack(spacing: 12) {
+            let isAccessibility = dynamicTypeSize.isAccessibilitySize
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 Text(label)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
                     .accessibilityHidden(true)
-                Spacer(minLength: 12)
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
                 Picker("", selection: selection) { content() }
                     .labelsHidden()
                     .pickerStyle(.menu)
+                    .frame(minHeight: Layout.minAccessibleTargetSize)
                     .accessibilityLabel(label)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(minHeight: max(macRowMinHeight, Layout.minAccessibleTargetSize))
         }
     }
 
@@ -326,7 +341,11 @@ struct CreateFundView: View {
         .autocorrectionDisabled()
         .onChange(of: ticker) { _, newTicker in
             hasEditedIdentity = true
-            category = autoCategory(for: newTicker)
+            category = Self.resolvedCategory(
+                current: category,
+                ticker: newTicker,
+                hasManualSelection: hasManuallySelectedCategory
+            )
         }
         if style == .macCard {
             if identityError != nil {
@@ -358,8 +377,15 @@ struct CreateFundView: View {
         }
 
         if fundType != .cash {
+            let categorySelection = Binding<FundCategory>(
+                get: { category },
+                set: { newCategory in
+                    hasManuallySelectedCategory = true
+                    category = newCategory
+                }
+            )
             if style == .macCard { fundFormDivider }
-            styledPicker("Category", selection: $category, style: style) {
+            styledPicker("Category", selection: categorySelection, style: style) {
                 ForEach(FundCategory.allCases, id: \.self) { cat in
                     Text(categoryConfig[cat]?.label ?? cat.rawValue).tag(cat)
                 }
@@ -468,8 +494,7 @@ struct CreateFundView: View {
                 Button("Create Fund") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate || isSaving)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
             }
             .padding(16)
         }
@@ -538,7 +563,7 @@ struct CreateFundView: View {
         if let v = parseDecimalInput(fields.inputMin) { config.input_min_usd = v }
         if let v = parseDecimalInput(fields.inputMid) { config.input_mid_usd = v }
         if let v = parseDecimalInput(fields.inputMax) { config.input_max_usd = v }
-        if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = v }
+        if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = max(0, v) }
         if let v = parseDecimalInput(fields.minProfit) { config.min_profit_usd = v }
         if parseDecimalInput(fields.maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct) }
         config.accumulate = fields.accumulate

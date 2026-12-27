@@ -16,6 +16,155 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "TQQQ"))
     }
 
+    func testFundIdentityPreservesDottedTickers() {
+        XCTAssertNil(fundIdentityValidationError(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "brk.b"))
+    }
+
+    // MARK: - Bounded Integer Validation
+
+    func testBoundedIntegerValidationRejectsOutOfRangeAndAllowsBlanks() {
+        // Dollar decimals: 0...8
+        XCTAssertNil(numericInputValidationError("", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("   ", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("0", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("2", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("8", kind: .dollarDecimals))
+        XCTAssertEqual(
+            numericInputValidationError("-1", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(
+            numericInputValidationError("99", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(numericInputValidationError("2.5", kind: .dollarDecimals), "Not a number")
+        XCTAssertFalse(isValidNumericInput("-1", kind: .dollarDecimals))
+        XCTAssertFalse(isValidNumericInput("9", kind: .dollarDecimals))
+
+        // Non-negative days (Interval): >= 0 (0 disables scheduled DCA reminders)
+        XCTAssertNil(numericInputValidationError("", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("0", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .nonNegativeDays))
+        XCTAssertEqual(numericInputValidationError("-1", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("7.5", kind: .nonNegativeDays), "Not a number")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .nonNegativeDays), "Not a number")
+        XCTAssertTrue(isValidNumericInput("0", kind: .nonNegativeDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .nonNegativeDays))
+
+        // Positive days (Moving average): >= 1
+        XCTAssertNil(numericInputValidationError("", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("200", kind: .positiveDays))
+        XCTAssertEqual(numericInputValidationError("0", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .positiveDays), "Not a number")
+        XCTAssertFalse(isValidNumericInput("0", kind: .positiveDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .positiveDays))
+    }
+
+    @MainActor
+    func testEditFundPreservesZeroIntervalRoundTrip() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
+        let zeroIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: FundConfig(
+                fund_type: .crypto,
+                status: .active,
+                target_apy: 0.20,
+                interval_days: 0,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100
+            ),
+            entries: []
+        )
+        let added = await store.addFunds([zeroIntervalFund])
+        XCTAssertTrue(added)
+
+        let view = EditFundView(fund: zeroIntervalFund, store: store, onSaved: {})
+        XCTAssertTrue(view.canSave, "Existing fund with interval_days == 0 must remain editable/saveable")
+        XCTAssertEqual(view.updatedConfig().interval_days, 0, "Zero interval_days must round-trip unchanged through Edit Fund")
+
+        var negativeIntervalConfig = zeroIntervalFund.config
+        negativeIntervalConfig.interval_days = -3
+        let negativeIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "neg",
+            config: negativeIntervalConfig,
+            entries: []
+        )
+        let invalidView = EditFundView(fund: negativeIntervalFund, store: store, onSaved: {})
+        XCTAssertFalse(invalidView.canSave, "Negative interval_days must remain rejected")
+
+        var conflictingConfig = zeroIntervalFund.config
+        conflictingConfig.fund_id = "coinbase-other"
+        let conflictingFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: conflictingConfig,
+            entries: []
+        )
+        let conflictingView = EditFundView(fund: conflictingFund, store: store, onSaved: {})
+        XCTAssertFalse(conflictingView.canSave, "Rename conflicts in the store must still block saving")
+    }
+
+    // MARK: - Calc Price/Equity Readiness
+
+    func testCanCalcPriceAndEquityRequiresNonHoldAndPositiveInputs() {
+        XCTAssertFalse(canCalcPriceAndEquity(action: .HOLD, amount: "100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "0", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "-100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: ""))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "0"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .SELL, amount: "100", shares: "-2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .SELL, amount: "=100+50", shares: "3"))
+    }
+
+    // MARK: - CreateFundView Category Resolution
+
+    @MainActor
+    func testCreateFundResolvedCategoryPreservesManualSelection() {
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .volatility, ticker: "BTC", hasManualSelection: false),
+            .sov
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .yield, ticker: "BTC", hasManualSelection: true),
+            .yield
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .liquidity, ticker: "TQQQ", hasManualSelection: true),
+            .liquidity
+        )
+    }
+
+    // MARK: - EditEntryView Failure Messages
+
+    @MainActor
+    func testEditEntryFailureKindUsesDistinctCopyForDeleteFailure() {
+        XCTAssertNotEqual(
+            EditEntryView.FailureKind.saveConflict.message,
+            EditEntryView.FailureKind.deleteFailed.message
+        )
+        XCTAssertEqual(EditEntryView.FailureKind.saveConflict.severity, .warning)
+        XCTAssertEqual(EditEntryView.FailureKind.deleteFailed.severity, .error)
+        XCTAssertTrue(
+            EditEntryView.FailureKind.deleteFailed.message.localizedCaseInsensitiveContains("delete")
+        )
+    }
+
     // MARK: - Segmented Tab Validation
 
     func testFormTabValidationMarksInactiveInvalidTabsOnly() {
@@ -199,5 +348,309 @@ final class FormValidationTests: XCTestCase {
         XCTAssertTrue(renamed)
         let missingRename = await store.renameFund(from: "broker-nonexistent", platform: "broker", ticker: "spxl", config: updatedConfig)
         XCTAssertFalse(missingRename)
+    }
+
+    // MARK: - Mode-Aware EntryFormModel Validation & Step 1 / Collapsed Optional Errors
+
+    @MainActor
+    func testInvalidQuickModePriceDoesNotBlockGuidedModeSave() throws {
+        let config = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.10,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            manage_cash: true,
+            accumulate: true
+        )
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100, shares: 10, price: 100)]
+        )
+
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.equity = "1050"
+        model.amount = "150"
+        model.price = "not-a-number"
+
+        // Invalid Price ($) blocks Save in Quick mode and surfaces in collapsed optional summary.
+        XCTAssertFalse(model.numbersAreValid)
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.invalidOptionalFieldNames, ["Price ($)"])
+        XCTAssertEqual(model.collapsedOptionalValidationMessage, "Optional section has invalid values: Price ($).")
+
+        // Switching to Guided mode ignores unrendered Quick-mode Price ($).
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .guided)
+        XCTAssertTrue(model.numbersAreValid)
+        XCTAssertTrue(model.canSave)
+
+        // Advance through Steps 1 -> 2 -> 3 and verify Save Entry remains enabled.
+        XCTAssertTrue(model.canAdvanceFromStep1)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 2)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 3)
+        XCTAssertTrue(model.numbersAreValid)
+        XCTAssertTrue(model.canSave)
+        let entry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertNil(entry.price)
+    }
+
+    @MainActor
+    func testQuickToGuidedStaleValidPriceDoesNotOverrideGuidedPriceAndEquity() throws {
+        let config = FundConfig(
+            fund_type: .crypto,
+            status: .active,
+            target_apy: 0.25,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            equity_input: .shares_price
+        )
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "sol",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100)]
+        )
+
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.date = parseISODate("2026-01-08")
+        // Stale valid Quick price that must not override Guided-derived price or equity.
+        model.price = "999"
+
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .guided)
+
+        // Step 1: derive price from Guided sharesForDca.
+        model.sharesForDca = "2"
+        XCTAssertTrue(model.canAdvanceFromStep1)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 2)
+
+        // Step 2: execute trade at $50/share (amount $150, 3 shares -> equity 10 * 50 = $500).
+        model.action = .BUY
+        model.amount = "150"
+        model.shares = "3"
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 3)
+
+        let tradeEntry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(tradeEntry.price ?? 0, 50, accuracy: 0.001)
+        XCTAssertEqual(tradeEntry.value, 500, accuracy: 0.001)
+
+        // Also verify HOLD derives price and equity from sharesForDca rather than stale Quick price.
+        model.action = .HOLD
+        model.amount = ""
+        model.shares = ""
+        let expectedDerivedPrice = model.roundCurrency(model.derivedPrice)
+        let expectedDerivedEquity = model.roundCurrency(10 * model.derivedPrice)
+        XCTAssertGreaterThan(expectedDerivedPrice, 0)
+        XCTAssertNotEqual(expectedDerivedPrice, 999)
+        let holdEntry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(holdEntry.price ?? 0, expectedDerivedPrice, accuracy: 0.001)
+        XCTAssertEqual(holdEntry.value, expectedDerivedEquity, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testHiddenUnsupportedFieldsAreIgnoredOnCreateAndPreservedOnEdit() throws {
+        // Crypto funds do not support dividends or margin.
+        let cryptoFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000, shares: 0.01, price: 100000)]
+        )
+        let createCrypto = EntryFormModel.forCreate(fund: cryptoFund, startInQuickLayout: true)
+        createCrypto.equity = "1100"
+        createCrypto.amount = "100"
+        createCrypto.dividend = "25"
+        createCrypto.marginAvailable = "500"
+        createCrypto.marginBorrowed = "bad-margin"
+        XCTAssertTrue(createCrypto.canSave)
+        let newCrypto = try XCTUnwrap(createCrypto.buildNewEntry())
+        XCTAssertNil(newCrypto.dividend)
+        XCTAssertNil(newCrypto.margin_available)
+        XCTAssertNil(newCrypto.margin_borrowed)
+
+        // Editing a crypto entry preserves pre-existing hidden dividend/margin values.
+        let originalCrypto = FundEntry(
+            date: "2026-01-01",
+            value: 1000,
+            action: .BUY,
+            amount: 100,
+            shares: 0.01,
+            price: 100000,
+            dividend: 12.50,
+            margin_available: 400,
+            margin_borrowed: 50
+        )
+        let editCrypto = EntryFormModel.forEdit(
+            entry: originalCrypto,
+            entryIndex: 0,
+            fundId: "coinbase-btc",
+            fundType: .crypto,
+            fundConfig: FundConfig(fund_type: .crypto)
+        )
+        editCrypto.dividend = "bad-div"
+        editCrypto.marginAvailable = ""
+        editCrypto.marginBorrowed = "999"
+        editCrypto.notes = "Updated note"
+        XCTAssertTrue(editCrypto.canSave)
+        let updatedCrypto = try XCTUnwrap(editCrypto.buildEditedEntry())
+        XCTAssertEqual(updatedCrypto.notes, "Updated note")
+        XCTAssertEqual(updatedCrypto.dividend ?? 0, 12.50, accuracy: 0.001)
+        XCTAssertEqual(updatedCrypto.margin_available ?? 0, 400, accuracy: 0.001)
+        XCTAssertEqual(updatedCrypto.margin_borrowed ?? 0, 50, accuracy: 0.001)
+
+        // Editing a derivatives entry preserves pre-existing hidden shares/price/dividend values.
+        let originalDeriv = FundEntry(
+            date: "2026-01-01",
+            value: 2000,
+            action: .BUY,
+            amount: 200,
+            shares: 5,
+            price: 40,
+            dividend: 3.50
+        )
+        let editDeriv = EntryFormModel.forEdit(
+            entry: originalDeriv,
+            entryIndex: 0,
+            fundId: "ibkr-es",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives)
+        )
+        editDeriv.shares = "bad-shares"
+        editDeriv.price = "999"
+        editDeriv.dividend = ""
+        editDeriv.notes = "Edited futures"
+        XCTAssertTrue(editDeriv.canSave)
+        let updatedDeriv = try XCTUnwrap(editDeriv.buildEditedEntry())
+        XCTAssertEqual(updatedDeriv.notes, "Edited futures")
+        XCTAssertEqual(updatedDeriv.shares ?? 0, 5, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.price ?? 0, 40, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.dividend ?? 0, 3.50, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testInvalidGuidedOnlyFieldsDoNotBlockQuickModeSave() {
+        let config = FundConfig(
+            fund_type: .crypto,
+            status: .active,
+            target_apy: 0.25,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            equity_input: .shares_price
+        )
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100, shares: 0.01, price: 100000)]
+        )
+
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        model.sharesForDca = "bad-shares"
+        model.equityAfter = "bad-after"
+        XCTAssertFalse(model.numbersAreValid)
+
+        model.switchLayout(toQuick: true)
+        model.equity = "1050"
+        model.amount = "150"
+        XCTAssertTrue(model.numbersAreValid)
+        XCTAssertTrue(model.canSave)
+    }
+
+    @MainActor
+    func testStep1ValidationErrorExplainsDisabledNextInDirectAndSharesPriceModes() {
+        let directFund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, equity_input: .direct),
+            entries: []
+        )
+        let directModel = EntryFormModel.forCreate(fund: directFund, startInQuickLayout: false)
+        directModel.equity = ""
+        XCTAssertFalse(directModel.canAdvanceFromStep1)
+        XCTAssertNotNil(directModel.step1ValidationError)
+
+        directModel.equity = "abc"
+        XCTAssertFalse(directModel.canAdvanceFromStep1)
+        XCTAssertNotNil(directModel.step1ValidationError)
+
+        directModel.equity = "-10"
+        XCTAssertFalse(directModel.canAdvanceFromStep1)
+        XCTAssertNotNil(directModel.step1ValidationError)
+
+        directModel.equity = "1000"
+        XCTAssertTrue(directModel.canAdvanceFromStep1)
+        XCTAssertNil(directModel.step1ValidationError)
+
+        let sharesFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, equity_input: .shares_price),
+            entries: []
+        )
+        let sharesModel = EntryFormModel.forCreate(fund: sharesFund, startInQuickLayout: false)
+        sharesModel.sharesForDca = ""
+        XCTAssertFalse(sharesModel.canAdvanceFromStep1)
+        XCTAssertNotNil(sharesModel.step1ValidationError)
+
+        sharesModel.sharesForDca = "0"
+        XCTAssertFalse(sharesModel.canAdvanceFromStep1)
+        XCTAssertNotNil(sharesModel.step1ValidationError)
+
+        sharesModel.sharesForDca = "0.005"
+        XCTAssertTrue(sharesModel.canAdvanceFromStep1)
+        XCTAssertNil(sharesModel.step1ValidationError)
+    }
+
+    @MainActor
+    func testEditModeCollapsedOptionalValidationMessageCoversTradingAndCash() {
+        let tradingEntry = FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)
+        let tradingModel = EntryFormModel.forEdit(
+            entry: tradingEntry,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        tradingModel.fee = "bad"
+        tradingModel.fundSizeText = "also-bad"
+        XCTAssertEqual(tradingModel.invalidOptionalFieldNames, ["Fee ($)", "Fund Size ($)"])
+        XCTAssertEqual(
+            tradingModel.collapsedOptionalValidationMessage,
+            "Optional section has invalid values: Fee ($), Fund Size ($)."
+        )
+
+        let cashEntry = FundEntry(date: "2026-01-01", value: 500, cash: 500, action: .DEPOSIT, amount: 500)
+        let cashModel = EntryFormModel.forEdit(
+            entry: cashEntry,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: FundConfig(fund_type: .cash)
+        )
+        cashModel.cashInterest = "nope"
+        XCTAssertEqual(cashModel.invalidOptionalFieldNames, ["Interest Earned ($)"])
+        XCTAssertEqual(
+            cashModel.collapsedOptionalValidationMessage,
+            "Optional section has invalid values: Interest Earned ($)."
+        )
     }
 }

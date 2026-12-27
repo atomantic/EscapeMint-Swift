@@ -284,7 +284,7 @@ struct BacktestView: View, SizeClassAware {
                     Label("Read Full Guide", systemImage: "book.fill")
                         .font(.callout).fontWeight(.medium)
                 }
-                .buttonStyle(.borderedProminent).tint(.mint)
+                .prominentMintButton()
                 .accessibilityIdentifier("btn-read-guide")
 
                 Button {
@@ -360,7 +360,7 @@ struct BacktestView: View, SizeClassAware {
                 MetricCard(label: "Total Invested",
                            value: formatCurrency(result.totalInvested),
                            sub: "\(result.totalBuys) buys",
-                           color: .blue)
+                           color: .infoText)
                 MetricCard(label: "Total Extracted",
                            value: formatCurrency(result.totalExtracted),
                            sub: "\(result.totalSells) sells",
@@ -452,8 +452,7 @@ struct BacktestView: View, SizeClassAware {
                         Label("Use Full Date Range", systemImage: "calendar")
                             .font(.callout.weight(.medium))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
                     .accessibilityLabel("Use Full Date Range")
                     .accessibilityIdentifier("btn-use-full-date-range")
                 }
@@ -465,8 +464,7 @@ struct BacktestView: View, SizeClassAware {
                         Label("Reset to Blend", systemImage: "arrow.counterclockwise")
                             .font(.callout.weight(.medium))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
                     .accessibilityLabel("Reset to Blend preset")
                     .accessibilityIdentifier("btn-reset-to-blend")
                 }
@@ -491,7 +489,7 @@ struct BacktestView: View, SizeClassAware {
         case .noAllocation:
             return (
                 icon: "slider.horizontal.3",
-                tint: .red,
+                tint: .destructiveText,
                 title: "No Assets Allocated",
                 message: "All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation.",
                 showResetToBlend: true,
@@ -500,7 +498,7 @@ struct BacktestView: View, SizeClassAware {
         case .invalidDateRange:
             return (
                 icon: "calendar.badge.exclamationmark",
-                tint: .orange,
+                tint: .warningText,
                 title: "Invalid Date Range",
                 message: "The start date must be on or before the end date. Reset to the full available historical range to run the simulation.",
                 showResetToBlend: false,
@@ -509,7 +507,7 @@ struct BacktestView: View, SizeClassAware {
         case .insufficientDateOverlap:
             return (
                 icon: "calendar.badge.minus",
-                tint: .orange,
+                tint: .warningText,
                 title: "Not Enough Overlapping History",
                 message: "Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap.",
                 showResetToBlend: availableRange == nil || dateRange == availableRange,
@@ -518,7 +516,7 @@ struct BacktestView: View, SizeClassAware {
         case .missingHistoricalData:
             return (
                 icon: "exclamationmark.triangle.fill",
-                tint: .red,
+                tint: .destructiveText,
                 title: "Historical Data Unavailable",
                 message: "Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue.",
                 showResetToBlend: true,

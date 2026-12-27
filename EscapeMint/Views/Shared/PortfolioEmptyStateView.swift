@@ -14,22 +14,22 @@ struct PortfolioActionCard: View {
             HStack(spacing: 14) {
                 ZStack {
                     Circle()
-                        .fill(isPrimary ? Color.white.opacity(0.2) : Color.mint.opacity(0.16))
+                        .fill(isPrimary ? Color.onAccentFill.opacity(0.2) : Color.mint.opacity(0.16))
                         .frame(width: 40, height: 40)
                     Image(systemName: systemImage)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(isPrimary ? .white : .mintDark)
+                        .foregroundStyle(isPrimary ? .onAccentFill : .mint)
                 }
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(isPrimary ? .white : .textPrimary)
+                        .foregroundStyle(isPrimary ? .onAccentFill : .textPrimary)
                         .multilineTextAlignment(.leading)
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(isPrimary ? .white.opacity(0.9) : .textSecondary)
+                        .foregroundStyle(isPrimary ? .onAccentFill : .textSecondary)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -39,24 +39,24 @@ struct PortfolioActionCard: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(isPrimary ? .white : .mint)
+                        .tint(isPrimary ? .onAccentFill : .mint)
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(isPrimary ? .white.opacity(0.85) : .textMuted)
+                        .foregroundStyle(isPrimary ? .onAccentFill : .textMuted)
                         .accessibilityHidden(true)
                 }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isPrimary ? Color.mint : Color.bgCard)
+            .background(isPrimary ? Color.accentFill : Color.bgCard)
             .clipShape(.rect(cornerRadius: 12))
             .overlay {
                 RoundedRectangle(cornerRadius: 12)
-                    .stroke(isPrimary ? Color.clear : Color.cardBorder, lineWidth: 1)
+                    .stroke(isPrimary ? Color.clear : Color.controlBorder, lineWidth: 1)
             }
             .shadow(
-                color: isPrimary ? Color.mint.opacity(0.22) : Color.clear,
+                color: isPrimary ? Color.accentFill.opacity(0.22) : Color.clear,
                 radius: isPrimary ? 8 : 0,
                 y: isPrimary ? 2 : 0
             )
@@ -87,7 +87,7 @@ struct PortfolioEmptyStateView: View {
                         .frame(width: 64, height: 64)
                     Image(systemName: "leaf.fill")
                         .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
                 }
                 .accessibilityHidden(true)
                 .padding(.bottom, 4)
@@ -96,6 +96,7 @@ struct PortfolioEmptyStateView: View {
                     .font(.title2).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
+                    .sectionHeading()
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)
@@ -139,7 +140,7 @@ struct PortfolioEmptyStateView: View {
                 Button(action: onOpenStrategyGuide) {
                     Label("Read the 14-step Strategy Guide", systemImage: "book")
                         .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
                         .padding(.vertical, 6)
                         .padding(.horizontal, 12)
                 }

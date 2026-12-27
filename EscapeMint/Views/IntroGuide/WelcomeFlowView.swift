@@ -26,6 +26,7 @@ struct WelcomeFlowView: View {
 
     @State private var currentStep: WelcomeStep = .overview
     @State private var isLoadingSampleData = false
+    @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -62,6 +63,11 @@ struct WelcomeFlowView: View {
         #if os(macOS)
         .frame(minWidth: 560, idealWidth: 640, minHeight: 540, idealHeight: 620)
         #endif
+        .onChange(of: currentStep) { _, _ in
+            Task { @MainActor in
+                isStepTitleFocused = true
+            }
+        }
     }
 
     // MARK: - Header & Progress
@@ -96,26 +102,22 @@ struct WelcomeFlowView: View {
     private var stepIndicator: some View {
         HStack(spacing: 8) {
             ForEach(WelcomeStep.allCases) { step in
+                let state = IntroStepState.state(for: step.rawValue, currentStep: currentStep.rawValue)
                 Button {
                     setStep(step)
                 } label: {
-                    Capsule()
-                        .fill(
-                            step == currentStep
-                                ? Color.mint
-                                : step.rawValue < currentStep.rawValue
-                                    ? Color.mint.opacity(0.5)
-                                    : Color.textMuted.opacity(0.3)
-                        )
-                        .frame(width: step == currentStep ? 28 : 10, height: 8)
+                    StepProgressIndicator(state: state, currentWidth: 28)
                         .frame(minWidth: 36, minHeight: 32)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isLoadingSampleData)
                 .accessibilityLabel("Step \(step.rawValue) of \(totalSteps)")
-                .accessibilityValue(step == currentStep ? "Current step" : "")
-                .accessibilityAddTraits(step == currentStep ? .isSelected : [])
+                .accessibilityValue(state.accessibilityValue)
+                .accessibilityAddTraits(state == .current ? .isSelected : [])
+                #if os(macOS)
+                .focusable()
+                #endif
             }
         }
         .frame(maxWidth: .infinity)
@@ -135,7 +137,7 @@ struct WelcomeFlowView: View {
                         .frame(width: 52, height: 52)
                     Image(systemName: "leaf.fill")
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
                 }
                 .accessibilityHidden(true)
 
@@ -143,6 +145,8 @@ struct WelcomeFlowView: View {
                     Text("Rules-based DCA, in both directions")
                         .font(.title3).fontWeight(.bold)
                         .foregroundStyle(.textPrimary)
+                        .sectionHeading()
+                        .accessibilityFocused($isStepTitleFocused)
                     Text("Remove emotion from buying dips and taking profits.")
                         .font(.subheadline)
                         .foregroundStyle(.textSecondary)
@@ -158,13 +162,13 @@ struct WelcomeFlowView: View {
                 )
                 welcomeFeatureRow(
                     icon: "arrow.up.circle.fill",
-                    color: .blue,
+                    color: .infoText,
                     title: "Harvest gains above target",
                     detail: "Lock in profits when rallies push a position ahead of your goal, building dry powder for the next dip."
                 )
                 welcomeFeatureRow(
                     icon: "lock.shield.fill",
-                    color: .mintDark,
+                    color: .mint,
                     title: "Private, portable files",
                     detail: "Your portfolio stays in plain .json and .tsv files on your device or iCloud Drive with one-tap backups."
                 )
@@ -185,6 +189,8 @@ struct WelcomeFlowView: View {
                 Text("Check on your schedule")
                     .font(.title3).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
                 Text("Set a daily, weekly, or monthly interval for each fund. Enter your current equity and EscapeMint calculates a clear BUY, SELL, or HOLD recommendation.")
                     .font(.subheadline)
                     .foregroundStyle(.textSecondary)
@@ -202,7 +208,7 @@ struct WelcomeFlowView: View {
 
                 modeCard(
                     badge: "Accumulate Mode",
-                    color: .blue,
+                    color: .infoText,
                     icon: "chart.line.uptrend.xyaxis",
                     summary: "Optimized for long-term growth",
                     detail: "Take partial profits above your target while keeping your core position compounding. Ideal for broad index funds."
@@ -214,14 +220,16 @@ struct WelcomeFlowView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "book")
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
                     Text("Want the deep dive? Read the 14-step Strategy Guide")
                         .font(.subheadline).fontWeight(.medium)
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.mintDark.opacity(0.8))
+                        .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
                 }
                 .padding(12)
                 .cardStyle(borderColor: Color.mint.opacity(0.3))
@@ -242,7 +250,7 @@ struct WelcomeFlowView: View {
                         .frame(width: 60, height: 60)
                     Image(systemName: "leaf.fill")
                         .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.mintDark)
+                        .foregroundStyle(.mint)
                 }
                 .accessibilityHidden(true)
 
@@ -250,6 +258,8 @@ struct WelcomeFlowView: View {
                     .font(.title2).fontWeight(.bold)
                     .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.center)
+                    .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
 
                 Text("Create your first fund, restore a backup, or explore with sample data.")
                     .font(.subheadline)
@@ -295,7 +305,7 @@ struct WelcomeFlowView: View {
             } label: {
                 Label("Read the 14-step Strategy Guide", systemImage: "book")
                     .font(.subheadline).fontWeight(.semibold)
-                    .foregroundStyle(.mintDark)
+                    .foregroundStyle(.mint)
                     .padding(.vertical, 6)
             }
             .buttonStyle(.accessiblePlain)
@@ -355,25 +365,25 @@ struct WelcomeFlowView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.callout)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warningText)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Financial Disclaimer")
                     .font(.callout).fontWeight(.semibold)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                 Text("EscapeMint provides tools for tracking and simulating investment strategies. It does not provide financial advice. All investment decisions — including fund selection, strategy configuration, and verification of results — are your responsibility.")
                     .font(.caption)
                     .foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("By using this app, you accept full responsibility for your investment decisions. The developers and distributors of EscapeMint accept no liability for any financial losses.")
                     .font(.caption).fontWeight(.medium)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warningText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(12)
-        .background(Color.orange.opacity(0.1))
-        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.orange.opacity(0.3), lineWidth: 1) }
+        .background(Color.warningText.opacity(0.1))
+        .overlay { RoundedRectangle(cornerRadius: 8).stroke(Color.warningText.opacity(0.35), lineWidth: 1) }
         .clipShape(.rect(cornerRadius: 8))
     }
 
@@ -415,8 +425,7 @@ struct WelcomeFlowView: View {
                         Text("Next \u{2192}")
                             .font(.callout).fontWeight(.medium)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
                     .disabled(isLoadingSampleData)
                 } else {
                     Button {
@@ -425,8 +434,7 @@ struct WelcomeFlowView: View {
                         Text("Done")
                             .font(.callout).fontWeight(.medium)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.mint)
+                    .prominentMintButton()
                     .disabled(isLoadingSampleData)
                 }
             }

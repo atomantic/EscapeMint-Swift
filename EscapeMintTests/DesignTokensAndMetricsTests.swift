@@ -9,8 +9,8 @@ final class DesignTokensAndMetricsTests: XCTestCase {
     func testGainColorTokenSemantics() {
         XCTAssertEqual(Color.gain(10), .brandMint)
         XCTAssertEqual(Color.gain(0), .brandMint)
-        XCTAssertEqual(Color.gain(0, includingZero: false), .red)
-        XCTAssertEqual(Color.gain(-0.01), .red)
+        XCTAssertEqual(Color.gain(0, includingZero: false), .destructiveText)
+        XCTAssertEqual(Color.gain(-0.01), .destructiveText)
     }
 
     func testStringActionColorTokensMatchFundActionTokens() {
@@ -33,6 +33,7 @@ final class DesignTokensAndMetricsTests: XCTestCase {
 
     func testMetricAccessibilityDirectionSuffix() {
         XCTAssertEqual(MetricAccessibility.directionSuffix(value: "+12.5%", color: .brandMint), ", gain")
+        XCTAssertEqual(MetricAccessibility.directionSuffix(value: "-4.2%", color: .destructiveText), ", loss")
         XCTAssertEqual(MetricAccessibility.directionSuffix(value: "-4.2%", color: .red), ", loss")
         XCTAssertEqual(MetricAccessibility.directionSuffix(value: "$1,000", color: .textPrimary), "")
         XCTAssertEqual(MetricAccessibility.directionSuffix(value: "$1,000", color: nil), "")
@@ -94,5 +95,24 @@ final class DesignTokensAndMetricsTests: XCTestCase {
         let descriptors = dashboardMetricDescriptors(for: portfolio, cashFundCount: 0)
         XCTAssertEqual(descriptors.count, 8)
         XCTAssertFalse(descriptors.contains { $0.label == "Cash Balance" })
+    }
+
+    // MARK: - Help Popover Content
+
+    func testDCAHelpFallbackUsesScannableParagraphs() {
+        let paragraphs = DCAHelp.fallback
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        XCTAssertGreaterThanOrEqual(paragraphs.count, 3, "DCAHelp.fallback should be split into scannable paragraphs")
+        XCTAssertTrue(DCAHelp.fallback.contains("1x ticker"))
+        XCTAssertTrue(DCAHelp.fallback.contains("do not turn on margin"))
+    }
+
+    @MainActor
+    func testHelpPopoverContentPreservesTitleAndMessage() {
+        let popover = HelpPopoverContent(title: "1x fallback", message: DCAHelp.fallback)
+        XCTAssertEqual(popover.title, "1x fallback")
+        XCTAssertEqual(popover.message, DCAHelp.fallback)
     }
 }

@@ -126,6 +126,17 @@ enum BannerSeverity: Int, CaseIterable, Comparable, Hashable, Sendable {
 
     var foregroundColor: Color { .white }
 
+    /// Foreground color when rendered inline on standard list/card surfaces
+    /// (as opposed to white text on filled banner backgrounds).
+    var inlineForegroundColor: Color {
+        switch self {
+        case .success: return .mint
+        case .info: return .textSecondary
+        case .warning: return .warningText
+        case .error: return .destructiveText
+        }
+    }
+
     var iconName: String {
         switch self {
         case .success: return "checkmark.circle.fill"
@@ -166,6 +177,7 @@ struct BannerMessage: Identifiable {
     static let longInfoThreshold = 90
 
     let id: UUID
+    let sourceID: String?
     let message: String
     let severity: BannerSeverity
     let isPersistent: Bool
@@ -177,6 +189,7 @@ struct BannerMessage: Identifiable {
 
     init(
         id: UUID = UUID(),
+        sourceID: String? = nil,
         message: String,
         severity: BannerSeverity,
         persistent: Bool? = nil,
@@ -187,6 +200,7 @@ struct BannerMessage: Identifiable {
         onDismiss: (@MainActor () -> Void)? = nil
     ) {
         self.id = id
+        self.sourceID = sourceID
         self.message = message
         self.severity = severity
         self.copyText = copyText
@@ -232,6 +246,185 @@ struct BannerMessage: Identifiable {
     var autoDismissDuration: Duration? {
         guard !isPersistent else { return nil }
         return severity.defaultAutoDismissDuration
+    }
+}
+
+/// Coordinates app-level status and error banners through a single overlay host
+/// using `BannerMessage.shouldReplace` precedence so concurrent notices never
+/// stack or allow lower-severity toasts to overwrite active errors.
+///
+/// Persistent banners presented with a `sourceID` are retained by source
+/// identity when replaced by a same-or-higher-severity notice or deferred under
+/// an active higher-severity notice, and the highest-priority remaining
+/// persistent banner is promoted automatically upon dismissal or source clear.
+@MainActor
+@Observable
+final class BannerCoordinator {
+    private struct RetainedEntry {
+        let banner: BannerMessage
+        let sequence: UInt64
+    }
+
+    var activeBanner: BannerMessage?
+    @ObservationIgnored private var retainedBySource: [String: RetainedEntry] = [:]
+    @ObservationIgnored private var nextSequence: UInt64 = 0
+
+    init(activeBanner: BannerMessage? = nil) {
+        self.activeBanner = activeBanner
+        if let activeBanner, let sourceID = activeBanner.sourceID, activeBanner.isPersistent {
+            nextSequence += 1
+            retainedBySource[sourceID] = RetainedEntry(banner: activeBanner, sequence: nextSequence)
+        }
+    }
+
+    @discardableResult
+    func present(_ incoming: BannerMessage) -> Bool {
+        if let sourceID = incoming.sourceID {
+            if incoming.isPersistent {
+                nextSequence += 1
+                retainedBySource[sourceID] = RetainedEntry(banner: incoming, sequence: nextSequence)
+
+                if activeBanner?.sourceID == sourceID {
+                    activeBanner = highestPriorityRetained()
+                    return activeBanner?.id == incoming.id
+                }
+
+                if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+                    activeBanner = incoming
+                    return true
+                }
+                return false
+            } else {
+                // A transient update from a tracked source supersedes any prior retained
+                // persistent notice from that same source.
+                let removedPrior = retainedBySource.removeValue(forKey: sourceID) != nil
+                if activeBanner?.sourceID == sourceID || (removedPrior && activeBanner == nil) {
+                    activeBanner = highestPriorityRetained()
+                }
+            }
+        }
+
+        guard BannerMessage.shouldReplace(current: activeBanner, with: incoming) else {
+            return false
+        }
+        activeBanner = incoming
+        return true
+    }
+
+    @discardableResult
+    func present(
+        _ message: String,
+        severity: BannerSeverity,
+        sourceID: String? = nil,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) -> Bool {
+        present(BannerMessage(
+            sourceID: sourceID,
+            message: message,
+            severity: severity,
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        ))
+    }
+
+    /// Dismisses the active banner, promotes the highest-priority remaining
+    /// persistent banner (if any), and invokes the dismissed banner's `onDismiss`.
+    func dismiss() {
+        guard let current = activeBanner else { return }
+        let dismissCallback = current.onDismiss
+        removeActiveBanner(current)
+        dismissCallback?()
+    }
+
+    /// Removes the active banner and promotes the next retained persistent banner
+    /// without invoking `onDismiss` (used by `BannerModifier`, which invokes
+    /// `onDismiss` itself after clearing its binding).
+    func finishHostDismissal() {
+        guard let current = activeBanner else { return }
+        removeActiveBanner(current)
+    }
+
+    /// Silently removes any active or retained banner for `sourceID` without
+    /// invoking its `onDismiss` callback, promoting the next highest-priority
+    /// retained persistent banner if that source was active.
+    func clearSource(_ sourceID: String) {
+        retainedBySource.removeValue(forKey: sourceID)
+        if activeBanner?.sourceID == sourceID {
+            activeBanner = highestPriorityRetained()
+        }
+    }
+
+    /// Clears the active banner and all retained banners without invoking `onDismiss`.
+    func clearSilently() {
+        retainedBySource.removeAll()
+        activeBanner = nil
+    }
+
+    /// Binding for `.banner(...)` hosts that respects lock-screen suppression and
+    /// routes host dismissals through `finishHostDismissal()`.
+    func binding(isSuppressed: Bool = false) -> Binding<BannerMessage?> {
+        Binding(
+            get: { isSuppressed ? nil : self.activeBanner },
+            set: { newValue in
+                guard !isSuppressed else { return }
+                if let newValue {
+                    self.present(newValue)
+                } else {
+                    self.finishHostDismissal()
+                }
+            }
+        )
+    }
+
+    private func removeActiveBanner(_ current: BannerMessage) {
+        if let sourceID = current.sourceID, retainedBySource[sourceID]?.banner.id == current.id {
+            retainedBySource.removeValue(forKey: sourceID)
+        }
+        activeBanner = highestPriorityRetained()
+    }
+
+    private func highestPriorityRetained() -> BannerMessage? {
+        retainedBySource.values.max { lhs, rhs in
+            if lhs.banner.severity != rhs.banner.severity {
+                return lhs.banner.severity < rhs.banner.severity
+            }
+            return lhs.sequence < rhs.sequence
+        }?.banner
+    }
+}
+
+/// Shared inline status/feedback row for Settings and form sections.
+/// Pairs a semantic severity icon and color with footnote typography so
+/// errors and warnings are never conveyed by muted text or color alone.
+struct InlineFeedbackView: View {
+    let message: String
+    let severity: BannerSeverity
+
+    var accessibilityText: String {
+        "\(severity.accessibilityPrefix): \(message)"
+    }
+
+    var body: some View {
+        Label {
+            Text(message)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: severity.iconName)
+                .accessibilityHidden(true)
+        }
+        .font(.footnote)
+        .foregroundStyle(severity.inlineForegroundColor)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
     }
 }
 
@@ -311,7 +504,7 @@ private struct BannerCardView: View {
                                 .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6))
+                                .background(Color.bannerPillFill, in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -328,7 +521,7 @@ private struct BannerCardView: View {
                                 .foregroundStyle(severity.foregroundColor)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.24), in: RoundedRectangle(cornerRadius: 6))
+                                .background(Color.bannerPillEmphasisFill, in: RoundedRectangle(cornerRadius: 6))
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

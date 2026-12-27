@@ -37,25 +37,29 @@ CI runs both the iOS and macOS test suites on every PR, with `SWIFT_TREAT_WARNIN
 
 ## Linting & Pre-commit
 
-Install the local lint tools and git hooks (matches the CI `lint` job):
+Install the local lint tools and git hooks (matches the CI `lint` and XcodeGen checks):
 
 ```bash
-brew install pre-commit swiftlint shellcheck actionlint
+brew install pre-commit swiftlint shellcheck actionlint xcodegen
 pre-commit install
 ```
 
-Run all checks via `pre-commit`:
+CI pins SwiftLint `0.65.1`, XcodeGen `2.46.0`, ShellCheck `0.12.0`, and actionlint `1.7.12`. Both local `pre-commit` hooks (`shellcheck`, `actionlint`, `swiftlint`, and `xcodegen`) and GitHub Actions CI invoke the shared `./scripts/lint.sh` runner.
+
+Run all checks via `pre-commit` or directly with `./scripts/lint.sh`:
 
 ```bash
 pre-commit run --all-files
+./scripts/lint.sh all
 ```
 
-Or run the exact CI `lint` commands individually:
+Or run individual checks:
 
 ```bash
-shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
-actionlint -shellcheck="$(command -v shellcheck)"
-swiftlint lint --strict
+./scripts/lint.sh shellcheck   # Lint all tracked *.sh files with shellcheck -S style
+./scripts/lint.sh actionlint   # Lint .github/workflows with actionlint -shellcheck
+./scripts/lint.sh swiftlint    # Run swiftlint lint --strict + nonisolated(unsafe) check
+./scripts/lint.sh xcodegen     # Verify XcodeGen 2.46.0, regenerate, and check EscapeMint.xcodeproj drift
 ```
 
 ## Releases
