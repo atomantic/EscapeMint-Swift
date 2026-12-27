@@ -268,7 +268,7 @@ struct ContentView: View {
     @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
     @State private var importCoordinator = PortfolioImportCoordinator()
-    @State private var welcomeToastMessage: String?
+    @State private var activeBanner: BannerMessage?
     @State private var selectedTab: Int = {
         if let tabValue = ContentView.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
            let tab = Int(tabValue) {
@@ -380,9 +380,15 @@ struct ContentView: View {
             handleDeepLink(url)
         }
         .sheet(isPresented: $showIntroGuide, onDismiss: handleWelcomeDismiss) {
-            WelcomeFlowView(isPresented: $showIntroGuide) { action in
-                pendingWelcomeAction = action
-            }
+            WelcomeFlowView(
+                isPresented: $showIntroGuide,
+                onAction: { action in
+                    pendingWelcomeAction = action
+                },
+                onExploreSampleData: {
+                    await loadSampleDataFromWelcome()
+                }
+            )
         }
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)
@@ -391,14 +397,15 @@ struct ContentView: View {
             CreateFundView {}
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
-        .banner(
-            isPresented: Binding(
-                get: { !isLocked && (welcomeToastMessage != nil || importCoordinator.statusMessage != nil) },
-                set: { if !$0 && !isLocked { welcomeToastMessage = nil; importCoordinator.statusMessage = nil } }
-            ),
-            message: welcomeToastMessage ?? importCoordinator.statusMessage ?? "",
-            severity: (welcomeToastMessage ?? importCoordinator.statusMessage ?? "").lowercased().contains("fail") ? .error : .success
-        )
+        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
+            guard let incoming = importCoordinator.bannerMessage else { return }
+            presentBanner(incoming)
+            importCoordinator.bannerMessage = nil
+        }
+        .banner(Binding(
+            get: { isLocked ? nil : activeBanner },
+            set: { if $0 != nil || !isLocked { activeBanner = $0 } }
+        ))
         .onChange(of: isLocked, initial: true) { _, locked in
             importCoordinator.setPresentationSuppressed(locked)
             if locked {
@@ -472,22 +479,40 @@ struct ContentView: View {
         case .importBackup:
             importCoordinator.pickImport(mode: .backupOrFolder)
         case .exploreSampleData:
-            loadSampleDataFromWelcome()
+            Task { await loadSampleDataFromWelcome() }
         case .openStrategyGuide:
             showStrategyGuide = true
         }
     }
 
-    private func loadSampleDataFromWelcome() {
-        Task {
-            do {
-                let count = try await store.loadTestData()
-                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-                NotificationCenter.default.postSelectDashboard()
-                welcomeToastMessage = "Loaded \(count) sample funds"
-            } catch {
-                welcomeToastMessage = "Failed to load sample data"
-            }
+    private func presentBanner(_ incoming: BannerMessage) {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
+    private func loadSampleDataFromWelcome() async {
+        let activity = DataActivityTracker.shared
+        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        defer { activity.end() }
+        do {
+            let count = try await store.loadTestData()
+            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            NotificationCenter.default.postSelectDashboard()
+            presentBanner(BannerMessage(
+                message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                severity: .success
+            ))
+        } catch {
+            let message = "Failed to load sample data. \(error.localizedDescription)"
+            presentBanner(BannerMessage(
+                message: message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error",
+                retryLabel: "Retry",
+                onRetry: { Task { await loadSampleDataFromWelcome() } }
+            ))
         }
     }
 
@@ -938,6 +963,12 @@ struct MacContentView: View {
                             Text(fund.ticker.uppercased())
                                 .font(.callout)
                                 .foregroundStyle(closed ? Color.textMuted : Color.primary)
+                            if isTestPlatform(fund.platform) {
+                                Text("Demo")
+                                    .font(.caption2).fontWeight(.semibold)
+                                    .tagBadge(background: Color.mint.opacity(0.18))
+                                    .foregroundStyle(.mintDark)
+                            }
                             if !closed {
                                 Spacer()
                                 if let summary = store.summaryMap[fund.id],
