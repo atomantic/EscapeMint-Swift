@@ -62,7 +62,7 @@ xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
 ./deploy.sh               # TestFlight deploy (iOS + macOS; runs per-platform tests, tags v<version>-b<build>)
 ./deploy.sh --macos       # macOS-only deploy (runs EscapeMintTests_macOS + ~/Documents/funds isolation check)
 ./deploy.sh --ios         # iOS-only deploy (runs EscapeMint_iOS tests)
-./deploy.sh --allow-dirty # Override clean git working tree check
+./deploy.sh --allow-dirty # Override clean git working tree check (logs dirty entry, skips git tag)
 ./deploy.sh --skip-tests  # Skip pre-deploy tests
 git push --follow-tags    # Push build-bump commit and annotated release tag
 ```
