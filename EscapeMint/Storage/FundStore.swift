@@ -2148,8 +2148,8 @@ actor FundStore {
     /// First line of a TSV (without CR/LF), reading only the leading bytes.
     private static func firstLine(of url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
-        defer { handle.closeFile() }
-        let head = handle.readData(ofLength: 4096)
+        defer { try? handle.close() }
+        let head = try handle.read(upToCount: 4096) ?? Data()
         let end = head.firstIndex(where: { $0 == 0x0A }) ?? head.endIndex
         var line = String(decoding: head[head.startIndex..<end], as: UTF8.self)
         if line.hasSuffix("\r") { line.removeLast() }
@@ -2192,7 +2192,7 @@ actor FundStore {
             throw NSError(domain: "FundStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode entry as UTF-8"])
         }
         let handle = try FileHandle(forWritingTo: tsvURL)
-        defer { handle.closeFile() }
+        defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: lineData)
 
