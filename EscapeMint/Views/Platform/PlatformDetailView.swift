@@ -185,6 +185,7 @@ struct PlatformDetailView: View {
                 .accessibilityHidden(true)
             Text("No funds on \(platform.capitalized)")
                 .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                .sectionHeading()
             Text("Add a fund to start tracking positions on this platform.")
                 .font(.subheadline).foregroundStyle(.textSecondary)
                 .multilineTextAlignment(.center)
