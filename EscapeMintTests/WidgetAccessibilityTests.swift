@@ -94,4 +94,235 @@ final class WidgetAccessibilityTests: XCTestCase {
             "CASH, $42.50, +0.0%, action due"
         )
     }
+
+    // MARK: - Widget Freshness Label
+
+    private func makeUTCDate(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int,
+        minute: Int,
+        second: Int = 0
+    ) throws -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let components = DateComponents(
+            year: year,
+            month: month,
+            day: day,
+            hour: hour,
+            minute: minute,
+            second: second
+        )
+        return try XCTUnwrap(calendar.date(from: components))
+    }
+
+    private func normalizedSpaces(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+    }
+
+    func testFormatWidgetFreshnessSameDayUsesShortTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 16, minute: 45)
+        let morning = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 9, minute: 5)
+        let afternoon = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 14, minute: 30)
+
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(morning, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated 9:05 AM"
+        )
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(afternoon, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated 2:30 PM"
+        )
+    }
+
+    func testFormatWidgetFreshnessPriorDaysUseMonthDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 10, minute: 0)
+        let yesterday = try makeUTCDate(year: 2026, month: 10, day: 14, hour: 18, minute: 30)
+        let earlierMonth = try makeUTCDate(year: 2026, month: 3, day: 5, hour: 8, minute: 15)
+
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(yesterday, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated Oct 14"
+        )
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(earlierMonth, relativeTo: now, calendar: calendar, locale: locale)),
+            "Updated Mar 5"
+        )
+    }
+
+    func testFormatWidgetFreshnessMidnightBoundaryTransitions() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let justBeforeMidnight = try makeUTCDate(year: 2026, month: 10, day: 14, hour: 23, minute: 59, second: 59)
+        let exactlyMidnight = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 0, minute: 0, second: 0)
+        let lateSameDay = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 23, minute: 59, second: 59)
+
+        // Crossing midnight from Oct 14 23:59:59 to Oct 15 00:00:00 switches to month + day.
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(justBeforeMidnight, relativeTo: exactlyMidnight, calendar: calendar, locale: locale)),
+            "Updated Oct 14"
+        )
+        // Staying on Oct 15 from 00:00:00 to 23:59:59 stays on short time.
+        XCTAssertEqual(
+            normalizedSpaces(formatWidgetFreshness(exactlyMidnight, relativeTo: lateSameDay, calendar: calendar, locale: locale)),
+            "Updated 12:00 AM"
+        )
+    }
+
+    // MARK: - Widget Empty State & All-Closed Portfolio Regression
+
+    func testWidgetEntryStateEmptyRoutingForLockedNoDataPlaceholderAndTrueEmpty() {
+        XCTAssertTrue(WidgetEntryState.locked.showsEmptyState(snapshot: nil))
+        XCTAssertEqual(
+            WidgetEntryState.locked.emptyMessage(snapshot: nil),
+            "Portfolio hidden while app lock is on"
+        )
+
+        XCTAssertTrue(WidgetEntryState.noData.showsEmptyState(snapshot: nil))
+        XCTAssertEqual(
+            WidgetEntryState.noData.emptyMessage(snapshot: nil),
+            "Open the app to\nload your portfolio"
+        )
+
+        XCTAssertFalse(WidgetEntryState.placeholder.showsEmptyState(snapshot: nil))
+
+        let trueEmptySnapshot = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 0,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        XCTAssertTrue(WidgetEntryState.loaded.showsEmptyState(snapshot: trueEmptySnapshot))
+        XCTAssertEqual(
+            WidgetEntryState.loaded.emptyMessage(snapshot: trueEmptySnapshot),
+            "Open the app to\nadd funds"
+        )
+
+        let legacyTrueEmptySnapshot = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        XCTAssertTrue(WidgetEntryState.loaded.showsEmptyState(snapshot: legacyTrueEmptySnapshot))
+        XCTAssertEqual(
+            WidgetEntryState.loaded.emptyMessage(snapshot: legacyTrueEmptySnapshot),
+            "Open the app to\nadd funds"
+        )
+    }
+
+    func testWidgetEntryStatePreservesAllClosedPortfolioWithNonzeroRealizedGain() throws {
+        // New snapshot format: zero active funds, one closed fund with $500 realized gain.
+        let closedWithGain = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 500,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        XCTAssertFalse(closedWithGain.isPortfolioEmpty)
+        XCTAssertFalse(WidgetEntryState.loaded.showsEmptyState(snapshot: closedWithGain))
+
+        // Closed portfolio with zero realized gain still has closed history via totalFunds.
+        let closedWithZeroGain = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        XCTAssertFalse(closedWithZeroGain.isPortfolioEmpty)
+        XCTAssertFalse(WidgetEntryState.loaded.showsEmptyState(snapshot: closedWithZeroGain))
+
+        // Backward compatibility: legacy snapshot JSON without `totalFunds` still preserves
+        // historical realized gains when activeFunds == 0.
+        let legacyAllClosedJSON = """
+        {
+          "totalValue": 0,
+          "totalGainUsd": 500,
+          "totalGainPct": 0,
+          "activeFunds": 0,
+          "actionableCount": 0,
+          "topFunds": [],
+          "updatedAt": 762048000
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyAllClosedJSON.utf8))
+        XCTAssertNil(decodedLegacy.totalFunds)
+        XCTAssertEqual(decodedLegacy.activeFunds, 0)
+        XCTAssertEqual(decodedLegacy.totalGainUsd, 500, accuracy: 0.001)
+        XCTAssertFalse(decodedLegacy.isPortfolioEmpty)
+        XCTAssertFalse(WidgetEntryState.loaded.showsEmptyState(snapshot: decodedLegacy))
+
+        // Active portfolio with funds never shows empty state.
+        let activeSnapshot = WidgetSnapshot(
+            totalValue: 1000,
+            totalGainUsd: 100,
+            totalGainPct: 10,
+            activeFunds: 2,
+            totalFunds: 2,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: Date()
+        )
+        XCTAssertFalse(WidgetEntryState.loaded.showsEmptyState(snapshot: activeSnapshot))
+    }
+
+    func testWidgetSnapshotTotalFundsRoundTripAndContentComparison() throws {
+        let now = Date(timeIntervalSince1970: 762_048_000)
+        let empty = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 0,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        let closedOnly = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+
+        XCTAssertFalse(empty.hasSameContent(as: closedOnly))
+
+        let encoded = try JSONEncoder().encode(closedOnly)
+        let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.totalFunds, 1)
+        XCTAssertTrue(closedOnly.hasSameContent(as: decoded))
+    }
 }

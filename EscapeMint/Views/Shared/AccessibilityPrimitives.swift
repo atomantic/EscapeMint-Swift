@@ -72,3 +72,121 @@ extension View {
         ))
     }
 }
+
+// MARK: - Status Announcements (WCAG 2.2 SC 4.1.3: ARIA22)
+
+/// Pure formatting helpers for concise VoiceOver status announcements.
+enum StatusAnnouncementFormatter {
+    /// Formats a filtered result-count update without moving focus.
+    static func filteredCount(
+        matching: Int,
+        total: Int,
+        singular: String,
+        plural: String,
+        hasActiveFilters: Bool
+    ) -> String {
+        if matching == 0 {
+            return "No \(plural) match current filters"
+        }
+        let totalWord = total == 1 ? singular : plural
+        if hasActiveFilters {
+            return "Showing \(matching) of \(total) \(totalWord)"
+        }
+        return "Showing all \(total) \(totalWord)"
+    }
+
+    /// Formats an alert snooze or restore announcement for a single fund reminder.
+    static func alertToggled(ticker: String, snoozed: Bool, remainingVisible: Int) -> String {
+        let normalizedTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if snoozed {
+            if remainingVisible == 0 {
+                return "\(normalizedTicker) reminder snoozed. All alerts snoozed."
+            }
+            let suffix = remainingVisible == 1 ? "alert remaining" : "alerts remaining"
+            return "\(normalizedTicker) reminder snoozed. \(remainingVisible) \(suffix)."
+        }
+        return "\(normalizedTicker) reminder restored."
+    }
+
+    /// Formats a toggle for showing or hiding snoozed alerts in the banner.
+    static func dismissedVisibilityChanged(showingDismissed: Bool, dismissedCount: Int) -> String {
+        let word = dismissedCount == 1 ? "snoozed alert" : "snoozed alerts"
+        return showingDismissed
+            ? "Showing \(dismissedCount) \(word)."
+            : "Hid \(dismissedCount) \(word)."
+    }
+
+    /// Formats a bulk restore of snoozed alerts.
+    static func alertsRestored(count: Int) -> String {
+        let word = count == 1 ? "snoozed alert" : "snoozed alerts"
+        return "Restored \(count) \(word)."
+    }
+}
+
+/// Announces concise status changes to VoiceOver without moving keyboard or
+/// VoiceOver focus (WCAG 2.2 SC 4.1.3: ARIA22), with optional debouncing for
+/// rapid updates such as live filter search.
+struct StatusAnnouncementModifier<Trigger: Equatable>: ViewModifier {
+    let trigger: Trigger
+    let message: () -> String?
+    var debounce: Duration? = nil
+    var priority: ToastSeverity = .info
+
+    @State private var announcementTask: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: trigger) { _, _ in
+                announcementTask?.cancel()
+                announcementTask = nil
+                guard let raw = message() else { return }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+
+                if let debounce {
+                    announcementTask = Task {
+                        try? await Task.sleep(for: debounce)
+                        guard !Task.isCancelled else { return }
+                        postAccessibilityAnnouncement(trimmed, priority: priority)
+                    }
+                } else {
+                    postAccessibilityAnnouncement(trimmed, priority: priority)
+                }
+            }
+            .onDisappear {
+                announcementTask?.cancel()
+                announcementTask = nil
+            }
+    }
+}
+
+extension View {
+    /// Announces a status message whenever `trigger` changes, optionally debounced.
+    func statusAnnouncement<Trigger: Equatable>(
+        of trigger: Trigger,
+        debounce: Duration? = nil,
+        priority: ToastSeverity = .info,
+        message: @escaping () -> String?
+    ) -> some View {
+        modifier(StatusAnnouncementModifier(
+            trigger: trigger,
+            message: message,
+            debounce: debounce,
+            priority: priority
+        ))
+    }
+
+    /// Announces a non-empty status message whenever `message` changes, optionally debounced.
+    func statusAnnouncement(
+        _ message: String?,
+        debounce: Duration? = nil,
+        priority: ToastSeverity = .info
+    ) -> some View {
+        modifier(StatusAnnouncementModifier(
+            trigger: message,
+            message: { message },
+            debounce: debounce,
+            priority: priority
+        ))
+    }
+}

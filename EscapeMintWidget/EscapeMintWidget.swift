@@ -37,16 +37,10 @@ struct PortfolioEntry: TimelineEntry {
     let activeFunds: Int
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
-    let state: EntryState
+    let state: WidgetEntryState
+    private let snapshot: WidgetSnapshot?
 
-    enum EntryState {
-        case loaded
-        case noData
-        case locked
-        case placeholder
-
-        var isEmpty: Bool { self == .noData || self == .locked }
-    }
+    typealias EntryState = WidgetEntryState
 
     init(snapshot: WidgetSnapshot) {
         self.date = snapshot.updatedAt
@@ -57,9 +51,10 @@ struct PortfolioEntry: TimelineEntry {
         self.actionableCount = snapshot.actionableCount
         self.topFunds = snapshot.topFunds
         self.state = .loaded
+        self.snapshot = snapshot
     }
 
-    private init(state: EntryState) {
+    private init(state: WidgetEntryState) {
         self.date = Date()
         self.totalValue = state == .placeholder ? 12345.67 : 0
         self.totalGainUsd = state == .placeholder ? 1234.56 : 0
@@ -74,14 +69,19 @@ struct PortfolioEntry: TimelineEntry {
             WidgetFundSnapshot(ticker: "ETH", platform: "Coinbase", value: 1500, gainPct: -2.1, isDueForAction: true, recommendedAction: "BUY", recommendedAmount: 75),
         ] : []
         self.state = state
+        self.snapshot = nil
     }
 
     static let placeholder = PortfolioEntry(state: .placeholder)
     static let noData = PortfolioEntry(state: .noData)
     static let locked = PortfolioEntry(state: .locked)
 
+    var showsEmptyState: Bool {
+        state.showsEmptyState(snapshot: snapshot)
+    }
+
     var emptyMessage: String {
-        state == .locked ? "Portfolio hidden while app lock is on" : "Open the app to\nload your portfolio"
+        state.emptyMessage(snapshot: snapshot)
     }
 }
 
@@ -139,19 +139,26 @@ private func widgetFundRowLink<Content: View>(
 
 private struct WidgetEmptyState: View {
     @Environment(\.widgetFamily) var family
-    let message: String
+    let entry: PortfolioEntry
 
     var body: some View {
         VStack(spacing: family == .systemSmall ? 8 : 12) {
-            Image(systemName: "leaf.fill")
-                .font(family == .systemSmall ? .title3 : .title2)
-                .foregroundStyle(.mint)
-                .accessibilityHidden(true)
+            Group {
+                if entry.state == .locked {
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "leaf.fill")
+                        .foregroundStyle(.mint)
+                }
+            }
+            .font(family == .systemSmall ? .title3 : .title2)
+            .accessibilityHidden(true)
             Text("EscapeMint")
                 .font(family == .systemSmall ? .caption : .callout)
                 .fontWeight(.semibold)
                 .foregroundStyle(.secondary)
-            Text(message)
+            Text(entry.emptyMessage)
                 .font(family == .systemSmall ? .caption2 : .caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -203,10 +210,8 @@ struct SmallWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state.isEmpty {
-                WidgetEmptyState(message: entry.emptyMessage)
-            } else if entry.state == .loaded && entry.activeFunds == 0 {
-                WidgetEmptyState(message: "Open the app to\nadd funds")
+            if entry.showsEmptyState {
+                WidgetEmptyState(entry: entry)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
@@ -251,8 +256,8 @@ struct MediumWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state.isEmpty {
-                WidgetEmptyState(message: entry.emptyMessage)
+            if entry.showsEmptyState {
+                WidgetEmptyState(entry: entry)
             } else {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -277,15 +282,27 @@ struct MediumWidgetView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.topFunds.prefix(3).enumerated()), id: \.offset) { _, fund in
                             widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
-                                HStack {
+                                HStack(spacing: 4) {
+                                    if fund.isDueForAction {
+                                        Circle()
+                                            .fill(WidgetPalette.due)
+                                            .frame(width: 6, height: 6)
+                                            .accessibilityHidden(true)
+                                    }
                                     Text(fund.ticker)
                                         .font(.subheadline).fontWeight(.semibold)
-                                    Spacer()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                    Spacer(minLength: 4)
                                     Text(formatWidgetCurrency(fund.value))
                                         .font(.caption)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                     Text(formatWidgetGainPct(fund.gainPct))
                                         .font(.caption)
                                         .foregroundStyle(Color.gain(fund.gainPct))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
                                 }
                             }
                         }
@@ -308,8 +325,8 @@ struct LargeWidgetView: View {
 
     var body: some View {
         Group {
-            if entry.state.isEmpty {
-                WidgetEmptyState(message: entry.emptyMessage)
+            if entry.showsEmptyState {
+                WidgetEmptyState(entry: entry)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -386,8 +403,9 @@ struct LargeWidgetView: View {
                             Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Text(entry.date, style: .relative)
+                            Text(formatWidgetFreshness(entry.date))
                                 .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                 }

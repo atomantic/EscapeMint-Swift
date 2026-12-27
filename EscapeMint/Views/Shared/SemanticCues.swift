@@ -270,3 +270,29 @@ enum IntroStepState: Equatable, Sendable {
         }
     }
 }
+
+/// Shared non-color step indicator rendering `IntroStepState` as a stroked
+/// capsule for current, a checkmark icon for completed, and an outlined circle
+/// for upcoming (WCAG 2.2 SC 1.4.1: G14, G182).
+struct StepProgressIndicator: View {
+    let state: IntroStepState
+    var currentWidth: CGFloat = 20
+
+    var body: some View {
+        switch state {
+        case .current:
+            Capsule()
+                .fill(Color.mint)
+                .overlay { Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1) }
+                .frame(width: currentWidth, height: 8)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.mint)
+        case .upcoming:
+            Circle()
+                .stroke(Color.textMuted, lineWidth: 1.5)
+                .frame(width: 8, height: 8)
+        }
+    }
+}

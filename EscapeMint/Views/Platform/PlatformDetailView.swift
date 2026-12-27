@@ -80,6 +80,7 @@ struct PlatformDetailSnapshot {
 struct PlatformDetailView: View {
     let platform: String
     private var store: FundDataStore { .shared }
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showCreateFund = false
     @State private var cachedSnapshot: PlatformDetailSnapshot? = nil
     @State private var cachedKey: SnapshotKey? = nil
@@ -150,9 +151,9 @@ struct PlatformDetailView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Button {
-                        NotificationCenter.default.postSelectDashboard()
+                        NotificationCenter.default.postSelectPlatforms()
                     } label: {
-                        Text("Dashboard").font(.caption).foregroundStyle(.mint)
+                        Text("Platforms").font(.caption).foregroundStyle(.mint)
                     }
                     .buttonStyle(.plain)
                     Text("/").font(.caption).foregroundStyle(.textMuted)
@@ -184,6 +185,7 @@ struct PlatformDetailView: View {
                 .accessibilityHidden(true)
             Text("No funds on \(platform.capitalized)")
                 .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                .sectionHeading()
             Text("Add a fund to start tracking positions on this platform.")
                 .font(.subheadline).foregroundStyle(.textSecondary)
                 .multilineTextAlignment(.center)
@@ -391,8 +393,14 @@ struct PlatformDetailView: View {
                                 .accessibilityHidden(true)
                         }
 
-                        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 4) {
+                        let miniStatColumns = dynamicTypeSize.isAccessibilitySize
+                            ? [GridItem(.flexible())]
+                            : [GridItem(.flexible()), GridItem(.flexible())]
+                        LazyVGrid(columns: miniStatColumns, spacing: 4) {
                             fundMiniStat("Value", formatCurrency(s.currentValue))
+                            fundMiniStat("Unrealized", formatCurrencySigned(s.unrealizedGains),
+                                         color: Color.gain(s.unrealizedGains),
+                                         trend: MetricTrend.forValue(s.unrealizedGains))
                             fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
                                          color: Color.gain(s.effectiveRealized, includingZero: false),
                                          trend: MetricTrend.forValue(s.effectiveRealized))
