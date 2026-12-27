@@ -110,7 +110,7 @@ struct EntrySheetView: View {
                     isStepTitleFocused = true
                 }
             }
-            .debouncedErrorAnnouncement((advancedEntryMode || model.step == 3) && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+            .debouncedErrorAnnouncement((advancedEntryMode || model.step >= 2) && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
         .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
         .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)

@@ -16,7 +16,7 @@ set -euo pipefail
 #                   create the final "build: bump to build N" commit. Use when
 #                   the checked-out ref already carries the final build number
 #                   (e.g. re-uploading a build that failed after the bump).
-#   --allow-dirty : allow deploying with uncommitted git changes
+#   --allow-dirty : allow deploying with uncommitted git changes (logs dirty entry, skips git tag)
 #   -h, --help    : print this usage message and exit
 #
 # Uploads are serial with a 60s gap between each to avoid Apple's CDN
@@ -38,7 +38,7 @@ Options:
   --all           Deploy iOS and macOS (default when no platform flag is given)
   --skip-tests    Skip pre-deploy test execution
   --no-bump       Do not increment CURRENT_PROJECT_VERSION or commit a bump
-  --allow-dirty   Allow deploying with uncommitted changes in the git working tree
+  --allow-dirty   Allow deploying with uncommitted changes (logs dirty entry, skips git tag)
   -h, --help      Show this help message and exit
 EOF
 }
@@ -74,10 +74,15 @@ for arg in "$@"; do
 done
 
 # Pre-flight check 1: Require a clean git working tree unless --allow-dirty is set.
-if ! $ALLOW_DIRTY && [ -n "$(git status --porcelain)" ]; then
-    echo "❌ Working tree has uncommitted changes. Commit/stash them first or pass --allow-dirty to override." >&2
-    git status --short >&2
-    exit 1
+WORKING_TREE_DIRTY=false
+if [ -n "$(git status --porcelain)" ]; then
+    if $ALLOW_DIRTY; then
+        WORKING_TREE_DIRTY=true
+    else
+        echo "❌ Working tree has uncommitted changes. Commit/stash them first or pass --allow-dirty to override." >&2
+        git status --short >&2
+        exit 1
+    fi
 fi
 
 # Pre-flight check 2: Load .env and validate required credentials are set and non-placeholder.
@@ -124,6 +129,14 @@ for required_tool in xcodegen xcodebuild xcrun shasum; do
         exit 1
     fi
 done
+
+EXPECTED_XCODEGEN_VERSION="2.46.0"
+XCODEGEN_VERSION_RAW=$(xcodegen --version 2>&1 || true)
+XCODEGEN_VERSION=$(printf '%s\n' "$XCODEGEN_VERSION_RAW" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+if [ "$XCODEGEN_VERSION" != "$EXPECTED_XCODEGEN_VERSION" ]; then
+    echo "⚠️  XcodeGen version mismatch: found '${XCODEGEN_VERSION:-unknown}', CI pins '$EXPECTED_XCODEGEN_VERSION' (.github/actions/setup-xcodegen/action.yml)." >&2
+    echo "    Generated project files may drift from CI; consider installing XcodeGen $EXPECTED_XCODEGEN_VERSION." >&2
+fi
 
 # altool only looks in a short list of directories for the API key (it ignores
 # --authenticationKeyPath style args). Symlink into ~/.private_keys/ so it can
@@ -191,21 +204,42 @@ if $BUILD_IOS;   then MSG="$MSG iOS";     fi
 if $BUILD_MACOS; then MSG="$MSG macOS";   fi
 echo "$MSG"
 
-# Auto-increment build number. If anything fails after this point, roll back
-# project.yml and the generated pbxproj to their BYTE-EXACT pre-bump state so we
-# don't permanently consume a build number that never reached TestFlight.
+# Tracked files managed by `xcodegen generate` (per project.yml) plus project.yml
+# itself. Snapshotted before bumping, restored on pre-upload rollback, and staged
+# together when committing the build bump.
+XCODEGEN_FILES=(
+    "project.yml"
+    "$PROJECT/project.pbxproj"
+    "$PROJECT/xcshareddata/xcschemes/${SCHEME_IOS}.xcscheme"
+    "$PROJECT/xcshareddata/xcschemes/${SCHEME_MACOS}.xcscheme"
+    "EscapeMint/App/Info.plist"
+    "EscapeMintWidget/EscapeMintWidget.entitlements"
+)
+
+# Tracks whether we already uploaded at least one platform — used both to guard
+# rollback (never revert a build number already consumed on App Store Connect)
+# and to insert the 60s delay BETWEEN successful uploads.
+UPLOADED_ONE=false
+
+# Auto-increment build number. If anything fails before any platform uploads to
+# TestFlight, roll back project.yml and all XcodeGen outputs to their BYTE-EXACT
+# pre-bump state so we don't permanently consume an unused build number. Once any
+# platform upload succeeds, rollback is skipped and recovery instructions are printed.
 #
-# We snapshot the files to unique tempfiles instead of `git checkout --`, because
+# We snapshot the files to a temp directory instead of `git checkout --`, because
 # git-checkout would also discard any pre-existing uncommitted changes the operator
 # may have in these files (e.g. in-progress edits to project.yml or the pbxproj).
 #
 # --no-bump skips both the increment and the snapshot/rollback machinery — the
 # checked-out ref is then the authoritative build number.
 if ! $NO_BUMP; then
-    ORIG_PROJECT_YML=$(mktemp)
-    ORIG_PBXPROJ=$(mktemp)
-    cp project.yml "$ORIG_PROJECT_YML"
-    cp "$PROJECT/project.pbxproj" "$ORIG_PBXPROJ"
+    ORIG_SNAPSHOT_DIR=$(mktemp -d)
+    for f in "${XCODEGEN_FILES[@]}"; do
+        if [ -f "$f" ]; then
+            mkdir -p "$ORIG_SNAPSHOT_DIR/$(dirname "$f")"
+            cp "$f" "$ORIG_SNAPSHOT_DIR/$f"
+        fi
+    done
 
     CURRENT_BUILD=$(grep CURRENT_PROJECT_VERSION project.yml | head -1 | awk '{print $2}')
     NEW_BUILD=$((CURRENT_BUILD + 1))
@@ -214,12 +248,27 @@ if ! $NO_BUMP; then
 
     DEPLOY_SUCCESS=false
     rollback_build_bump() {
+        local f
         if [ "$DEPLOY_SUCCESS" = "false" ]; then
-            echo "↩️  Rolling back build number bump (deploy did not complete)..."
-            cp "$ORIG_PROJECT_YML" project.yml 2>/dev/null || true
-            cp "$ORIG_PBXPROJ" "$PROJECT/project.pbxproj" 2>/dev/null || true
+            if [ "$UPLOADED_ONE" = "true" ]; then
+                echo "⚠️  Skipping build number rollback: at least one platform already uploaded build $NEW_BUILD to TestFlight." >&2
+                echo "    To recover without consuming another build number:" >&2
+                echo "      1. Commit the bumped build files:" >&2
+                echo "         git add ${XCODEGEN_FILES[*]} && git commit -m \"build: bump to build $NEW_BUILD\"" >&2
+                echo "      2. Re-run any failed platform with --no-bump (e.g. ./deploy.sh --macos --no-bump)" >&2
+            else
+                echo "↩️  Rolling back build number bump (deploy did not complete)..."
+                for f in "${XCODEGEN_FILES[@]}"; do
+                    if [ -f "$ORIG_SNAPSHOT_DIR/$f" ]; then
+                        mkdir -p "$(dirname "$f")"
+                        cp "$ORIG_SNAPSHOT_DIR/$f" "$f" 2>/dev/null || true
+                    fi
+                done
+            fi
         fi
-        rm -f "$ORIG_PROJECT_YML" "$ORIG_PBXPROJ"
+        if [ -n "${ORIG_SNAPSHOT_DIR:-}" ]; then
+            rm -rf "$ORIG_SNAPSHOT_DIR"
+        fi
     }
     trap rollback_build_bump EXIT
 else
@@ -358,10 +407,7 @@ EOF
 #   - "product-errors"      : Apple's structured error output
 FAIL_MARKERS="UPLOAD FAILED|Validation failed \(|ERROR ITMS-|product-errors"
 
-# Tracks whether we already uploaded at least one platform — used to decide
-# whether to insert the 60s delay before the next upload. We ONLY delay
-# BETWEEN successful uploads, not before the first one.
-UPLOADED_ONE=false
+# Insert a 60s delay BETWEEN successful uploads (never before the first one).
 inter_upload_delay() {
     if $UPLOADED_ONE; then
         echo "⏳ Waiting 60s before next upload to avoid Apple CDN contention..."
@@ -506,15 +552,15 @@ if $BUILD_MACOS && [ -n "${PKG_PATH:-}" ] && [ -f "$PKG_PATH" ]; then
     fi
 fi
 
-# Commit the build number bump only after all uploads succeed, so a failed deploy
-# doesn't leave a permanently-consumed build number committed to main. DEPLOY_SUCCESS
-# is flipped AFTER `git commit` succeeds — if the commit itself fails (hooks, config
-# issues, etc.) under `set -e`, the EXIT trap still sees DEPLOY_SUCCESS=false and
-# rolls back the pre-commit file changes.
+# Commit the build number bump only after all uploads succeed. DEPLOY_SUCCESS
+# is flipped AFTER `git commit` succeeds — if the commit itself fails (hooks,
+# config issues, etc.) after an upload already succeeded, UPLOADED_ONE=true
+# keeps the EXIT trap from rolling back the consumed build number and prints
+# manual commit instructions instead.
 #
 # --no-bump skips the commit: nothing was bumped.
 if ! $NO_BUMP; then
-    git add project.yml "$PROJECT/project.pbxproj"
+    git add "${XCODEGEN_FILES[@]}"
     git commit -m "build: bump to build $NEW_BUILD"
     DEPLOY_SUCCESS=true
     echo "📝 Committed build number bump"
@@ -525,16 +571,23 @@ fi
 RELEASE_TAG="v${MARKETING_VERSION}-b${NEW_BUILD}"
 RELEASE_COMMIT=$(git rev-parse HEAD)
 RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+CHECKSUM_HEADER="=== $RELEASE_TAG | $RELEASE_DATE | $RELEASE_COMMIT | build $NEW_BUILD | $PLATFORMS_DEPLOYED"
+if $WORKING_TREE_DIRTY; then
+    CHECKSUM_HEADER="${CHECKSUM_HEADER} | dirty"
+fi
+CHECKSUM_HEADER="${CHECKSUM_HEADER} ==="
 {
-    echo "=== $RELEASE_TAG | $RELEASE_DATE | $RELEASE_COMMIT | build $NEW_BUILD | $PLATFORMS_DEPLOYED ==="
+    echo "$CHECKSUM_HEADER"
     printf "%s" "$CHECKSUMS_TEXT"
     echo ""
 } >> "$CHECKSUM_LOG"
 echo "🔐 Recorded SHA-256 checksums in $(basename "$CHECKSUM_LOG")"
 
 # Create an annotated git tag on the release commit (or on HEAD when --no-bump
-# is used) if the tag does not already exist.
-if git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+# is used) unless the working tree was dirty or the tag already exists.
+if $WORKING_TREE_DIRTY; then
+    echo "🏷️  Working tree had uncommitted changes (--allow-dirty); skipping annotated tag $RELEASE_TAG"
+elif git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
     echo "🏷️  Tag $RELEASE_TAG already exists; skipping tag creation"
 else
     TAG_MESSAGE=$(printf "Release %s (build %s)\n\nPlatforms: %s\n\nSHA-256 Checksums:\n%s" \

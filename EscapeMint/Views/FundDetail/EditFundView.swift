@@ -152,6 +152,7 @@ struct EditFundView: View {
                     Button("Delete Fund", role: .destructive) {
                         showDeleteConfirm = true
                     }
+                    .disabled(isSaving)
                 }
             }
             .formStyle(.grouped)
@@ -267,6 +268,7 @@ struct EditFundView: View {
 
     private var identityError: String? {
         fundIdentityValidationError(platform: platform, ticker: ticker)
+            ?? FundDataStore.shared.renameConflict(oldId: fund.id, platform: platform, ticker: ticker)
     }
 
     private var platformAccessibilityHint: String {
@@ -452,6 +454,8 @@ struct EditFundView: View {
     }
 
     private func deleteFund() {
+        guard !isSaving else { return }
+        isSaving = true
         Task {
             await FundDataStore.shared.deleteFund(id: fund.id)
             dismiss()

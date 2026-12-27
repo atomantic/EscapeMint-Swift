@@ -444,6 +444,10 @@ final class EntryFormModel {
         step1ValidationError == nil
     }
 
+    var canAdvanceFromStep2: Bool {
+        !withdrawalIsTooLarge
+    }
+
     var stepTitle: String {
         switch step {
         case 1:
@@ -701,6 +705,14 @@ final class EntryFormModel {
 
     /// Recomputes `equityAfter` from pre-action `equity`, `action`, `amount`, and `isFullExit`.
     func syncEquityAfterFromAmountAndBefore() {
+        if isCash {
+            if let after = projectedCashBalanceAfter {
+                equityAfter = formatDecimal(after)
+            } else {
+                equityAfter = ""
+            }
+            return
+        }
         let before = max(0, parseFormulaValue(equity))
         let amt = abs(parseFormulaValue(amount))
         let after: Double

@@ -89,6 +89,45 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
     }
 
+    func testFailedRenameRestoresTheFundInMemory() async {
+        let config = FundConfig(fund_type: .stock, status: .active)
+        let fund = FundData(platform: "p", ticker: "old", config: config,
+                            entries: [FundEntry(date: "2025-01-01", value: 10)])
+        let fake = FakeFundStore(seed: [fund], failRenames: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let renamed = await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: config)
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.ticker), ["old"])
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.ticker, "old")
+        XCTAssertNotNil(store.lastDiskWriteError)
+    }
+
+    func testFailedRenameRestoresTheFundWhenAnotherSaveLandsAndRereadFails() async {
+        let config = FundConfig(fund_type: .stock, status: .active)
+        let fund = FundData(platform: "p", ticker: "old", config: config,
+                            entries: [FundEntry(date: "2025-01-01", value: 10)])
+        let gate = BatchPersistenceGate()
+        let store = FundDataStore(store: FakeFundStore(seed: [fund], failRenames: true, renameGate: gate))
+        await store.loadIfNeeded()
+
+        let rename = Task { await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: config) }
+        await gate.waitUntilHeld()
+        await store.addFund(FundData(platform: "p", ticker: "other", config: config, entries: []))
+        // The source name stays taken until the rename is known to have been saved.
+        let reused = await store.addFunds([FundData(platform: "p", ticker: "old", config: config, entries: [])])
+        XCTAssertFalse(reused)
+        XCTAssertNotNil(store.renameConflict(oldId: "p-other", platform: "p", ticker: "old"))
+        await gate.release()
+        let renamed = await rename.value
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.ticker).sorted(), ["old", "other"])
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.ticker, "old")
+    }
+
     /// Minimal `FundStoreProtocol` fake backed by an in-memory `[id: FundData]` map.
     private final class FakeFundStore: FundStoreProtocol, @unchecked Sendable {
         private struct State {
@@ -122,6 +161,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
         let failRenames: Bool
+        /// Holds a failing rename, and makes every later directory read fail.
+        let renameGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
         let entryReadDelay: TimeInterval
@@ -130,11 +171,12 @@ final class FundDataStoreInjectionTests: XCTestCase {
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
-             downloadRequested: XCTestExpectation? = nil,
+             downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false,
+             renameGate: BatchPersistenceGate? = nil,
              entryReadDelay: TimeInterval = 0,
-             unreadableEntryIds: Set<String> = [],
-             failRenames: Bool = false) {
+             unreadableEntryIds: Set<String> = []) {
             self.failRenames = failRenames
+            self.renameGate = renameGate
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -224,8 +266,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 return state.funds[id]?.entries
             }
         }
-        func readFundDirectory() async -> FundDirectorySnapshot {
-            lock.withLock { state in
+        func readFundDirectory() async throws -> FundDirectorySnapshot {
+            if renameGate != nil { throw CocoaError(.fileReadUnknown) }
+            return lock.withLock { state in
                 state.readAllCount += 1
                 state.events.append("readFundDirectory")
                 return FundDirectorySnapshot(funds: Array(state.funds.values))
@@ -249,6 +292,14 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
 
         // Mutations
+        func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
+            if let renameGate { await renameGate.hold() }
+            if failRenames { throw CocoaError(.fileWriteOutOfSpace) }
+            for edit in edits {
+                try await writeFund(edit.newFund)
+                if edit.oldId != edit.newFund.id { try await deleteFund(id: edit.oldId) }
+            }
+        }
         func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws {
             let shouldHold = lock.withLock { state in
                 state.events.append("writeFund")
@@ -257,15 +308,6 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 return state.writeCount == 1 && writePersistenceGate != nil
             }
             if shouldHold { await writePersistenceGate?.hold() }
-        }
-        func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
-            if failRenames { throw CocoaError(.fileWriteUnknown) }
-            for edit in edits {
-                lock.withLock { state in
-                    state.funds.removeValue(forKey: edit.oldId)
-                    state.funds[edit.newFund.id] = edit.newFund
-                }
-            }
         }
         func writeFunds(_ funds: [FundData]) async throws {
             lock.withLock { $0.batchWriteCount += 1 }
@@ -1115,6 +1157,67 @@ final class FundDataStoreInjectionTests: XCTestCase {
 
         XCTAssertEqual(interruptedFake.readAllCount, 1, "interrupted targeted reload must fall back to a full directory scan")
         XCTAssertEqual(interruptedStore.summary(byId: a.id)?.currentValue ?? 0, 1600, accuracy: 0.01)
+    }
+
+    func testRecomputePrepopulatesAuditEntriesOffMain() async {
+        let fund = makeFund(platform: "audit", ticker: "pre", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+            FundEntry(date: "2025-01-10", value: 1150, action: .HOLD, dividend: 12),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let store = FundDataStore(store: fake)
+
+        XCTAssertFalse(store.hasCachedAuditEntries, "cache should start empty before first recompute")
+
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.hasCachedAuditEntries, "recomputeWith must pre-populate _auditEntries off-main")
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
+
+        await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-01-20", value: 1300, action: .BUY, amount: 150)
+        )
+        XCTAssertTrue(store.hasCachedAuditEntries, "mutation recompute must pre-populate _auditEntries off-main")
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-20", "2025-01-10", "2025-01-01"])
+
+        #if DEBUG
+        store.seedForPreview([fund], asOfDate: "2025-01-20")
+        XCTAssertFalse(store.hasCachedAuditEntries, "seedForPreview leaves _auditEntries nil for lazy fallback")
+        XCTAssertEqual(store.auditEntries.count, 2)
+        XCTAssertTrue(store.hasCachedAuditEntries, "accessing auditEntries after seedForPreview populates fallback cache")
+        #endif
+    }
+
+    func testStaleRecomputeDoesNotOverwriteNewerAuditEntries() async {
+        let fund = makeFund(platform: "audit", ticker: "race", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let shouldPause = OSAllocatedUnfairLock(initialState: false)
+        let gate = RecomputeGate()
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPause.withLock({ $0 }) { await gate.pauseOnce() }
+        })
+        await store.loadIfNeeded()
+
+        shouldPause.withLock { $0 = true }
+        let older = Task {
+            await store.appendEntry(
+                fundId: fund.id,
+                entry: FundEntry(date: "2025-01-05", value: 1100, action: .BUY, amount: 100)
+            )
+        }
+        await gate.waitForCalls(1)
+
+        await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-01-10", value: 1200, action: .BUY, amount: 100)
+        )
+        await gate.release()
+        _ = await older.value
+
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-05", "2025-01-01"])
     }
 
     // MARK: - Progressive Startup Concurrency
