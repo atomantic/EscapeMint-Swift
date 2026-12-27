@@ -1084,7 +1084,12 @@ final class FundDataStoreTests: XCTestCase {
         let importCoordinator = PortfolioImportCoordinator()
 
         let importError = "Import failed: corrupted backup file"
-        importCoordinator.statusMessage = importError
+        importCoordinator.bannerMessage = BannerMessage(
+            message: importError,
+            severity: .error,
+            copyText: importError,
+            copyLabel: "Copy Error"
+        )
         ContentView.reconcileImportBanner(coordinator: coordinator, importCoordinator: importCoordinator)
         XCTAssertEqual(coordinator.activeBanner?.message, importError)
         XCTAssertEqual(coordinator.activeBanner?.severity, .error)
@@ -1103,7 +1108,7 @@ final class FundDataStoreTests: XCTestCase {
         hostBinding.wrappedValue = nil
         activeDismiss?()
 
-        XCTAssertNil(importCoordinator.statusMessage)
+        XCTAssertNil(importCoordinator.bannerMessage)
         XCTAssertEqual(coordinator.activeBanner?.message, diskWarning)
         XCTAssertEqual(coordinator.activeBanner?.severity, .warning)
         XCTAssertEqual(store.lastDiskWriteError, diskWarning)

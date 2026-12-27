@@ -355,9 +355,15 @@ struct ContentView: View {
             handleDeepLink(url)
         }
         .sheet(isPresented: $showIntroGuide, onDismiss: handleWelcomeDismiss) {
-            WelcomeFlowView(isPresented: $showIntroGuide) { action in
-                pendingWelcomeAction = action
-            }
+            WelcomeFlowView(
+                isPresented: $showIntroGuide,
+                onAction: { action in
+                    pendingWelcomeAction = action
+                },
+                onExploreSampleData: {
+                    await loadSampleDataFromWelcome()
+                }
+            )
         }
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)
@@ -383,7 +389,7 @@ struct ContentView: View {
                 )
             )
         }
-        .onChange(of: importCoordinator.statusMessage, initial: true) { _, _ in
+        .onChange(of: importCoordinator.bannerMessage?.id, initial: true) { _, _ in
             Self.reconcileImportBanner(coordinator: bannerCoordinator, importCoordinator: importCoordinator)
         }
         .banner(bannerCoordinator.binding(isSuppressed: isLocked))
@@ -460,7 +466,7 @@ struct ContentView: View {
         case .importBackup:
             importCoordinator.pickImport(mode: .backupOrFolder)
         case .exploreSampleData:
-            loadSampleDataFromWelcome()
+            Task { await loadSampleDataFromWelcome() }
         case .openStrategyGuide:
             showStrategyGuide = true
         }
@@ -543,48 +549,59 @@ struct ContentView: View {
         coordinator: BannerCoordinator,
         importCoordinator: PortfolioImportCoordinator
     ) {
-        guard let message = importCoordinator.statusMessage else {
+        guard let incoming = importCoordinator.bannerMessage else {
             coordinator.clearSource(RootBannerSource.portfolioImport.rawValue)
             return
         }
-        let lower = message.lowercased()
-        let isError = lower.contains("fail") || lower.contains("couldn")
+        let incomingID = incoming.id
+        let existingOnDismiss = incoming.onDismiss
         let banner = BannerMessage(
+            id: incomingID,
             sourceID: RootBannerSource.portfolioImport.rawValue,
-            message: message,
-            severity: isError ? .error : .success,
-            copyText: isError ? message : nil,
-            copyLabel: "Copy Error",
+            message: incoming.message,
+            severity: incoming.severity,
+            persistent: incoming.isPersistent,
+            copyText: incoming.copyText,
+            copyLabel: incoming.copyLabel,
+            retryLabel: incoming.retryLabel,
+            onRetry: incoming.onRetry,
             onDismiss: {
-                if importCoordinator.statusMessage == message {
-                    importCoordinator.statusMessage = nil
+                if importCoordinator.bannerMessage?.id == incomingID {
+                    importCoordinator.bannerMessage = nil
                 }
+                existingOnDismiss?()
             }
         )
         let presented = coordinator.present(banner)
-        if !presented && !banner.isPersistent && importCoordinator.statusMessage == message {
-            importCoordinator.statusMessage = nil
+        if !presented && !banner.isPersistent && importCoordinator.bannerMessage?.id == incomingID {
+            importCoordinator.bannerMessage = nil
         }
     }
 
-    private func loadSampleDataFromWelcome() {
-        Task {
-            do {
-                let count = try await store.loadTestData()
-                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-                NotificationCenter.default.postSelectDashboard()
-                bannerCoordinator.present(
-                    "Loaded \(count) sample funds",
-                    severity: .success,
-                    sourceID: RootBannerSource.sampleData.rawValue
-                )
-            } catch {
-                bannerCoordinator.present(
-                    "Failed to load sample data",
-                    severity: .error,
-                    sourceID: RootBannerSource.sampleData.rawValue
-                )
-            }
+    private func loadSampleDataFromWelcome() async {
+        let activity = DataActivityTracker.shared
+        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        defer { activity.end() }
+        do {
+            let count = try await store.loadTestData()
+            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            NotificationCenter.default.postSelectDashboard()
+            bannerCoordinator.present(
+                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                severity: .success,
+                sourceID: RootBannerSource.sampleData.rawValue
+            )
+        } catch {
+            let message = "Failed to load sample data. \(error.localizedDescription)"
+            bannerCoordinator.present(
+                message,
+                severity: .error,
+                sourceID: RootBannerSource.sampleData.rawValue,
+                copyText: message,
+                copyLabel: "Copy Error",
+                retryLabel: "Retry",
+                onRetry: { Task { await loadSampleDataFromWelcome() } }
+            )
         }
     }
 
@@ -1035,6 +1052,12 @@ struct MacContentView: View {
                             Text(fund.ticker.uppercased())
                                 .font(.callout)
                                 .foregroundStyle(closed ? Color.textMuted : Color.primary)
+                            if isTestPlatform(fund.platform) {
+                                Text("Demo")
+                                    .font(.caption2).fontWeight(.semibold)
+                                    .tagBadge(background: Color.mint.opacity(0.18))
+                                    .foregroundStyle(.mintDark)
+                            }
                             if !closed {
                                 Spacer()
                                 if let summary = store.summaryMap[fund.id],
