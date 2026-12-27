@@ -285,7 +285,7 @@ struct EditFundView: View {
         case 1:
             let checks: [(String, String, NumericFieldKind)] = [
                 ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .positiveDays),
+                ("Interval", fields.intervalDays, .nonNegativeDays),
                 ("Min DCA", fields.inputMin, .decimal),
                 ("Mid DCA", fields.inputMid, .decimal),
                 ("Max DCA", fields.inputMax, .decimal),
@@ -357,7 +357,7 @@ struct EditFundView: View {
         ]
         if isTradingFund {
             tabs[1] = [
-                (fields.targetApy, .decimal), (fields.intervalDays, .positiveDays), (fields.inputMin, .decimal),
+                (fields.targetApy, .decimal), (fields.intervalDays, .nonNegativeDays), (fields.inputMin, .decimal),
                 (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
             ]
             var optionsChecks: [(String, NumericFieldKind)] = [
@@ -375,20 +375,17 @@ struct EditFundView: View {
     }
 
     /// Save is blocked while the identity is unsafe or any number field can't be read.
-    private var canSave: Bool {
+    var canSave: Bool {
         !tabValidation.hasErrors
     }
 
-    private func save() {
-        guard !isSaving, canSave else { return }
-        isSaving = true
-
+    func updatedConfig() -> FundConfig {
         var config = fund.config
         config.target_apy = (parseDecimalInput(fields.targetApy) ?? 0) / 100
         config.input_min_usd = parseDecimalInput(fields.inputMin) ?? 0
         config.input_mid_usd = parseDecimalInput(fields.inputMid) ?? 0
         config.input_max_usd = parseDecimalInput(fields.inputMax) ?? 0
-        config.interval_days = max(1, parseIntegerInput(fields.intervalDays) ?? 7)
+        config.interval_days = max(0, parseIntegerInput(fields.intervalDays) ?? 7)
         config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct)
         config.min_profit_usd = parseDecimalInput(fields.minProfit) ?? 0
         config.category = category
@@ -404,6 +401,15 @@ struct EditFundView: View {
         config.equity_input = equityInput == .direct ? nil : equityInput
         let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         fields.applyFallback(to: &config, ticker: cleanTicker, mode: .edit(existingEnabled: fund.config.fallback_enabled))
+        return config
+    }
+
+    private func save() {
+        guard !isSaving, canSave else { return }
+        isSaving = true
+
+        let config = updatedConfig()
+        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let platformChanged = cleanPlatform != fund.platform

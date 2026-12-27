@@ -134,7 +134,7 @@ struct CreateFundView: View {
         case 0:
             let checks: [(String, String, NumericFieldKind)] = [
                 ("Target APY", fields.targetApy, .decimal),
-                ("Interval", fields.intervalDays, .positiveDays),
+                ("Interval", fields.intervalDays, .nonNegativeDays),
                 ("Min DCA", fields.inputMin, .decimal),
                 ("Mid DCA", fields.inputMid, .decimal),
                 ("Max DCA", fields.inputMax, .decimal),
@@ -163,7 +163,7 @@ struct CreateFundView: View {
     private var tabValidation: FormTabValidation {
         guard isTradingFund else { return FormTabValidation(invalidTabs: []) }
         let dcaChecks: [(String, NumericFieldKind)] = [
-            (fields.targetApy, .decimal), (fields.intervalDays, .positiveDays), (fields.inputMin, .decimal),
+            (fields.targetApy, .decimal), (fields.intervalDays, .nonNegativeDays), (fields.inputMin, .decimal),
             (fields.inputMid, .decimal), (fields.inputMax, .decimal), (fields.maxAtPct, .decimal),
         ]
         var optionsChecks: [(String, NumericFieldKind)] = [
@@ -554,7 +554,7 @@ struct CreateFundView: View {
         if let v = parseDecimalInput(fields.inputMin) { config.input_min_usd = v }
         if let v = parseDecimalInput(fields.inputMid) { config.input_mid_usd = v }
         if let v = parseDecimalInput(fields.inputMax) { config.input_max_usd = v }
-        if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = v }
+        if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = max(0, v) }
         if let v = parseDecimalInput(fields.minProfit) { config.min_profit_usd = v }
         if parseDecimalInput(fields.maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct) }
         config.accumulate = fields.accumulate

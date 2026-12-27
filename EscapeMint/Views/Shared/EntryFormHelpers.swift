@@ -171,6 +171,7 @@ enum NumericFieldKind: Equatable, Sendable {
         min: FundConfig.dollarDecimalsRange.lowerBound,
         max: FundConfig.dollarDecimalsRange.upperBound
     )
+    static let nonNegativeDays: NumericFieldKind = .boundedInteger(min: 0, max: nil)
     static let positiveDays: NumericFieldKind = .boundedInteger(min: 1, max: nil)
 }
 

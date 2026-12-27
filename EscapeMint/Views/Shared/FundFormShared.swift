@@ -74,7 +74,7 @@ extension FundFormFields {
         locale: Locale = .current
     ) -> Bool {
         var checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .positiveDays), (inputMin, .decimal),
+            (targetApy, .decimal), (intervalDays, .nonNegativeDays), (inputMin, .decimal),
             (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
         ]
         checks.append(contentsOf: extraChecks)
@@ -188,7 +188,7 @@ struct FundDCAFormSection: View {
     private var strategyRows: some View {
         fundFormTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $fields.targetApy, placeholder: useCreatePlaceholders ? "25" : "0", style: style)
         if style == .macCard { fundFormDivider }
-        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .positiveDays, style: style)
+        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .nonNegativeDays, style: style)
     }
 
     @ViewBuilder

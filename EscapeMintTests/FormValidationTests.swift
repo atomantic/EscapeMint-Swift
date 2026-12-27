@@ -43,7 +43,19 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(isValidNumericInput("-1", kind: .dollarDecimals))
         XCTAssertFalse(isValidNumericInput("9", kind: .dollarDecimals))
 
-        // Positive days (Interval, Moving average): >= 1
+        // Non-negative days (Interval): >= 0 (0 disables scheduled DCA reminders)
+        XCTAssertNil(numericInputValidationError("", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("0", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .nonNegativeDays))
+        XCTAssertEqual(numericInputValidationError("-1", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("7.5", kind: .nonNegativeDays), "Not a number")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .nonNegativeDays), "Not a number")
+        XCTAssertTrue(isValidNumericInput("0", kind: .nonNegativeDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .nonNegativeDays))
+
+        // Positive days (Moving average): >= 1
         XCTAssertNil(numericInputValidationError("", kind: .positiveDays))
         XCTAssertNil(numericInputValidationError("1", kind: .positiveDays))
         XCTAssertNil(numericInputValidationError("7", kind: .positiveDays))
@@ -53,6 +65,41 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(numericInputValidationError("abc", kind: .positiveDays), "Not a number")
         XCTAssertFalse(isValidNumericInput("0", kind: .positiveDays))
         XCTAssertFalse(isValidNumericInput("-5", kind: .positiveDays))
+    }
+
+    @MainActor
+    func testEditFundPreservesZeroIntervalRoundTrip() {
+        let zeroIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: FundConfig(
+                fund_type: .crypto,
+                status: .active,
+                target_apy: 0.20,
+                interval_days: 0,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100
+            ),
+            entries: []
+        )
+
+        let view = EditFundView(fund: zeroIntervalFund, onSaved: {})
+        XCTAssertTrue(view.canSave, "Existing fund with interval_days == 0 must remain editable/saveable")
+        XCTAssertEqual(view.updatedConfig().interval_days, 0, "Zero interval_days must round-trip unchanged through Edit Fund")
+
+        var negativeIntervalConfig = zeroIntervalFund.config
+        negativeIntervalConfig.interval_days = -3
+        let negativeIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "neg",
+            config: negativeIntervalConfig,
+            entries: []
+        )
+        let invalidView = EditFundView(fund: negativeIntervalFund, onSaved: {})
+        XCTAssertFalse(invalidView.canSave, "Negative interval_days must remain rejected")
     }
 
     // MARK: - Calc Price/Equity Readiness

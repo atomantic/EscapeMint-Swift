@@ -81,11 +81,13 @@ final class FundFormSharedTests: XCTestCase {
     }
 
     func testNumericFieldsRejectsOutOfRangeIntervalMovingAverageAndDollarDecimals() {
-        for badInterval in ["0", "-5"] {
-            var fields = FundFormFields()
-            fields.intervalDays = badInterval
-            XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected invalid interval \(badInterval)")
-        }
+        var zeroInterval = FundFormFields()
+        zeroInterval.intervalDays = "0"
+        XCTAssertTrue(zeroInterval.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected 0 to be valid as disabled interval")
+
+        var negativeInterval = FundFormFields()
+        negativeInterval.intervalDays = "-5"
+        XCTAssertFalse(negativeInterval.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected negative interval to be invalid")
 
         for badMA in ["0", "-10"] {
             var fields = FundFormFields()
