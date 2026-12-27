@@ -302,12 +302,14 @@ final class OnboardingAndImportTests: XCTestCase {
         let mergeReplacing = await recorder.lastReplacingExisting
         XCTAssertEqual(mergeURL, backupURL)
         XCTAssertEqual(mergeReplacing, false)
-        XCTAssertEqual(coordinator.statusMessage, "Merged 3 fund(s) from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Merged 3 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
 
         await coordinator.performBackupImport(from: backupURL, mode: .replace)
         let replaceReplacing = await recorder.lastReplacingExisting
         XCTAssertEqual(replaceReplacing, true)
-        XCTAssertEqual(coordinator.statusMessage, "Replaced data with 3 fund(s) from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Replaced portfolio with 3 funds from backup")
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
     }
 
     func testPerformDirectoryImportSuccessAndError() async {
@@ -329,8 +331,8 @@ final class OnboardingAndImportTests: XCTestCase {
         await successCoordinator.performDirectoryImport(from: folderURL)
         let recordedDir = await recorder.lastDirectoryURL
         XCTAssertEqual(recordedDir, folderURL)
-        XCTAssertEqual(successCoordinator.statusMessage, "Imported 5 funds from folder")
-        XCTAssertNil(successCoordinator.directoryImportErrorMessage)
+        XCTAssertEqual(successCoordinator.bannerMessage?.message, "Imported 5 funds from folder")
+        XCTAssertEqual(successCoordinator.bannerMessage?.severity, .success)
 
         let failingCoordinator = PortfolioImportCoordinator(
             operations: .init(
@@ -342,7 +344,30 @@ final class OnboardingAndImportTests: XCTestCase {
         )
 
         await failingCoordinator.performDirectoryImport(from: folderURL)
-        XCTAssertEqual(failingCoordinator.directoryImportErrorMessage, "No fund files found")
+        XCTAssertEqual(failingCoordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(failingCoordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(failingCoordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertNotNil(failingCoordinator.bannerMessage?.copyText)
+        XCTAssertTrue(failingCoordinator.bannerMessage?.message.contains("No fund files found") == true)
+    }
+
+    func testPerformBackupImportFailureEmitsPersistentErrorBannerWithCopy() async {
+        let backupURL = URL(fileURLWithPath: "/tmp/escapemint-backup-bad.json")
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 1 },
+                importFromBackupJSON: { _, _ in throw MockImportError.unreadableBackup },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        await coordinator.performBackupImport(from: backupURL, mode: .merge)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.bannerMessage?.copyText, coordinator.bannerMessage?.message)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Invalid backup JSON") == true)
     }
 
     func testReentrantImportRequestsAreIgnoredWhileImporting() async {
@@ -379,6 +404,7 @@ final class OnboardingAndImportTests: XCTestCase {
         // Busy and reset synchronously, before the import task has had a chance to run.
         XCTAssertTrue(coordinator.isImporting)
         XCTAssertTrue(activity.isBusy)
+        XCTAssertEqual(activity.activeOperation, .importBackup)
         XCTAssertNil(coordinator.pendingBackupImportURL)
         XCTAssertNil(coordinator.pendingBackupFundCount)
         XCTAssertFalse(coordinator.pendingBackupCountFailed)
@@ -404,6 +430,7 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(directoryURL)
         XCTAssertFalse(coordinator.isImporting)
         XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
     }
 
     func testImportIsRefusedWhileAnotherOperationHoldsTheSharedSlot() async {
@@ -423,7 +450,10 @@ final class OnboardingAndImportTests: XCTestCase {
             activity: activity
         )
 
-        XCTAssertTrue(activity.begin())
+        XCTAssertTrue(activity.begin(.exportBackup))
+        XCTAssertEqual(activity.activeOperation, .exportBackup)
+        XCTAssertFalse(activity.begin(.clearAllData))
+        XCTAssertEqual(activity.activeOperation, .exportBackup)
         coordinator.pickImport(mode: .backupOrFolder)
         XCTAssertFalse(coordinator.isPresentingFileImporter)
         await coordinator.performDirectoryImport(from: folderURL)
@@ -432,13 +462,17 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(refusedURL)
         XCTAssertFalse(coordinator.isImporting)
         XCTAssertTrue(activity.isBusy)
-        XCTAssertNotNil(coordinator.statusMessage)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
 
         activity.end()
+        XCTAssertNil(activity.activeOperation)
         await coordinator.performDirectoryImport(from: folderURL)
         let importedURL = await recorder.lastDirectoryURL
         XCTAssertEqual(importedURL, folderURL)
         XCTAssertFalse(activity.isBusy)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
     }
 
     func testBackupCheckIsVisibleThroughTheSharedTracker() async {
@@ -499,12 +533,13 @@ final class OnboardingAndImportTests: XCTestCase {
 
         // An import already underway that fails while locked keeps its error hidden until unlock.
         await coordinator.performDirectoryImport(from: folderURL)
-        XCTAssertEqual(coordinator.directoryImportErrorMessage, "No fund files found")
-        XCTAssertFalse(coordinator.isShowingDirectoryImportError)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("No fund files found") == true)
+        XCTAssertFalse(coordinator.isShowingBanner)
 
         // Unlocking unsuppresses presentation so the deferred error surfaces.
         coordinator.setPresentationSuppressed(false)
-        XCTAssertTrue(coordinator.isShowingDirectoryImportError)
+        XCTAssertTrue(coordinator.isShowingBanner)
     }
 
     func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {
@@ -546,6 +581,54 @@ final class OnboardingAndImportTests: XCTestCase {
         await coordinator.validateBackupImport(from: backupURL, token: freshToken)
         XCTAssertEqual(coordinator.pendingBackupFundCount, 5)
         XCTAssertTrue(coordinator.isShowingRestoreAlert)
+    }
+
+    func testSampleDataBannerRemovalSurfacesErrorWithWorkingRetry() async {
+        actor AttemptCounter {
+            var attempts = 0
+            func next() -> Int {
+                attempts += 1
+                return attempts
+            }
+        }
+
+        let counter = AttemptCounter()
+        let activity = DataActivityTracker()
+        var removedCount: Int?
+        var capturedError: Error?
+        var capturedRetry: (@MainActor () -> Void)?
+        let retrySucceeded = expectation(description: "retry succeeded")
+
+        await SampleDataBanner.performRemoval(
+            activity: activity,
+            deleteTestFunds: {
+                let attempt = await counter.next()
+                if attempt == 1 {
+                    throw MockImportError.directoryFailed
+                }
+                return 5
+            },
+            onRemoved: { count in
+                removedCount = count
+                retrySucceeded.fulfill()
+            },
+            onError: { error, retry in
+                capturedError = error
+                capturedRetry = retry
+            }
+        )
+
+        XCTAssertNil(removedCount)
+        XCTAssertNotNil(capturedError)
+        XCTAssertNotNil(capturedRetry)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+
+        capturedRetry?()
+        await fulfillment(of: [retrySucceeded], timeout: 5)
+        XCTAssertEqual(removedCount, 5)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
     }
 
     // MARK: - Backup Export Coordinator

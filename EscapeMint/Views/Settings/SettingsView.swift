@@ -82,22 +82,22 @@ struct SettingsView: View {
                     onDismiss: { notifications.permissionDeniedMessage = nil }
                 )
             }
-            .onChange(of: importCoordinator.statusMessage) { _, message in
-                guard let message else { return }
-                let isError = message.lowercased().contains("fail") || message.lowercased().contains("couldn")
-                presentBanner(
-                    message,
-                    severity: isError ? .error : .success,
-                    copyText: isError ? message : nil,
-                    copyLabel: "Copy Error"
-                )
-                importCoordinator.statusMessage = nil
+            .onChange(of: importCoordinator.bannerMessage?.id) { _, _ in
+                guard let incoming = importCoordinator.bannerMessage else { return }
+                presentBanner(incoming)
+                importCoordinator.bannerMessage = nil
             }
             .banner($activeBanner)
             .sheet(isPresented: $showWelcomeFlow, onDismiss: handleWelcomeDismiss) {
-                WelcomeFlowView(isPresented: $showWelcomeFlow) { action in
-                    pendingWelcomeAction = action
-                }
+                WelcomeFlowView(
+                    isPresented: $showWelcomeFlow,
+                    onAction: { action in
+                        pendingWelcomeAction = action
+                    },
+                    onExploreSampleData: {
+                        await loadTestDataFromWelcome()
+                    }
+                )
             }
             .sheet(isPresented: $showStrategyGuide) {
                 IntroGuideView(isPresented: $showStrategyGuide)
@@ -111,7 +111,9 @@ struct SettingsView: View {
             }
             #endif
             .sheet(item: $backupShareItem) { item in
-                ShareSheetView(items: [item.url])
+                ShareSheetView(items: [item.url]) { completed, error in
+                    handleShareExportCompletion(completed: completed, error: error)
+                }
             }
             .alert("Clear All Data?", isPresented: $showClearConfirm) {
                 Button("Cancel", role: .cancel) {}
@@ -341,16 +343,26 @@ struct SettingsView: View {
                 importCoordinator.pickImport(mode: .backupJSONOnly)
             } label: {
                 if importCoordinator.isCheckingBackup {
-                    ProgressView("Checking backup…")
+                    dataActionProgressLabel("Checking backup…")
                 } else {
-                    Label("Import from Backup (.json)", systemImage: "square.and.arrow.down")
+                    dataActionRowLabel(
+                        title: "Import from Backup (.json)",
+                        systemImage: "square.and.arrow.down",
+                        activeTitle: "Importing backup…",
+                        isActive: importCoordinator.isImporting || activity.activeOperation == .importBackup
+                    )
                 }
             }
             .disabled(isDataBusy)
             Button {
                 exportBackup()
             } label: {
-                Label("Export Backup (.json)", systemImage: "square.and.arrow.up")
+                dataActionRowLabel(
+                    title: "Export Backup (.json)",
+                    systemImage: "square.and.arrow.up",
+                    activeTitle: "Exporting backup…",
+                    isActive: activity.activeOperation == .exportBackup
+                )
             }
             .disabled(isDataBusy)
         }
@@ -359,21 +371,36 @@ struct SettingsView: View {
             Button {
                 showLoadTestConfirm = true
             } label: {
-                Label("Load Test Data", systemImage: "flask.fill")
+                dataActionRowLabel(
+                    title: "Load Test Data",
+                    systemImage: "flask.fill",
+                    activeTitle: "Loading test data…",
+                    isActive: activity.activeOperation == .loadTestData
+                )
             }
             .disabled(isDataBusy)
             if testFundCount > 0 {
                 Button(role: .destructive) {
                     showRemoveTestConfirm = true
                 } label: {
-                    Label("Remove Test Data", systemImage: "trash")
+                    dataActionRowLabel(
+                        title: "Remove Test Data",
+                        systemImage: "trash",
+                        activeTitle: "Removing test data…",
+                        isActive: activity.activeOperation == .removeTestData
+                    )
                 }
                 .disabled(isDataBusy)
             }
             Button(role: .destructive) {
                 showClearConfirm = true
             } label: {
-                Label("Clear All Data", systemImage: "xmark.bin.fill")
+                dataActionRowLabel(
+                    title: "Clear All Data",
+                    systemImage: "xmark.bin.fill",
+                    activeTitle: "Clearing data…",
+                    isActive: activity.activeOperation == .clearAllData
+                )
             }
             .disabled(fundCount == 0 || isDataBusy)
         }
@@ -455,6 +482,36 @@ struct SettingsView: View {
         #endif
     }
 
+    @ViewBuilder
+    private func dataActionProgressLabel(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func dataActionRowLabel(
+        title: String,
+        systemImage: String,
+        activeTitle: String,
+        isActive: Bool
+    ) -> some View {
+        if isActive {
+            dataActionProgressLabel(activeTitle)
+        } else {
+            Label(title, systemImage: systemImage)
+        }
+    }
+
+    private func presentBanner(_ incoming: BannerMessage) {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
     private func presentBanner(
         _ message: String,
         severity: BannerSeverity,
@@ -465,7 +522,7 @@ struct SettingsView: View {
         onRetry: (@MainActor () -> Void)? = nil,
         onDismiss: (@MainActor () -> Void)? = nil
     ) {
-        let incoming = BannerMessage(
+        presentBanner(BannerMessage(
             message: message,
             severity: severity,
             persistent: persistent,
@@ -474,10 +531,7 @@ struct SettingsView: View {
             retryLabel: retryLabel,
             onRetry: onRetry,
             onDismiss: onDismiss
-        )
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
-        }
+        ))
     }
 
     private func syncWithICloud() {
@@ -542,16 +596,35 @@ struct SettingsView: View {
 
     /// Runs one data operation at a time, ignoring requests made while another is in flight.
     /// Busy state is set synchronously so a double tap can't start a second task.
-    private func runDataOperation(_ operation: @escaping @MainActor () async -> Void) {
-        guard !activity.isCheckingBackup, activity.begin() else { return }
+    private func runDataOperation(
+        _ kind: DataOperationKind,
+        _ operation: @escaping @MainActor () async -> Void
+    ) {
+        guard !activity.isCheckingBackup, activity.begin(kind) else { return }
         Task {
             defer { activity.end() }
             await operation()
         }
     }
 
+    private func handleShareExportCompletion(completed: Bool, error: Error?) {
+        if let error, !Self.isUserCancellation(error) {
+            let message = "Export failed. \(error.localizedDescription)"
+            presentBanner(
+                message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error",
+                retryLabel: "Retry",
+                onRetry: { exportBackup() }
+            )
+        } else if completed {
+            presentBanner("Backup saved", severity: .success)
+        }
+    }
+
     private func exportBackup() {
-        runDataOperation {
+        runDataOperation(.exportBackup) {
             do {
                 #if os(macOS)
                 let outcome = try await exportCoordinator.exportBackup()
@@ -578,31 +651,41 @@ struct SettingsView: View {
     }
 
     private func loadTestData() {
-        runDataOperation {
-            do {
-                let count = try await FundDataStore.shared.loadTestData()
-                UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-                await refreshStats()
-                presentBanner("Created \(count) test funds with simulated DCA history", severity: .success)
-            } catch {
-                presentBanner(
-                    "Failed to load test data",
-                    severity: .error,
-                    copyText: "Failed to load test data: \(error.localizedDescription)",
-                    copyLabel: "Copy Error",
-                    retryLabel: "Retry",
-                    onRetry: { loadTestData() }
-                )
-            }
+        runDataOperation(.loadTestData) {
+            await executeLoadTestData()
+        }
+    }
+
+    private func loadTestDataFromWelcome() async {
+        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        defer { activity.end() }
+        await executeLoadTestData()
+    }
+
+    private func executeLoadTestData() async {
+        do {
+            let count = try await FundDataStore.shared.loadTestData()
+            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            await refreshStats()
+            presentBanner("Created \(count) test \(count == 1 ? "fund" : "funds") with simulated DCA history", severity: .success)
+        } catch {
+            presentBanner(
+                "Failed to load test data",
+                severity: .error,
+                copyText: "Failed to load test data: \(error.localizedDescription)",
+                copyLabel: "Copy Error",
+                retryLabel: "Retry",
+                onRetry: { loadTestData() }
+            )
         }
     }
 
     private func removeTestData() {
-        runDataOperation {
+        runDataOperation(.removeTestData) {
             do {
                 let count = try await FundDataStore.shared.deleteTestFunds()
                 await refreshStats()
-                presentBanner("Deleted \(count) test fund(s)", severity: .success)
+                presentBanner("Removed \(count) test \(count == 1 ? "fund" : "funds")", severity: .success)
             } catch {
                 presentBanner(
                     "Failed to remove test data",
@@ -625,7 +708,7 @@ struct SettingsView: View {
     }
 
     private func clearDataWithBackup() {
-        runDataOperation {
+        runDataOperation(.clearAllData) {
             do {
                 let result = try await FundDataStore.shared.clearAllDataWithBackup()
                 await refreshStats()
@@ -634,7 +717,7 @@ struct SettingsView: View {
                     NSWorkspace.shared.activateFileViewerSelecting([backupURL])
                     #endif
                     presentBanner(
-                        "Backed up \(result.count) fund(s) to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared",
+                        "Backed up \(result.count) \(result.count == 1 ? "fund" : "funds") to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared",
                         severity: .info,
                         persistent: true,
                         copyText: backupURL.path(percentEncoded: false),
@@ -895,9 +978,17 @@ final class BackupExportCoordinator {
 #if os(iOS)
 struct ShareSheetView: UIViewControllerRepresentable {
     let items: [Any]
+    var onComplete: (@MainActor @Sendable (Bool, Error?) -> Void)? = nil
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let onComplete = onComplete
+        controller.completionWithItemsHandler = { _, completed, _, error in
+            Task { @MainActor in
+                onComplete?(completed, error)
+            }
+        }
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
@@ -905,6 +996,7 @@ struct ShareSheetView: UIViewControllerRepresentable {
 #else
 struct ShareSheetView: View {
     let items: [Any]
+    var onComplete: (@MainActor @Sendable (Bool, Error?) -> Void)? = nil
 
     var body: some View {
         Text("Use the save dialog to export.")
