@@ -136,14 +136,14 @@ struct FundDetailView: View {
                     } label: {
                         Text("Dashboard").font(.caption).foregroundStyle(.mint)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
                     Button {
                         NotificationCenter.default.postSelectPlatform(name: fund.platform)
                     } label: {
                         Text(fund.platform.capitalized).font(.caption).foregroundStyle(.mint)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
                     Text(fund.ticker.uppercased()).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                     Spacer()
@@ -152,13 +152,13 @@ struct FundDetailView: View {
                             .font(.callout).fontWeight(.medium)
                             .foregroundStyle(.textSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain)
                     Button { showAddEntry = true } label: {
                         Label("Take Action", systemImage: "plus.circle.fill")
                             .font(.callout).fontWeight(.medium)
                             .foregroundStyle(.mint)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain)
                 }
                 .padding(.bottom, 4)
                 #endif
@@ -465,10 +465,8 @@ struct FundDetailView: View {
                 .font(.caption2).fontWeight(.medium)
                 .foregroundStyle(.mint)
         }
+        .buttonStyle(.accessiblePlain)
         .disabled(isRecalculating)
-        #if os(macOS)
-        .buttonStyle(.plain)
-        #endif
     }
 
     @ViewBuilder
@@ -580,7 +578,7 @@ struct FundDetailView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.callout).foregroundStyle(.mint)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .accessibilityLabel("Configure Columns")
                 .popover(isPresented: $showColumnConfig) {
                     columnConfigPopover(fund)
@@ -592,6 +590,7 @@ struct FundDetailView: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.callout).foregroundStyle(.mint)
                 }
+                .buttonStyle(.accessiblePlain)
                 .accessibilityLabel("Configure Columns")
                 .sheet(isPresented: $showColumnConfig) {
                     columnConfigSheet(fund)
@@ -707,10 +706,8 @@ struct FundDetailView: View {
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.caption2)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .disabled(index <= 0)
                 .opacity(index <= 0 ? 0.3 : 1)
                 .accessibilityLabel("Move \(col.label) up")
@@ -721,10 +718,8 @@ struct FundDetailView: View {
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.caption2)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .disabled(index >= totalCount - 1)
                 .opacity(index >= totalCount - 1 ? 0.3 : 1)
                 .accessibilityLabel("Move \(col.label) down")
@@ -747,7 +742,7 @@ struct FundDetailView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.mint)
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
             }
             .padding(.bottom, 4)
             List {

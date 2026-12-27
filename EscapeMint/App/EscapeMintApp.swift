@@ -1007,8 +1007,9 @@ struct MacContentView: View {
                     Button("Retry Live Sync") {
                         ICloudSyncMonitor.shared.retryMonitoring()
                     }
-                    .buttonStyle(.link)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     .font(.caption2)
+                    .foregroundStyle(.mint)
                 }
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
@@ -1131,10 +1132,8 @@ struct MacContentView: View {
             } label: {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
                     .font(.caption2).foregroundStyle(.textMuted)
-                    .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain)
             .accessibilityLabel(isCollapsed ? "Expand \(platform.capitalized)" : "Collapse \(platform.capitalized)")
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
@@ -1168,9 +1167,8 @@ struct MacContentView: View {
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(isSelected ? Color.mint : .clear, lineWidth: 1)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain(alignment: .leading))
             .accessibilityLabel("\(platform.capitalized), \(count) \(closed ? "closed" : "active") funds")
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .accessibilityHint("Shows \(platform.capitalized) platform overview")

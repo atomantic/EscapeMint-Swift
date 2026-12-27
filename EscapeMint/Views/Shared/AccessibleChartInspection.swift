@@ -189,7 +189,7 @@ struct ChartReadoutBanner: View {
                 .background(Color.bgCard.opacity(0.8))
                 .clipShape(.rect(cornerRadius: 4))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain)
             .focusable(false)
             .keyboardShortcut(.escape, modifiers: [])
             .fixedSize()

@@ -712,7 +712,7 @@ struct DashboardView: View, SizeClassAware {
                         .font(.caption)
                         .foregroundStyle(.warningText)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
                     Spacer()
                 }

@@ -68,7 +68,7 @@ struct BacktestTransactions: View {
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.accessiblePlain(alignment: .leading))
                                 .accessibilityLabel("Date")
                                 .accessibilityValue(sortOrder == .asc ? "Ascending" : "Descending")
                                 .accessibilityHint("Toggles sort order")

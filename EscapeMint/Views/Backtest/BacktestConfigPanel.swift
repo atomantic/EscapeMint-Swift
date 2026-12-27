@@ -405,7 +405,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .fixedSize(horizontal: true, vertical: false)
                             .tagBadge(background: Color.orange.opacity(0.16))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain)
                     .accessibilityLabel("Normalize allocation to 100 percent")
                     .accessibilityIdentifier("btn-normalize-allocation")
                 }
@@ -702,7 +702,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .stroke(draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .accessibilityLabel("Accumulate mode")
                 .accessibilityAddTraits(draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-accumulate")
@@ -729,7 +729,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .stroke(!draftConfig.accumulate ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
                     }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .accessibilityLabel("Harvest mode")
                 .accessibilityAddTraits(!draftConfig.accumulate ? .isSelected : [])
                 .accessibilityIdentifier("btn-harvest")

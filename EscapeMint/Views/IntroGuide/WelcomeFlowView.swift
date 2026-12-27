@@ -308,7 +308,7 @@ struct WelcomeFlowView: View {
                     .foregroundStyle(.mint)
                     .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain)
             .disabled(isLoadingSampleData)
         }
     }
@@ -401,7 +401,7 @@ struct WelcomeFlowView: View {
                             .font(.callout)
                             .foregroundStyle(.textSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain(alignment: .leading))
                     .disabled(isLoadingSampleData)
                 }
 
@@ -415,7 +415,7 @@ struct WelcomeFlowView: View {
                             .font(.callout)
                             .foregroundStyle(.textMuted)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.accessiblePlain)
                     .disabled(isLoadingSampleData)
                     .padding(.trailing, 12)
 
