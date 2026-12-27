@@ -278,12 +278,12 @@ struct FundDetailView: View {
         }
         if config.margin_enabled == true {
             Text("Margin")
-                .foregroundStyle(.blue)
-                .tagBadge(background: Color.blue.opacity(0.2))
+                .foregroundStyle(.infoText)
+                .tagBadge(background: Color.infoText.opacity(0.15))
         }
         if let acc = config.accumulate {
             Text(acc ? "Accumulate" : "Harvest")
-                .foregroundStyle(acc ? .mint : .orange)
+                .foregroundStyle(acc ? .mint : .warningText)
         }
     }
 
@@ -305,7 +305,7 @@ struct FundDetailView: View {
         if config.margin_enabled == true,
            let marginAvail = fund.entries.last?.margin_available, marginAvail > 0 {
             Text("Margin: \(formatCurrency(marginAvail, decimals: config.dollarDec))")
-                .foregroundStyle(.blue)
+                .foregroundStyle(.infoText)
         }
     }
 
@@ -613,9 +613,7 @@ struct FundDetailView: View {
                         Label("Add Entry", systemImage: "plus.circle.fill")
                             .font(.caption).fontWeight(.medium)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.accentFill)
-                    .foregroundStyle(Color.onAccentFill)
+                    .prominentMintButton()
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)
@@ -1074,7 +1072,7 @@ private struct EntryRowView: View, Equatable {
             if let div = entry.dividend { Text(formatCurrency(div, decimals: d)).foregroundStyle(.mint) }
             else { Self.dash }
         case "expense":
-            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundStyle(.red) }
+            if let e = entry.expense { Text(formatCurrency(e, decimals: d)).foregroundStyle(.destructiveText) }
             else { Self.dash }
         case "cash_interest":
             if let ci = entry.cash_interest { Text(formatCurrency(ci, decimals: d)).foregroundStyle(.mint) }
@@ -1092,7 +1090,7 @@ private struct EntryRowView: View, Equatable {
             if let ma = entry.margin_available { Text(formatCurrency(ma, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "margin_borrowed":
-            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundStyle(.orange) }
+            if let mb = entry.margin_borrowed { Text(formatCurrency(mb, decimals: d)).foregroundStyle(.warningText) }
             else { Self.dash }
         case "notes":
             if let n = entry.notes, !n.isEmpty { Text(n).foregroundStyle(.textMuted).lineLimit(3) }
@@ -1104,10 +1102,10 @@ private struct EntryRowView: View, Equatable {
             if let ep = entry.entry_price { Text(formatCurrency(ep, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "fee":
-            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundStyle(.red) }
+            if let f = entry.fee { Text(formatCurrency(f, decimals: d)).foregroundStyle(.destructiveText) }
             else { Self.dash }
         case "margin_locked":
-            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundStyle(.orange) }
+            if let ml = entry.margin_locked { Text(formatCurrency(ml, decimals: d)).foregroundStyle(.warningText) }
             else { Self.dash }
         case "liquidation_price":
             if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundStyle(.textSecondary) }
@@ -1141,7 +1139,7 @@ private struct EntryRowView: View, Equatable {
             } else { Self.dash }
         case "sum_expense":
             if let c = computed, c.sumExpenses > 0 {
-                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundStyle(.red)
+                Text(formatCurrency(c.sumExpenses, decimals: d)).foregroundStyle(.destructiveText)
             } else { Self.dash }
         case "sum_extracted":
             if let c = computed, c.sumExtracted > 0 {

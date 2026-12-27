@@ -111,7 +111,7 @@ struct ActionableFundsBanner: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Image(systemName: "bell.badge.fill")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.warningText)
                             .accessibilityHidden(true)
                         Text(Self.headerTitle(count: headerCount))
                             .font(.headline).foregroundStyle(.textPrimary)
@@ -227,7 +227,7 @@ struct ActionableFundCard: View {
                     .font(.caption).foregroundStyle(.textSecondary)
             }
             Text(statusText)
-                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .orange : .textSecondary)
+                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .warningText : .textSecondary)
             if !actionableFund.needsCashDeposit {
                 Text("\(actionableFund.intervalDays)d interval")
                     .font(.caption2).foregroundStyle(.textSecondary)

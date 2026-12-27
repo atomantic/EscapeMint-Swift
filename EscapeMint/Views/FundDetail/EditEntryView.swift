@@ -140,7 +140,7 @@ struct EditEntryView: View {
                         .foregroundStyle(.textPrimary)
                 } else {
                     Text("—")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.destructiveText)
                 }
             }
         } header: {

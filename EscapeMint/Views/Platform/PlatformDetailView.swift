@@ -170,8 +170,7 @@ struct PlatformDetailView: View {
                 Label("Add Fund", systemImage: "plus.circle.fill")
                     .font(.callout).fontWeight(.medium)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.mint)
+            .prominentMintButton()
         }
     }
 
@@ -192,8 +191,7 @@ struct PlatformDetailView: View {
             Button { showCreateFund = true } label: {
                 Label("Add Fund", systemImage: "plus.circle.fill")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.mint)
+            .prominentMintButton()
         }
         .frame(maxWidth: .infinity, minHeight: 240)
         .padding()
@@ -233,7 +231,7 @@ struct PlatformDetailView: View {
         LazyVGrid(columns: cols, spacing: 10) {
             StatBox(label: "Cash", value: formatCurrency(snapshot.totalCash))
             StatBox(label: "Dividends", value: formatCurrency(snapshot.totalDividends), color: snapshot.totalDividends > 0 ? .mint : .textMuted, trend: snapshot.totalDividends > 0 ? .inflow : .neutral)
-            StatBox(label: "Expenses", value: formatCurrency(snapshot.totalExpenses), color: snapshot.totalExpenses > 0 ? .red : .textMuted, trend: snapshot.totalExpenses > 0 ? .outflow : .neutral)
+            StatBox(label: "Expenses", value: formatCurrency(snapshot.totalExpenses), color: snapshot.totalExpenses > 0 ? .destructiveText : .textMuted, trend: snapshot.totalExpenses > 0 ? .outflow : .neutral)
             StatBox(label: "Interest", value: formatCurrency(snapshot.totalInterest), color: snapshot.totalInterest > 0 ? .mint : .textMuted, trend: snapshot.totalInterest > 0 ? .inflow : .neutral)
             StatBox(label: "Funds", value: "\(snapshot.activeSummaries.count) / \(snapshot.closedSummaries.count)")
         }

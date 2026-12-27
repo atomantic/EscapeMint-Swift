@@ -1033,11 +1033,11 @@ final class FundDataStoreTests: XCTestCase {
     func testInlineFeedbackViewSeverityFormatting() {
         let readErrorView = InlineFeedbackView(message: "Could not read folder", severity: .error)
         XCTAssertEqual(readErrorView.accessibilityText, "Error: Could not read folder")
-        XCTAssertEqual(BannerSeverity.error.inlineForegroundColor, .red)
+        XCTAssertEqual(BannerSeverity.error.inlineForegroundColor, .destructiveText)
 
         let monitoringWarningView = InlineFeedbackView(message: "Live sync unavailable", severity: .warning)
         XCTAssertEqual(monitoringWarningView.accessibilityText, "Warning: Live sync unavailable")
-        XCTAssertEqual(BannerSeverity.warning.inlineForegroundColor, .orange)
+        XCTAssertEqual(BannerSeverity.warning.inlineForegroundColor, .warningText)
     }
 
     func testRootBannerReconciliationRetainsCompetingDiskWriteAndManualSyncErrors() {

@@ -145,7 +145,7 @@ struct GuidedAddEntryContent: View {
                     .fontWeight(.semibold)
                     .padding(.horizontal, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentMintButton()
                 .disabled(
                     isSaving
                         || !model.currentStepNumbersValid
@@ -160,7 +160,7 @@ struct GuidedAddEntryContent: View {
                         .fontWeight(.semibold)
                         .padding(.horizontal, 6)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentMintButton()
                 .disabled(isSaving || !model.canSave)
             }
         }
@@ -329,7 +329,7 @@ private struct BigDollarInput: View {
             if let displayError {
                 Text(displayError)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.destructiveText)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
             }
@@ -549,7 +549,7 @@ private struct GuidedStep2: View {
                     if isCash && withdrawalIsTooLarge {
                         Text(cashWithdrawalTooLargeMessage)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.destructiveText)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 4)
@@ -604,7 +604,7 @@ private struct GuidedStep2: View {
                 } else {
                     Text("—")
                         .font(.subheadline).fontWeight(.medium)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.destructiveText)
                 }
             }
             .padding(.horizontal, 14)
@@ -758,7 +758,7 @@ private struct GuidedStep3: View {
                     if isCash && withdrawalIsTooLarge {
                         Text(cashWithdrawalTooLargeMessage)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.destructiveText)
                             .padding(.horizontal, 4)
                     }
                 }
@@ -877,7 +877,7 @@ private struct GuidedStep3: View {
             summaryRow(
                 "Cash Balance After ($)",
                 value: "—",
-                color: .red
+                color: .destructiveText
             )
         } else {
             NumericFieldRow(label: isCash ? "Cash Balance After ($)" : "Equity after ($)", placeholder: "0.00", text: $equityAfter)

@@ -225,6 +225,10 @@ struct ChartReadoutBanner: View {
         } else {
             Circle()
                 .fill(line.color)
+                .overlay {
+                    Circle()
+                        .stroke(Color.controlBorder, lineWidth: 0.75)
+                }
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
         }

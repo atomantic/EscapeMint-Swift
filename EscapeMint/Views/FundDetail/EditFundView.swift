@@ -221,7 +221,7 @@ struct EditFundView: View {
             if let identityError {
                 Label(identityError, systemImage: "exclamationmark.triangle")
                     .font(.callout)
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(.destructiveText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

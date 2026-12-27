@@ -134,6 +134,30 @@ extension Color {
         dark: Color(red: 153/255, green: 27/255, blue: 27/255)     // red-800
     )
     static let bannerBorder = Color.white.opacity(0.18)
+
+    /// Dark translucent pill fills over semantic banner backgrounds so Copy and Retry
+    /// pills exceed WCAG 2.2 SC 1.4.3 (>= 8.12:1 with white text across all severities).
+    static let bannerPillFill = Color(
+        light: Color.black.opacity(0.28),
+        dark: Color.black.opacity(0.28),
+        lightHighContrast: Color.black.opacity(0.42),
+        darkHighContrast: Color.black.opacity(0.42)
+    )
+    static let bannerPillEmphasisFill = Color(
+        light: Color.black.opacity(0.40),
+        dark: Color.black.opacity(0.40),
+        lightHighContrast: Color.black.opacity(0.55),
+        darkHighContrast: Color.black.opacity(0.55)
+    )
+
+    /// Unfilled track color for custom sliders and inactive step indicators
+    /// (>= 3.63:1 against `bg` and `bgCard` in Light and Dark modes).
+    static let sliderTrackBackground = Color(
+        light: Color(red: 118/255, green: 132/255, blue: 152/255),          // #768498
+        dark: Color(red: 110/255, green: 128/255, blue: 152/255),           // #6E8098
+        lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255), // #475569
+        darkHighContrast: Color(red: 148/255, green: 163/255, blue: 184/255) // #94A3B8
+    )
 }
 
 // MARK: - ShapeStyle Theme Accessors
@@ -141,15 +165,17 @@ extension Color {
 /// Forward app `Color` palette tokens onto `ShapeStyle` so callers can use
 /// concise dot-syntax in `ShapeStyle`-based modifiers (e.g. `.foregroundStyle(.textPrimary)`).
 /// Shared tokens (`mint`, `brandMint`, `accentFill`, `onAccentFill`, `mintDark`,
-/// `bgInput`, `textSecondary`) are forwarded in `Shared/DesignTokens.swift`.
+/// `destructiveText`, `destructiveFill`, `warningText`, `infoText`, `bgInput`,
+/// `textSecondary`) are forwarded in `Shared/DesignTokens.swift`.
 extension ShapeStyle where Self == Color {
     // Backgrounds
     static var bg: Color { Color.bg }
     static var bgCard: Color { Color.bgCard }
 
-    // Borders
+    // Borders & tracks
     static var controlBorder: Color { Color.controlBorder }
     static var cardBorder: Color { Color.cardBorder }
+    static var sliderTrackBackground: Color { Color.sliderTrackBackground }
 
     // Text
     static var textPrimary: Color { Color.textPrimary }
@@ -174,6 +200,8 @@ extension ShapeStyle where Self == Color {
     static var bannerWarning: Color { Color.bannerWarning }
     static var bannerError: Color { Color.bannerError }
     static var bannerBorder: Color { Color.bannerBorder }
+    static var bannerPillFill: Color { Color.bannerPillFill }
+    static var bannerPillEmphasisFill: Color { Color.bannerPillEmphasisFill }
 }
 
 // MARK: - Chart Color Palettes
@@ -186,6 +214,7 @@ extension Color {
     ]
 
     /// Distinct adaptive hues for per-fund time-series series, cycled by index.
+    /// Every entry meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) on `bg` and `bgCard`.
     static let fundPalette: [Color] = [
         .chartBlue, .mint, .chartOrange, .chartPurple, .chartPink,
         .chartCyan, .chartAmber, .chartGreen, .chartRed, .chartIndigo
@@ -415,6 +444,19 @@ extension View {
                 alignment: alignment
             )
             .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Prominent Accent Buttons
+
+extension View {
+    /// Standardized prominent primary button using `accentFill` background and
+    /// `onAccentFill` foreground (>= 6.44:1 standard, >= 6.99:1 Increase Contrast).
+    func prominentMintButton() -> some View {
+        self
+            .buttonStyle(.borderedProminent)
+            .tint(.accentFill)
+            .foregroundStyle(.onAccentFill)
     }
 }
 

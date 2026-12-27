@@ -710,7 +710,7 @@ struct DashboardView: View, SizeClassAware {
                             systemImage: "bell.badge"
                         )
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warningText)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
@@ -888,8 +888,7 @@ struct DashboardView: View, SizeClassAware {
                         .font(.callout).fontWeight(.medium)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.mint)
+            .prominentMintButton()
             .help("Add Fund")
             .accessibilityLabel("Add Fund")
         }

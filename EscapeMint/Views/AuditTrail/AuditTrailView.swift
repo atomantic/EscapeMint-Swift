@@ -341,7 +341,7 @@ struct AuditTrailView: View {
             let netFlow = s.buys - s.sells
             MetricCard(label: "Entries", value: "\(s.entries.count)")
             MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .red, trend: s.sells > 0 ? .outflow : .neutral)
+            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .destructiveText, trend: s.sells > 0 ? .outflow : .neutral)
             MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
             MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
         } else {
@@ -488,7 +488,7 @@ struct AuditTrailView: View {
             } else {
                 Image(systemName: isDateRangeInverted ? "calendar.badge.exclamationmark" : "line.3.horizontal.decrease.circle")
                     .font(.largeTitle)
-                    .foregroundStyle(isDateRangeInverted ? .orange : .mint)
+                    .foregroundStyle(isDateRangeInverted ? .warningText : .mint)
                     .accessibilityHidden(true)
                 Text(isDateRangeInverted ? "Invalid date range" : "No matching entries")
                     .font(.title2).fontWeight(.semibold).foregroundStyle(.textPrimary)
@@ -502,8 +502,7 @@ struct AuditTrailView: View {
                 .multilineTextAlignment(.center)
                 if hasActiveFilters {
                     Button("Clear Filters") { clearFilters() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.accentFill)
+                        .prominentMintButton()
                 }
             }
         }
