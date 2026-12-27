@@ -11,6 +11,7 @@ struct NumericFieldRow: View {
     var sign: String? = nil
 
     @FocusState private var isFocused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var validationError: String? {
         isValidFormulaInput(text) ? nil : "Check number"
@@ -27,48 +28,41 @@ struct NumericFieldRow: View {
     }
 
     var body: some View {
-        HStack {
-            Text(label)
-                .foregroundStyle(.textPrimary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityHidden(true)
-            Spacer()
-            if let sign {
-                Text(sign)
-                    .foregroundStyle(.textMuted)
-                    .font(.callout)
-            }
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
-                .formulaKeyboard()
-                .multilineTextAlignment(.trailing)
-                .focused($isFocused)
-                .accessibilityLabel(label)
-                .accessibilityHint(validationError ?? hint ?? "")
-                #if os(macOS)
-                .frame(maxWidth: 200)
-                .textFieldStyle(.roundedBorder)
-                #endif
-                .onChange(of: text) { _, newValue in
-                    let sanitized = sanitizeSignedFieldInput(newValue, sign: sign)
-                    if sanitized != newValue {
-                        text = sanitized
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        Group {
+            if isAccessibility {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label)
+                        .foregroundStyle(.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
+                    HStack(spacing: 6) {
+                        if let sign {
+                            Text(sign)
+                                .foregroundStyle(.textMuted)
+                                .font(.callout)
+                        }
+                        inputField(multilineAlignment: .leading)
                     }
+                    .frame(minHeight: Layout.minAccessibleTargetSize)
+                    statusTrailingText(isStacked: true)
                 }
-            if let validationError {
-                Text(validationError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            } else if let formulaHint {
-                Text(formulaHint)
-                    .font(.caption)
-                    .foregroundStyle(.mint)
-                    .frame(minWidth: 60, alignment: .trailing)
-            } else if let hint {
-                Text(hint)
-                    .font(.caption)
-                    .foregroundStyle(.textMuted)
-                    .frame(minWidth: 50, alignment: .trailing)
+            } else {
+                HStack {
+                    Text(label)
+                        .foregroundStyle(.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityHidden(true)
+                    Spacer()
+                    if let sign {
+                        Text(sign)
+                            .foregroundStyle(.textMuted)
+                            .font(.callout)
+                    }
+                    inputField(multilineAlignment: .trailing)
+                    statusTrailingText(isStacked: false)
+                }
             }
         }
         .debouncedErrorAnnouncement(validationError.map { "\(label): \($0)" })
@@ -79,6 +73,46 @@ struct NumericFieldRow: View {
             }
         }
         #endif
+    }
+
+    @ViewBuilder
+    private func inputField(multilineAlignment: TextAlignment) -> some View {
+        TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+            .formulaKeyboard()
+            .multilineTextAlignment(multilineAlignment)
+            .focused($isFocused)
+            .accessibilityLabel(label)
+            .accessibilityHint(validationError ?? hint ?? "")
+            #if os(macOS)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 200)
+            .textFieldStyle(.roundedBorder)
+            #endif
+            .onChange(of: text) { _, newValue in
+                let sanitized = sanitizeSignedFieldInput(newValue, sign: sign)
+                if sanitized != newValue {
+                    text = sanitized
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func statusTrailingText(isStacked: Bool) -> some View {
+        if let validationError {
+            Text(validationError)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: isStacked)
+        } else if let formulaHint {
+            Text(formulaHint)
+                .font(.caption)
+                .foregroundStyle(.mint)
+                .frame(minWidth: isStacked ? nil : 60, alignment: isStacked ? .leading : .trailing)
+        } else if let hint {
+            Text(hint)
+                .font(.caption)
+                .foregroundStyle(.textMuted)
+                .frame(minWidth: isStacked ? nil : 50, alignment: isStacked ? .leading : .trailing)
+        }
     }
 }
 
@@ -269,7 +303,9 @@ struct QuickEntryFormContent: View {
                 NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price)
                 Button("Calc Price/Equity") { model.calcPriceEquity() }
                     .font(.callout)
-                    .foregroundStyle(.mint)
+                    .foregroundStyle(model.canCalcPriceEquity ? .mint : .textMuted)
+                    .disabled(!model.canCalcPriceEquity)
+                    .accessibilityHint(model.canCalcPriceEquity ? "" : calcPriceAndEquityDisabledHint)
             }
             if model.features.supportsDividends {
                 NumericFieldRow(label: "Dividend ($)", text: $model.dividend)

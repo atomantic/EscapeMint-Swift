@@ -11,9 +11,30 @@ struct EditEntryView: View {
     var existingEntries: [FundEntry] = []
     let onSaved: () -> Void
 
+    enum FailureKind: Equatable, Sendable {
+        case saveConflict
+        case deleteFailed
+
+        var message: String {
+            switch self {
+            case .saveConflict:
+                "This entry changed on another device. Reopen it to edit."
+            case .deleteFailed:
+                "Couldn't delete this entry. It may have already changed on another device."
+            }
+        }
+
+        var severity: BannerSeverity {
+            switch self {
+            case .saveConflict: .warning
+            case .deleteFailed: .error
+            }
+        }
+    }
+
     @State private var model: EntryFormModel
     @State private var isSaving = false
-    @State private var showConflict = false
+    @State private var failureBanner: BannerMessage? = nil
     @State private var showDeleteConfirm = false
     @State private var showDiscardConfirm = false
     @State private var showOptional = true
@@ -92,11 +113,7 @@ struct EditEntryView: View {
                 Button("Delete", role: .destructive) { deleteEntry() }
                 Button("Cancel", role: .cancel) {}
             }
-            .banner(
-                isPresented: $showConflict,
-                message: "This entry changed on another device. Reopen it to edit.",
-                severity: .warning
-            )
+            .banner($failureBanner)
             .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
         .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
@@ -144,7 +161,17 @@ struct EditEntryView: View {
                 notes: $model.notes
             )
         } header: {
-            Text("Optional")
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
         }
     }
 
@@ -154,6 +181,7 @@ struct EditEntryView: View {
     private var tradingForm: some View {
         tradingEntryFormSections(
             features: model.features, existingEntries: existingEntries, dollarDecimals: model.dd,
+            showOptionalChevron: true,
             date: $model.date, action: $model.action, value: $model.equity, amount: $model.amount,
             shares: $model.shares, price: $model.price, dividend: $model.dividend,
             marginAvailable: $model.marginAvailable, marginBorrowed: $model.marginBorrowed,
@@ -177,17 +205,17 @@ struct EditEntryView: View {
 
         Task {
             let ok = await store.replaceEntry(fundId: fundId, original: entry, index: entryIndex, with: updated)
-            finish(ok)
+            finish(ok, failure: .saveConflict)
         }
     }
 
-    private func finish(_ ok: Bool) {
+    private func finish(_ ok: Bool, failure: FailureKind) {
         if ok {
             dismiss()
             onSaved()
         } else {
             isSaving = false
-            showConflict = true
+            failureBanner = BannerMessage(message: failure.message, severity: failure.severity)
         }
     }
 
@@ -196,7 +224,7 @@ struct EditEntryView: View {
         isSaving = true
         Task {
             let ok = await store.deleteEntry(fundId: fundId, original: entry, index: entryIndex)
-            finish(ok)
+            finish(ok, failure: .deleteFailed)
         }
     }
 }

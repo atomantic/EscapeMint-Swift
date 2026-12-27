@@ -80,6 +80,30 @@ final class FundFormSharedTests: XCTestCase {
         XCTAssertFalse(badMA.numericFieldsValid(isTradingFund: true, locale: usLocale))
     }
 
+    func testNumericFieldsRejectsOutOfRangeIntervalMovingAverageAndDollarDecimals() {
+        var zeroInterval = FundFormFields()
+        zeroInterval.intervalDays = "0"
+        XCTAssertTrue(zeroInterval.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected 0 to be valid as disabled interval")
+
+        var negativeInterval = FundFormFields()
+        negativeInterval.intervalDays = "-5"
+        XCTAssertFalse(negativeInterval.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected negative interval to be invalid")
+
+        for badMA in ["0", "-10"] {
+            var fields = FundFormFields()
+            fields.fallbackEnabled = true
+            fields.fallbackMADays = badMA
+            XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale), "Expected invalid MA \(badMA)")
+        }
+
+        let validFields = FundFormFields()
+        XCTAssertTrue(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("0", .dollarDecimals)], locale: usLocale))
+        XCTAssertTrue(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("8", .dollarDecimals)], locale: usLocale))
+        XCTAssertTrue(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("", .dollarDecimals)], locale: usLocale))
+        XCTAssertFalse(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("-1", .dollarDecimals)], locale: usLocale))
+        XCTAssertFalse(validFields.numericFieldsValid(isTradingFund: false, extraChecks: [("99", .dollarDecimals)], locale: usLocale))
+    }
+
     // MARK: - Fallback save normalization (Create mode)
 
     func testApplyFallbackCreateModeSkippedWhenDisabledOrNonTrading() {

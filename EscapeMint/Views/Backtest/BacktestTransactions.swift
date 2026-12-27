@@ -71,9 +71,18 @@ struct BacktestTransactions: View {
     let entries: [BacktestResult.BacktestEntry]
     let reversedEntries: [BacktestResult.BacktestEntry]
     @Binding var sortOrder: BacktestView.SortOrder
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
+
+    private func scaledWidth(_ width: CGFloat) -> CGFloat {
+        (width * columnScale).rounded()
+    }
 
     var body: some View {
         let sorted = sortOrder == .asc ? entries : reversedEntries
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
 
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: true) {
@@ -99,16 +108,16 @@ struct BacktestTransactions: View {
                                 .accessibilityHint("Toggles sort order")
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                                .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
                                 .foregroundStyle(.textMuted)
-                                .frame(width: col.width, alignment: .leading)
+                                .frame(width: scaledWidth(col.width), alignment: .leading)
                             } else {
                                 Text(col.title)
                                     .font(.caption2.weight(.semibold))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
+                                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
                                     .foregroundStyle(.textMuted)
-                                    .frame(width: col.width, alignment: .trailing)
+                                    .frame(width: scaledWidth(col.width), alignment: .trailing)
                                     .accessibilityHidden(true)
                             }
                         }
@@ -131,6 +140,7 @@ struct BacktestTransactions: View {
                     .frame(maxHeight: 500)
                 }
             }
+            .scrollIndicators(.visible)
             .defaultScrollAnchor(.leading)
 
             // Footer
@@ -191,8 +201,8 @@ struct BacktestTransactions: View {
     private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color) -> some View {
         Text(text)
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .frame(width: width, alignment: alignment)
+            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.7)
+            .frame(width: scaledWidth(width), alignment: alignment)
             .foregroundStyle(color)
     }
 }
@@ -200,39 +210,52 @@ struct BacktestTransactions: View {
 // MARK: - Table Placeholder
 
 struct BacktestTablePlaceholder: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var columnScaleMetric: CGFloat = 100
+
+    private var columnScale: CGFloat { columnScaleMetric / 100 }
+
+    private func scaledWidth(_ width: CGFloat) -> CGFloat {
+        (width * columnScale).rounded()
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(Array(columns.prefix(9).enumerated()), id: \.offset) { _, col in
-                    Text(col.title)
-                        .font(.caption2.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                        .foregroundStyle(.textMuted)
-                        .frame(width: col.width, alignment: col.leading ? .leading : .trailing)
-                }
-            }
-            .padding(.vertical, 5)
-            .padding(.horizontal, 6)
-            .background(Color.bgCard)
-
-            Divider().background(Color.textMuted.opacity(0.3))
-
-            VStack(spacing: 0) {
-                ForEach(0..<8, id: \.self) { _ in
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(spacing: 0) {
                     HStack(spacing: 0) {
-                        ForEach(0..<9, id: \.self) { _ in
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(Color.textMuted.opacity(0.1))
-                                .frame(width: 55, height: 10)
-                                .padding(.horizontal, 4)
+                        ForEach(Array(columns.prefix(9).enumerated()), id: \.offset) { _, col in
+                            Text(col.title)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.7)
+                                .foregroundStyle(.textMuted)
+                                .frame(width: scaledWidth(col.width), alignment: col.leading ? .leading : .trailing)
                         }
                     }
-                    .padding(.vertical, 6)
-                    Divider().background(Color.textMuted.opacity(0.15))
+                    .padding(.vertical, 5)
+                    .padding(.horizontal, 6)
+                    .background(Color.bgCard)
+
+                    Divider().background(Color.textMuted.opacity(0.3))
+
+                    VStack(spacing: 0) {
+                        ForEach(0..<8, id: \.self) { _ in
+                            HStack(spacing: 0) {
+                                ForEach(Array(columns.prefix(9).enumerated()), id: \.offset) { _, col in
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(Color.textMuted.opacity(0.1))
+                                        .frame(width: max(30, scaledWidth(col.width) - 8), height: 10)
+                                        .padding(.horizontal, 4)
+                                }
+                            }
+                            .padding(.vertical, 6)
+                            Divider().background(Color.textMuted.opacity(0.15))
+                        }
+                    }
+                    .shimmer()
                 }
             }
-            .shimmer()
 
             HStack {
                 ProgressView().scaleEffect(0.7)

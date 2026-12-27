@@ -74,12 +74,12 @@ extension FundFormFields {
         locale: Locale = .current
     ) -> Bool {
         var checks: [(String, NumericFieldKind)] = [
-            (targetApy, .decimal), (intervalDays, .integer), (inputMin, .decimal),
+            (targetApy, .decimal), (intervalDays, .nonNegativeDays), (inputMin, .decimal),
             (inputMid, .decimal), (inputMax, .decimal), (minProfit, .decimal), (maxAtPct, .decimal),
         ]
         checks.append(contentsOf: extraChecks)
         if isTradingFund && fallbackEnabled {
-            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .integer)]
+            checks += [(fallbackDrawdownPct, .decimal), (fallbackMADays, .positiveDays)]
         }
         return checks.allSatisfy { isValidNumericInput($0.0, kind: $0.1, locale: locale) }
     }
@@ -118,23 +118,32 @@ var fundFormDivider: some View {
     Divider().overlay(Color.bgInput)
 }
 
-@MainActor @ViewBuilder
-func fundFormTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal, style: FundFormStyle) -> some View {
-    switch style {
-    case .grouped:
-        dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
-    case .macCard:
-        let errorText = isValidNumericInput(text.wrappedValue, kind: kind) ? nil : "Not a number"
-        VStack(alignment: .trailing, spacing: 2) {
-            HStack(spacing: 12) {
+private struct MacCardTipFieldView: View {
+    let label: String
+    let tip: String
+    @Binding var text: String
+    let placeholder: String
+    let kind: NumericFieldKind
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var fieldMinWidth: CGFloat = 92
+    @ScaledMetric(relativeTo: .callout) private var rowMinHeight: CGFloat = 44
+
+    var body: some View {
+        let errorText = numericInputValidationError(text, kind: kind)
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: isAccessibility ? .leading : .trailing, spacing: 2) {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                 InfoTipLabel(label: label, tip: tip)
                     .font(.callout)
                     .foregroundStyle(.textSecondary)
-                Spacer(minLength: 12)
-                TextField("", text: text, prompt: Text(placeholder))
+                if !isAccessibility {
+                    Spacer(minLength: 12)
+                }
+                TextField("", text: $text, prompt: Text(placeholder))
                     .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 92)
+                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
+                    .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
                     .foregroundStyle(.textPrimary)
                     .accessibilityLabel(label)
                     .accessibilityHint(errorText ?? "")
@@ -144,8 +153,18 @@ func fundFormTipField(_ label: String, tip: String, text: Binding<String>, place
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 44)
+        .frame(minHeight: max(rowMinHeight, Layout.minAccessibleTargetSize))
         .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
+    }
+}
+
+@MainActor @ViewBuilder
+func fundFormTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal, style: FundFormStyle) -> some View {
+    switch style {
+    case .grouped:
+        dcaTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind)
+    case .macCard:
+        MacCardTipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)
     }
 }
 
@@ -192,7 +211,7 @@ struct FundDCAFormSection: View {
     private var strategyRows: some View {
         fundFormTipField("Target APY (%)", tip: DCAHelp.targetApy, text: $fields.targetApy, placeholder: useCreatePlaceholders ? "25" : "0", style: style)
         if style == .macCard { fundFormDivider }
-        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .integer, style: style)
+        fundFormTipField("Interval (days)", tip: DCAHelp.interval, text: $fields.intervalDays, placeholder: useCreatePlaceholders ? "7" : "0", kind: .nonNegativeDays, style: style)
     }
 
     @ViewBuilder
@@ -245,7 +264,20 @@ struct FundFallbackFormSection: View {
         case .grouped:
             Section { rows } header: { Text("Leveraged-fund fallback") } footer: { Text(footer) }
         case .macCard:
-            rows
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Leveraged-fund fallback")
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.textSecondary)
+                VStack(spacing: 0) {
+                    rows
+                }
+                Text(footer)
+                    .font(.caption)
+                    .foregroundStyle(.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 8)
         }
     }
 
@@ -263,7 +295,7 @@ struct FundFallbackFormSection: View {
             if style == .macCard { fundFormDivider }
             fundFormTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fields.fallbackDrawdownPct, placeholder: "60", style: style)
             if style == .macCard { fundFormDivider }
-            fundFormTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fields.fallbackMADays, placeholder: "200", kind: .integer, style: style)
+            fundFormTipField("Moving average (days)", tip: DCAHelp.fallbackMA, text: $fields.fallbackMADays, placeholder: "200", kind: .positiveDays, style: style)
         }
     }
 }

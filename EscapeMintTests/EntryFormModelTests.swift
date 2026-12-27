@@ -385,4 +385,62 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertFalse(model.withdrawalIsTooLarge)
         XCTAssertTrue(model.canSave)
     }
+
+    // MARK: - Dollar Decimals Clamping & Calc Price/Equity
+
+    func testDollarDecimalsClampingProtectsModelAndFormatters() {
+        XCTAssertEqual(FundConfig(dollar_decimals: nil).dollarDec, 2)
+        XCTAssertEqual(FundConfig(dollar_decimals: -1).dollarDec, 0)
+        XCTAssertEqual(FundConfig(dollar_decimals: 0).dollarDec, 0)
+        XCTAssertEqual(FundConfig(dollar_decimals: 5).dollarDec, 5)
+        XCTAssertEqual(FundConfig(dollar_decimals: 8).dollarDec, 8)
+        XCTAssertEqual(FundConfig(dollar_decimals: 99).dollarDec, 8)
+
+        // Clamping prevents cache-key collision at -1 and keeps output well-formed.
+        XCTAssertEqual(formatCurrency(12.34, decimals: -1), formatCurrency(12.34, decimals: 0))
+        XCTAssertEqual(formatCurrencyFull(12.34, decimals: -1), formatCurrencyFull(12.34, decimals: 0))
+        XCTAssertEqual(formatCurrency(1.123456789, decimals: 99), formatCurrency(1.123456789, decimals: 8))
+        XCTAssertEqual(formatCurrencyFull(1.123456789, decimals: 99), formatCurrencyFull(1.123456789, decimals: 8))
+
+        // EntryFormModel.formatDecimal and calcPriceAndEquity clamp out-of-range stored values.
+        let negFund = FundData(platform: "robinhood", ticker: "tqqq", config: FundConfig(fund_type: .stock, dollar_decimals: -5), entries: [])
+        let negModel = EntryFormModel.forCreate(fund: negFund, startInQuickLayout: true)
+        XCTAssertEqual(negModel.formatDecimal(12.34), "12")
+
+        let highFund = FundData(platform: "robinhood", ticker: "doge", config: FundConfig(fund_type: .crypto, dollar_decimals: 99), entries: [])
+        let highModel = EntryFormModel.forCreate(fund: highFund, startInQuickLayout: true)
+        XCTAssertEqual(highModel.formatDecimal(0.123456789), "0.12345679")
+
+        let calcLow = calcPriceAndEquity(amount: "100", shares: "3", existingEntries: [], date: parseISODate("2026-01-10"), dollarDecimals: -1)
+        XCTAssertEqual(calcLow?.price, "33")
+        let calcHigh = calcPriceAndEquity(amount: "1", shares: "8", existingEntries: [], date: parseISODate("2026-01-10"), dollarDecimals: 99)
+        XCTAssertEqual(calcHigh?.price, "0.12500000")
+    }
+
+    func testCanCalcPriceEquityOnModel() {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.date = parseISODate("2026-01-10")
+
+        model.action = .HOLD
+        model.amount = "200"
+        model.shares = "2"
+        XCTAssertFalse(model.canCalcPriceEquity)
+        model.calcPriceEquity()
+        XCTAssertEqual(model.price, "")
+
+        model.action = .BUY
+        model.amount = "0"
+        XCTAssertFalse(model.canCalcPriceEquity)
+
+        model.amount = "200"
+        model.shares = ""
+        XCTAssertFalse(model.canCalcPriceEquity)
+
+        model.shares = "2"
+        XCTAssertTrue(model.canCalcPriceEquity)
+        model.calcPriceEquity()
+        XCTAssertEqual(model.price, "100.00")
+        XCTAssertEqual(model.equity, "1000.00")
+    }
 }

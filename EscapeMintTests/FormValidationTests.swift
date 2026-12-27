@@ -16,6 +16,155 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(isValidFundIdentity(platform: "robin/hood", ticker: "TQQQ"))
     }
 
+    func testFundIdentityPreservesDottedTickers() {
+        XCTAssertNil(fundIdentityValidationError(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "BRK.B"))
+        XCTAssertTrue(isValidFundIdentity(platform: "fidelity", ticker: "brk.b"))
+    }
+
+    // MARK: - Bounded Integer Validation
+
+    func testBoundedIntegerValidationRejectsOutOfRangeAndAllowsBlanks() {
+        // Dollar decimals: 0...8
+        XCTAssertNil(numericInputValidationError("", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("   ", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("0", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("2", kind: .dollarDecimals))
+        XCTAssertNil(numericInputValidationError("8", kind: .dollarDecimals))
+        XCTAssertEqual(
+            numericInputValidationError("-1", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(
+            numericInputValidationError("99", kind: .dollarDecimals),
+            "Enter a whole number from 0 to 8"
+        )
+        XCTAssertEqual(numericInputValidationError("2.5", kind: .dollarDecimals), "Not a number")
+        XCTAssertFalse(isValidNumericInput("-1", kind: .dollarDecimals))
+        XCTAssertFalse(isValidNumericInput("9", kind: .dollarDecimals))
+
+        // Non-negative days (Interval): >= 0 (0 disables scheduled DCA reminders)
+        XCTAssertNil(numericInputValidationError("", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("0", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .nonNegativeDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .nonNegativeDays))
+        XCTAssertEqual(numericInputValidationError("-1", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .nonNegativeDays), "Must be at least 0")
+        XCTAssertEqual(numericInputValidationError("7.5", kind: .nonNegativeDays), "Not a number")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .nonNegativeDays), "Not a number")
+        XCTAssertTrue(isValidNumericInput("0", kind: .nonNegativeDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .nonNegativeDays))
+
+        // Positive days (Moving average): >= 1
+        XCTAssertNil(numericInputValidationError("", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("1", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("7", kind: .positiveDays))
+        XCTAssertNil(numericInputValidationError("200", kind: .positiveDays))
+        XCTAssertEqual(numericInputValidationError("0", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("-5", kind: .positiveDays), "Must be at least 1")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .positiveDays), "Not a number")
+        XCTAssertFalse(isValidNumericInput("0", kind: .positiveDays))
+        XCTAssertFalse(isValidNumericInput("-5", kind: .positiveDays))
+    }
+
+    @MainActor
+    func testEditFundPreservesZeroIntervalRoundTrip() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
+        let zeroIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: FundConfig(
+                fund_type: .crypto,
+                status: .active,
+                target_apy: 0.20,
+                interval_days: 0,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100
+            ),
+            entries: []
+        )
+        let added = await store.addFunds([zeroIntervalFund])
+        XCTAssertTrue(added)
+
+        let view = EditFundView(fund: zeroIntervalFund, store: store, onSaved: {})
+        XCTAssertTrue(view.canSave, "Existing fund with interval_days == 0 must remain editable/saveable")
+        XCTAssertEqual(view.updatedConfig().interval_days, 0, "Zero interval_days must round-trip unchanged through Edit Fund")
+
+        var negativeIntervalConfig = zeroIntervalFund.config
+        negativeIntervalConfig.interval_days = -3
+        let negativeIntervalFund = FundData(
+            platform: "coinbase",
+            ticker: "neg",
+            config: negativeIntervalConfig,
+            entries: []
+        )
+        let invalidView = EditFundView(fund: negativeIntervalFund, store: store, onSaved: {})
+        XCTAssertFalse(invalidView.canSave, "Negative interval_days must remain rejected")
+
+        var conflictingConfig = zeroIntervalFund.config
+        conflictingConfig.fund_id = "coinbase-other"
+        let conflictingFund = FundData(
+            platform: "coinbase",
+            ticker: "zero",
+            config: conflictingConfig,
+            entries: []
+        )
+        let conflictingView = EditFundView(fund: conflictingFund, store: store, onSaved: {})
+        XCTAssertFalse(conflictingView.canSave, "Rename conflicts in the store must still block saving")
+    }
+
+    // MARK: - Calc Price/Equity Readiness
+
+    func testCanCalcPriceAndEquityRequiresNonHoldAndPositiveInputs() {
+        XCTAssertFalse(canCalcPriceAndEquity(action: .HOLD, amount: "100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "0", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "-100", shares: "2"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: ""))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "0"))
+        XCTAssertFalse(canCalcPriceAndEquity(action: .SELL, amount: "100", shares: "-2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .BUY, amount: "100", shares: "2"))
+        XCTAssertTrue(canCalcPriceAndEquity(action: .SELL, amount: "=100+50", shares: "3"))
+    }
+
+    // MARK: - CreateFundView Category Resolution
+
+    @MainActor
+    func testCreateFundResolvedCategoryPreservesManualSelection() {
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .volatility, ticker: "BTC", hasManualSelection: false),
+            .sov
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .yield, ticker: "BTC", hasManualSelection: true),
+            .yield
+        )
+        XCTAssertEqual(
+            CreateFundView.resolvedCategory(current: .liquidity, ticker: "TQQQ", hasManualSelection: true),
+            .liquidity
+        )
+    }
+
+    // MARK: - EditEntryView Failure Messages
+
+    @MainActor
+    func testEditEntryFailureKindUsesDistinctCopyForDeleteFailure() {
+        XCTAssertNotEqual(
+            EditEntryView.FailureKind.saveConflict.message,
+            EditEntryView.FailureKind.deleteFailed.message
+        )
+        XCTAssertEqual(EditEntryView.FailureKind.saveConflict.severity, .warning)
+        XCTAssertEqual(EditEntryView.FailureKind.deleteFailed.severity, .error)
+        XCTAssertTrue(
+            EditEntryView.FailureKind.deleteFailed.message.localizedCaseInsensitiveContains("delete")
+        )
+    }
+
     // MARK: - Segmented Tab Validation
 
     func testFormTabValidationMarksInactiveInvalidTabsOnly() {
