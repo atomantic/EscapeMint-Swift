@@ -733,10 +733,10 @@ struct CapturedProfitChartView: View {
                     LegendLine(color: .mint, style: .solid, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
                 }
                 if hasDividends {
-                    LegendLine(color: .green, style: .dashed, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
+                    LegendLine(color: .chartGreen, style: .dashed, label: "Div: \(formatCurrency(last.cumDividend, decimals: dd))")
                 }
                 if hasInterest {
-                    LegendLine(color: .yellow, style: .dotted, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
+                    LegendLine(color: .chartAmber, style: .dotted, label: "Int: \(formatCurrency(last.cumInterest, decimals: dd))")
                 }
             }
         } chart: {
@@ -766,7 +766,7 @@ struct CapturedProfitChartView: View {
                                 .interpolationMethod(.monotone)
                         }
                     }
-                    .chartForegroundStyleScale(["Extracted": Color.mint, "Dividends": Color.green, "Interest": Color.yellow])
+                    .chartForegroundStyleScale(["Extracted": Color.mint, "Dividends": Color.chartGreen, "Interest": Color.chartAmber])
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
@@ -774,9 +774,9 @@ struct CapturedProfitChartView: View {
                     .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                         let dd = config.dollarDec
                         var lines: [ChartReadoutLine] = []
-                        if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint)) }
-                        if hasDividends { lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .green)) }
-                        if hasInterest { lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .yellow)) }
+                        if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint, style: .solid)) }
+                        if hasDividends { lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .chartGreen, style: .dashed)) }
+                        if hasInterest { lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .chartAmber, style: .dotted)) }
                         return lines
                     }
                 } else {
@@ -852,7 +852,7 @@ func emLeverageAxis() -> some AxisContent {
             if let v = value.as(Double.self) {
                 Text("\(v, specifier: "%.1f")x")
                     .font(.caption2)
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.chartGreen)
             }
         }
     }

@@ -147,16 +147,31 @@ struct ChartBoundsButton: View {
         isPercent ? "%" : "$"
     }
 
+    nonisolated static func fieldTitle(isMin: Bool, isPercent: Bool) -> String {
+        let direction = isMin ? "Min" : "Max"
+        return "\(direction) (\(boundsUnit(isPercent: isPercent)))"
+    }
+
     nonisolated static func minFieldLabel(isPercent: Bool) -> String {
-        "Min (\(boundsUnit(isPercent: isPercent)))"
+        fieldTitle(isMin: true, isPercent: isPercent)
     }
 
     nonisolated static func maxFieldLabel(isPercent: Bool) -> String {
-        "Max (\(boundsUnit(isPercent: isPercent)))"
+        fieldTitle(isMin: false, isPercent: isPercent)
     }
 
     nonisolated static func fieldPlaceholder(isPercent: Bool) -> String {
         "Auto (\(boundsUnit(isPercent: isPercent)))"
+    }
+
+    nonisolated static func fieldAccessibilityLabel(isMin: Bool, isPercent: Bool) -> String {
+        let direction = isMin ? "Minimum" : "Maximum"
+        return "\(direction) Y-axis bound (\(boundsUnit(isPercent: isPercent)))"
+    }
+
+    nonisolated static func fieldAccessibilityHint(isPercent: Bool) -> String {
+        let unit = isPercent ? "percentage" : "dollar amount"
+        return "Enter a \(unit), or leave blank for automatic scaling."
     }
 
     var body: some View {
@@ -176,18 +191,28 @@ struct ChartBoundsButton: View {
                 Text("Y-Axis Bounds (\(unit))").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(Self.minFieldLabel(isPercent: isPercent)).font(.caption2).foregroundStyle(.textMuted)
+                        Text(Self.minFieldLabel(isPercent: isPercent))
+                            .font(.caption2)
+                            .foregroundStyle(.textMuted)
+                            .accessibilityHidden(true)
                         TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $minText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 90)
                             .font(.caption)
+                            .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: true, isPercent: isPercent))
+                            .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(Self.maxFieldLabel(isPercent: isPercent)).font(.caption2).foregroundStyle(.textMuted)
+                        Text(Self.maxFieldLabel(isPercent: isPercent))
+                            .font(.caption2)
+                            .foregroundStyle(.textMuted)
+                            .accessibilityHidden(true)
                         TextField(Self.fieldPlaceholder(isPercent: isPercent), text: $maxText)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 90)
                             .font(.caption)
+                            .accessibilityLabel(Self.fieldAccessibilityLabel(isMin: false, isPercent: isPercent))
+                            .accessibilityHint(Self.fieldAccessibilityHint(isPercent: isPercent))
                     }
                 }
                 if let errorText {
@@ -562,7 +587,7 @@ struct DerivativesMarginChart: View {
             ForEach(points) { pt in
                 let d = pt.dateValue
                 AreaMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
-                    .foregroundStyle(Color.blue.opacity(0.15))
+                    .foregroundStyle(Color.chartBlue.opacity(0.15))
                     .interpolationMethod(.linear)
                 LineMark(x: .value("Date", d), y: .value("Cash", pt.marginBalance))
                     .foregroundStyle(by: .value("Series", "Cash"))
@@ -574,7 +599,7 @@ struct DerivativesMarginChart: View {
                     .interpolationMethod(.monotone)
             }
         }
-        .chartForegroundStyleScale(["Cash": Color.blue, "Margin Locked": Color.orange])
+        .chartForegroundStyleScale(["Cash": Color.chartBlue, "Margin Locked": Color.chartOrange])
         .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
         .chartYAxis { emCurrencyAxis() }
         .chartLegend(.hidden)
@@ -585,7 +610,7 @@ struct DerivativesMarginChart: View {
             ForEach(points) { pt in
                 let d = pt.dateValue
                 LineMark(x: .value("Date", d), y: .value("Leverage", pt.leverage))
-                    .foregroundStyle(Color.green)
+                    .foregroundStyle(Color.chartGreen)
                     .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
             }
@@ -647,6 +672,7 @@ struct DerivativesMarginChart: View {
                         name: "Leverage",
                         format: .leverage,
                         usesPrimaryYAxis: false,
+                        additionalAxisIndex: 0,
                         value: \.leverage
                     ),
                 ]
@@ -656,9 +682,9 @@ struct DerivativesMarginChart: View {
 
     var body: some View {
         EMChartCard(title: "Capital & Leverage") {
-            LegendLine(color: .blue, style: .solid, label: "Cash")
-            LegendLine(color: .orange, style: .dotted, label: "Margin Locked")
-            LegendLine(color: .green, style: .dashed, label: "Leverage")
+            LegendLine(color: .chartBlue, style: .solid, label: "Cash")
+            LegendLine(color: .chartOrange, style: .dotted, label: "Margin Locked")
+            LegendLine(color: .chartGreen, style: .dashed, label: "Leverage")
         } chart: {
             if !points.isEmpty {
                 ZStack { primaryChart; leverageChart }
@@ -671,9 +697,9 @@ struct DerivativesMarginChart: View {
                     ) { pt in
                         let dd = dollarDecimals
                         return [
-                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .blue),
-                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .orange),
-                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .green),
+                            ChartReadoutLine(label: "Cash", value: formatCurrency(pt.marginBalance, decimals: dd), color: .chartBlue, style: .solid),
+                            ChartReadoutLine(label: "Locked", value: formatCurrency(pt.marginLocked, decimals: dd), color: .chartOrange, style: .dotted),
+                            ChartReadoutLine(label: "Leverage", value: String(format: "%.2fx", pt.leverage), color: .chartGreen, style: .dashed),
                         ]
                     }
             } else {

@@ -53,6 +53,69 @@ extension Color {
         dark: Color(red: 167/255, green: 139/255, blue: 250/255)    // #A78BFA
     )
 
+    // Adaptive chart series & category tokens (all >= 4.5:1 on bgCard in light & dark modes,
+    // strengthened further under Increase Contrast)
+    static let chartBlue = Color(
+        light: Color(red: 29/255, green: 78/255, blue: 216/255),    // #1D4ED8 (blue-700)
+        dark: Color(red: 96/255, green: 165/255, blue: 250/255),    // #60A5FA (blue-400)
+        lightHighContrast: Color(red: 30/255, green: 64/255, blue: 175/255),  // #1E40AF (blue-800)
+        darkHighContrast: Color(red: 147/255, green: 197/255, blue: 253/255)  // #93C5FD (blue-300)
+    )
+    static let chartGreen = Color(
+        light: Color(red: 21/255, green: 128/255, blue: 61/255),    // #15803D (green-700)
+        dark: Color(red: 74/255, green: 222/255, blue: 128/255),    // #4ADE80 (green-400)
+        lightHighContrast: Color(red: 22/255, green: 101/255, blue: 52/255),  // #166534 (green-800)
+        darkHighContrast: Color(red: 134/255, green: 239/255, blue: 172/255)  // #86EFAC (green-300)
+    )
+    static let chartOrange = Color(
+        light: Color(red: 194/255, green: 65/255, blue: 12/255),    // #C2410C (orange-700)
+        dark: Color(red: 251/255, green: 146/255, blue: 60/255),    // #FB923C (orange-400)
+        lightHighContrast: Color(red: 154/255, green: 52/255, blue: 18/255),  // #9A3412 (orange-800)
+        darkHighContrast: Color(red: 253/255, green: 186/255, blue: 116/255)  // #FDBA74 (orange-300)
+    )
+    static let chartPurple = Color(
+        light: Color(red: 124/255, green: 58/255, blue: 237/255),   // #7C3AED (violet-600)
+        dark: Color(red: 192/255, green: 132/255, blue: 252/255),   // #C084FC (purple-400)
+        lightHighContrast: Color(red: 109/255, green: 40/255, blue: 217/255), // #6D28D9 (violet-700)
+        darkHighContrast: Color(red: 216/255, green: 180/255, blue: 254/255)  // #D8B4FE (purple-300)
+    )
+    static let chartPink = Color(
+        light: Color(red: 190/255, green: 24/255, blue: 93/255),    // #BE185D (pink-700)
+        dark: Color(red: 244/255, green: 114/255, blue: 182/255),   // #F472B6 (pink-400)
+        lightHighContrast: Color(red: 157/255, green: 23/255, blue: 77/255),  // #9D174D (pink-800)
+        darkHighContrast: Color(red: 249/255, green: 168/255, blue: 212/255)  // #F9A8D4 (pink-300)
+    )
+    static let chartCyan = Color(
+        light: Color(red: 14/255, green: 116/255, blue: 144/255),   // #0E7490 (cyan-700)
+        dark: Color(red: 34/255, green: 211/255, blue: 238/255),    // #22D3EE (cyan-400)
+        lightHighContrast: Color(red: 21/255, green: 94/255, blue: 117/255),  // #155E75 (cyan-800)
+        darkHighContrast: Color(red: 103/255, green: 232/255, blue: 249/255)  // #67E8F9 (cyan-300)
+    )
+    static let chartAmber = Color(
+        light: Color(red: 161/255, green: 98/255, blue: 7/255),     // #A16207 (yellow-700)
+        dark: Color(red: 250/255, green: 204/255, blue: 21/255),    // #FACC15 (yellow-400)
+        lightHighContrast: Color(red: 133/255, green: 77/255, blue: 14/255),  // #854D0E (yellow-800)
+        darkHighContrast: Color(red: 253/255, green: 224/255, blue: 71/255)   // #FDE047 (yellow-300)
+    )
+    static let chartRed = Color(
+        light: Color(red: 220/255, green: 38/255, blue: 38/255),    // #DC2626 (red-600)
+        dark: Color(red: 248/255, green: 113/255, blue: 113/255),   // #F87171 (red-400)
+        lightHighContrast: Color(red: 185/255, green: 28/255, blue: 28/255),  // #B91C1C (red-700)
+        darkHighContrast: Color(red: 252/255, green: 165/255, blue: 165/255)  // #FCA5A5 (red-300)
+    )
+    static let chartBrown = Color(
+        light: Color(red: 146/255, green: 64/255, blue: 14/255),    // #92400E (amber-800)
+        dark: Color(red: 217/255, green: 119/255, blue: 6/255),     // #D97706 (amber-600)
+        lightHighContrast: Color(red: 120/255, green: 53/255, blue: 15/255),  // #78350F (amber-900)
+        darkHighContrast: Color(red: 245/255, green: 158/255, blue: 11/255)   // #F59E0B (amber-500)
+    )
+    static let chartIndigo = Color(
+        light: Color(red: 67/255, green: 56/255, blue: 202/255),    // #4338CA (indigo-700)
+        dark: Color(red: 129/255, green: 140/255, blue: 248/255),   // #818CF8 (indigo-400)
+        lightHighContrast: Color(red: 55/255, green: 48/255, blue: 163/255),  // #3730A3 (indigo-800)
+        darkHighContrast: Color(red: 165/255, green: 180/255, blue: 252/255)  // #A5B4FC (indigo-300)
+    )
+
     // Semantic banner backgrounds (all >= 5.0:1 contrast with white text in light & dark modes)
     static let bannerSuccess = Color(
         light: Color(red: 4/255, green: 120/255, blue: 87/255),     // emerald-700
@@ -94,6 +157,16 @@ extension ShapeStyle where Self == Color {
 
     // Charts
     static var investedPurple: Color { Color.investedPurple }
+    static var chartBlue: Color { Color.chartBlue }
+    static var chartGreen: Color { Color.chartGreen }
+    static var chartOrange: Color { Color.chartOrange }
+    static var chartPurple: Color { Color.chartPurple }
+    static var chartPink: Color { Color.chartPink }
+    static var chartCyan: Color { Color.chartCyan }
+    static var chartAmber: Color { Color.chartAmber }
+    static var chartRed: Color { Color.chartRed }
+    static var chartBrown: Color { Color.chartBrown }
+    static var chartIndigo: Color { Color.chartIndigo }
 
     // Semantic banners
     static var bannerSuccess: Color { Color.bannerSuccess }
@@ -106,14 +179,16 @@ extension ShapeStyle where Self == Color {
 // MARK: - Chart Color Palettes
 
 extension Color {
-    /// Distinct hues for platform-allocation slices, cycled by index.
+    /// Distinct adaptive hues for platform-allocation slices, cycled by index.
     static let platformPalette: [Color] = [
-        .blue, .green, .orange, .purple, .pink, .cyan, .brown, .indigo
+        .chartBlue, .chartGreen, .chartOrange, .chartPurple,
+        .chartPink, .chartCyan, .chartBrown, .chartIndigo
     ]
 
-    /// Distinct hues for per-fund time-series series, cycled by index.
+    /// Distinct adaptive hues for per-fund time-series series, cycled by index.
     static let fundPalette: [Color] = [
-        .blue, .mint, .orange, .purple, .pink, .cyan, .yellow, .green, .red, .indigo
+        .chartBlue, .mint, .chartOrange, .chartPurple, .chartPink,
+        .chartCyan, .chartAmber, .chartGreen, .chartRed, .chartIndigo
     ]
 }
 

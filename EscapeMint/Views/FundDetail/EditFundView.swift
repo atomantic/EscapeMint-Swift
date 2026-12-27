@@ -152,6 +152,7 @@ struct EditFundView: View {
                     Button("Delete Fund", role: .destructive) {
                         showDeleteConfirm = true
                     }
+                    .disabled(isSaving)
                 }
             }
             .formStyle(.grouped)
@@ -185,19 +186,25 @@ struct EditFundView: View {
     @ViewBuilder
     private var generalTab: some View {
         Section("Identity") {
-            TextField("Platform", text: $platform)
-                .autocorrectionDisabled()
-                .noAutoCapitalization()
-                .accessibilityLabel("Platform")
-                .accessibilityHint(platformAccessibilityHint)
-            TextField("Ticker", text: $ticker)
-                .autocorrectionDisabled()
-                .noAutoCapitalization()
-                .accessibilityLabel("Ticker")
-                .accessibilityHint(tickerAccessibilityHint)
-                .onChange(of: ticker) { _, newValue in
-                    ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
-                }
+            LabeledTextFieldRow(
+                label: "Platform",
+                placeholder: "e.g. robinhood",
+                text: $platform,
+                accessibilityHint: platformAccessibilityHint,
+                disableAutocorrection: true,
+                disableAutoCapitalization: true
+            )
+            LabeledTextFieldRow(
+                label: "Ticker",
+                placeholder: "e.g. tqqq",
+                text: $ticker,
+                accessibilityHint: tickerAccessibilityHint,
+                disableAutocorrection: true,
+                disableAutoCapitalization: true
+            )
+            .onChange(of: ticker) { _, newValue in
+                ticker = newValue.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" }
+            }
             if let identityError {
                 Label(identityError, systemImage: "exclamationmark.triangle")
                     .font(.callout)
@@ -261,6 +268,7 @@ struct EditFundView: View {
 
     private var identityError: String? {
         fundIdentityValidationError(platform: platform, ticker: ticker)
+            ?? FundDataStore.shared.renameConflict(oldId: fund.id, platform: platform, ticker: ticker)
     }
 
     private var platformAccessibilityHint: String {
@@ -446,6 +454,8 @@ struct EditFundView: View {
     }
 
     private func deleteFund() {
+        guard !isSaving else { return }
+        isSaving = true
         Task {
             await FundDataStore.shared.deleteFund(id: fund.id)
             dismiss()

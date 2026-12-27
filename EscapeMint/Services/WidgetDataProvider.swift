@@ -410,6 +410,7 @@ final class WidgetDataProvider {
             totalGainUsd: portfolio.totalGainUsd,
             totalGainPct: portfolio.totalGainPct * 100,
             activeFunds: portfolio.activeFunds,
+            totalFunds: portfolio.activeFunds + portfolio.closedFunds,
             actionableCount: actionable.count,
             topFunds: topFunds,
             updatedAt: Date()

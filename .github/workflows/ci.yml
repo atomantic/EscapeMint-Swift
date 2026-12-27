@@ -66,34 +66,16 @@ jobs:
           echo "$bin_dir" >> "$GITHUB_PATH"
 
       - name: Lint shell scripts (shellcheck)
-        run: shellcheck -S style deploy.sh take_screenshots.sh take_screenshots_macos.sh
+        run: ./scripts/lint.sh shellcheck
 
       - name: Lint GitHub Actions workflows (actionlint)
-        run: actionlint -shellcheck="$(command -v shellcheck)"
+        run: ./scripts/lint.sh actionlint
 
       - name: Lint Swift sources (SwiftLint)
-        run: |
-          set -euo pipefail
-          swiftlint lint --strict
-          # swiftlint-static skips SourceKit-dependent custom_rules on Linux, so also
-          # enforce the nonisolated(unsafe) justification comment rule directly in CI.
-          python3 - <<'PY'
-          import pathlib, re, sys
+        run: ./scripts/lint.sh swiftlint
 
-          pattern = re.compile(r'nonisolated\(unsafe\)(?![^\n]*//)')
-          violations = []
-          for root in ("EscapeMint", "EscapeMintWidget", "Shared", "EscapeMintTests", "EscapeMintUITests"):
-              for path in sorted(pathlib.Path(root).rglob("*.swift")):
-                  for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                      stripped = line.lstrip()
-                      if stripped.startswith("//") or stripped.startswith("*"):
-                          continue
-                      if pattern.search(line):
-                          violations.append(f"{path}:{lineno}: error: nonisolated(unsafe) must include a trailing // justification comment")
-          if violations:
-              print("\n".join(violations), file=sys.stderr)
-              sys.exit(1)
-          PY
+      - name: Test lint runner (XcodeGen drift detection)
+        run: ./scripts/test_lint_xcodegen.sh
 
   changes:
     runs-on: ubuntu-latest
@@ -141,7 +123,7 @@ jobs:
               .github/*)
                 code_changed=true
                 ;;
-              *.md|license|docs/*)
+              *.md|license|docs/*|.swiftlint.yml|*/.swiftlint.yml|.pre-commit-config.yaml)
                 ;;
               *)
                 code_changed=true
@@ -152,7 +134,7 @@ jobs:
           echo "code=${code_changed}" >> "$GITHUB_OUTPUT"
 
   ios:
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     name: iOS Build & Test
@@ -171,33 +153,8 @@ jobs:
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
 
-      - name: Cache iOS DerivedData
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build
-          key: ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'EscapeMintUITests/**/*.swift', 'EscapeMintWidget/**/*.swift', 'Shared/**/*.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-ios-xcode-26.3-${{ hashFiles('project.yml') }}-
-            ${{ runner.os }}-ios-xcode-26.3-
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Verify Xcode project is up to date
-        run: |
-          drift=0
-          if ! git diff --exit-code EscapeMint.xcodeproj; then
-            drift=1
-          fi
-          status="$(git status --porcelain EscapeMint.xcodeproj)"
-          if [ -n "$status" ]; then
-            echo "$status"
-            drift=1
-          fi
-          if [ "$drift" -ne 0 ]; then
-            echo "::error::EscapeMint.xcodeproj is out of sync with project.yml. Run 'xcodegen generate' (using XcodeGen 2.46.0) and commit the updated EscapeMint.xcodeproj files." >&2
-            exit 1
-          fi
+      - name: Generate and verify Xcode project
+        run: ./scripts/lint.sh xcodegen
 
       - name: Select iOS simulator
         run: |
@@ -257,7 +214,7 @@ jobs:
             -skipMacroValidation
 
   macos:
-    needs: changes
+    needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     name: macOS Build & Test
@@ -275,15 +232,6 @@ jobs:
 
       - name: Install pinned XcodeGen
         uses: ./.github/actions/setup-xcodegen
-
-      - name: Cache macOS DerivedData
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build-macos
-          key: ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-${{ hashFiles('EscapeMint/**/*.swift', 'EscapeMintTests/**/*.swift', 'Shared/**/*.swift') }}
-          restore-keys: |
-            ${{ runner.os }}-macos-xcode-26.3-${{ hashFiles('project.yml') }}-
-            ${{ runner.os }}-macos-xcode-26.3-
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -331,7 +279,7 @@ jobs:
 
   build:
     name: Build & Test
-    needs: [changes, ios, macos]
+    needs: [changes, lint, ios, macos]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -341,24 +289,30 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          LINT_RESULT: ${{ needs.lint.result }}
           IOS_RESULT: ${{ needs.ios.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           set -euo pipefail
 
-          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
+          echo "changes=${CHANGES_RESULT} (code=${CODE_CHANGED}), lint=${LINT_RESULT}, ios=${IOS_RESULT}, macos=${MACOS_RESULT}"
 
           if [[ "$CHANGES_RESULT" != "success" ]]; then
             echo "::error::Change detection job did not succeed (result: ${CHANGES_RESULT})"
             exit 1
           fi
 
+          if [[ "$LINT_RESULT" != "success" ]]; then
+            echo "::error::Lint job did not succeed (result: ${LINT_RESULT})"
+            exit 1
+          fi
+
           if [[ "$CODE_CHANGED" != "true" ]]; then
             if [[ "$IOS_RESULT" == "skipped" && "$MACOS_RESULT" == "skipped" ]]; then
-              echo "Documentation-only change detected; iOS and macOS jobs skipped."
+              echo "Non-code change detected; iOS and macOS jobs skipped."
               exit 0
             fi
-            echo "::error::Unexpected job states for docs-only change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
+            echo "::error::Unexpected job states for non-code change (ios=${IOS_RESULT}, macos=${MACOS_RESULT})"
             exit 1
           fi
 
