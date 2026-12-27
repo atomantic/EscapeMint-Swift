@@ -40,4 +40,231 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             "Date: 2026-01-15, Fund: BTC, Action: none, Amount: none, Realized: +$120, gain"
         )
     }
+
+    // MARK: - FundEntriesTableView Row Builder
+
+    func testEntryTableColumnsPairLabelsNormalizePlaceholdersAndSignGains() {
+        let entry = FundEntry(
+            date: "2026-03-10",
+            value: 10_500,
+            cash: nil,
+            action: .BUY,
+            amount: 500,
+            shares: nil,
+            price: nil,
+            dividend: nil,
+            expense: nil,
+            cash_interest: nil,
+            fund_size: 12_000,
+            margin_available: nil,
+            margin_borrowed: nil,
+            notes: "   "
+        )
+        let computed = ComputedEntryRow(
+            extracted: 0,
+            realized: 250,
+            liquidPnl: -120,
+            realizedApy: 0.125,
+            liquidApy: -0.042,
+            isClosingEntry: false,
+            invested: 10_620,
+            unrealized: -370,
+            sumShares: 0,
+            sumExtracted: 0,
+            sumExpenses: 0,
+            sumCashInterest: 15,
+            sumDividends: 40
+        )
+        let visibleColumns: [EntryTableColumn] = [
+            EntryTableColumn(id: "date", label: "Date"),
+            EntryTableColumn(id: "action", label: "Action"),
+            EntryTableColumn(id: "amount", label: "Amount"),
+            EntryTableColumn(id: "dividend", label: "Dividend"),
+            EntryTableColumn(id: "realized", label: "Realized"),
+            EntryTableColumn(id: "liquid_pnl", label: "Liquid P&L"),
+            EntryTableColumn(id: "realized_apy", label: "Realized APY"),
+            EntryTableColumn(id: "liquid_apy", label: "Liq APY"),
+            EntryTableColumn(id: "unrealized", label: "Unrealized"),
+            EntryTableColumn(id: "sum_cash_int", label: "\u{03A3} Int"),
+            EntryTableColumn(id: "sum_dividends", label: "\u{03A3} Div"),
+            EntryTableColumn(id: "notes", label: "Notes")
+        ]
+
+        let accessible = EntryTableAccessibility.columns(
+            for: entry,
+            computed: computed,
+            columns: visibleColumns,
+            dollarDecimals: 0
+        )
+
+        XCTAssertEqual(accessible.map(\.name), [
+            "Date",
+            "Action",
+            "Amount",
+            "Dividend",
+            "Realized",
+            "Liquid P&L",
+            "Realized APY",
+            "Liquid APY",
+            "Unrealized",
+            "Total Interest",
+            "Total Dividends",
+            "Notes"
+        ])
+        XCTAssertEqual(accessible[0].value, "2026-03-10")
+        XCTAssertEqual(accessible[1].value, "BUY")
+        XCTAssertEqual(accessible[2].value, formatCurrency(500, decimals: 0))
+        XCTAssertEqual(accessible[3].value, "none")
+        XCTAssertEqual(accessible[4].value, "\(formatCurrencySigned(250, decimals: 0)), gain")
+        XCTAssertEqual(accessible[5].value, "\(formatCurrencySigned(-120, decimals: 0)), loss")
+        XCTAssertEqual(accessible[6].value, "+12.5%, gain")
+        XCTAssertEqual(accessible[7].value, "-4.2%, loss")
+        XCTAssertEqual(accessible[8].value, "\(formatCurrencySigned(-370, decimals: 0)), loss")
+        XCTAssertEqual(accessible[9].value, formatCurrency(15, decimals: 0))
+        XCTAssertEqual(accessible[10].value, formatCurrency(40, decimals: 0))
+        XCTAssertEqual(accessible[11].value, "none")
+    }
+
+    func testEntryTableColumnsHandleMissingComputedRowAndClosingEntry() {
+        var entry = FundEntry(date: "2026-04-01", value: 0)
+        entry.unrealized_pnl = 85
+
+        let missingComputed = EntryTableAccessibility.columns(
+            for: entry,
+            computed: nil,
+            columns: [
+                EntryTableColumn(id: "action", label: "Action"),
+                EntryTableColumn(id: "realized", label: "Realized"),
+                EntryTableColumn(id: "unrealized_pnl", label: "Unrealized")
+            ],
+            dollarDecimals: 2
+        )
+        XCTAssertEqual(missingComputed[0].value, "HOLD")
+        XCTAssertEqual(missingComputed[1].value, "none")
+        XCTAssertEqual(missingComputed[2].value, "\(formatCurrencySigned(85, decimals: 2)), gain")
+
+        let closingRow = ComputedEntryRow(
+            extracted: 0,
+            realized: 0,
+            liquidPnl: 0,
+            realizedApy: 0,
+            liquidApy: 0,
+            isClosingEntry: true,
+            invested: 0,
+            unrealized: 0,
+            sumShares: 0,
+            sumExtracted: 0,
+            sumExpenses: 0,
+            sumCashInterest: 0,
+            sumDividends: 0
+        )
+        let closingCols = EntryTableAccessibility.columns(
+            for: entry,
+            computed: closingRow,
+            columns: [
+                EntryTableColumn(id: "action", label: "Action"),
+                EntryTableColumn(id: "fund_size", label: "Fund Size")
+            ],
+            dollarDecimals: 2
+        )
+        XCTAssertEqual(closingCols[0].value, "Close")
+        XCTAssertEqual(closingCols[1].value, "closed")
+    }
+
+    // MARK: - BacktestTransactions Row Builder
+
+    func testBacktestRowColumnsExpandNamesNormalizePlaceholdersAndSignMetrics() {
+        let entry = BacktestResult.BacktestEntry(
+            date: "2025-06-15",
+            equity: 12_500,
+            cash: 2_500,
+            fundSize: 15_000,
+            invested: 13_000,
+            totalInvested: 13_000,
+            totalExtracted: 200,
+            expectedTarget: 12_800,
+            action: .BUY,
+            amount: 300,
+            cashInterest: 0.005,
+            sumCashInterest: 45,
+            dividend: 12.5,
+            sumDividends: 75
+        )
+
+        let columns = BacktestTransactionsAccessibility.columns(for: entry)
+        XCTAssertEqual(columns.count, 15)
+        XCTAssertEqual(columns.map(\.name), [
+            "Date",
+            "Fund Size",
+            "Equity",
+            "Cash",
+            "Interest",
+            "Total Interest",
+            "Dividend",
+            "Total Dividends",
+            "Action",
+            "Amount",
+            "Invested",
+            "Unrealized",
+            "Realized",
+            "Liquid P&L",
+            "Target"
+        ])
+        XCTAssertEqual(columns[0].value, "2025-06-15")
+        XCTAssertEqual(columns[4].value, "none")
+        XCTAssertEqual(columns[5].value, formatCurrency(45))
+        XCTAssertEqual(columns[6].value, formatCurrency(12.5))
+        XCTAssertEqual(columns[7].value, formatCurrency(75))
+        XCTAssertEqual(columns[8].value, "BUY")
+        XCTAssertEqual(columns[9].value, "+\(formatCurrency(300)), inflow")
+        // unrealized = 12_500 - 13_000 = -500 (loss)
+        XCTAssertEqual(columns[11].value, "\(formatCurrencySigned(-500)), loss")
+        // realized = 45 + 75 + 200 = +320 (gain)
+        XCTAssertEqual(columns[12].value, "\(formatCurrencySigned(320)), gain")
+        // liquidPnL = 320 + (-500) = -180 (loss)
+        XCTAssertEqual(columns[13].value, "\(formatCurrencySigned(-180)), loss")
+    }
+
+    func testBacktestRowColumnsHandleHoldAndSellOutflow() {
+        let holdEntry = BacktestResult.BacktestEntry(
+            date: "2025-06-16",
+            equity: 10_000,
+            cash: 5_000,
+            fundSize: 15_000,
+            invested: 9_000,
+            totalInvested: 9_000,
+            totalExtracted: 0,
+            expectedTarget: 10_000,
+            action: nil,
+            amount: 0,
+            cashInterest: 0,
+            sumCashInterest: 0,
+            dividend: 0,
+            sumDividends: 0
+        )
+        let holdCols = BacktestTransactionsAccessibility.columns(for: holdEntry)
+        XCTAssertEqual(holdCols[8].value, "HOLD")
+        XCTAssertEqual(holdCols[9].value, "none")
+        XCTAssertEqual(holdCols[11].value, "\(formatCurrencySigned(1_000)), gain")
+
+        let sellEntry = BacktestResult.BacktestEntry(
+            date: "2025-06-17",
+            equity: 10_000,
+            cash: 5_500,
+            fundSize: 15_000,
+            invested: 8_500,
+            totalInvested: 9_000,
+            totalExtracted: 500,
+            expectedTarget: 10_000,
+            action: .SELL,
+            amount: 500,
+            cashInterest: 0,
+            sumCashInterest: 0,
+            dividend: 0,
+            sumDividends: 0
+        )
+        let sellCols = BacktestTransactionsAccessibility.columns(for: sellEntry)
+        XCTAssertEqual(sellCols[8].value, "SELL")
+        XCTAssertEqual(sellCols[9].value, "-\(formatCurrency(500)), outflow")
+    }
 }

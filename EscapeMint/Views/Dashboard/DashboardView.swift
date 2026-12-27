@@ -574,8 +574,18 @@ struct DashboardView: View, SizeClassAware {
         LazyVGrid(columns: columns, spacing: 8) {
             MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
             MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
-            MetricCard(label: "Realized", value: formatCurrency(p.totalRealizedGains), color: Color.gain(p.totalRealizedGains, includingZero: false))
-            MetricCard(label: "Liquid", value: formatCurrency(p.totalGainUsd), color: Color.gain(p.totalGainUsd))
+            MetricCard(
+                label: "Realized",
+                value: formatCurrencySigned(p.totalRealizedGains),
+                color: Color.gain(p.totalRealizedGains, includingZero: false),
+                trend: MetricTrend.forValue(p.totalRealizedGains)
+            )
+            MetricCard(
+                label: "Liquid",
+                value: formatCurrencySigned(p.totalGainUsd),
+                color: Color.gain(p.totalGainUsd),
+                trend: MetricTrend.forValue(p.totalGainUsd)
+            )
         }
         .padding(.horizontal)
     }
@@ -926,18 +936,26 @@ struct DashboardView: View, SizeClassAware {
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                 Text(formatCurrency(s.currentValue))
                                     .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.metrics.realizedGains))
-                                    .foregroundStyle(Color.gain(s.metrics.realizedGains, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.realizedAPY))
-                                    .foregroundStyle(Color.gain(s.realizedAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.liquidGain))
-                                    .foregroundStyle(Color.gain(s.liquidGain))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatPercent(s.liquidAPY))
-                                    .foregroundStyle(Color.gain(s.liquidAPY, includingZero: false))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                TrendTableCell(
+                                    value: formatCurrencySigned(s.metrics.realizedGains),
+                                    color: Color.gain(s.metrics.realizedGains, includingZero: false),
+                                    trend: MetricTrend.forValue(s.metrics.realizedGains)
+                                )
+                                TrendTableCell(
+                                    value: formatPercentSigned(s.realizedAPY),
+                                    color: Color.gain(s.realizedAPY, includingZero: false),
+                                    trend: MetricTrend.forValue(s.realizedAPY)
+                                )
+                                TrendTableCell(
+                                    value: formatCurrencySigned(s.liquidGain),
+                                    color: Color.gain(s.liquidGain),
+                                    trend: MetricTrend.forValue(s.liquidGain)
+                                )
+                                TrendTableCell(
+                                    value: formatPercentSigned(s.liquidAPY),
+                                    color: Color.gain(s.liquidAPY, includingZero: false),
+                                    trend: MetricTrend.forValue(s.liquidAPY)
+                                )
                                 Text("\(s.fund.entries.count)")
                                     .foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -967,10 +985,10 @@ struct DashboardView: View, SizeClassAware {
             AccessibleTableColumn("Type", value: s.features.label),
             AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
             AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
-            .signed("Realized", formattedValue: formatCurrency(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
-            .signed("Realized APY", formattedValue: formatPercent(s.realizedAPY), numericValue: s.realizedAPY),
-            .signed("Liquid", formattedValue: formatCurrency(s.liquidGain), numericValue: s.liquidGain),
-            .signed("Liquid APY", formattedValue: formatPercent(s.liquidAPY), numericValue: s.liquidAPY),
+            .signed("Realized", formattedValue: formatCurrencySigned(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
+            .signed("Realized APY", formattedValue: formatPercentSigned(s.realizedAPY), numericValue: s.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrencySigned(s.liquidGain), numericValue: s.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercentSigned(s.liquidAPY), numericValue: s.liquidAPY),
             AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
         ]
     }

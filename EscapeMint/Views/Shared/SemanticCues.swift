@@ -43,6 +43,39 @@ enum MetricTrend: Equatable, Sendable {
     }
 }
 
+/// Shared table cell pairing a signed metric string with an optional `MetricTrend`
+/// SF Symbol and spoken direction so gain/loss is never conveyed by color alone
+/// (WCAG 2.2 SC 1.4.1 / SC 1.3.1).
+struct TrendTableCell: View {
+    let value: String
+    let color: Color
+    let trend: MetricTrend
+    var alignment: Alignment = .trailing
+
+    var accessibilityText: String {
+        let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        return "\(value)\(suffix)"
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let symbolName = trend.symbolName {
+                Image(systemName: symbolName)
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            Text(value)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity, alignment: alignment)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+}
+
 // MARK: - Fund Category Badge
 
 extension FundCategory {
