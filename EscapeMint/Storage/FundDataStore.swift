@@ -965,6 +965,7 @@ final class FundDataStore {
         } catch {
             recordDiskError("renaming funds", error)
             // Restore even if another save landed meanwhile, keeping any entries it added.
+            // This holds if the reload below can't read the disk.
             for (newId, original) in originals {
                 guard let idx = funds.firstIndex(where: { $0.id == newId }) else { continue }
                 var restored = original
@@ -975,7 +976,6 @@ final class FundDataStore {
             }
             await recomputeCommittedState(generation: beginMutation())
             finishPersistedMutation()
-            // Part of a batch may have been written; disk is the authority.
             await reload()
             return false
         }

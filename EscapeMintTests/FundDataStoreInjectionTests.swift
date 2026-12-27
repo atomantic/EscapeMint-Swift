@@ -484,6 +484,46 @@ final class FundDataStoreInjectionTests: XCTestCase {
         ]
     }
 
+    func testFailedRenameReportsFailureAndRestoresDiskState() async {
+        let fund = makeFund(platform: "fakestore", ticker: "btc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failRenames: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let renamed = await store.renameFunds([
+            FundDataStore.FundRename(oldId: fund.id, platform: "renamed", ticker: fund.ticker, config: fund.config)
+        ])
+
+        XCTAssertFalse(renamed)
+        XCTAssertEqual(store.funds.map(\.platform), ["fakestore"], "memory must not keep the unsaved platform name")
+        XCTAssertNotNil(store.lastDiskWriteError)
+    }
+
+    func testPlatformRenameValidation() {
+        let pending = makeFund(platform: "Pending-Co", ticker: "eth", entries: [])
+        func problem(_ newName: String, from oldName: String = "fakestore",
+                     existing: [String] = ["fakestore", "Other"]) -> String? {
+            PlatformsView.renameProblem(
+                from: oldName,
+                to: newName,
+                existingPlatforms: existing,
+                pendingFunds: [pending.id: pending],
+                pendingFundIds: [pending.id, "evicted-sol"]
+            )
+        }
+
+        for unsafe in [".", "..", "a/b", "a\\b", "../x", "a\0b"] {
+            XCTAssertNotNil(problem(unsafe), "\(unsafe) must be rejected")
+        }
+        XCTAssertNil(problem("fresh name"))
+        XCTAssertNotNil(problem("other"))
+        XCTAssertNotNil(problem("pending-co"), "a platform with a pending fund already exists")
+        XCTAssertEqual(problem("evicted")?.contains("still downloading"), true, "an id match alone isn't a confirmed platform")
+        XCTAssertNotNil(problem("fresh", from: "pending-co"))
+        XCTAssertNotNil(problem("fresh", from: "evicted"))
+        XCTAssertNil(problem("fakestore", from: "FakeStore", existing: ["FakeStore"]), "a case-only rename is not a collision")
+    }
+
     /// An empty initial load must also refresh snapshots saved by a prior launch.
     func testEmptyLoadNotifiesSnapshotObservers() async {
         let store = FundDataStore(store: FakeFundStore())

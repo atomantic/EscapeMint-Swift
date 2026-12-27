@@ -85,6 +85,39 @@ struct ActiveFundStateCard: View {
 
 // MARK: - Chart Bounds Editor
 
+enum ChartBoundsInputError: Error, Equatable {
+    case invalidMin, invalidMax, invertedRange
+
+    var message: String {
+        switch self {
+        case .invalidMin: return "Min is not a number"
+        case .invalidMax: return "Max is not a number"
+        case .invertedRange: return "Min must be less than Max"
+        }
+    }
+}
+
+/// Parse the Y-axis bound fields. A blank field means automatic; percent fields are stored as fractions.
+func parseChartBoundsInput(minText: String, maxText: String, isPercent: Bool,
+                           locale: Locale = .current) -> Result<ChartBounds, ChartBoundsInputError> {
+    func parse(_ text: String, error: ChartBoundsInputError) -> Result<Double?, ChartBoundsInputError> {
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { return .success(nil) }
+        guard let value = parseDecimalInput(text, locale: locale) else { return .failure(error) }
+        return .success(isPercent ? value / 100 : value)
+    }
+    return parse(minText, error: .invalidMin).flatMap { yMin in
+        parse(maxText, error: .invalidMax).flatMap { yMax in
+            if let yMin, let yMax, yMin >= yMax { return .failure(.invertedRange) }
+            return .success(ChartBounds(yMin: yMin, yMax: yMax))
+        }
+    }
+}
+
+/// Field text for a stored bound. Keeps fractions so reapplying it does not round the bound.
+func chartBoundsInputText(_ value: Double?, isPercent: Bool) -> String {
+    value.map { formatTrimmedDecimal(isPercent ? $0 * 100 : $0) } ?? ""
+}
+
 struct ChartBoundsButton: View {
     let fundId: String
     let boundsKey: String
@@ -120,6 +153,8 @@ struct ChartBoundsButton: View {
         .accessibilityLabel("Adjust Y-axis bounds")
         .accessibilityValue(Self.boundsAccessibilityValue(bounds: bounds, isPercent: isPercent))
         .popover(isPresented: $showPopover) {
+            let input = parseChartBoundsInput(minText: minText, maxText: maxText, isPercent: isPercent)
+            let errorText: String? = if case .failure(let error) = input { error.message } else { nil }
             VStack(alignment: .leading, spacing: 8) {
                 Text("Y-Axis Bounds").font(.caption).fontWeight(.semibold).foregroundStyle(.textMuted)
                 HStack(spacing: 8) {
@@ -138,6 +173,9 @@ struct ChartBoundsButton: View {
                             .font(.caption)
                     }
                 }
+                if let errorText {
+                    Text(errorText).font(.caption2).foregroundStyle(Color.red)
+                }
                 HStack {
                     Button("Clear") {
                         saveBounds(ChartBounds())
@@ -146,24 +184,21 @@ struct ChartBoundsButton: View {
                     .font(.caption).foregroundStyle(.red)
                     Spacer()
                     Button("Apply") {
-                        let yMin = Double(minText).map { isPercent ? $0 / 100.0 : $0 }
-                        let yMax = Double(maxText).map { isPercent ? $0 / 100.0 : $0 }
-                        saveBounds(ChartBounds(yMin: yMin, yMax: yMax))
+                        guard case .success(let newBounds) = input else { return }
+                        saveBounds(newBounds)
                         showPopover = false
                     }
-                    .font(.caption).fontWeight(.medium).foregroundStyle(.mint)
+                    .font(.caption).fontWeight(.medium)
+                    .foregroundStyle(errorText == nil ? Color.mint : Color.textMuted)
+                    .disabled(errorText != nil)
                 }
             }
             .padding(12)
             .frame(minWidth: 220)
+            .debouncedErrorAnnouncement(errorText)
             .onAppear {
-                if isPercent {
-                    minText = bounds?.yMin.map { String(format: "%.1f", $0 * 100) } ?? ""
-                    maxText = bounds?.yMax.map { String(format: "%.1f", $0 * 100) } ?? ""
-                } else {
-                    minText = bounds?.yMin.map { String(format: "%.0f", $0) } ?? ""
-                    maxText = bounds?.yMax.map { String(format: "%.0f", $0) } ?? ""
-                }
+                minText = chartBoundsInputText(bounds?.yMin, isPercent: isPercent)
+                maxText = chartBoundsInputText(bounds?.yMax, isPercent: isPercent)
             }
         }
     }
@@ -184,9 +219,15 @@ struct ChartBoundsButton: View {
 
 /// Compute a Y-axis domain from optional bounds, falling back to auto-range from data values
 func chartYDomain(_ bounds: ChartBounds?, points values: [Double]) -> ClosedRange<Double> {
-    let yMin = bounds?.yMin ?? (values.min() ?? 0)
-    let yMax = bounds?.yMax ?? (values.max() ?? 1)
-    guard yMin < yMax else { return 0...1 }
+    var yMin = bounds?.yMin ?? (values.min() ?? 0)
+    var yMax = bounds?.yMax ?? (values.max() ?? 1)
+    // A single fixed bound past the data keeps its value; move the automatic end instead.
+    if let fixed = bounds?.yMin, bounds?.yMax == nil, yMax <= fixed {
+        yMax = fixed + max(abs(fixed) * 0.1, 1)
+    } else if let fixed = bounds?.yMax, bounds?.yMin == nil, yMin >= fixed {
+        yMin = fixed - max(abs(fixed) * 0.1, 1)
+    }
+    guard yMin.isFinite, yMax.isFinite, yMin < yMax else { return 0...1 }
     return yMin...yMax
 }
 
