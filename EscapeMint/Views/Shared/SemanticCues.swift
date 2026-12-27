@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 
 // MARK: - Metric Trend Semantics
 
@@ -123,8 +122,7 @@ struct CategoryBadge: View {
 
 // MARK: - Chart Series Styles
 
-/// Sendable symbol identifier mapped to both Swift Charts symbols and SF Symbols
-/// for matched legends.
+/// Sendable symbol identifier mapped to SF Symbols for matched legends.
 enum ChartSymbolKind: String, CaseIterable, Equatable, Sendable {
     case circle
     case square
@@ -132,17 +130,6 @@ enum ChartSymbolKind: String, CaseIterable, Equatable, Sendable {
     case diamond
     case cross
     case plus
-
-    var chartSymbol: BasicChartSymbolShape {
-        switch self {
-        case .circle: return .circle
-        case .square: return .square
-        case .triangle: return .triangle
-        case .diamond: return .diamond
-        case .cross: return .cross
-        case .plus: return .plus
-        }
-    }
 
     var sfSymbolName: String {
         switch self {
