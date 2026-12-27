@@ -2,6 +2,9 @@ import SwiftUI
 
 struct PlatformsView: View {
     private var store: FundDataStore { .shared }
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
     @State private var platformToDelete: PlatformInfo? = nil
     @State private var showCreateFund = false
     @State private var showStrategyGuide = false
@@ -274,13 +277,41 @@ struct PlatformsView: View {
                 platformMetric("Cash", formatCurrency(info.cashBalance))
             }
             #else
-            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
-                StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
-                StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
-                        color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
-                StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
-                        color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
+            VStack(alignment: .leading, spacing: 8) {
+                let columns = dynamicTypeSize.isAccessibilitySize
+                    ? [GridItem(.flexible())]
+                    : [GridItem(.flexible()), GridItem(.flexible())]
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
+                            color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
+                            color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Divider()
+                    .background(Color.bgInput)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    StatBox(label: "Cash", value: formatCurrency(info.cashBalance), showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack {
+                        Text("Cash")
+                            .font(.caption2).foregroundStyle(.textMuted)
+                        Spacer()
+                        Text(formatCurrency(info.cashBalance))
+                            .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Cash")
+                    .accessibilityValue(formatCurrency(info.cashBalance))
+                }
             }
             #endif
         }

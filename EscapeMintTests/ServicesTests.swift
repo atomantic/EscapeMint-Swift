@@ -552,6 +552,25 @@ final class ServicesTests: XCTestCase {
         XCTAssertNil(PendingFundLink.take())
     }
 
+    func testPostSelectPlatformsNotification() {
+        let center = NotificationCenter()
+        let exp = expectation(forNotification: .selectPlatforms, object: nil, notificationCenter: center)
+        center.postSelectPlatforms()
+        wait(for: [exp], timeout: 1.0)
+    }
+
+    #if os(iOS)
+    func testFundDestinationRouteEqualityAndDefaults() {
+        let defaultRoute = FundDestination(fundId: "coinbase-btc")
+        XCTAssertEqual(defaultRoute.fundId, "coinbase-btc")
+        XCTAssertFalse(defaultRoute.autoShowAddEntry)
+
+        let autoShowRoute = FundDestination(fundId: "coinbase-btc", autoShowAddEntry: true)
+        XCTAssertNotEqual(defaultRoute, autoShowRoute)
+        XCTAssertEqual(Set([defaultRoute, autoShowRoute]).count, 2)
+    }
+    #endif
+
     /// No entries → schedule tomorrow at 09:00. Pinned relative to `now` as a fixed
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).
     @MainActor
