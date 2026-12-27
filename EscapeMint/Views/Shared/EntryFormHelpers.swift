@@ -91,6 +91,102 @@ func cashEntryDetailRows(
     LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: notes)
 }
 
+/// Shared cash-entry form sections used by Quick Entry (`AddEntryView`) and `EditEntryView`.
+struct CashEntryFormSection: View {
+    @Bindable var model: EntryFormModel
+    var separateDateSection: Bool = false
+    var balancePlaceholder: String = ""
+    var entrySectionHeader: String? = nil
+    var showOptional: Binding<Bool>? = nil
+
+    var body: some View {
+        if separateDateSection {
+            Section {
+                DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            }
+        }
+
+        if let entrySectionHeader {
+            Section {
+                balanceRows
+            } header: {
+                Text(entrySectionHeader)
+                    .foregroundStyle(.mint)
+            } footer: {
+                balanceFooter
+            }
+        } else {
+            Section {
+                balanceRows
+            } footer: {
+                balanceFooter
+            }
+        }
+
+        if let showOptional {
+            Section(isExpanded: showOptional) {
+                detailRows
+            } header: {
+                CollapsibleSectionHeader(isExpanded: showOptional.wrappedValue) {
+                    showOptional.wrappedValue.toggle()
+                } label: {
+                    HStack {
+                        Text("Optional")
+                        Spacer()
+                        Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
+                            .font(.caption2).foregroundStyle(.textMuted)
+                            .accessibilityHidden(true)
+                    }
+                }
+            }
+        } else {
+            Section("Details") {
+                detailRows
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var balanceRows: some View {
+        if !separateDateSection {
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+        }
+        NumericFieldRow(label: "Cash Balance Before ($)", placeholder: balancePlaceholder, text: $model.equity)
+        NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
+        HStack {
+            Text("Cash Balance After ($)")
+                .foregroundStyle(.textSecondary)
+            Spacer()
+            if let after = model.projectedCashBalanceAfter {
+                Text(formatCurrency(after, decimals: model.dd))
+                    .fontWeight(.medium)
+                    .foregroundStyle(.textPrimary)
+            } else {
+                Text("—")
+                    .foregroundStyle(.destructiveText)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var balanceFooter: some View {
+        cashEntryAmountFooter(errorMessage: model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+    }
+
+    @ViewBuilder
+    private var detailRows: some View {
+        cashEntryDetailRows(
+            feeLabel: "Fee ($)",
+            supportsMargin: model.features.supportsMargin,
+            cashInterest: $model.cashInterest,
+            feeOrExpense: $model.fee,
+            marginAvailable: $model.marginAvailable,
+            marginBorrowed: $model.marginBorrowed,
+            notes: $model.notes
+        )
+    }
+}
+
 @MainActor @ViewBuilder
 func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
     features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,

@@ -653,4 +653,64 @@ final class FormValidationTests: XCTestCase {
             "Optional section has invalid values: Interest Earned ($)."
         )
     }
+
+    // MARK: - Sheet Cancel Guard
+
+    func testDismissIfNotSavingDismissesCleanForm() {
+        var showDiscardConfirm = false
+        var dismissed = false
+
+        dismissIfNotSaving(
+            isDirty: false,
+            isSaving: false,
+            showDiscardConfirm: &showDiscardConfirm,
+            dismiss: { dismissed = true }
+        )
+
+        XCTAssertTrue(dismissed)
+        XCTAssertFalse(showDiscardConfirm)
+    }
+
+    func testDismissIfNotSavingPromptsDiscardWhenDirty() {
+        var showDiscardConfirm = false
+        var dismissed = false
+
+        dismissIfNotSaving(
+            isDirty: true,
+            isSaving: false,
+            showDiscardConfirm: &showDiscardConfirm,
+            dismiss: { dismissed = true }
+        )
+
+        XCTAssertFalse(dismissed)
+        XCTAssertTrue(showDiscardConfirm)
+    }
+
+    func testDismissIfNotSavingIsNoOpWhileSaving() {
+        var showDiscardConfirmClean = false
+        var dismissedClean = false
+
+        dismissIfNotSaving(
+            isDirty: false,
+            isSaving: true,
+            showDiscardConfirm: &showDiscardConfirmClean,
+            dismiss: { dismissedClean = true }
+        )
+
+        XCTAssertFalse(dismissedClean)
+        XCTAssertFalse(showDiscardConfirmClean)
+
+        var showDiscardConfirmDirty = false
+        var dismissedDirty = false
+
+        dismissIfNotSaving(
+            isDirty: true,
+            isSaving: true,
+            showDiscardConfirm: &showDiscardConfirmDirty,
+            dismiss: { dismissedDirty = true }
+        )
+
+        XCTAssertFalse(dismissedDirty)
+        XCTAssertFalse(showDiscardConfirmDirty)
+    }
 }

@@ -50,10 +50,7 @@ struct CreateFundView: View {
     }
 
     private func handleCancel() {
-        guard !isSaving else { return }
-        if isDirty {
-            showDiscardConfirm = true
-        } else {
+        dismissIfNotSaving(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
             dismiss()
         }
     }

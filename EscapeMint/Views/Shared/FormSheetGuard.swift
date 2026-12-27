@@ -28,6 +28,22 @@ struct FormSheetGuard: ViewModifier {
     }
 }
 
+/// Shared cancel-guard logic for modal form sheets.
+/// Does nothing while saving; prompts to discard when dirty; otherwise dismisses immediately.
+func dismissIfNotSaving(
+    isDirty: Bool,
+    isSaving: Bool,
+    showDiscardConfirm: inout Bool,
+    dismiss: () -> Void
+) {
+    guard !isSaving else { return }
+    if isDirty {
+        showDiscardConfirm = true
+    } else {
+        dismiss()
+    }
+}
+
 extension View {
     /// Guard a modal form sheet against accidental swipe dismissal or unconfirmed Cancel
     /// while it has unsaved edits or an in-flight save.
