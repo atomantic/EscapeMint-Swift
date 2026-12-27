@@ -116,14 +116,15 @@ run_xcodegen() {
   xcodegen generate
 
   local drift=0
-  if ! git diff --exit-code EscapeMint.xcodeproj; then
+  if ! git diff --exit-code -- EscapeMint.xcodeproj; then
     drift=1
   fi
 
-  local status
-  status="$(git status --porcelain EscapeMint.xcodeproj)"
-  if [ -n "$status" ]; then
-    printf '%s\n' "$status"
+  local untracked
+  untracked="$(git ls-files --others --exclude-standard -- EscapeMint.xcodeproj)"
+  if [ -n "$untracked" ]; then
+    echo "Untracked generated files in EscapeMint.xcodeproj:"
+    printf '%s\n' "$untracked"
     drift=1
   fi
 

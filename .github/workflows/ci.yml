@@ -74,6 +74,9 @@ jobs:
       - name: Lint Swift sources (SwiftLint)
         run: ./scripts/lint.sh swiftlint
 
+      - name: Test lint runner (XcodeGen drift detection)
+        run: ./scripts/test_lint_xcodegen.sh
+
   changes:
     runs-on: ubuntu-latest
     name: Detect changes
