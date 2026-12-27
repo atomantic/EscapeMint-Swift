@@ -144,46 +144,25 @@ struct BacktestChartsGrid: View, SizeClassAware {
     @ViewBuilder
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
-            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            guard let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
-            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-                points: entries,
-                date: \.dateValue,
-                seriesNames: ["Value", "Invested", "Cash", "Target"]
-            ) { pt, hasher in
-                hasher.combine(pt.equity)
-                hasher.combine(pt.invested)
-                hasher.combine(pt.cash)
-                hasher.combine(pt.expectedTarget)
-            }
-            let key = AccessibleChartDescriptorKey(
+            let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
+            return LazyAccessibleChartDescriptor.timeSeries(
                 title: "Value & Allocation",
                 summary: summary,
-                pointCount: entries.count,
-                firstDate: first.dateValue,
-                lastDate: last.dateValue,
-                seriesCount: 4,
-                contentFingerprint: contentFingerprint
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                yDomain: sanitizedChartRange(0, maxY),
+                series: [
+                    AccessibleSeriesSpec(name: "Value", value: \.equity),
+                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                ]
             )
-            return LazyAccessibleChartDescriptor(key: key) {
-                let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
-                return AccessibleChartDescriptor.timeSeries(
-                    title: "Value & Allocation",
-                    summary: summary,
-                    points: entries,
-                    date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: "Value",
-                    yFormat: .currency(decimals: 2),
-                    yDomain: sanitizedChartRange(0, maxY),
-                    series: [
-                        AccessibleSeriesSpec(name: "Value", value: \.equity),
-                        AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                        AccessibleSeriesSpec(name: "Cash", value: \.cash),
-                        AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
-                    ]
-                )
-            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -246,42 +225,22 @@ struct BacktestChartsGrid: View, SizeClassAware {
     @ViewBuilder
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
-            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            guard let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
-            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-                points: entries,
-                date: \.dateValue,
-                seriesNames: ["Extracted", "Interest", "Dividends"]
-            ) { pt, hasher in
-                hasher.combine(pt.totalExtracted)
-                hasher.combine(pt.sumCashInterest)
-                hasher.combine(pt.sumDividends)
-            }
-            let key = AccessibleChartDescriptorKey(
+            return LazyAccessibleChartDescriptor.timeSeries(
                 title: "Captured Profit",
                 summary: summary,
-                pointCount: entries.count,
-                firstDate: first.dateValue,
-                lastDate: last.dateValue,
-                seriesCount: 3,
-                contentFingerprint: contentFingerprint
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Captured Profit",
+                yFormat: .currency(decimals: 2),
+                series: [
+                    AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
+                    AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
+                    AccessibleSeriesSpec(name: "Dividends", value: \.sumDividends),
+                ]
             )
-            return LazyAccessibleChartDescriptor(key: key) {
-                AccessibleChartDescriptor.timeSeries(
-                    title: "Captured Profit",
-                    summary: summary,
-                    points: entries,
-                    date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: "Captured Profit",
-                    yFormat: .currency(decimals: 2),
-                    series: [
-                        AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
-                        AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
-                        AccessibleSeriesSpec(name: "Dividends", value: \.sumDividends),
-                    ]
-                )
-            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
@@ -375,47 +334,23 @@ struct BacktestChartsGrid: View, SizeClassAware {
         formatValue: @escaping @Sendable (Double) -> String
     ) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
-            guard !entries.isEmpty, let first = entries.first, let last = entries.last else { return nil }
+            guard let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid\(seriesSuffix) \(formatValue(liquid(last))), Unrealized\(seriesSuffix) \(formatValue(unrealized(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
-            let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-                points: entries,
-                date: \.dateValue,
-                seriesNames: [
-                    "Liquid\(seriesSuffix)",
-                    "Unrealized\(seriesSuffix)",
-                    "Realized\(seriesSuffix)",
-                ]
-            ) { pt, hasher in
-                hasher.combine(liquid(pt))
-                hasher.combine(unrealized(pt))
-                hasher.combine(realized(pt))
-            }
-            let key = AccessibleChartDescriptorKey(
+            return LazyAccessibleChartDescriptor.timeSeries(
                 title: title,
                 summary: summary,
-                pointCount: entries.count,
-                firstDate: first.dateValue,
-                lastDate: last.dateValue,
-                seriesCount: 3,
+                points: entries,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: yAxisTitle,
+                yFormat: isPercent ? .percent : .currency(decimals: 2),
                 mode: isPercent ? "percent" : "currency",
-                contentFingerprint: contentFingerprint
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
+                    AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),
+                    AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
+                ]
             )
-            return LazyAccessibleChartDescriptor(key: key) {
-                AccessibleChartDescriptor.timeSeries(
-                    title: title,
-                    summary: summary,
-                    points: entries,
-                    date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: yAxisTitle,
-                    yFormat: isPercent ? .percent : .currency(decimals: 2),
-                    series: [
-                        AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
-                        AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),
-                        AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized),
-                    ]
-                )
-            }
         }()
 
         VStack(alignment: .leading, spacing: 4) {
