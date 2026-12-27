@@ -57,13 +57,17 @@ struct GuidedAddEntryContent: View {
                     exitedPosition: Binding(
                         get: { model.exitedPosition },
                         set: { model.setExitedPosition($0) }
-                    )
+                    ),
+                    currentEquity: model.currentEquity,
+                    projectedCashBalanceAfter: model.projectedCashBalanceAfter,
+                    withdrawalIsTooLarge: model.withdrawalIsTooLarge
                 )
             default:
                 GuidedStep3(
                     fund: fund,
                     showShares: model.equityInput == .shares_price,
                     exitedPosition: model.isFullExit,
+                    withdrawalIsTooLarge: model.withdrawalIsTooLarge,
                     date: $model.date,
                     action: $model.action,
                     actualAmount: $model.amount,
@@ -83,7 +87,9 @@ struct GuidedAddEntryContent: View {
                     marginBorrowed: $model.marginBorrowed,
                     cashInterest: $model.cashInterest,
                     fee: $model.fee,
-                    notes: $model.notes
+                    notes: $model.notes,
+                    onSyncEquityAfter: { model.syncEquityAfterFromAmountAndBefore() },
+                    onSyncAmount: { model.syncAmountFromEquityAfter() }
                 )
             }
         }
@@ -96,7 +102,7 @@ struct GuidedAddEntryContent: View {
                 isStepTitleFocused = true
             }
         }
-        .debouncedErrorAnnouncement(model.step == 3 && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+        .debouncedErrorAnnouncement(model.step >= 2 && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
     }
 
     #if os(iOS)
@@ -145,13 +151,13 @@ struct GuidedAddEntryContent: View {
                     .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || !model.currentStepNumbersValid || (model.step == 1 && !model.canAdvanceFromStep1))
+                .disabled(
+                    isSaving
+                        || !model.currentStepNumbersValid
+                        || (model.step == 1 && !model.canAdvanceFromStep1)
+                        || (model.step == 2 && !model.canAdvanceFromStep2)
+                )
             } else {
-                if model.withdrawalIsTooLarge {
-                    Text(cashWithdrawalTooLargeMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
                 Button {
                     onSave()
                 } label: {
@@ -460,6 +466,9 @@ private struct GuidedStep2: View {
     @Binding var actualShares: String
     let capturesShares: Bool
     @Binding var exitedPosition: Bool
+    let currentEquity: Double
+    let projectedCashBalanceAfter: Double?
+    let withdrawalIsTooLarge: Bool
 
     // Scale the recommendation headline with Dynamic Type (anchored to .title).
     @ScaledMetric(relativeTo: .title) private var recAmountSize: CGFloat = 28
@@ -524,15 +533,28 @@ private struct GuidedStep2: View {
                         exitToggle
                     }
 
-                    Text(isCash
-                         ? "Enter the deposit or withdrawal amount, or choose HOLD to record a balance update only."
-                         : (capturesShares
-                            ? "Enter the real dollars spent and shares received — market slippage means these often differ slightly from the recommendation."
-                            : "Enter the real executed amount — market slippage means a $100 buy might settle at $100.01."))
-                        .font(.caption)
-                        .foregroundStyle(.textMuted)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if isCash {
+                        cashBalanceCard
+                    }
+
+                    if isCash && withdrawalIsTooLarge {
+                        Text(cashWithdrawalTooLargeMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    } else {
+                        Text(isCash
+                             ? "Enter the deposit or withdrawal amount, or choose HOLD to record a balance update only."
+                             : (capturesShares
+                                ? "Enter the real dollars spent and shares received — market slippage means these often differ slightly from the recommendation."
+                                : "Enter the real executed amount — market slippage means a $100 buy might settle at $100.01."))
+                            .font(.caption)
+                            .foregroundStyle(.textMuted)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, isCash ? 16 : 4)
@@ -542,6 +564,51 @@ private struct GuidedStep2: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Color.bg, ignoresSafeAreaEdges: .all)
+    }
+
+    @ViewBuilder
+    private var cashBalanceCard: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Starting balance")
+                    .font(.subheadline)
+                    .foregroundStyle(.textMuted)
+                Spacer()
+                Text(formatCurrency(currentEquity, decimals: dd))
+                    .font(.subheadline).fontWeight(.medium)
+                    .foregroundStyle(.textPrimary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            HStack {
+                Text("Balance after")
+                    .font(.subheadline)
+                    .foregroundStyle(.textMuted)
+                Spacer()
+                if let after = projectedCashBalanceAfter, !withdrawalIsTooLarge {
+                    Text(formatCurrency(after, decimals: dd))
+                        .font(.subheadline).fontWeight(.medium)
+                        .foregroundStyle(.textPrimary)
+                } else {
+                    Text("—")
+                        .font(.subheadline).fontWeight(.medium)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.bgCard)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(withdrawalIsTooLarge ? Color.red.opacity(0.7) : Color.clear, lineWidth: 1)
+        }
     }
 
     @ViewBuilder
@@ -610,6 +677,7 @@ private struct GuidedStep3: View {
     let fund: FundData
     let showShares: Bool
     let exitedPosition: Bool
+    let withdrawalIsTooLarge: Bool
     @Binding var date: Date
     @Binding var action: FundAction
     @Binding var actualAmount: String
@@ -624,6 +692,8 @@ private struct GuidedStep3: View {
     @Binding var cashInterest: String
     @Binding var fee: String
     @Binding var notes: String
+    let onSyncEquityAfter: () -> Void
+    let onSyncAmount: () -> Void
 
     private enum EntryField: Hashable { case amount, equityBefore, equityAfter }
     @FocusState private var focusedField: EntryField?
@@ -636,34 +706,6 @@ private struct GuidedStep3: View {
 
     private var allowedActions: [FundAction] {
         isCash ? [.DEPOSIT, .WITHDRAW, .HOLD] : [.BUY, .SELL, .HOLD]
-    }
-
-    private func fmt(_ v: Double) -> String { String(format: "%.\(dd)f", max(0, v)) }
-
-    /// When amount or before changes due to user editing that specific field, recompute after.
-    private func syncAfterFromAmountAndBefore() {
-        let before = parseFormulaValue(equityBefore)
-        let amt = parseFormulaValue(actualAmount)
-        let after: Double
-        switch action {
-        case .BUY, .DEPOSIT: after = before + amt
-        case .SELL, .WITHDRAW: after = exitedPosition ? 0 : max(0, before - amt)
-        default: after = before
-        }
-        equityAfter = fmt(after)
-    }
-
-    /// When after is edited by the user, back-calculate amount from before & after.
-    private func syncAmountFromAfter() {
-        let before = parseFormulaValue(equityBefore)
-        let after = parseFormulaValue(equityAfter)
-        let amt: Double
-        switch action {
-        case .BUY, .DEPOSIT: amt = max(0, after - before)
-        case .SELL, .WITHDRAW: amt = max(0, before - after)
-        default: amt = 0
-        }
-        actualAmount = fmt(amt)
     }
 
     private struct DetailRow: Identifiable {
@@ -702,9 +744,17 @@ private struct GuidedStep3: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                summaryCard
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                VStack(alignment: .leading, spacing: 6) {
+                    summaryCard
+                    if isCash && withdrawalIsTooLarge {
+                        Text(cashWithdrawalTooLargeMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 4)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
 
                 if !detailRows.isEmpty {
                     detailsCard
@@ -757,15 +807,15 @@ private struct GuidedStep3: View {
                 .fill(Color.bgCard)
         }
         .onChange(of: actualAmount) { _, _ in
-            if focusedField == .amount { syncAfterFromAmountAndBefore() }
+            if focusedField == .amount { onSyncEquityAfter() }
         }
         .onChange(of: equityBefore) { _, _ in
-            if focusedField == .equityBefore { syncAfterFromAmountAndBefore() }
+            if focusedField == .equityBefore { onSyncEquityAfter() }
         }
         .onChange(of: equityAfter) { _, _ in
-            if focusedField == .equityAfter { syncAmountFromAfter() }
+            if focusedField == .equityAfter { onSyncAmount() }
         }
-        .onChange(of: action) { _, _ in syncAfterFromAmountAndBefore() }
+        .onChange(of: action) { _, _ in onSyncEquityAfter() }
     }
 
     @ViewBuilder
@@ -813,6 +863,12 @@ private struct GuidedStep3: View {
                 "Equity after",
                 value: "\(formatCurrency(0, decimals: dd)) (exited)",
                 color: .mint
+            )
+        } else if isCash && withdrawalIsTooLarge {
+            summaryRow(
+                "Cash Balance After ($)",
+                value: "—",
+                color: .red
             )
         } else {
             NumericFieldRow(label: isCash ? "Cash Balance After ($)" : "Equity after ($)", placeholder: "0.00", text: $equityAfter)
