@@ -251,6 +251,32 @@ final class PlatformViewSnapshotTests: XCTestCase {
         XCTAssertTrue(PlatformsView.buildPlatformInfos(from: []).isEmpty)
     }
 
+    #if os(macOS)
+    @MainActor
+    func testMacSidebarPlatformNavItemDisambiguatesActiveAndClosedSections() {
+        let activeItem = MacContentView.NavItem.platform("robinhood", section: .active)
+        let closedItem = MacContentView.NavItem.platform("robinhood", section: .closed)
+
+        XCTAssertNotEqual(activeItem, closedItem)
+        XCTAssertNotEqual(activeItem.id, closedItem.id)
+        XCTAssertEqual(activeItem.id, "platform-active-robinhood")
+        XCTAssertEqual(closedItem.id, "platform-closed-robinhood")
+    }
+
+    func testMacSidebarDefaultPlatformSectionPrefersActiveWhenPresent() {
+        let activePlatforms: Set<String> = ["robinhood", "coinbase"]
+
+        XCTAssertEqual(
+            MacContentView.defaultPlatformSection(for: "robinhood", activePlatforms: activePlatforms),
+            .active
+        )
+        XCTAssertEqual(
+            MacContentView.defaultPlatformSection(for: "archive", activePlatforms: activePlatforms),
+            .closed
+        )
+    }
+    #endif
+
     // MARK: - Benchmarks
 
     func testPlatformDetailSnapshotFasterThanRepeatedUncachedPasses() {
