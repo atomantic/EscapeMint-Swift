@@ -75,7 +75,9 @@ struct IntroGuideView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Image(systemName: "leaf.fill").foregroundStyle(.mint)
+                    Image(systemName: "leaf.fill")
+                        .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
                     Text("EscapeMint").font(.headline).fontWeight(.bold).foregroundStyle(.textPrimary)
                 }
                 Text("Strategy Guide")
@@ -134,25 +136,9 @@ struct IntroGuideView: View {
                         }
                     }
                 } label: {
-                    Group {
-                        switch state {
-                        case .current:
-                            Capsule()
-                                .fill(Color.mint)
-                                .overlay { Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1) }
-                                .frame(width: 20, height: 8)
-                        case .completed:
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.mint)
-                        case .upcoming:
-                            Circle()
-                                .stroke(Color.textMuted, lineWidth: 1.5)
-                                .frame(width: 8, height: 8)
-                        }
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    StepProgressIndicator(state: state)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Step \(step) of \(totalSteps)")
@@ -191,6 +177,7 @@ struct IntroGuideView: View {
             HStack(alignment: .top, spacing: 8) {
                 Text("\u{2022}")
                     .font(.body).foregroundStyle(.mint)
+                    .accessibilityHidden(true)
                 Text(str)
                     .font(.body).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -201,6 +188,7 @@ struct IntroGuideView: View {
             HStack(alignment: .top, spacing: 8) {
                 Text("\u{2717}")
                     .font(.body).foregroundStyle(.red)
+                    .accessibilityHidden(true)
                 Text(str)
                     .font(.body).foregroundStyle(.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -222,6 +210,7 @@ struct IntroGuideView: View {
                     .frame(width: 20, height: 20)
                     .background(Color.orange.opacity(0.2))
                     .clipShape(.rect(cornerRadius: 4))
+                    .accessibilityHidden(true)
                 Text(str)
                     .font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -278,6 +267,7 @@ struct IntroGuideView: View {
         HStack(alignment: .top, spacing: 10) {
             Text("!")
                 .font(.title3).fontWeight(.bold).foregroundStyle(.orange)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Financial Disclaimer")
                     .font(.callout).fontWeight(.semibold).foregroundStyle(.orange)

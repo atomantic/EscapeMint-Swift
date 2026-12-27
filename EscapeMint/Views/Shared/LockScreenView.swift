@@ -29,8 +29,10 @@ struct LockScreenView: View {
                         ProgressView()
                             .controlSize(.small)
                             .tint(Color.onAccentFill)
+                            .accessibilityHidden(true)
                     } else {
                         Image(systemName: biometryIcon)
+                            .accessibilityHidden(true)
                     }
                     Text(auth.isEvaluating ? "Authenticating…" : auth.unlockButtonTitle)
                 }

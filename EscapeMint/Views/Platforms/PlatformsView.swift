@@ -2,15 +2,22 @@ import SwiftUI
 
 struct PlatformsView: View {
     private var store: FundDataStore { .shared }
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
     @State private var platformToDelete: PlatformInfo? = nil
     @State private var showCreateFund = false
     @State private var showStrategyGuide = false
     @State private var importCoordinator = PortfolioImportCoordinator()
+    @State private var activity = DataActivityTracker.shared
     @State private var isLoadingSampleData = false
-    @State private var toastMessage: String?
+    @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.sampleDataBannerDismissed) private var sampleDataBannerDismissed = false
     @State private var editingPlatform: String? = nil
     @State private var editName: String = ""
+    @State private var focusReturnPlatform: String? = nil
+    @FocusState private var isRenameFieldFocused: Bool
+    @FocusState private var focusedPlatformCard: String?
     @State private var showRenameError = false
     @State private var renameErrorMessage = ""
     @State private var isDeletingPlatform = false
@@ -101,10 +108,25 @@ struct PlatformsView: View {
                     if sampleFundCount > 0 && !sampleDataBannerDismissed {
                         SampleDataBanner(
                             sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed
-                        ) { deleted in
-                            toastMessage = "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")"
-                        }
+                            isDismissed: $sampleDataBannerDismissed,
+                            onRemoved: { deleted in
+                                presentBanner(BannerMessage(
+                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
+                                    severity: .success
+                                ))
+                            },
+                            onError: { error, retry in
+                                let message = "Failed to remove sample data. \(error.localizedDescription)"
+                                presentBanner(BannerMessage(
+                                    message: message,
+                                    severity: .error,
+                                    copyText: message,
+                                    copyLabel: "Copy Error",
+                                    retryLabel: "Retry",
+                                    onRetry: retry
+                                ))
+                            }
+                        )
                     }
                     platformList(infos)
                 }
@@ -126,6 +148,18 @@ struct PlatformsView: View {
         .onChange(of: store.revision, initial: true) { _, revision in
             cachedPlatformInfos = Self.buildPlatformInfos(from: store.summaries)
             cachedRevision = revision
+        }
+        .onChange(of: editingPlatform) { _, newPlatform in
+            if newPlatform != nil {
+                Task { @MainActor in
+                    isRenameFieldFocused = true
+                }
+            } else if let target = focusReturnPlatform {
+                focusReturnPlatform = nil
+                Task { @MainActor in
+                    focusedPlatformCard = target
+                }
+            }
         }
         .confirmationDialog(
             "Delete Platform?",
@@ -157,14 +191,7 @@ struct PlatformsView: View {
             IntroGuideView(isPresented: $showStrategyGuide)
         }
         .portfolioImportPresenter(coordinator: importCoordinator)
-        .banner(
-            isPresented: Binding(
-                get: { toastMessage != nil },
-                set: { if !$0 { toastMessage = nil } }
-            ),
-            message: toastMessage ?? "",
-            severity: (toastMessage ?? "").lowercased().contains("fail") ? .error : .success
-        )
+        .banner($activeBanner)
     }
 
     // MARK: - Header (macOS only)
@@ -208,12 +235,22 @@ struct PlatformsView: View {
                     TextField("Platform name", text: $editName)
                         .textFieldStyle(.roundedBorder)
                         .font(.headline)
+                        .focused($isRenameFieldFocused)
                         .disabled(isRenamingPlatform)
+                        .onSubmit {
+                            renamePlatform(from: info.name, to: editName)
+                        }
+                        .onKeyPress(.escape) {
+                            guard !isRenamingPlatform else { return .ignored }
+                            cancelRename(for: info.name)
+                            return .handled
+                        }
                     Button("Save") { renamePlatform(from: info.name, to: editName) }
                         .buttonStyle(.borderedProminent).tint(.mint)
                         .disabled(isRenamingPlatform || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Cancel") { editingPlatform = nil }
+                    Button("Cancel") { cancelRename(for: info.name) }
                         .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
                         .disabled(isRenamingPlatform)
                 }
             }
@@ -221,26 +258,59 @@ struct PlatformsView: View {
             .background(Color.bgCard)
             .clipShape(.rect(cornerRadius: 12))
         } else {
-            #if os(macOS)
-            Button {
-                NotificationCenter.default.postSelectPlatform(name: info.name)
-            } label: {
-                platformCardContent(info)
+            Group {
+                #if os(macOS)
+                Button {
+                    NotificationCenter.default.postSelectPlatform(name: info.name)
+                } label: {
+                    platformCardContent(info)
+                }
+                .buttonStyle(.plain)
+                .focused($focusedPlatformCard, equals: info.name)
+                #else
+                NavigationLink(destination: PlatformDetailView(platform: info.name)) {
+                    platformCardContent(info)
+                }
+                .buttonStyle(.plain)
+                .focused($focusedPlatformCard, equals: info.name)
+                #endif
             }
-            .buttonStyle(.plain)
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 6) {
+                    platformActionsMenu(info)
+                    Image(systemName: "chevron.right")
+                        .font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+            }
             .contextMenu {
                 platformContextMenu(info)
             }
-            #else
-            NavigationLink(destination: PlatformDetailView(platform: info.name)) {
-                platformCardContent(info)
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                platformContextMenu(info)
-            }
-            #endif
         }
+    }
+
+    @ViewBuilder
+    private func platformActionsMenu(_ info: PlatformInfo) -> some View {
+        Menu {
+            platformContextMenu(info)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(Color.bgInput.opacity(0.6), in: Circle())
+                .minAccessibleTarget()
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Platform actions for \(info.name.capitalized)")
+        .help("Platform actions for \(info.name.capitalized)")
     }
 
     @ViewBuilder
@@ -256,10 +326,8 @@ struct PlatformsView: View {
                         .font(.caption).foregroundStyle(.textSecondary)
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption).foregroundStyle(.textMuted)
-                    .padding(.top, 4)
             }
+            .padding(.trailing, 64)
 
             Divider()
                 .background(Color.bgInput)
@@ -274,13 +342,41 @@ struct PlatformsView: View {
                 platformMetric("Cash", formatCurrency(info.cashBalance))
             }
             #else
-            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
-                StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
-                StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
-                        color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
-                StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
-                        color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
+            VStack(alignment: .leading, spacing: 8) {
+                let columns = dynamicTypeSize.isAccessibilitySize
+                    ? [GridItem(.flexible())]
+                    : [GridItem(.flexible()), GridItem(.flexible())]
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+                    StatBox(label: "Fund Size", value: formatCurrency(info.totalFundSize), showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Value", value: formatCurrency(info.totalValue), color: .mint, showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Realized", value: formatCurrencySigned(info.totalRealized),
+                            color: Color.gain(info.totalRealized), showCard: false, trend: MetricTrend.forValue(info.totalRealized))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(label: "Unrealized", value: formatCurrencySigned(info.totalUnrealized),
+                            color: Color.gain(info.totalUnrealized), showCard: false, trend: MetricTrend.forValue(info.totalUnrealized))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Divider()
+                    .background(Color.bgInput)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    StatBox(label: "Cash", value: formatCurrency(info.cashBalance), showCard: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack {
+                        Text("Cash")
+                            .font(.caption2).foregroundStyle(.textMuted)
+                        Spacer()
+                        Text(formatCurrency(info.cashBalance))
+                            .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Cash")
+                    .accessibilityValue(formatCurrency(info.cashBalance))
+                }
             }
             #endif
         }
@@ -303,6 +399,7 @@ struct PlatformsView: View {
     @ViewBuilder
     private func platformContextMenu(_ info: PlatformInfo) -> some View {
         Button {
+            focusReturnPlatform = nil
             editName = info.name
             editingPlatform = info.name
         } label: {
@@ -322,8 +419,8 @@ struct PlatformsView: View {
     @ViewBuilder
     private var emptyState: some View {
         PortfolioEmptyStateView(
-            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isDataBusy,
-            isLoadingSampleData: isLoadingSampleData,
+            isImporting: importCoordinator.isCheckingBackup || importCoordinator.isImporting || activity.activeOperation == .importBackup,
+            isLoadingSampleData: isLoadingSampleData || activity.activeOperation == .loadTestData,
             onCreateFund: { showCreateFund = true },
             onImport: { importCoordinator.pickImport(mode: .backupOrFolder) },
             onExploreSampleData: { exploreSampleData() },
@@ -333,17 +430,37 @@ struct PlatformsView: View {
 
     // MARK: - Actions
 
+    private func presentBanner(_ incoming: BannerMessage) {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
     private func exploreSampleData() {
-        guard !isLoadingSampleData else { return }
+        guard !isLoadingSampleData, !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
         isLoadingSampleData = true
         Task {
-            defer { isLoadingSampleData = false }
+            defer {
+                isLoadingSampleData = false
+                activity.end()
+            }
             do {
                 let count = try await store.loadTestData()
                 sampleDataBannerDismissed = false
-                toastMessage = "Loaded \(count) sample funds"
+                presentBanner(BannerMessage(
+                    message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                    severity: .success
+                ))
             } catch {
-                toastMessage = "Failed to load sample data"
+                let message = "Failed to load sample data. \(error.localizedDescription)"
+                presentBanner(BannerMessage(
+                    message: message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: { exploreSampleData() }
+                ))
             }
         }
     }
@@ -362,12 +479,18 @@ struct PlatformsView: View {
         }
     }
 
+    private func cancelRename(for platform: String) {
+        focusReturnPlatform = platform
+        editingPlatform = nil
+    }
+
     private func renamePlatform(from oldName: String, to newName: String) {
         guard !isRenamingPlatform else { return }
         let cleanName = newName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanName.isEmpty else { return }
 
         guard cleanName != oldName else {
+            focusReturnPlatform = oldName
             editingPlatform = nil
             return
         }
@@ -392,6 +515,7 @@ struct PlatformsView: View {
                 .filter { $0.platform == oldName }
                 .map { FundDataStore.FundRename(oldId: $0.id, platform: cleanName, ticker: $0.ticker, config: $0.config) }
             if await store.renameFunds(renames) {
+                focusReturnPlatform = cleanName
                 editingPlatform = nil
             } else if store.funds.contains(where: { $0.platform == cleanName }) {
                 // The rollback couldn't finish, and the reload shows funds under both names.
