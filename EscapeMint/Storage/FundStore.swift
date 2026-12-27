@@ -1278,9 +1278,46 @@ actor FundStore {
 
     /// Keep an entire platform rename on the storage actor without suspension
     /// between pairs. Every write uses the caller's already-committed aggregate.
+    /// All or nothing: a failure restores the pairs already moved, so the rename
+    /// can be retried instead of leaving the platform split across two names.
     func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) throws {
-        for edit in edits {
-            try renameFund(from: edit.oldId, to: edit.newFund)
+        resolveStorageLocation()
+        // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
+        var originals: [URL: Data?] = [:]
+        do {
+            for edit in edits {
+                for id in [edit.oldId, edit.newFund.id] {
+                    try requireSafeFundID(id)
+                    for ext in ["json", "tsv"] {
+                        let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                        guard originals[url] == nil else { continue }
+                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                    }
+                }
+                try renameFund(from: edit.oldId, to: edit.newFund)
+            }
+        } catch {
+            restoreFiles(originals)
+            throw error
+        }
+    }
+
+    /// Best-effort return of each file to its captured contents (`nil` = absent).
+    /// Untouched files are skipped, and one failure doesn't stop the rest.
+    private func restoreFiles(_ originals: [URL: Data?]) {
+        for (url, data) in originals {
+            do {
+                if let data {
+                    guard (try? Data(contentsOf: url)) != data else { continue }
+                    try data.write(to: url, options: .atomic)
+                    applyCompleteProtection(to: url)
+                } else if fileManager.fileExists(atPath: url.path(percentEncoded: false)) {
+                    try fileManager.removeItem(at: url)
+                }
+            } catch {
+                Self.logger.error("Couldn't restore \(url.lastPathComponent, privacy: .private) after a failed rename: \(error)")
+            }
         }
     }
 

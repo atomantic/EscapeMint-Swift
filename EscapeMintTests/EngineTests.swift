@@ -1468,6 +1468,65 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(rows[2].liquidPnl, 425, accuracy: 0.01)
     }
 
+    // MARK: - Chart Bounds Input
+
+    private let boundsLocale = Locale(identifier: "en_US")
+
+    private func parseBounds(_ min: String, _ max: String, isPercent: Bool = false, locale: Locale? = nil) -> Result<ChartBounds, ChartBoundsInputError> {
+        parseChartBoundsInput(minText: min, maxText: max, isPercent: isPercent, locale: locale ?? boundsLocale)
+    }
+
+    func testChartBoundsInputParsesFormattedNumbers() {
+        XCTAssertEqual(parseBounds(" 50 ", "1,000"), .success(ChartBounds(yMin: 50, yMax: 1000)))
+        XCTAssertEqual(parseBounds("12,5", "1.000,5", locale: Locale(identifier: "de_DE")),
+                       .success(ChartBounds(yMin: 12.5, yMax: 1000.5)))
+        XCTAssertEqual(parseBounds("-50", "25", isPercent: true), .success(ChartBounds(yMin: -0.5, yMax: 0.25)))
+    }
+
+    func testChartBoundsInputTreatsBlankAsAutomatic() {
+        XCTAssertEqual(parseBounds("", "  "), .success(ChartBounds()))
+        XCTAssertEqual(parseBounds("", "10"), .success(ChartBounds(yMax: 10)))
+        XCTAssertEqual(parseBounds("10", ""), .success(ChartBounds(yMin: 10)))
+    }
+
+    func testChartBoundsInputRejectsNonFiniteAndInvalidText() {
+        for text in ["nan", "inf", "-infinity", "abc", "1,23"] {
+            XCTAssertEqual(parseBounds(text, ""), .failure(.invalidMin), text)
+            XCTAssertEqual(parseBounds("", text), .failure(.invalidMax), text)
+        }
+    }
+
+    func testChartBoundsInputRejectsInvertedRange() {
+        XCTAssertEqual(parseBounds("10", "5"), .failure(.invertedRange))
+        XCTAssertEqual(parseBounds("5", "5"), .failure(.invertedRange))
+    }
+
+    func testChartBoundsInputTextRoundTripsStoredBounds() {
+        for (value, isPercent) in [(12.5, false), (1_000_000.0, false), (0.125, true), (-0.1, true)] {
+            let text = chartBoundsInputText(value, isPercent: isPercent)
+            for locale in ["en_US", "de_DE"] {
+                XCTAssertEqual(parseBounds(text, "", isPercent: isPercent, locale: Locale(identifier: locale)),
+                               .success(ChartBounds(yMin: value)), "\(text) \(locale)")
+            }
+        }
+        XCTAssertEqual(chartBoundsInputText(nil, isPercent: false), "")
+    }
+
+    func testChartYDomainFallsBackForUnusableBounds() {
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: -.infinity, yMax: 10), points: [1, 2]), 0...1)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 0, yMax: .infinity), points: [1, 2]), 0...1)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: .nan, yMax: 10), points: [1, 2]), 0...1)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 10, yMax: 5), points: [1, 2]), 0...1)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 0, yMax: 5), points: [1, 2]), 0...5)
+    }
+
+    func testChartYDomainKeepsSingleFixedBoundBeyondData() {
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 10), points: [1, 2]), 10...11)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMax: -10), points: [1, 2]), -11 ... -10)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMin: 1000), points: [1, 2]), 1000...1100)
+        XCTAssertEqual(chartYDomain(ChartBounds(yMax: 0), points: []), -1...0)
+    }
+
     // MARK: - ChartBounds
 
     func testChartBoundsIsEmpty() {
