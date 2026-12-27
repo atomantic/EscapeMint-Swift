@@ -294,7 +294,65 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertEqual(loaded.order, EntryColumnPreferences.availableColumns(for: .derivatives).map(\.id))
     }
 
+    func testDerivativesUnrealizedCellFallsBackToComputedWhenRawFieldIsMissing() throws {
+        var config = FundConfig()
+        config.fund_type = .derivatives
+        let entries = derivativesUnrealizedEntries()
+        let rows = computeEntryRows(entries: entries, config: config)
+
+        // Entry index 2 has no raw unrealized_pnl: 4 contracts (avg cost $1,100) at last trade $1,200 -> $400.00
+        let entryWithoutRaw = entries[2]
+        let computedWithoutRaw = rows[2]
+        XCTAssertNil(entryWithoutRaw.unrealized_pnl)
+        XCTAssertEqual(computedWithoutRaw.unrealized, 400.0, accuracy: 0.001)
+
+        let resolved = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithoutRaw, computed: computedWithoutRaw)
+        )
+        XCTAssertEqual(resolved, 400.0, accuracy: 0.001)
+        XCTAssertNil(EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithoutRaw, computed: nil))
+    }
+
+    func testDerivativesUnrealizedCellPrefersSuppliedRawOverride() throws {
+        var config = FundConfig()
+        config.fund_type = .derivatives
+        let entries = derivativesUnrealizedEntries()
+        let rows = computeEntryRows(entries: entries, config: config)
+
+        // Entry index 3 supplies raw broker unrealized_pnl = 275.50 (mark-to-market would be $400.00)
+        let entryWithRaw = entries[3]
+        let computedWithRaw = rows[3]
+        XCTAssertEqual(entryWithRaw.unrealized_pnl, 275.50)
+
+        let resolvedWithComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: computedWithRaw)
+        )
+        XCTAssertEqual(resolvedWithComputed, 275.50, accuracy: 0.001)
+
+        // Raw broker value must still win even if computed differs or is unavailable
+        let resolvedAgainstDifferentComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: rows[2])
+        )
+        XCTAssertEqual(resolvedAgainstDifferentComputed, 275.50, accuracy: 0.001)
+
+        let resolvedWithoutComputed = try XCTUnwrap(
+            EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entryWithRaw, computed: nil)
+        )
+        XCTAssertEqual(resolvedWithoutComputed, 275.50, accuracy: 0.001)
+    }
+
     // MARK: - Helpers
+
+    private func derivativesUnrealizedEntries() -> [FundEntry] {
+        [
+            FundEntry(date: "2025-01-01", value: 0, cash: 10000, action: .DEPOSIT, amount: 10000),
+            FundEntry(date: "2025-01-02", value: 0, cash: 10000, action: .BUY, amount: 2000, price: 1000, contracts: 2),
+            // No raw unrealized_pnl: mark-to-market = (1200 - 1100) * 4 = 400
+            FundEntry(date: "2025-01-05", value: 0, cash: 10000, action: .BUY, amount: 2400, price: 1200, contracts: 2),
+            // Explicit raw broker override: should take precedence over mark-to-market
+            FundEntry(date: "2025-01-06", value: 0, cash: 10000, action: .HOLD, unrealized_pnl: 275.50)
+        ]
+    }
 
     private func stockEntries() -> [FundEntry] {
         [

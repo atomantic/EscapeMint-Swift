@@ -838,6 +838,16 @@ enum EntryTableLayout {
             + CGFloat(max(columns.count - 1, 0)) * columnSpacing
             + editColumnWidth
     }
+
+    /// Resolves the displayed Unrealized P&L for a derivatives entry row:
+    /// broker-supplied `entry.unrealized_pnl` takes precedence when present,
+    /// otherwise falls back to the engine's mark-to-market `computed.unrealized`.
+    static func resolvedDerivativesUnrealizedPnL(
+        entry: FundEntry,
+        computed: ComputedEntryRow?
+    ) -> Double? {
+        entry.unrealized_pnl ?? computed?.unrealized
+    }
 }
 
 /// Lightweight `RandomAccessCollection` over reversed entry indices so `ForEach`
@@ -1094,8 +1104,9 @@ private struct EntryRowView: View, Equatable {
             if let lp = entry.liquidation_price { Text(formatCurrency(lp, decimals: d)).foregroundStyle(.textSecondary) }
             else { Self.dash }
         case "unrealized_pnl":
-            if let up = entry.unrealized_pnl { Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up)) }
-            else { Self.dash }
+            if let up = EntryTableLayout.resolvedDerivativesUnrealizedPnL(entry: entry, computed: computed) {
+                Text(formatCurrency(up, decimals: d)).foregroundStyle(Color.gain(up))
+            } else { Self.dash }
         case "position":
             if let c = computed { Text(String(format: "%.0f", c.sumShares)).foregroundStyle(.textSecondary) }
             else { Self.dash }
