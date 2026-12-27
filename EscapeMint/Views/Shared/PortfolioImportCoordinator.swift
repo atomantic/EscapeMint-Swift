@@ -24,6 +24,33 @@ enum PortfolioImportPickerMode: Equatable, Sendable {
     }
 }
 
+/// Admits one portfolio data operation at a time. Shared app-wide so other screens, and a
+/// recreated view (tab switch, or the macOS Settings window), see work already running.
+@MainActor
+@Observable
+final class DataActivityTracker {
+    static let shared = DataActivityTracker()
+
+    private(set) var isBusy = false
+    /// Backup validations still reading. They don't hold the slot, since the user can cancel
+    /// and pick again, but destructive actions wait for them.
+    private var backupCheckCount = 0
+
+    var isCheckingBackup: Bool { backupCheckCount > 0 }
+
+    func beginBackupCheck() { backupCheckCount += 1 }
+    func endBackupCheck() { backupCheckCount -= 1 }
+
+    /// Claims the operation slot. Returns `false` if another operation holds it.
+    func begin() -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        return true
+    }
+
+    func end() { isBusy = false }
+}
+
 /// Reusable coordinator for JSON backup validation, Merge vs. Replace confirmation,
 /// and folder-based fund imports across Welcome, Dashboard, Platforms, and Settings.
 @MainActor
@@ -103,6 +130,8 @@ final class PortfolioImportCoordinator {
     var existingFundCount = 0
     var statusMessage: String?
     var directoryImportErrorMessage: String?
+    /// True from the moment an import is accepted until its completion handler returns.
+    private(set) var isImporting = false
     /// True while a lock screen or parent suppression gate blocks modal/alert presentation.
     /// Results from already-running imports stay stored and surface once unsuppressed.
     private(set) var isPresentationSuppressed = false
@@ -116,14 +145,19 @@ final class PortfolioImportCoordinator {
     var onImportCompleted: (@MainActor () async -> Void)?
 
     private let operations: Operations
+    private let activity: DataActivityTracker
 
-    init(operations: Operations = .live) {
+    init(operations: Operations = .live, activity: DataActivityTracker = .shared) {
         self.operations = operations
+        self.activity = activity
     }
 
     var allowedContentTypes: [UTType] {
         pickerMode.allowedContentTypes
     }
+
+    /// True while any screen is running a data operation.
+    var isDataBusy: Bool { activity.isBusy }
 
     var isCheckingBackup: Bool {
         pendingBackupImportURL != nil && pendingBackupFundCount == nil && !pendingBackupCountFailed
@@ -199,7 +233,7 @@ final class PortfolioImportCoordinator {
     }
 
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
-        guard !isPresentationSuppressed else { return }
+        guard !isPresentationSuppressed, !isDataBusy else { return }
         pickerMode = mode
         #if os(macOS)
         pickerGeneration &+= 1
@@ -269,9 +303,11 @@ final class PortfolioImportCoordinator {
     }
 
     func prepareBackupImport(from url: URL) {
-        guard !isPresentationSuppressed else { return }
+        guard !isPresentationSuppressed, !isImporting else { return }
         let token = beginBackupValidation(for: url)
+        activity.beginBackupCheck()
         Task {
+            defer { activity.endBackupCheck() }
             await validateBackupImport(from: url, token: token)
         }
     }
@@ -312,20 +348,43 @@ final class PortfolioImportCoordinator {
         pendingBackupCountFailed = prepared == nil
     }
 
+    /// Claims the shared operation slot for an import. A repeat request from this coordinator
+    /// is ignored silently; one blocked by another operation says so.
+    private func beginImport() -> Bool {
+        guard !isImporting else { return false }
+        guard activity.begin() else {
+            statusMessage = "Couldn’t import while another data operation is running. Try again when it finishes."
+            return false
+        }
+        isImporting = true
+        return true
+    }
+
+    private func endImport() {
+        isImporting = false
+        activity.end()
+    }
+
     func confirmBackupImport(mode: BackupImportMode) {
-        guard let prepared = pendingPreparedBackup, prepared.fundCount > 0 else { return }
-        pendingBackupImportURL = nil
-        pendingPreparedBackup = nil
-        pendingBackupFundCount = nil
-        pendingBackupCountFailed = false
+        guard let prepared = pendingPreparedBackup,
+              prepared.fundCount > 0,
+              canConfirmRestore,
+              beginImport() else { return }
+        cancelPendingBackupImport()
         Task {
-            await performBackupImport(prepared, mode: mode)
+            await runBackupImport(prepared, mode: mode)
         }
     }
 
     /// Commits a previously staged backup payload without re-reading the backup URL.
     /// Exposed internally for direct async testing.
     func performBackupImport(_ prepared: PreparedBackupImport, mode: BackupImportMode) async {
+        guard beginImport() else { return }
+        await runBackupImport(prepared, mode: mode)
+    }
+
+    private func runBackupImport(_ prepared: PreparedBackupImport, mode: BackupImportMode) async {
+        defer { endImport() }
         do {
             let count = try await operations.importPreparedBackup(prepared, mode == .replace)
             let action = mode == .replace ? "Replaced data with" : "Merged"
@@ -338,15 +397,17 @@ final class PortfolioImportCoordinator {
 
     /// Performs the confirmed backup JSON import from a URL. Exposed internally for direct async testing.
     func performBackupImport(from url: URL, mode: BackupImportMode) async {
+        guard beginImport() else { return }
         if let prepared = pendingPreparedBackup, prepared.sourceURL == url {
-            pendingBackupImportURL = nil
-            pendingPreparedBackup = nil
-            pendingBackupFundCount = nil
-            pendingBackupCountFailed = false
-            await performBackupImport(prepared, mode: mode)
+            cancelPendingBackupImport()
+            await runBackupImport(prepared, mode: mode)
             return
         }
+        await runBackupImport(from: url, mode: mode)
+    }
 
+    private func runBackupImport(from url: URL, mode: BackupImportMode) async {
+        defer { endImport() }
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
@@ -361,13 +422,20 @@ final class PortfolioImportCoordinator {
     }
 
     func importDirectory(from url: URL) {
+        guard beginImport() else { return }
         Task {
-            await performDirectoryImport(from: url)
+            await runDirectoryImport(from: url)
         }
     }
 
     /// Performs a folder-based fund import. Exposed internally for direct async testing.
     func performDirectoryImport(from url: URL) async {
+        guard beginImport() else { return }
+        await runDirectoryImport(from: url)
+    }
+
+    private func runDirectoryImport(from url: URL) async {
+        defer { endImport() }
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 

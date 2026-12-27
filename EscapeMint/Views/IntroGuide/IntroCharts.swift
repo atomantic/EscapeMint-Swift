@@ -989,7 +989,7 @@ struct ModeComparisonChart: View {
 
 // MARK: - Path risk chart (Step 11)
 
-private struct PathRiskChartPoint: Identifiable {
+struct PathRiskChartPoint: Identifiable, Equatable, Sendable {
     let id: Int
     let date: Date
     let leveraged: Double
@@ -997,13 +997,92 @@ private struct PathRiskChartPoint: Identifiable {
     let benchmark: Double
 }
 
+@MainActor @Observable
+final class PathRiskChartPreloader {
+    static let shared = PathRiskChartPreloader()
+
+    var points: [PathRiskChartPoint] = []
+    var summary = ""
+    private var hasCompleted = false
+    private var isComputing = false
+    private var computeTask: Task<Void, Never>?
+    private let libraryLoader: @Sendable () -> PathRiskLibrary?
+
+    init(libraryLoader: @escaping @Sendable () -> PathRiskLibrary? = { loadBundledPathRiskLibrary() }) {
+        self.libraryLoader = libraryLoader
+    }
+
+    func preload() {
+        guard !hasCompleted, !isComputing else { return }
+        isComputing = true
+        let loader = libraryLoader
+        computeTask = Task { [weak self] in
+            let (loadedPoints, loadedSummary) = await Task.detached(priority: .userInitiated) {
+                Self.buildChartData(using: loader)
+            }.value
+            guard let self else { return }
+            self.points = loadedPoints
+            self.summary = loadedSummary
+            self.hasCompleted = true
+            self.isComputing = false
+            self.computeTask = nil
+        }
+    }
+
+    private nonisolated static func buildChartData(
+        using libraryLoader: () -> PathRiskLibrary?
+    ) -> ([PathRiskChartPoint], String) {
+        let library = libraryLoader()
+        let built = library.flatMap { lib in
+            lib.scenarios.first { $0.id == "nasdaq-1999-2012" }.flatMap {
+                compareLeveragedPath(
+                    bars: $0.bars,
+                    assumptions: lib.assumptions,
+                    includeIRR: false,
+                    parseDates: false
+                )
+            }
+        }
+        guard let built else {
+            return ([], "The 1999–2012 scenario could not be loaded.")
+        }
+        let sampledLeveraged = sampleArray(built.leveragedOnly.points, maxPoints: 160)
+        let fallbackPoints = built.fallback.points
+        let benchmarkPoints = built.benchmark.points
+        let points = sampledLeveraged.enumerated().compactMap { index, point -> PathRiskChartPoint? in
+            let barIndex = point.id
+            guard barIndex >= 0,
+                  barIndex < fallbackPoints.count,
+                  barIndex < benchmarkPoints.count else {
+                return nil
+            }
+            return PathRiskChartPoint(
+                id: index,
+                date: parseISODate(point.date, fallback: .distantPast),
+                leveraged: point.value,
+                fallback: fallbackPoints[barIndex].value,
+                benchmark: benchmarkPoints[barIndex].value
+            )
+        }
+        let summary = "3x-only ended near \(formatCurrency(built.leveragedOnly.finalValue, decimals: 0)) with a \(formatPercent(built.leveragedOnly.maxDrawdown)) max drawdown. The fallback ended near \(formatCurrency(built.fallback.finalValue, decimals: 0)). VTI ended near \(formatCurrency(built.benchmark.finalValue, decimals: 0)) with a \(formatPercent(built.benchmark.maxDrawdown)) max drawdown."
+        return (points, summary)
+    }
+
+    #if DEBUG
+    func waitForCompletionForTesting() async {
+        await computeTask?.value
+    }
+    #endif
+}
+
 struct PathRiskChart: View {
+    var preloader: PathRiskChartPreloader = .shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animationProgress: Double = 0
-    @State private var points: [PathRiskChartPoint] = []
-    @State private var summary = ""
 
     var body: some View {
+        let points = preloader.points
+        let summary = preloader.summary
         VStack(alignment: .leading, spacing: 8) {
             Text("Nasdaq-100, 1999–2012. Same deposits. VTI finished ahead, with about half the drawdown.")
                 .font(.caption).foregroundStyle(.textMuted)
@@ -1015,7 +1094,7 @@ struct PathRiskChart: View {
                     .foregroundStyle(.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else {
-                let visibleCount = max(1, Int(animationProgress * Double(points.count)))
+                let visibleCount = reduceMotion ? points.count : max(1, Int(animationProgress * Double(points.count)))
                 let visible = Array(points.prefix(visibleCount))
                 let yMax = (points.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
                 let xDomain = (points.first?.date ?? Date())...(points.last?.date ?? Date())
@@ -1074,33 +1153,26 @@ struct PathRiskChart: View {
         }
         .introCardStyle()
         .task {
-            guard points.isEmpty else { return }
-            let library = loadBundledPathRiskLibrary()
-            let built = library.flatMap { lib in
-                lib.scenarios.first { $0.id == "nasdaq-1999-2012" }.flatMap {
-                    compareLeveragedPath(bars: $0.bars, assumptions: lib.assumptions)
-                }
+            preloader.preload()
+            if !preloader.points.isEmpty {
+                startAnimation()
             }
-            if let built {
-                let sampledLeveraged = sampleArray(built.leveragedOnly.points, maxPoints: 160)
-                let fallbackByDate = Dictionary(uniqueKeysWithValues: built.fallback.points.map { ($0.date, $0.value) })
-                let benchmarkByDate = Dictionary(uniqueKeysWithValues: built.benchmark.points.map { ($0.date, $0.value) })
-                points = sampledLeveraged.enumerated().compactMap { index, point in
-                    guard let fallback = fallbackByDate[point.date], let benchmark = benchmarkByDate[point.date] else { return nil }
-                    return PathRiskChartPoint(
-                        id: index,
-                        date: point.dateValue,
-                        leveraged: point.value,
-                        fallback: fallback,
-                        benchmark: benchmark
-                    )
-                }
-                summary = "3x-only ended near \(formatCurrency(built.leveragedOnly.finalValue, decimals: 0)) with a \(formatPercent(built.leveragedOnly.maxDrawdown)) max drawdown. The fallback ended near \(formatCurrency(built.fallback.finalValue, decimals: 0)). VTI ended near \(formatCurrency(built.benchmark.finalValue, decimals: 0)) with a \(formatPercent(built.benchmark.maxDrawdown)) max drawdown."
-            } else {
-                summary = "The 1999–2012 scenario could not be loaded."
+        }
+        .onChange(of: preloader.points.isEmpty) { _, isEmpty in
+            if !isEmpty {
+                startAnimation()
             }
-            if reduceMotion { animationProgress = 1 }
-            else { withAnimation(.easeInOut(duration: 2.0)) { animationProgress = 1 } }
+        }
+    }
+
+    private func startAnimation() {
+        guard animationProgress < 1 else { return }
+        if reduceMotion {
+            animationProgress = 1
+        } else {
+            withAnimation(.easeInOut(duration: 2.0)) {
+                animationProgress = 1
+            }
         }
     }
 }

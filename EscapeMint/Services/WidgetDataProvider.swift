@@ -10,6 +10,28 @@ final class WidgetDataProvider {
     static let shared = WidgetDataProvider()
     private nonisolated static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "WidgetData")
 
+    /// Wraps an optional `UserDefaults` for transfer onto `Worker.writeQueue`.
+    /// `UserDefaults` is documented as thread-safe by Apple Foundation, though
+    /// not yet marked `Sendable` in the SDK.
+    private struct UncheckedDefaultsBox: @unchecked Sendable {
+        let value: UserDefaults?
+    }
+
+    /// Identifies the snapshot container directory so repeated lock redactions
+    /// for an already-redacted container can be skipped.
+    private enum ContainerKey: Equatable {
+        case appGroup
+        case custom(URL)
+
+        init(_ url: URL?) {
+            if let url {
+                self = .custom(url)
+            } else {
+                self = .appGroup
+            }
+        }
+    }
+
     /// Serial background worker owning generation tracking, lock state, content
     /// deduplication, and off-MainActor disk I/O. Kept outside `@MainActor` so
     /// background closures never cross actor isolation in Swift 6.
@@ -18,47 +40,156 @@ final class WidgetDataProvider {
             label: "net.shadowpuppet.EscapeMint.widget-snapshot",
             qos: .utility
         )
-        /// Protects `generation`, `isLocked`, and `lastWritten`.
-        /// Lock order (when both are acquired): `ioLock` -> `stateLock`.
+        /// Protects `generation`, `lockRevision`, `isLocked`, `authoritativelyLocked`,
+        /// `defaultsUnavailableFailClosed`, `lastWritten`, and `redactedContainer`.
+        /// Filesystem writes and lock redactions are serialized by `writeQueue`.
         private let stateLock = NSLock()
-        /// Serializes filesystem writes and lock redactions so an in-flight write
-        /// can never overwrite a concurrent redaction.
-        private let ioLock = NSLock()
 
         private var generation: UInt64 = 0
+        private var lockRevision: UInt64 = 0
         private var isLocked = false
+        private var authoritativelyLocked = false
+        private var defaultsUnavailableFailClosed = false
         private var lastWritten: (containerKey: URL?, snapshot: WidgetSnapshot)?
+        private var redactedContainer: ContainerKey?
 
         private let onWorkerStart: (@Sendable () -> Void)?
         private let onDiskWrite: (@Sendable () -> Void)?
+        private let onRedaction: (@Sendable () -> Void)?
+        private let defaultsProvider: (@Sendable () -> UserDefaults?)?
 
         init(
             onWorkerStart: (@Sendable () -> Void)? = nil,
-            onDiskWrite: (@Sendable () -> Void)? = nil
+            onDiskWrite: (@Sendable () -> Void)? = nil,
+            onRedaction: (@Sendable () -> Void)? = nil,
+            defaultsProvider: (@Sendable () -> UserDefaults?)? = nil
         ) {
             self.onWorkerStart = onWorkerStart
             self.onDiskWrite = onDiskWrite
+            self.onRedaction = onRedaction
+            self.defaultsProvider = defaultsProvider
         }
 
-        func setUnlocked() {
-            stateLock.withLock {
-                isLocked = false
+        private func resolveDefaults(_ explicitDefaults: UserDefaults?) -> UserDefaults? {
+            if let explicitDefaults {
+                return explicitDefaults
+            }
+            if let defaultsProvider {
+                return defaultsProvider()
+            }
+            return UserDefaults(suiteName: WidgetSnapshotTransport.appGroupIdentifier)
+        }
+
+        func setExternalPortfolioAccessLocked(
+            _ locked: Bool,
+            containerURL: URL?,
+            defaults: UserDefaults?
+        ) {
+            if locked {
+                // Revoke cross-process authorization synchronously before returning so the
+                // widget/App Intents extension immediately denies access even if `writeQueue`
+                // is stalled in an in-flight disk write. Serializing `lockRevision` and
+                // `UserDefaults` writes under `stateLock` also prevents a queued older unlock
+                // from overwriting this newer lock state.
+                let resolvedDefaults = resolveDefaults(defaults)
+                let containerKey = ContainerKey(containerURL)
+                let shouldRemove: Bool = stateLock.withLock {
+                    lockRevision &+= 1
+                    authoritativelyLocked = true
+                    resolvedDefaults?.set(true, forKey: AppStorageKeys.externalPortfolioLocked)
+                    if isLocked && redactedContainer == containerKey {
+                        return false
+                    }
+                    generation &+= 1
+                    isLocked = true
+                    lastWritten = nil
+                    redactedContainer = containerKey
+                    return true
+                }
+
+                if resolvedDefaults == nil {
+                    WidgetDataProvider.logger.error("App Group defaults unavailable — leaving external portfolio access locked")
+                }
+
+                if shouldRemove {
+                    enqueueSnapshotRemoval(containerURL: containerURL, containerKey: containerKey)
+                }
+                return
+            }
+
+            let revision: UInt64 = stateLock.withLock {
+                lockRevision &+= 1
+                authoritativelyLocked = false
+                return lockRevision
+            }
+
+            let defaultsBox = UncheckedDefaultsBox(value: defaults)
+            writeQueue.async { [weak self] in
+                guard let self else { return }
+                let isLatest: Bool = self.stateLock.withLock {
+                    self.lockRevision == revision
+                }
+                guard isLatest else { return }
+
+                guard let resolvedDefaults = self.resolveDefaults(defaultsBox.value) else {
+                    WidgetDataProvider.logger.error("App Group defaults unavailable — leaving external portfolio access locked")
+                    self.stateLock.withLock {
+                        guard self.lockRevision == revision else { return }
+                        self.isLocked = true
+                        self.defaultsUnavailableFailClosed = true
+                        self.generation &+= 1
+                    }
+                    return
+                }
+
+                self.stateLock.withLock {
+                    guard self.lockRevision == revision else { return }
+                    resolvedDefaults.set(false, forKey: AppStorageKeys.externalPortfolioLocked)
+                    self.isLocked = false
+                    self.defaultsUnavailableFailClosed = false
+                    self.redactedContainer = nil
+                }
             }
         }
 
         func invalidateAndRemove(containerURL: URL?, markLocked: Bool) {
-            stateLock.withLock {
+            let containerKey = ContainerKey(containerURL)
+            let shouldRemove: Bool = stateLock.withLock {
+                if markLocked && isLocked && redactedContainer == containerKey {
+                    return false
+                }
                 generation &+= 1
                 if markLocked {
                     isLocked = true
                 }
                 lastWritten = nil
+                redactedContainer = containerKey
+                return true
             }
-            removeSnapshotFile(containerURL: containerURL)
+
+            guard shouldRemove else { return }
+            enqueueSnapshotRemoval(containerURL: containerURL, containerKey: containerKey)
+        }
+
+        private func enqueueSnapshotRemoval(containerURL: URL?, containerKey: ContainerKey) {
+            writeQueue.async { [weak self] in
+                guard let self else { return }
+                let didRedact = self.removeSnapshotFile(containerURL: containerURL)
+                if !didRedact {
+                    self.stateLock.withLock {
+                        if self.redactedContainer == containerKey {
+                            self.redactedContainer = nil
+                        }
+                    }
+                }
+            }
         }
 
         func scheduleWrite(snapshot: WidgetSnapshot, containerURL: URL?) {
             let jobGeneration: UInt64? = stateLock.withLock {
+                if authoritativelyLocked || defaultsUnavailableFailClosed {
+                    return nil
+                }
                 if let last = lastWritten,
                    last.containerKey == containerURL,
                    last.snapshot.hasSameContent(as: snapshot) {
@@ -66,6 +197,7 @@ final class WidgetDataProvider {
                 }
                 generation &+= 1
                 isLocked = false
+                redactedContainer = nil
                 return generation
             }
 
@@ -90,7 +222,7 @@ final class WidgetDataProvider {
 
         private func isCurrent(_ jobGeneration: UInt64) -> Bool {
             stateLock.withLock {
-                !isLocked && generation == jobGeneration
+                !isLocked && !authoritativelyLocked && !defaultsUnavailableFailClosed && generation == jobGeneration
             }
         }
 
@@ -124,37 +256,36 @@ final class WidgetDataProvider {
             }
 
             let fileURL = resolvedContainer.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
-            let didWrite: Bool = ioLock.withLock {
-                guard isCurrent(jobGeneration) else { return false }
+            guard isCurrent(jobGeneration) else { return }
+            let didWrite: Bool
+            do {
+                try data.write(to: fileURL, options: .atomic)
+                // Widget extensions cannot read `.complete` files when the device is locked.
+                // `.completeUntilFirstUserAuthentication` lets the widget keep rendering after
+                // first unlock while still protecting the snapshot at rest.
+                // If the attribute call fails (unexpected container behavior / filesystem error),
+                // log it — the snapshot is still written, but its protection class defaulted to
+                // `.none` and that's an operational concern worth surfacing.
+                #if os(iOS)
                 do {
-                    try data.write(to: fileURL, options: .atomic)
-                    // Widget extensions cannot read `.complete` files when the device is locked.
-                    // `.completeUntilFirstUserAuthentication` lets the widget keep rendering after
-                    // first unlock while still protecting the snapshot at rest.
-                    // If the attribute call fails (unexpected container behavior / filesystem error),
-                    // log it — the snapshot is still written, but its protection class defaulted to
-                    // `.none` and that's an operational concern worth surfacing.
-                    #if os(iOS)
-                    do {
-                        try FileManager.default.setAttributes(
-                            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                            ofItemAtPath: fileURL.path(percentEncoded: false)
-                        )
-                    } catch {
-                        WidgetDataProvider.logger.warning("Failed to apply file protection to widget snapshot: \(error.localizedDescription, privacy: .public)")
-                    }
-                    #endif
-                    onDiskWrite?()
-                    stateLock.withLock {
-                        if !isLocked && generation == jobGeneration {
-                            lastWritten = (containerKey: containerURL, snapshot: snapshot)
-                        }
-                    }
-                    return true
+                    try FileManager.default.setAttributes(
+                        [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                        ofItemAtPath: fileURL.path(percentEncoded: false)
+                    )
                 } catch {
-                    WidgetDataProvider.logger.error("Failed to write widget snapshot: \(error.localizedDescription)")
-                    return false
+                    WidgetDataProvider.logger.warning("Failed to apply file protection to widget snapshot: \(error.localizedDescription, privacy: .public)")
                 }
+                #endif
+                onDiskWrite?()
+                stateLock.withLock {
+                    if !isLocked && !authoritativelyLocked && !defaultsUnavailableFailClosed && generation == jobGeneration {
+                        lastWritten = (containerKey: containerURL, snapshot: snapshot)
+                    }
+                }
+                didWrite = true
+            } catch {
+                WidgetDataProvider.logger.error("Failed to write widget snapshot: \(error.localizedDescription)")
+                didWrite = false
             }
 
             if didWrite && isCurrent(jobGeneration) {
@@ -164,80 +295,76 @@ final class WidgetDataProvider {
             }
         }
 
-        private func removeSnapshotFile(containerURL: URL?) {
+        private func removeSnapshotFile(containerURL: URL?) -> Bool {
+            onRedaction?()
             guard let resolvedContainer = containerURL ?? FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: WidgetSnapshotTransport.appGroupIdentifier
             ) else {
-                return
+                return false
             }
 
             let fileURL = resolvedContainer.appending(path: WidgetSnapshotTransport.fileName, directoryHint: .notDirectory)
-            ioLock.withLock {
+            var didRedact = true
+            do {
+                if FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) {
+                    try FileManager.default.removeItem(at: fileURL)
+                }
+            } catch {
+                WidgetDataProvider.logger.error("Failed to remove protected widget snapshot: \(error.localizedDescription)")
+                // If removal was rejected, replace the file with an intentionally
+                // undecodable payload. The widget then enters its no-data state
+                // instead of rendering the prior value-bearing snapshot.
                 do {
-                    if FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) {
-                        try FileManager.default.removeItem(at: fileURL)
-                    }
+                    try Data().write(to: fileURL, options: .atomic)
                 } catch {
-                    WidgetDataProvider.logger.error("Failed to remove protected widget snapshot: \(error.localizedDescription)")
-                    // If removal was rejected, replace the file with an intentionally
-                    // undecodable payload. The widget then enters its no-data state
-                    // instead of rendering the prior value-bearing snapshot.
-                    do {
-                        try Data().write(to: fileURL, options: .atomic)
-                    } catch {
-                        WidgetDataProvider.logger.error("Failed to redact protected widget snapshot: \(error.localizedDescription)")
-                    }
+                    WidgetDataProvider.logger.error("Failed to redact protected widget snapshot: \(error.localizedDescription)")
+                    didRedact = false
                 }
             }
 
             #if canImport(WidgetKit)
             WidgetCenter.shared.reloadAllTimelines()
             #endif
+            return didRedact
         }
     }
 
     private let worker: Worker
 
     private convenience init() {
-        self.init(onWorkerStart: nil, onDiskWrite: nil)
+        self.init(onWorkerStart: nil, onDiskWrite: nil, onRedaction: nil, defaultsProvider: nil)
     }
 
     /// Test-injectable initializer for isolated concurrency and disk-I/O tests.
     init(
         onWorkerStart: (@Sendable () -> Void)? = nil,
-        onDiskWrite: (@Sendable () -> Void)? = nil
+        onDiskWrite: (@Sendable () -> Void)? = nil,
+        onRedaction: (@Sendable () -> Void)? = nil,
+        defaultsProvider: (@Sendable () -> UserDefaults?)? = nil
     ) {
-        self.worker = Worker(onWorkerStart: onWorkerStart, onDiskWrite: onDiskWrite)
+        self.worker = Worker(
+            onWorkerStart: onWorkerStart,
+            onDiskWrite: onDiskWrite,
+            onRedaction: onRedaction,
+            defaultsProvider: defaultsProvider
+        )
     }
 
-    /// Awaits completion of all queued background snapshot writes. Exposed for tests.
+    /// Awaits completion of all queued background snapshot writes and redactions. Exposed for tests.
     func flush() async {
         await worker.flush()
     }
 
-    /// Revokes or grants extension access. When access is revoked the existing
-    /// snapshot is removed immediately, rather than waiting for a recompute, so
-    /// a widget cannot continue rendering stale portfolio values after lock.
+    /// Revokes or grants extension access. When access is revoked the cross-process
+    /// lock flag and in-memory generation are updated synchronously before returning
+    /// (independent of any stalled writer), while snapshot file removal and timeline
+    /// reloads run asynchronously on the worker queue.
     func setExternalPortfolioAccessLocked(
         _ locked: Bool,
         containerURL: URL? = nil,
         defaults: UserDefaults? = nil
     ) {
-        if locked {
-            // Invalidate any in-flight write immediately even if App Group defaults
-            // are unavailable, so no pending background write can publish after lock.
-            worker.invalidateAndRemove(containerURL: containerURL, markLocked: true)
-        }
-
-        guard let defaults = defaults ?? UserDefaults(suiteName: WidgetSnapshotTransport.appGroupIdentifier) else {
-            Self.logger.error("App Group defaults unavailable — leaving external portfolio access locked")
-            return
-        }
-        defaults.set(locked, forKey: AppStorageKeys.externalPortfolioLocked)
-
-        if !locked {
-            worker.setUnlocked()
-        }
+        worker.setExternalPortfolioAccessLocked(locked, containerURL: containerURL, defaults: defaults)
     }
 
     /// Write current portfolio state to the shared container. Dependencies can

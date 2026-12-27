@@ -374,9 +374,10 @@ final class FundDataStore {
         scheduleDeferredICloudRecoveryIfNeeded()
     }
 
-    /// Load TSV entries concurrently off the main thread, apply in batches with yields.
-    /// Streaming results keeps the progress indicator moving even when one large
-    /// TSV file takes longer than the rest.
+    /// Load TSV entries concurrently off the main thread with bounded parallelism,
+    /// apply in batches with yields. Streaming results keeps the progress indicator
+    /// moving even when one large TSV file takes longer than the rest without
+    /// saturating the cooperative thread pool.
     private func loadEntriesProgressively() async {
         let fundIds = funds.map(\.id)
         let batchSize = max(1, min(12, max(1, fundIds.count / 4)))
@@ -385,25 +386,40 @@ final class FundDataStore {
         var completedCount = 0
         let store = store
 
-        await withTaskGroup(of: (String, [FundEntry]?).self) { group in
-            for id in fundIds {
-                group.addTask(priority: .userInitiated) {
-                    let entries = store.readFundEntries(id: id)
-                    return (id, entries)
+        if !fundIds.isEmpty {
+            let limit = max(1, min(FundStore.maxConcurrentDirectoryReads, fundIds.count))
+            await withTaskGroup(of: (String, [FundEntry]?).self) { group in
+                var nextIndex = 0
+                for _ in 0..<limit {
+                    let id = fundIds[nextIndex]
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        let entries = store.readFundEntries(id: id)
+                        return (id, entries)
+                    }
                 }
-            }
 
-            for await result in group {
-                pending.append(result)
-                completedCount += 1
-                guard pending.count >= batchSize else {
+                while let result = await group.next() {
+                    if nextIndex < fundIds.count {
+                        let nextId = fundIds[nextIndex]
+                        nextIndex += 1
+                        group.addTask(priority: .userInitiated) {
+                            let entries = store.readFundEntries(id: nextId)
+                            return (nextId, entries)
+                        }
+                    }
+
+                    pending.append(result)
+                    completedCount += 1
+                    guard pending.count >= batchSize else {
+                        loadedFundCount = completedCount
+                        continue
+                    }
+                    applyLoadedEntries(pending)
+                    pending.removeAll(keepingCapacity: true)
                     loadedFundCount = completedCount
-                    continue
+                    await Task.yield()
                 }
-                applyLoadedEntries(pending)
-                pending.removeAll(keepingCapacity: true)
-                loadedFundCount = completedCount
-                await Task.yield()
             }
         }
 
@@ -882,7 +898,7 @@ final class FundDataStore {
     /// side-effect pass. Renaming a platform with 20 funds was previously
     /// triggering 20 recomputes, notification reschedules, widget refreshes.
     /// Renames whose fund isn't loaded (deleted meanwhile, or still pending) are skipped.
-    /// Returns `true` when the disk write succeeded.
+    /// Returns `true` when the disk write succeeded. A failed write reloads from disk.
     @discardableResult
     func renameFunds(_ renames: [FundRename]) async -> Bool {
         // Resolve against live state with no suspension before the commit below.
@@ -893,7 +909,6 @@ final class FundDataStore {
         }
         guard !edits.isEmpty else { return false }
         let generation = beginPersistedMutation()
-        defer { finishPersistedMutation() }
         let preparedEdits = Self.prepareRenameEdits(edits)
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
@@ -902,16 +917,20 @@ final class FundDataStore {
         }
         funds = snapshot
         loadedFundCount = funds.count
-        var wrote = false
         do {
             try await store.renameFunds(preparedEdits)
-            ICloudSyncMonitor.shared.markLocalWrite()
-            wrote = true
         } catch {
             recordDiskError("renaming funds", error)
+            // Some pairs may have moved; show what is actually on disk.
+            finishPersistedMutation()
+            await reload()
+            return false
         }
+        defer { finishPersistedMutation() }
+        ICloudSyncMonitor.shared.markLocalWrite()
+        EntryColumnPreferences.migrate(preparedEdits.map { (from: $0.oldId, to: $0.newFund.id) })
         await recomputeCommittedState(generation: generation)
-        return wrote
+        return true
     }
 
     private func forgetFund(id: String) {
