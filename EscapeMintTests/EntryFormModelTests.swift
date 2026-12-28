@@ -407,6 +407,129 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(calcHigh?.price, "0.12500000")
     }
 
+    func testCleanNumRespectsDecimalsAndEdgeCases() {
+        // Zero, negative zero, and nil return empty string.
+        XCTAssertEqual(cleanNum(0.0), "")
+        XCTAssertEqual(cleanNum(-0.0), "")
+        XCTAssertEqual(cleanNum(nil), "")
+        XCTAssertEqual(cleanNum(nil, decimals: 5), "")
+        XCTAssertEqual(cleanNum(Optional(0.0), decimals: 5), "")
+
+        // decimals == 0 formats with %.0f without stripping integer trailing zeros, normalizing 0 / -0 to "".
+        XCTAssertEqual(cleanNum(10.0, decimals: 0), "10")
+        XCTAssertEqual(cleanNum(10.4, decimals: 0), "10")
+        XCTAssertEqual(cleanNum(10.6, decimals: 0), "11")
+        XCTAssertEqual(cleanNum(-10.0, decimals: 0), "-10")
+        XCTAssertEqual(cleanNum(0.4, decimals: 0), "")
+        XCTAssertEqual(cleanNum(-0.4, decimals: 0), "")
+
+        // decimals == 2 (default) keeps %.2f for non-integers and %.0f for whole numbers.
+        XCTAssertEqual(cleanNum(1.5), "1.50")
+        XCTAssertEqual(cleanNum(1.5, decimals: 2), "1.50")
+        XCTAssertEqual(cleanNum(12.346, decimals: 2), "12.35")
+        XCTAssertEqual(cleanNum(10.0, decimals: 2), "10")
+        XCTAssertEqual(cleanNum(-10.0, decimals: 2), "-10")
+        XCTAssertEqual(cleanNum(-0.001, decimals: 2), "")
+
+        // decimals == 5 preserves up to 5 fractional digits and trims trailing zeros.
+        XCTAssertEqual(cleanNum(0.09424, decimals: 5), "0.09424")
+        XCTAssertEqual(cleanNum(0.09420, decimals: 5), "0.0942")
+        XCTAssertEqual(cleanNum(Optional(0.09424), decimals: 5), "0.09424")
+        XCTAssertEqual(cleanNum(10.0, decimals: 5), "10")
+        XCTAssertEqual(cleanNum(-0.000001, decimals: 5), "")
+
+        // decimals == 8 preserves up to 8 fractional digits and trims trailing zeros.
+        XCTAssertEqual(cleanNum(0.00000005, decimals: 8), "0.00000005")
+        XCTAssertEqual(cleanNum(0.12345678, decimals: 8), "0.12345678")
+        XCTAssertEqual(cleanNum(0.12340000, decimals: 8), "0.1234")
+
+        // Out-of-range decimals clamp to FundConfig.dollarDecimalsRange (0...8).
+        XCTAssertEqual(cleanNum(10.4, decimals: -3), "10")
+        XCTAssertEqual(cleanNum(0.123456789, decimals: 99), "0.12345679")
+    }
+
+    func testHighPrecisionTradingEditRoundTripPreservesDollarDecimals() throws {
+        let config = FundConfig(fund_type: .stock, dollar_decimals: 5)
+        let original = FundEntry(
+            date: "2026-01-15",
+            value: 12.34567,
+            action: .BUY,
+            amount: 0.09424,
+            shares: 100,
+            price: 0.0009424,
+            dividend: 0.01234,
+            expense: 0.00567,
+            fund_size: 25.12345,
+            margin_available: 100.00456,
+            margin_borrowed: 5.00789,
+            notes: "High precision edit"
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-doge",
+            fundType: .stock,
+            fundConfig: config
+        )
+
+        XCTAssertEqual(model.equity, "12.34567")
+        XCTAssertEqual(model.amount, "0.09424")
+        XCTAssertEqual(model.dividend, "0.01234")
+        XCTAssertEqual(model.fee, "0.00567")
+        XCTAssertEqual(model.fundSizeText, "25.12345")
+        XCTAssertEqual(model.marginAvailable, "100.00456")
+        XCTAssertEqual(model.marginBorrowed, "5.00789")
+
+        let roundTrip = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(roundTrip.value, 12.34567, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.amount ?? 0, 0.09424, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.dividend ?? 0, 0.01234, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.expense ?? 0, 0.00567, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.fund_size ?? 0, 25.12345, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.margin_available ?? 0, 100.00456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.margin_borrowed ?? 0, 5.00789, accuracy: 0.000001)
+    }
+
+    func testHighPrecisionCashEditAndLayoutSwitchPreserveDollarDecimals() throws {
+        let config = FundConfig(fund_type: .cash, dollar_decimals: 5)
+        // Post-action balance 1.23456 after withdrawing 0.09424 => pre-action balance 1.3288.
+        let original = FundEntry(
+            date: "2026-01-15",
+            value: 1.23456,
+            cash: 1.23456,
+            action: .WITHDRAW,
+            amount: 0.09424,
+            expense: 0.00125,
+            cash_interest: 0.00345
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: config
+        )
+
+        XCTAssertEqual(model.equity, "1.3288")
+        XCTAssertEqual(model.amount, "-0.09424")
+        XCTAssertEqual(model.fee, "0.00125")
+        XCTAssertEqual(model.cashInterest, "0.00345")
+
+        let roundTrip = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(roundTrip.value, 1.23456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.cash ?? -1, 1.23456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.action, .WITHDRAW)
+        XCTAssertEqual(roundTrip.amount ?? 0, 0.09424, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.expense ?? 0, 0.00125, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.cash_interest ?? 0, 0.00345, accuracy: 0.000001)
+
+        // Switching Quick -> Guided on a negative cash formula preserves 5-decimal precision.
+        model.amount = "0 - 0.09424"
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.action, .WITHDRAW)
+        XCTAssertEqual(model.amount, "0.09424")
+    }
+
     func testCanCalcPriceEquityOnModel() {
         let fund = stockFund()
         let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)

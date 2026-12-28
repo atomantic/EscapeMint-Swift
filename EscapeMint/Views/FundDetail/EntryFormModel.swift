@@ -506,24 +506,24 @@ final class EntryFormModel {
             default:
                 preBalance = postBalance
             }
-            equity = cleanNum(preBalance)
+            equity = cleanNum(preBalance, decimals: dd)
             let signedAmount: Double? = entry.action == .WITHDRAW
                 ? entry.amount.map { -abs($0) }
                 : entry.amount
-            amount = cleanNum(signedAmount)
+            amount = cleanNum(signedAmount, decimals: dd)
         } else {
-            equity = cleanNum(entry.value)
-            amount = cleanNum(entry.amount)
+            equity = cleanNum(entry.value, decimals: dd)
+            amount = cleanNum(entry.amount, decimals: dd)
         }
         shares = cleanShares(entry.shares)
         price = cleanShares(entry.price)
-        dividend = cleanNum(entry.dividend)
-        fee = cleanNum(entry.expense)
-        marginAvailable = cleanNum(entry.margin_available)
-        marginBorrowed = cleanNum(entry.margin_borrowed)
+        dividend = cleanNum(entry.dividend, decimals: dd)
+        fee = cleanNum(entry.expense, decimals: dd)
+        marginAvailable = cleanNum(entry.margin_available, decimals: dd)
+        marginBorrowed = cleanNum(entry.margin_borrowed, decimals: dd)
         notes = entry.notes ?? ""
-        fundSizeText = cleanNum(entry.fund_size)
-        cashInterest = cleanNum(entry.cash_interest)
+        fundSizeText = cleanNum(entry.fund_size, decimals: dd)
+        cashInterest = cleanNum(entry.cash_interest, decimals: dd)
     }
 
     private func preliminaryDcaReference() -> Double {
@@ -568,7 +568,7 @@ final class EntryFormModel {
                     let val = parseFormulaValue(trimmed)
                     if val < 0 {
                         action = .WITHDRAW
-                        amount = trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : cleanNum(abs(val))
+                        amount = trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : cleanNum(abs(val), decimals: dd)
                     } else if val > 0 {
                         action = .DEPOSIT
                         amount = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed

@@ -582,10 +582,26 @@ func maxThresholdStored(entered: String) -> Double {
 
 /// Format a currency Double for display in text fields — clean, no precision artifacts.
 /// Returns "" for 0 (treats zero as empty).
-func cleanNum(_ val: Double) -> String {
-    val == 0 ? "" : (val == val.rounded(.down) ? String(format: "%.0f", val) : String(format: "%.2f", val))
+func cleanNum(_ val: Double, decimals: Int = 2) -> String {
+    guard val.isFinite, val != 0 else { return "" }
+    let d = FundConfig.clampedDollarDecimals(decimals)
+    if d == 0 {
+        let rounded = String(format: "%.0f", val)
+        return (rounded == "0" || rounded == "-0") ? "" : rounded
+    }
+    if val == val.rounded(.down) {
+        return String(format: "%.0f", val)
+    }
+    if d == 2 {
+        let formatted = String(format: "%.2f", val)
+        return (formatted == "0.00" || formatted == "-0.00") ? "" : formatted
+    }
+    let trimmed = formatTrimmedDecimal(val, maxDecimals: d)
+    return (trimmed == "0" || trimmed == "-0") ? "" : trimmed
 }
-func cleanNum(_ val: Double?) -> String { val.map { cleanNum($0) } ?? "" }
+func cleanNum(_ val: Double?, decimals: Int = 2) -> String {
+    val.map { cleanNum($0, decimals: decimals) } ?? ""
+}
 
 /// Format a quantity (shares/contracts) — up to 8 decimals, trailing zeros stripped.
 func cleanShares(_ val: Double?) -> String {
