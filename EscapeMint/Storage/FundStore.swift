@@ -114,6 +114,19 @@ struct PreparedBackupImport: Sendable, Equatable {
     var fundCount: Int { funds.count }
 }
 
+/// Result of a batch `updateHistoryCaches` call. Separates funds whose on-disk
+/// config was updated from per-fund I/O failures so callers can apply successful
+/// writes in one pass and report errors without aborting remaining funds.
+struct HistoryCacheBatchResult: Sendable {
+    struct Failure: Sendable {
+        let fundId: String
+        let error: any Error
+    }
+
+    var writtenFundIds: Set<String> = []
+    var failures: [Failure] = []
+}
+
 /// The disk-I/O surface `FundDataStore` depends on, extracted so the in-memory
 /// store can be unit-tested against a fake instead of the real `FundStore.shared`
 /// singleton (issue #72, complements the directory-resolver seam from #47).
@@ -175,6 +188,7 @@ protocol FundStoreProtocol: Sendable {
     ) async throws -> FundStatusUpdateResult
     @discardableResult
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool
+    func updateHistoryCaches(_ updates: [(fundId: String, cache: FundHistoryCache?)]) async -> HistoryCacheBatchResult
     func deleteFund(id: String) async throws
     func deletePlatform(named platform: String) async throws -> Int
     func backupFund(id: String) async throws -> URL
@@ -248,6 +262,23 @@ extension FundStoreProtocol {
                 allowClearingEntries: write.allowClearingEntries
             )
         }
+    }
+
+    /// Default composition keeps existing `FundStoreProtocol` fakes source-compatible.
+    /// `FundStore` overrides this so all history-cache updates run in one actor turn.
+    func updateHistoryCaches(_ updates: [(fundId: String, cache: FundHistoryCache?)]) async -> HistoryCacheBatchResult {
+        var result = HistoryCacheBatchResult()
+        for update in updates {
+            guard !Task.isCancelled else { break }
+            do {
+                if try await updateHistoryCache(fundId: update.fundId, cache: update.cache) {
+                    result.writtenFundIds.insert(update.fundId)
+                }
+            } catch {
+                result.failures.append(.init(fundId: update.fundId, error: error))
+            }
+        }
+        return result
     }
 
     /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
@@ -2390,14 +2421,58 @@ actor FundStore {
     @discardableResult
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) throws -> Bool {
         resolveStorageLocation()
+        return try writeHistoryCache(
+            fundId: fundId,
+            cache: cache,
+            decoder: JSONDecoder(),
+            encoder: JSONEncoder.pretty
+        )
+    }
+
+    /// Batch read-modify-write of `history_cache` across multiple funds in a single actor
+    /// turn. Reuses one `JSONDecoder` and one `JSONEncoder.pretty`, checks `Task.isCancelled`
+    /// before each write, preserves unrelated on-disk config fields, and isolates per-fund
+    /// failures so one unreadable file does not abort the remaining funds.
+    func updateHistoryCaches(_ updates: [(fundId: String, cache: FundHistoryCache?)]) -> HistoryCacheBatchResult {
+        guard !updates.isEmpty else { return HistoryCacheBatchResult() }
+        resolveStorageLocation()
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder.pretty
+        var result = HistoryCacheBatchResult()
+        result.writtenFundIds.reserveCapacity(updates.count)
+
+        for update in updates {
+            guard !Task.isCancelled else { break }
+            do {
+                if try writeHistoryCache(
+                    fundId: update.fundId,
+                    cache: update.cache,
+                    decoder: decoder,
+                    encoder: encoder
+                ) {
+                    result.writtenFundIds.insert(update.fundId)
+                }
+            } catch {
+                result.failures.append(.init(fundId: update.fundId, error: error))
+            }
+        }
+        return result
+    }
+
+    private func writeHistoryCache(
+        fundId: String,
+        cache: FundHistoryCache?,
+        decoder: JSONDecoder,
+        encoder: JSONEncoder
+    ) throws -> Bool {
         try requireSafeFundID(fundId)
         let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
         guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else { return false }
 
         let existing = try Data(contentsOf: configURL)
-        var existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
+        var existingConfig = try decoder.decode(FundConfig.self, from: existing)
         existingConfig.history_cache = cache
-        let data = try JSONEncoder.pretty.encode(existingConfig)
+        let data = try encoder.encode(existingConfig)
         try data.write(to: configURL, options: .atomic)
         applyCompleteProtection(to: configURL)
         return true

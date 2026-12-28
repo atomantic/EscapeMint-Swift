@@ -17,6 +17,7 @@ final class FundDataStore {
     private let beforeApplyingRecompute: (@MainActor () async -> Void)?
     private let startupNoticeDelay: Duration
     private let downloadRetryInterval: Duration
+    private let onLocalWrite: @MainActor () -> Void
 
     enum LoadingPhase: Equatable {
         case idle
@@ -235,13 +236,15 @@ final class FundDataStore {
         store: FundStoreProtocol = FundStore.shared,
         beforeApplyingRecompute: (@MainActor () async -> Void)? = nil,
         startupNoticeDelay: Duration = .seconds(8),
-        downloadRetryInterval: Duration = .seconds(15)
+        downloadRetryInterval: Duration = .seconds(15),
+        onLocalWrite: @escaping @MainActor () -> Void = { ICloudSyncMonitor.shared.markLocalWrite() }
     ) {
         self.store = store
         self.isICloud = store.isICloud
         self.beforeApplyingRecompute = beforeApplyingRecompute
         self.startupNoticeDelay = startupNoticeDelay
         self.downloadRetryInterval = downloadRetryInterval
+        self.onLocalWrite = onLocalWrite
     }
 
     // MARK: - Recompute Observers
@@ -1881,67 +1884,101 @@ final class FundDataStore {
         )
     }
 
-    private func patchSummaryHistoryCache(fundId: String, cache: FundHistoryCache) {
-        if let idx = summaries.firstIndex(where: { $0.fund.id == fundId }),
-           summaries[idx].closedHistoryFingerprint == cache.entryFingerprint,
-           summaries[idx].fund.config.history_cache != cache {
-            let patched = summaryWithPatchedHistoryCache(summaries[idx], cache: cache)
-            summaries[idx] = patched
-            summaryMap[fundId] = patched
-        } else if let existing = summaryMap[fundId],
-                  existing.closedHistoryFingerprint == cache.entryFingerprint,
-                  existing.fund.config.history_cache != cache {
-            summaryMap[fundId] = summaryWithPatchedHistoryCache(existing, cache: cache)
+    private func patchHistoryCaches(_ cachesById: [String: FundHistoryCache]) {
+        guard !cachesById.isEmpty else { return }
+
+        var updatedFunds = funds
+        var fundsChanged = false
+        for idx in updatedFunds.indices {
+            let id = updatedFunds[idx].id
+            guard let cache = cachesById[id],
+                  updatedFunds[idx].config.history_cache != cache else { continue }
+            updatedFunds[idx].config.history_cache = cache
+            fundsChanged = true
         }
-        if var cached = fundMetricsCache[fundId],
-           cached.summary.closedHistoryFingerprint == cache.entryFingerprint,
-           cached.summary.fund.config.history_cache != cache {
-            cached.summary = summaryWithPatchedHistoryCache(cached.summary, cache: cache)
-            fundMetricsCache[fundId] = cached
+
+        var updatedSummaries = summaries
+        var updatedSummaryMap = summaryMap
+        var summariesChanged = false
+        var summaryMapChanged = false
+        var patchedSummaryIds: Set<String> = []
+        patchedSummaryIds.reserveCapacity(cachesById.count)
+
+        for idx in updatedSummaries.indices {
+            let id = updatedSummaries[idx].fund.id
+            guard let cache = cachesById[id],
+                  updatedSummaries[idx].closedHistoryFingerprint == cache.entryFingerprint,
+                  updatedSummaries[idx].fund.config.history_cache != cache else { continue }
+            let patched = summaryWithPatchedHistoryCache(updatedSummaries[idx], cache: cache)
+            updatedSummaries[idx] = patched
+            updatedSummaryMap[id] = patched
+            patchedSummaryIds.insert(id)
+            summariesChanged = true
+            summaryMapChanged = true
         }
+
+        var updatedMetricsCache = fundMetricsCache
+        var metricsCacheChanged = false
+        for (fundId, cache) in cachesById {
+            if !patchedSummaryIds.contains(fundId),
+               let existing = updatedSummaryMap[fundId],
+               existing.closedHistoryFingerprint == cache.entryFingerprint,
+               existing.fund.config.history_cache != cache {
+                updatedSummaryMap[fundId] = summaryWithPatchedHistoryCache(existing, cache: cache)
+                summaryMapChanged = true
+            }
+            if var cached = updatedMetricsCache[fundId],
+               cached.summary.closedHistoryFingerprint == cache.entryFingerprint,
+               cached.summary.fund.config.history_cache != cache {
+                cached.summary = summaryWithPatchedHistoryCache(cached.summary, cache: cache)
+                updatedMetricsCache[fundId] = cached
+                metricsCacheChanged = true
+            }
+        }
+
+        if fundsChanged { funds = updatedFunds }
+        if summariesChanged { summaries = updatedSummaries }
+        if summaryMapChanged { summaryMap = updatedSummaryMap }
+        if metricsCacheChanged { fundMetricsCache = updatedMetricsCache }
     }
 
     private func persistHistoryCachesIfNeeded(from summaries: [FundSummary]) async {
-        var updates: [(id: String, cache: FundHistoryCache)] = []
+        var updates: [(fundId: String, cache: FundHistoryCache?)] = []
+        var cacheById: [String: FundHistoryCache] = [:]
         for summary in summaries where summary.fund.config.status == .closed {
             // Reuse the fingerprint computed during FundSummary.buildClosedMetrics — recomputing
             // it here would double the O(n) hashing per recompute and partially offset the cache.
             guard let fingerprint = summary.closedHistoryFingerprint else { continue }
             let current = summary.fund.config.history_cache
             if current?.entryFingerprint == fingerprint, current?.closedMetrics != nil { continue }
-            updates.append((summary.fund.id, FundHistoryCache(entryFingerprint: fingerprint, closedMetrics: summary.closedMetrics)))
+            let cache = FundHistoryCache(entryFingerprint: fingerprint, closedMetrics: summary.closedMetrics)
+            updates.append((fundId: summary.fund.id, cache: cache))
+            cacheById[summary.fund.id] = cache
         }
-        guard !updates.isEmpty else { return }
+        guard !updates.isEmpty, !Task.isCancelled else { return }
 
-        var anyWritten = false
-        for item in updates {
-            // Re-entrancy: this is @MainActor but each `await` is a suspension point. Use
-            // `updateHistoryCache` which does a read-modify-write of just the `history_cache`
-            // slot on disk — that way a concurrent edit to *other* config fields (chart_bounds,
-            // dollar_decimals, etc.) made between recompute and this write isn't clobbered by
-            // a stale in-memory snapshot. Likewise we patch only `history_cache` on the live
-            // `funds` array. Only mutate in-memory state when the write actually hit disk —
-            // `updateHistoryCache` returns false (no throw) if the fund file doesn't exist yet
-            // (addFund/recompute can race ahead of the initial writeFund).
-            do {
-                let wrote = try await store.updateHistoryCache(fundId: item.id, cache: item.cache)
-                if wrote {
-                    // Track disk writes independently of the in-memory patch: if the fund was
-                    // concurrently removed/renamed between awaits, the bytes still hit disk and
-                    // we must call markLocalWrite() so iCloud doesn't bounce our own write back
-                    // as a reload.
-                    anyWritten = true
-                    if let idx = funds.firstIndex(where: { $0.id == item.id }) {
-                        funds[idx].config.history_cache = item.cache
-                    }
-                    patchSummaryHistoryCache(fundId: item.id, cache: item.cache)
-                }
-            } catch {
-                recordDiskError("persisting history cache", error)
-            }
+        // Suppress iCloud reloads before the batch begins writing so a slow batch cannot
+        // exceed ICloudSyncMonitor's 2.0s debounceInterval before local writes are marked.
+        onLocalWrite()
+
+        // Run all read-modify-write updates in one actor turn so concurrent edits to other
+        // config fields on disk are preserved without K actor hops. Only mutate in-memory
+        // state for funds whose disk write actually succeeded (`writtenFundIds`).
+        let result = await store.updateHistoryCaches(updates)
+
+        // Track disk writes independently of cancellation and in-memory patching: if bytes
+        // hit disk before cancellation or concurrent removal, refresh write suppression so
+        // iCloud does not bounce our own writes back as a reload.
+        if !result.writtenFundIds.isEmpty {
+            onLocalWrite()
         }
-        // Suppress the iCloud reload-loop our own writes would otherwise trigger.
-        if anyWritten { ICloudSyncMonitor.shared.markLocalWrite() }
+        for failure in result.failures {
+            recordDiskError("persisting history cache", failure.error)
+        }
+        guard !Task.isCancelled else { return }
+
+        let writtenCaches = cacheById.filter { result.writtenFundIds.contains($0.key) }
+        patchHistoryCaches(writtenCaches)
     }
 
     nonisolated static func buildAuditEntries(from funds: [FundData]) -> [AuditEntry] {

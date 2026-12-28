@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import os
 @testable import EscapeMint
 
@@ -1332,6 +1333,383 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 XCTAssertEqual(loaded.entries, seeded.entries)
             }
         }
+    }
+
+    // MARK: - Batched History Cache Persistence
+
+    /// Thin `FundStoreProtocol` wrapper around `FakeFundStore` that overrides
+    /// `updateHistoryCaches` to observe batch vs. single-fund calls, inject partial
+    /// missing/failing writes, and coordinate cancellation gates while leaving
+    /// `FakeFundStore` itself untouched to verify protocol default compatibility.
+    private final class BatchHistoryCacheFakeStore: FundStoreProtocol, @unchecked Sendable {
+        private struct Metrics {
+            var singleHistoryCacheCalls = 0
+            var batchHistoryCacheCalls = 0
+            var batchSizes: [Int] = []
+            var batchWrittenCounts: [Int] = []
+            var events: [String] = []
+        }
+
+        private let inner: FakeFundStore
+        private let lock = OSAllocatedUnfairLock(initialState: Metrics())
+        private let missingIds: Set<String>
+        private let failingIds: Set<String>
+        private let firstBatchGate: BatchPersistenceGate?
+
+        init(
+            seed: [FundData],
+            missingIds: Set<String> = [],
+            failingIds: Set<String> = [],
+            firstBatchGate: BatchPersistenceGate? = nil
+        ) {
+            self.inner = FakeFundStore(seed: seed)
+            self.missingIds = missingIds
+            self.failingIds = failingIds
+            self.firstBatchGate = firstBatchGate
+        }
+
+        var singleHistoryCacheCalls: Int { lock.withLock { $0.singleHistoryCacheCalls } }
+        var batchHistoryCacheCalls: Int { lock.withLock { $0.batchHistoryCacheCalls } }
+        var batchSizes: [Int] { lock.withLock { $0.batchSizes } }
+        var batchWrittenCounts: [Int] { lock.withLock { $0.batchWrittenCounts } }
+        var events: [String] { lock.withLock { $0.events } }
+
+        func recordEvent(_ event: String) {
+            lock.withLock { $0.events.append(event) }
+        }
+
+        func storedFund(_ id: String) -> FundData? { inner.storedFund(id) }
+
+        nonisolated var isICloud: Bool { inner.isICloud }
+        func resolveStorageLocation() async { await inner.resolveStorageLocation() }
+        func hasICloudAccount() async -> Bool { inner.hasICloudAccount() }
+        func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool {
+            await inner.retryICloudIfNeeded(maxAttempts: maxAttempts, delay: delay)
+        }
+        func migrateToICloudIfNeeded() async throws { try await inner.migrateToICloudIfNeeded() }
+        func takeSyncConflicts() async -> [String] { await inner.takeSyncConflicts() }
+        nonisolated func readAllFundConfigs() throws -> FundConfigListing { inner.readAllFundConfigs() }
+        nonisolated func readFundEntries(id: String) -> [FundEntry]? { inner.readFundEntries(id: id) }
+        nonisolated func requestPendingICloudDownloads() { inner.requestPendingICloudDownloads() }
+        nonisolated func hasDownloadedFundFiles(id: String) -> Bool { inner.hasDownloadedFundFiles(id: id) }
+        func readFundDirectory() async throws -> FundDirectorySnapshot { try await inner.readFundDirectory() }
+        func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws {
+            try await inner.writeFund(fund, allowClearingEntries: allowClearingEntries)
+        }
+        func appendEntry(fundId: String, entry: FundEntry) async throws {
+            try await inner.appendEntry(fundId: fundId, entry: entry)
+        }
+        func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws {
+            try await inner.replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)
+        }
+        @discardableResult
+        func updateConfig(fundId: String, config: FundConfig) async throws -> Bool {
+            try await inner.updateConfig(fundId: fundId, config: config)
+        }
+        func updateFundStatus(
+            fundId: String,
+            expected: FundStatus?,
+            to status: FundStatus
+        ) async throws -> FundStatusUpdateResult {
+            try await inner.updateFundStatus(fundId: fundId, expected: expected, to: status)
+        }
+        @discardableResult
+        func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool {
+            lock.withLock {
+                $0.singleHistoryCacheCalls += 1
+                $0.events.append("updateHistoryCache")
+            }
+            return try await inner.updateHistoryCache(fundId: fundId, cache: cache)
+        }
+        func updateHistoryCaches(_ updates: [(fundId: String, cache: FundHistoryCache?)]) async -> HistoryCacheBatchResult {
+            let callIndex = lock.withLock { state -> Int in
+                state.batchHistoryCacheCalls += 1
+                state.batchSizes.append(updates.count)
+                state.events.append("updateHistoryCaches")
+                return state.batchHistoryCacheCalls
+            }
+            if callIndex == 1, let firstBatchGate {
+                await firstBatchGate.hold()
+            }
+
+            var result = HistoryCacheBatchResult()
+            for update in updates {
+                guard !Task.isCancelled else { break }
+                if missingIds.contains(update.fundId) { continue }
+                if failingIds.contains(update.fundId) {
+                    result.failures.append(.init(fundId: update.fundId, error: CocoaError(.fileWriteOutOfSpace)))
+                    continue
+                }
+                do {
+                    if try await inner.updateHistoryCache(fundId: update.fundId, cache: update.cache) {
+                        result.writtenFundIds.insert(update.fundId)
+                    }
+                } catch {
+                    result.failures.append(.init(fundId: update.fundId, error: error))
+                }
+            }
+            let writtenCount = result.writtenFundIds.count
+            lock.withLock { $0.batchWrittenCounts.append(writtenCount) }
+            if callIndex == 1, let firstBatchGate {
+                await firstBatchGate.noteReplacementAttempted()
+            }
+            return result
+        }
+        func deleteFund(id: String) async throws { try await inner.deleteFund(id: id) }
+        func deletePlatform(named platform: String) async throws -> Int {
+            try await inner.deletePlatform(named: platform)
+        }
+        func backupFund(id: String) async throws -> URL { try await inner.backupFund(id: id) }
+        func dataStats() async -> FundStore.DataStats { await inner.dataStats() }
+        func testFundCount() async -> Int { await inner.testFundCount() }
+        func importFromDirectory(_ sourceDir: URL) async throws -> Int { try await inner.importFromDirectory(sourceDir) }
+        func backupJSONFundCount(_ jsonURL: URL) async throws -> Int { try await inner.backupJSONFundCount(jsonURL) }
+        func importFromBackupJSON(_ jsonURL: URL) async throws -> Int { try await inner.importFromBackupJSON(jsonURL) }
+        func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
+            try await inner.replaceAllFundsFromBackupJSON(jsonURL)
+        }
+        func exportToBackupJSON() async throws -> URL { try await inner.exportToBackupJSON() }
+        func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?) {
+            try await inner.backupAndClearFunds()
+        }
+        func loadTestData() async throws -> Int { try await inner.loadTestData() }
+        func deleteTestFunds() async throws -> Int { try await inner.deleteTestFunds() }
+    }
+
+    /// Counts `@Observable` property mutations on `FundDataStore` during a history-cache patch pass.
+    @MainActor
+    private final class ObservationCounter {
+        var fundsChanges = 0
+        var summariesChanges = 0
+        var summaryMapChanges = 0
+        private var active = true
+
+        func stop() { active = false }
+
+        func track(_ store: FundDataStore) {
+            trackFunds(store)
+            trackSummaries(store)
+            trackSummaryMap(store)
+        }
+
+        private func trackFunds(_ store: FundDataStore) {
+            withObservationTracking {
+                _ = store.funds
+            } onChange: { [weak self, weak store] in
+                MainActor.assumeIsolated {
+                    guard let self, let store, self.active else { return }
+                    self.fundsChanges += 1
+                    self.trackFunds(store)
+                }
+            }
+        }
+
+        private func trackSummaries(_ store: FundDataStore) {
+            withObservationTracking {
+                _ = store.summaries
+            } onChange: { [weak self, weak store] in
+                MainActor.assumeIsolated {
+                    guard let self, let store, self.active else { return }
+                    self.summariesChanges += 1
+                    self.trackSummaries(store)
+                }
+            }
+        }
+
+        private func trackSummaryMap(_ store: FundDataStore) {
+            withObservationTracking {
+                _ = store.summaryMap
+            } onChange: { [weak self, weak store] in
+                MainActor.assumeIsolated {
+                    guard let self, let store, self.active else { return }
+                    self.summaryMapChanges += 1
+                    self.trackSummaryMap(store)
+                }
+            }
+        }
+    }
+
+    private func makeClosedFund(platform: String, ticker: String) -> FundData {
+        let config = FundConfig(
+            fund_type: .stock,
+            status: .closed,
+            target_apy: 0.12,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: true,
+            accumulate: true
+        )
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-06-01", value: 0, cash: 0, action: .SELL, amount: 1200, shares: 10)
+        ]
+        return FundData(platform: platform, ticker: ticker, config: config, entries: entries)
+    }
+
+    func testDefaultProtocolExtensionPersistsHistoryCachesViaFakeFundStore() async throws {
+        let closedFunds = (0..<3).map { makeClosedFund(platform: "compat", ticker: "c\($0)") }
+        let fake = FakeFundStore(seed: closedFunds)
+        let dataStore = FundDataStore(store: fake, onLocalWrite: {})
+
+        await dataStore.loadIfNeeded()
+        await dataStore.waitForHistoryCachePersistence()
+
+        for fund in closedFunds {
+            let persisted = try XCTUnwrap(fake.storedFund(fund.id)?.config.history_cache)
+            XCTAssertEqual(dataStore.fund(byId: fund.id)?.config.history_cache, persisted)
+            XCTAssertEqual(dataStore.summary(byId: fund.id)?.fund.config.history_cache, persisted)
+        }
+    }
+
+    func testPersistHistoryCachesUsesSingleBatchCallAndSingleMainActorObservationPass() async throws {
+        let closedFunds = (0..<60).map { makeClosedFund(platform: "batch", ticker: "c\($0)") }
+        let activeFund = makeFund(platform: "batch", ticker: "active", entries: sampleEntries())
+        let missingIds = Set(closedFunds[0..<6].map(\.id))
+        let failingIds = Set(closedFunds[6..<12].map(\.id))
+        let gate = BatchPersistenceGate()
+        let batchStore = BatchHistoryCacheFakeStore(
+            seed: closedFunds + [activeFund],
+            missingIds: missingIds,
+            failingIds: failingIds,
+            firstBatchGate: gate
+        )
+        let dataStore = FundDataStore(store: batchStore, onLocalWrite: {})
+
+        await dataStore.loadIfNeeded()
+        await gate.waitUntilHeld()
+
+        let counter = ObservationCounter()
+        counter.track(dataStore)
+        await gate.release()
+        await dataStore.waitForHistoryCachePersistence()
+        counter.stop()
+
+        XCTAssertEqual(batchStore.batchHistoryCacheCalls, 1)
+        XCTAssertEqual(batchStore.singleHistoryCacheCalls, 0)
+        XCTAssertEqual(batchStore.batchSizes, [60])
+        XCTAssertEqual(counter.fundsChanges, 1, "funds should mutate once per batch")
+        XCTAssertEqual(counter.summariesChanges, 1, "summaries should mutate once per batch")
+        XCTAssertEqual(counter.summaryMapChanges, 1, "summaryMap should mutate once per batch")
+        XCTAssertNotNil(dataStore.lastDiskWriteError, "per-fund failures must still be reported")
+
+        for fund in closedFunds {
+            if missingIds.contains(fund.id) || failingIds.contains(fund.id) {
+                XCTAssertNil(dataStore.fund(byId: fund.id)?.config.history_cache)
+                XCTAssertNil(dataStore.summary(byId: fund.id)?.fund.config.history_cache)
+                XCTAssertNil(dataStore.summaries.first(where: { $0.fund.id == fund.id })?.fund.config.history_cache)
+            } else {
+                let cache = try XCTUnwrap(dataStore.fund(byId: fund.id)?.config.history_cache)
+                XCTAssertEqual(dataStore.summary(byId: fund.id)?.fund.config.history_cache, cache)
+                XCTAssertEqual(dataStore.summaries.first(where: { $0.fund.id == fund.id })?.fund.config.history_cache, cache)
+            }
+        }
+
+        // Verify fundMetricsCache was also patched: a subsequent edit to the active fund
+        // reuses the cached closed-fund summaries with their persisted history_cache intact.
+        let sampleWrittenId = closedFunds[20].id
+        let expectedCache = try XCTUnwrap(dataStore.fund(byId: sampleWrittenId)?.config.history_cache)
+        await dataStore.appendEntry(
+            fundId: activeFund.id,
+            entry: FundEntry(date: "2025-02-01", value: 1800, cash: 0, action: .HOLD, shares: 10)
+        )
+        XCTAssertEqual(dataStore.summary(byId: sampleWrittenId)?.fund.config.history_cache, expectedCache)
+    }
+
+    func testPersistHistoryCachesCancellationStopsWritesAndPreventsRace() async throws {
+        let closedFunds = (0..<5).map { makeClosedFund(platform: "cancel", ticker: "c\($0)") }
+        let activeFund = makeFund(platform: "cancel", ticker: "active", entries: sampleEntries())
+        let gate = BatchPersistenceGate()
+        let batchStore = BatchHistoryCacheFakeStore(
+            seed: closedFunds + [activeFund],
+            firstBatchGate: gate
+        )
+        let dataStore = FundDataStore(store: batchStore, onLocalWrite: {})
+
+        await dataStore.loadIfNeeded()
+        await gate.waitUntilHeld()
+
+        // A new mutation triggers recomputeWith, which cancels the first historyCacheTask
+        // and schedules a fresh batch.
+        await dataStore.appendEntry(
+            fundId: activeFund.id,
+            entry: FundEntry(date: "2025-02-01", value: 1800, cash: 0, action: .HOLD, shares: 10)
+        )
+        await gate.release()
+        await gate.waitForReplacementAttempt()
+        await dataStore.waitForHistoryCachePersistence()
+
+        XCTAssertEqual(batchStore.batchHistoryCacheCalls, 2)
+        // The first (cancelled) batch must stop before writing any funds; the second writes all 5.
+        XCTAssertTrue(batchStore.batchWrittenCounts.contains(0))
+        XCTAssertTrue(batchStore.batchWrittenCounts.contains(closedFunds.count))
+        for fund in closedFunds {
+            let persisted = try XCTUnwrap(batchStore.storedFund(fund.id)?.config.history_cache)
+            XCTAssertEqual(dataStore.fund(byId: fund.id)?.config.history_cache, persisted)
+            XCTAssertEqual(dataStore.summary(byId: fund.id)?.fund.config.history_cache, persisted)
+        }
+    }
+
+    func testPersistHistoryCachesMarksLocalWriteBeforeAndAfterBatch() async {
+        // 1. When at least one file is written, markLocalWrite runs before the batch
+        //    starts and again after completion.
+        let closedFunds = (0..<3).map { makeClosedFund(platform: "sync", ticker: "c\($0)") }
+        let writtenStore = BatchHistoryCacheFakeStore(seed: closedFunds)
+        let dataStore = FundDataStore(store: writtenStore, onLocalWrite: {
+            writtenStore.recordEvent("markLocalWrite")
+        })
+
+        await dataStore.loadIfNeeded()
+        await dataStore.waitForHistoryCachePersistence()
+
+        XCTAssertEqual(writtenStore.events, ["markLocalWrite", "updateHistoryCaches", "markLocalWrite"])
+
+        // 2. When 0 files are written (e.g. files not yet on disk), markLocalWrite runs
+        //    before the batch begins but is not called a second time after completion.
+        let missingStore = BatchHistoryCacheFakeStore(
+            seed: closedFunds,
+            missingIds: Set(closedFunds.map(\.id))
+        )
+        let missingDataStore = FundDataStore(store: missingStore, onLocalWrite: {
+            missingStore.recordEvent("markLocalWrite")
+        })
+
+        await missingDataStore.loadIfNeeded()
+        await missingDataStore.waitForHistoryCachePersistence()
+
+        XCTAssertEqual(missingStore.events, ["markLocalWrite", "updateHistoryCaches"])
+
+        // 3. Marking before and after covers a batch exceeding ICloudSyncMonitor's 2.0s debounceInterval.
+        let batchStart = Date(timeIntervalSinceReferenceDate: 1_000)
+        let debounceCheck = batchStart.addingTimeInterval(2.0)
+        let batchEnd = batchStart.addingTimeInterval(2.5)
+        let postBatchCheck = batchEnd.addingTimeInterval(2.0)
+        let window: TimeInterval = 5.0
+
+        XCTAssertEqual(
+            ICloudSyncMonitor.remainingWriteSuppressionInterval(
+                lastWriteDate: batchStart,
+                now: debounceCheck,
+                window: window
+            ),
+            3.0,
+            accuracy: 0.001,
+            "pre-batch markLocalWrite must suppress reloads if debounceInterval elapses mid-batch"
+        )
+        XCTAssertEqual(
+            ICloudSyncMonitor.remainingWriteSuppressionInterval(
+                lastWriteDate: batchEnd,
+                now: postBatchCheck,
+                window: window
+            ),
+            3.0,
+            accuracy: 0.001,
+            "post-batch markLocalWrite must extend suppression for writes that finished at batch end"
+        )
     }
 
     // MARK: - In-Memory Fund Counts & Stats Coalescing

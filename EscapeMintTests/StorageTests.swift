@@ -897,6 +897,165 @@ final class StorageTests: XCTestCase {
         XCTAssertFalse(wrote)
     }
 
+    func testUpdateHistoryCachesBatchPreservesUnrelatedFieldsAndIsolatesFailures() async throws {
+        let store = makeIsolatedFundStore()
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+
+        func makeClosedFund(ticker: String) -> FundData {
+            var config = FundConfig(
+                fund_type: .stock, status: .closed,
+                target_apy: 0.12, interval_days: 7,
+                input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+                max_at_pct: -0.25, min_profit_usd: 50,
+                cash_apy: 0.05, manage_cash: true,
+                accumulate: true, dividend_reinvest: true
+            )
+            config.dollar_decimals = 4
+            config.chart_bounds = ["value": ChartBounds(yMin: 0, yMax: 1000)]
+            return FundData(platform: "batch-\(suffix)", ticker: ticker, config: config, entries: [])
+        }
+
+        let first = makeClosedFund(ticker: "aaa")
+        let second = makeClosedFund(ticker: "bbb")
+        try await store.writeFunds([first, second])
+        let cleanupIds = [first.id, second.id]
+        addTeardownBlock {
+            for id in cleanupIds {
+                try? await store.deleteFund(id: id)
+            }
+        }
+
+        let metrics = ClosedFundMetrics(
+            totalInvestedUsd: 1000, totalReturnedUsd: 1250,
+            totalDividendsUsd: 0, totalCashInterestUsd: 0, totalExpensesUsd: 0,
+            netGainUsd: 250, returnPct: 0.25, apy: 0.5,
+            startDate: "2024-01-01", endDate: "2024-06-01", durationDays: 152
+        )
+        let firstCache = FundHistoryCache(entryFingerprint: "fp-first", closedMetrics: metrics)
+        let secondCache = FundHistoryCache(entryFingerprint: "fp-second", closedMetrics: metrics)
+        let missingId = "storage-test-missing-\(suffix)"
+        let invalidId = "../invalid-\(suffix)"
+
+        let proto: any FundStoreProtocol = store
+        let result = await proto.updateHistoryCaches([
+            (fundId: first.id, cache: firstCache),
+            (fundId: missingId, cache: firstCache),
+            (fundId: invalidId, cache: firstCache),
+            (fundId: second.id, cache: secondCache)
+        ])
+
+        XCTAssertEqual(result.writtenFundIds, Set([first.id, second.id]))
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertEqual(result.failures.first?.fundId, invalidId)
+
+        let maybeReloadedFirst = await store.readFundById(first.id)
+        let reloadedFirst = try XCTUnwrap(maybeReloadedFirst)
+        XCTAssertEqual(reloadedFirst.config.history_cache, firstCache)
+        XCTAssertEqual(reloadedFirst.config.dollar_decimals, 4)
+        XCTAssertEqual(reloadedFirst.config.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
+        XCTAssertEqual(reloadedFirst.config.target_apy, 0.12)
+
+        let maybeReloadedSecond = await store.readFundById(second.id)
+        let reloadedSecond = try XCTUnwrap(maybeReloadedSecond)
+        XCTAssertEqual(reloadedSecond.config.history_cache, secondCache)
+        XCTAssertEqual(reloadedSecond.config.dollar_decimals, 4)
+        XCTAssertEqual(reloadedSecond.config.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
+    }
+
+    func testUpdateHistoryCachesStopsWhenTaskCancelled() async throws {
+        let store = makeIsolatedFundStore()
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let funds = (0..<3).map { index in
+            FundData(
+                platform: "cancel-\(suffix)",
+                ticker: "f\(index)",
+                config: FundConfig(fund_type: .stock, status: .closed),
+                entries: []
+            )
+        }
+        try await store.writeFunds(funds)
+        let cleanupIds = funds.map(\.id)
+        addTeardownBlock {
+            for id in cleanupIds {
+                try? await store.deleteFund(id: id)
+            }
+        }
+
+        let cache = FundHistoryCache(entryFingerprint: "fp-cancel", closedMetrics: nil)
+        let updates: [(fundId: String, cache: FundHistoryCache?)] = funds.map { ($0.id, cache) }
+        let task = Task<HistoryCacheBatchResult, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await store.updateHistoryCaches(updates)
+        }
+        let result = await task.value
+
+        XCTAssertTrue(result.writtenFundIds.isEmpty)
+        XCTAssertTrue(result.failures.isEmpty)
+        for fund in funds {
+            let maybeReloaded = await store.readFundById(fund.id)
+            let reloaded = try XCTUnwrap(maybeReloaded)
+            XCTAssertNil(reloaded.config.history_cache)
+        }
+    }
+
+    func testUpdateHistoryCachesBenchmark50ClosedFunds() async throws {
+        let store = makeIsolatedFundStore()
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let fundCount = 50
+        let funds = (0..<fundCount).map { index in
+            FundData(
+                platform: "hcachebench-\(suffix)",
+                ticker: "f\(index)",
+                config: FundConfig(fund_type: .stock, status: .closed),
+                entries: []
+            )
+        }
+        try await store.writeFunds(funds)
+        let cleanupIds = funds.map(\.id)
+        addTeardownBlock {
+            for id in cleanupIds {
+                try? await store.deleteFund(id: id)
+            }
+        }
+
+        let metrics = ClosedFundMetrics(
+            totalInvestedUsd: 1000, totalReturnedUsd: 1150,
+            totalDividendsUsd: 25, totalCashInterestUsd: 10, totalExpensesUsd: 5,
+            netGainUsd: 150, returnPct: 0.15, apy: 0.30,
+            startDate: "2024-01-01", endDate: "2024-07-01", durationDays: 182
+        )
+        let baselineCache = FundHistoryCache(entryFingerprint: "fp-seq", closedMetrics: metrics)
+        let batchedCache = FundHistoryCache(entryFingerprint: "fp-batch", closedMetrics: metrics)
+        let clock = ContinuousClock()
+
+        // Baseline: K individual actor hops via updateHistoryCache.
+        let sequentialDuration = try await clock.measure {
+            for fund in funds {
+                let wrote = try await store.updateHistoryCache(fundId: fund.id, cache: baselineCache)
+                XCTAssertTrue(wrote)
+            }
+        }
+
+        // Batched: 1 actor hop via updateHistoryCaches.
+        let batchUpdates: [(fundId: String, cache: FundHistoryCache?)] = funds.map { ($0.id, batchedCache) }
+        var batchResult = HistoryCacheBatchResult()
+        let batchedDuration = await clock.measure {
+            batchResult = await store.updateHistoryCaches(batchUpdates)
+        }
+
+        XCTAssertEqual(batchResult.writtenFundIds.count, fundCount)
+        XCTAssertTrue(batchResult.failures.isEmpty)
+        let maybeSampleReloaded = await store.readFundById(funds[fundCount - 1].id)
+        let sampleReloaded = try XCTUnwrap(maybeSampleReloaded)
+        XCTAssertEqual(sampleReloaded.config.history_cache, batchedCache)
+
+        let summary = "50 closed-fund history_cache writes: sequential=\(sequentialDuration) (\(fundCount) actor hops), "
+            + "batched=\(batchedDuration) (1 actor hop)"
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
+        }
+    }
+
     // MARK: - updateFundStatus
 
     func testUpdateFundStatusPreservesNewerDiskFieldsAndHistoryCache() async throws {
