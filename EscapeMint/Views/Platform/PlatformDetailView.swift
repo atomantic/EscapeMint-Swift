@@ -323,7 +323,7 @@ struct PlatformDetailView: View {
                         .background(Color.bgCard)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // Full-row fund table button
                     .onHover { hovering in
                         #if os(macOS)
                         if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -413,7 +413,7 @@ struct PlatformDetailView: View {
                     .clipShape(.rect(cornerRadius: 10))
                     .accessibilityElement(children: .combine)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // Full-surface fund card link
             }
         }
     }

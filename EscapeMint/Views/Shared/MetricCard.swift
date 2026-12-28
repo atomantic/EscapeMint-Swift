@@ -125,7 +125,7 @@ struct MetricCard: View {
             } label: {
                 cardContent
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // Full-surface MetricCard button
             #if os(macOS)
             .help(tooltip)
             #endif

@@ -988,7 +988,7 @@ struct MacContentView: View {
                         }
                         .minAccessibleTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // .minAccessibleTarget() applied
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
                     .accessibilityLabel("Sync with iCloud")
                     .help(ICloudSyncMonitor.shared.monitoringError ?? "Sync with iCloud")

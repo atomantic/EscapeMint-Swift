@@ -767,10 +767,10 @@ private struct LoadingPreviewSheet: View {
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Color.textSecondary, Color.bgCard)
                     .padding(12)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.accessiblePlain)
             .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("Close preview")
             .help("Close preview")
             .padding()
         }

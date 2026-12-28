@@ -466,7 +466,7 @@ private struct BannerCardView: View {
                             .foregroundStyle(severity.foregroundColor)
                             .minAccessibleTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // .minAccessibleTarget() applied
                     .accessibilityLabel("Dismiss")
                     .help("Dismiss")
                 }
@@ -491,9 +491,8 @@ private struct BannerCardView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Color.bannerPillFill, in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.accessiblePlain)
                         .accessibilityLabel(didCopy ? "Copied to clipboard" : copyLabel)
                     }
 
@@ -508,9 +507,8 @@ private struct BannerCardView: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(Color.bannerPillEmphasisFill, in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.accessiblePlain)
                         .accessibilityLabel(retryLabel)
                     }
                 }

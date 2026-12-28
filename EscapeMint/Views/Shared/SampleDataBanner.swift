@@ -65,10 +65,8 @@ struct SampleDataBanner: View {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .disabled(isRemovingSampleData)
                 .accessibilityLabel("Dismiss sample data banner")
             }

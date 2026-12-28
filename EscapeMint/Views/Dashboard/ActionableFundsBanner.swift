@@ -129,7 +129,7 @@ struct ActionableFundsBanner: View {
                                     .font(.caption2).foregroundStyle(.textSecondary)
                                     .minAccessibleTarget()
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain) // .minAccessibleTarget() applied
                         }
                     }
 
@@ -210,7 +210,7 @@ struct ActionableFundCard: View {
             }
             .accessibilityLabel("\(isDismissed ? "Restore" : "Dismiss") \(actionableFund.fund.ticker.uppercased()) reminder")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain) // .minAccessibleTarget() applied
         .frame(minWidth: 160)
         .background(Color.bgCard)
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(borderColor, lineWidth: 1) }
