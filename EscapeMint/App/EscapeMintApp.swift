@@ -580,30 +580,11 @@ struct ContentView: View {
     }
 
     private func loadSampleDataFromWelcome() async {
-        let activity = DataActivityTracker.shared
-        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
-        defer { activity.end() }
-        do {
-            let count = try await store.loadTestData()
-            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-            NotificationCenter.default.postSelectDashboard()
-            bannerCoordinator.present(
-                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                severity: .success,
-                sourceID: RootBannerSource.sampleData.rawValue
-            )
-        } catch {
-            let message = "Failed to load sample data. \(error.localizedDescription)"
-            bannerCoordinator.present(
-                message,
-                severity: .error,
-                sourceID: RootBannerSource.sampleData.rawValue,
-                copyText: message,
-                copyLabel: "Copy Error",
-                retryLabel: "Retry",
-                onRetry: { Task { await loadSampleDataFromWelcome() } }
-            )
-        }
+        await SampleDataBanner.performLoad(
+            sourceID: RootBannerSource.sampleData.rawValue,
+            beforePresentSuccess: { NotificationCenter.default.postSelectDashboard() },
+            onBanner: { bannerCoordinator.present($0) }
+        )
     }
 
     @ViewBuilder
@@ -693,10 +674,29 @@ struct ContentView: View {
                     NavigationStack { BacktestView() }
                 }
                 Tab("Audit Trail", systemImage: "list.clipboard.fill", value: 2) {
-                    NavigationStack { AuditTrailView() }
+                    NavigationStack {
+                        AuditTrailView()
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
+                            }
+                    }
                 }
                 Tab("Platforms", systemImage: "building.2.fill", value: 3) {
-                    NavigationStack { PlatformsView() }
+                    NavigationStack {
+                        PlatformsView()
+                            .navigationDestination(for: PlatformDestination.self) { destination in
+                                PlatformDetailView(platform: destination.platform)
+                            }
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
+                            }
+                    }
                 }
                 Tab("Settings", systemImage: "gear", value: 4) {
                     NavigationStack { SettingsView() }
@@ -721,10 +721,29 @@ struct ContentView: View {
                 NavigationStack { BacktestView() }
                     .tabItem { Label("Backtest", systemImage: "waveform.path.ecg") }
                     .tag(1)
-                NavigationStack { AuditTrailView() }
+                NavigationStack {
+                    AuditTrailView()
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
+                        }
+                }
                     .tabItem { Label("Audit Trail", systemImage: "list.clipboard.fill") }
                     .tag(2)
-                NavigationStack { PlatformsView() }
+                NavigationStack {
+                    PlatformsView()
+                        .navigationDestination(for: PlatformDestination.self) { destination in
+                            PlatformDetailView(platform: destination.platform)
+                        }
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
+                        }
+                }
                     .tabItem { Label("Platforms", systemImage: "building.2.fill") }
                     .tag(3)
                 NavigationStack { SettingsView() }
@@ -738,7 +757,6 @@ struct ContentView: View {
     #endif
 }
 
-#if os(iOS)
 struct FundDestination: Hashable {
     let fundId: String
     let autoShowAddEntry: Bool
@@ -749,6 +767,11 @@ struct FundDestination: Hashable {
     }
 }
 
+struct PlatformDestination: Hashable {
+    let platform: String
+}
+
+#if os(iOS)
 private extension View {
     /// Adopts the iOS 26 liquid-glass tab bar polish: the floating glass tab
     /// bar minimizes as the user scrolls down, giving content more room and a

@@ -100,10 +100,6 @@ struct PlatformsView: View {
         return Self.buildPlatformInfos(from: store.summaries)
     }
 
-    private var sampleFundCount: Int {
-        store.funds.filter { isTestPlatform($0.platform) }.count
-    }
-
     var body: some View {
         let infos = currentPlatformInfos
         let showEmptyState = Self.shouldShowEmptyState(
@@ -121,29 +117,11 @@ struct PlatformsView: View {
                 if showEmptyState {
                     emptyState
                 } else if !infos.isEmpty {
-                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
-                        SampleDataBanner(
-                            sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed,
-                            onRemoved: { deleted in
-                                presentBanner(BannerMessage(
-                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
-                                    severity: .success
-                                ))
-                            },
-                            onError: { error, retry in
-                                let message = "Failed to remove sample data. \(error.localizedDescription)"
-                                presentBanner(BannerMessage(
-                                    message: message,
-                                    severity: .error,
-                                    copyText: message,
-                                    copyLabel: "Copy Error",
-                                    retryLabel: "Retry",
-                                    onRetry: retry
-                                ))
-                            }
-                        )
-                    }
+                    SampleDataBanner(
+                        sampleFundCount: store.sampleFundCount,
+                        isDismissed: $sampleDataBannerDismissed,
+                        onBanner: { presentBanner($0) }
+                    )
                     platformList(infos)
                 }
             }
@@ -284,7 +262,7 @@ struct PlatformsView: View {
                 .buttonStyle(.plain)
                 .focused($focusedPlatformCard, equals: info.name)
                 #else
-                NavigationLink(destination: PlatformDetailView(platform: info.name)) {
+                NavigationLink(value: PlatformDestination(platform: info.name)) {
                     platformCardContent(info)
                 }
                 .buttonStyle(.plain)
@@ -453,31 +431,14 @@ struct PlatformsView: View {
     }
 
     private func exploreSampleData() {
-        guard !isLoadingSampleData, !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        guard !isLoadingSampleData, !activity.isBusy, !activity.isCheckingBackup else { return }
         isLoadingSampleData = true
         Task {
-            defer {
-                isLoadingSampleData = false
-                activity.end()
-            }
-            do {
-                let count = try await store.loadTestData()
-                sampleDataBannerDismissed = false
-                presentBanner(BannerMessage(
-                    message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                    severity: .success
-                ))
-            } catch {
-                let message = "Failed to load sample data. \(error.localizedDescription)"
-                presentBanner(BannerMessage(
-                    message: message,
-                    severity: .error,
-                    copyText: message,
-                    copyLabel: "Copy Error",
-                    retryLabel: "Retry",
-                    onRetry: { exploreSampleData() }
-                ))
-            }
+            defer { isLoadingSampleData = false }
+            await SampleDataBanner.performLoad(
+                activity: activity,
+                onBanner: { presentBanner($0) }
+            )
         }
     }
 
@@ -592,12 +553,34 @@ struct PlatformsView: View {
 #if DEBUG
 #Preview("Platforms") {
     PreviewData.seedStore()
-    return NavigationStack { PlatformsView() }
+    return NavigationStack {
+        PlatformsView()
+            .navigationDestination(for: PlatformDestination.self) { destination in
+                PlatformDetailView(platform: destination.platform)
+            }
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
 }
 
 #Preview("Platforms — Dark") {
     PreviewData.seedStore()
-    return NavigationStack { PlatformsView() }
-        .preferredColorScheme(.dark)
+    return NavigationStack {
+        PlatformsView()
+            .navigationDestination(for: PlatformDestination.self) { destination in
+                PlatformDetailView(platform: destination.platform)
+            }
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
+    .preferredColorScheme(.dark)
 }
 #endif
