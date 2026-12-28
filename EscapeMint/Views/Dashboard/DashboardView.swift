@@ -217,7 +217,7 @@ struct DashboardView: View, SizeClassAware {
     @AppStorage(AppStorageKeys.dashboardPlatformFilter) private var storedPlatformFilter = ""
     @AppStorage(AppStorageKeys.dashboardViewMode) private var viewMode: ViewMode = .grid
     @State private var closedTableCollapsedOverride: Bool? = nil
-    @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
+    private var dismissedAlerts: DismissedAlertsStore { .shared }
     @State private var alertStatusAnnouncement: String?
     @State private var alertStatusToken = 0
     @State private var collapsedDashPlatforms: Set<String> = []
@@ -347,12 +347,19 @@ struct DashboardView: View, SizeClassAware {
         closedTableCollapsedOverride ?? !activeSummaries.isEmpty
     }
 
+    private var dismissedAlertIdsBinding: Binding<Set<String>> {
+        Binding(
+            get: { dismissedAlerts.dismissedIds },
+            set: { dismissedAlerts.setDismissedIds($0) }
+        )
+    }
+
     private var dismissedAlertCount: Int {
-        filteredAlerts.filter { dismissedAlertIds.contains($0.id) }.count
+        filteredAlerts.filter { dismissedAlerts.dismissedIds.contains($0.id) }.count
     }
 
     private var visibleAlertCount: Int {
-        filteredAlerts.filter { !dismissedAlertIds.contains($0.id) }.count
+        dismissedAlerts.unsnoozedCount(for: filteredAlerts)
     }
 
     private var hasAllAlertsDismissed: Bool {
@@ -361,7 +368,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func restoreDismissedAlerts() {
         let restoredCount = dismissedAlertCount
-        dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+        dismissedAlerts.restore(ids: filteredAlerts.map(\.id))
         if restoredCount > 0 {
             alertStatusAnnouncement = StatusAnnouncementFormatter.alertsRestored(count: restoredCount)
             alertStatusToken += 1
@@ -411,26 +418,17 @@ struct DashboardView: View, SizeClassAware {
             guard let chartScope else { return }
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onChange(of: dismissedAlertIds) { _, newValue in
-            DismissedAlertsStore.save(newValue)
-        }
         .statusAnnouncement(of: alertStatusToken) {
             alertStatusAnnouncement
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                let loaded = DismissedAlertsStore.load()
-                if loaded != dismissedAlertIds {
-                    dismissedAlertIds = loaded
-                }
+                dismissedAlerts.refresh()
             }
         }
         .onAppear {
             loadDashCollapsedState()
-            let loaded = DismissedAlertsStore.load()
-            if loaded != dismissedAlertIds {
-                dismissedAlertIds = loaded
-            }
+            dismissedAlerts.refresh()
         }
         .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
             if complete {
@@ -539,7 +537,7 @@ struct DashboardView: View, SizeClassAware {
                         )
                     }
                     if !filteredAlerts.isEmpty {
-                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                     }
                     if hasEntryData {
                         metricsGrid
@@ -610,7 +608,7 @@ struct DashboardView: View, SizeClassAware {
                     switch selectedSegment {
                     case .funds:
                         if !filteredAlerts.isEmpty {
-                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                                 .padding(.horizontal)
                         }
                         if hasEntryData {

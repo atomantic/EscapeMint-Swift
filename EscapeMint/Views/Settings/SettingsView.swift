@@ -76,7 +76,16 @@ struct SettingsView: View {
             }
             .onChange(of: notifications.permissionDeniedMessage) { _, message in
                 guard let message, !message.isEmpty else { return }
-                postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
+                if Self.shouldPresentNotificationFailureBanner(
+                    message: message,
+                    isPermissionDenied: notifications.isPermissionDenied
+                ) {
+                    if !presentBanner(message, severity: .warning) {
+                        postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
+                    }
+                } else {
+                    postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
+                }
                 notifications.permissionDeniedMessage = nil
             }
             .onChange(of: importCoordinator.bannerMessage?.id) { _, _ in
@@ -269,13 +278,13 @@ struct SettingsView: View {
             if notifications.isPermissionDenied {
                 VStack(alignment: .leading, spacing: 6) {
                     InlineFeedbackView(
-                        message: "Notifications are turned off in System Settings. Enable them to receive DCA reminders.",
+                        message: DCANotificationManager.permissionDeniedInlineMessage(),
                         severity: .warning
                     )
                     Button {
                         Self.openNotificationSettings()
                     } label: {
-                        Label("Open System Settings", systemImage: "gear")
+                        Label(DCANotificationManager.openSettingsButtonTitle(), systemImage: "gear")
                     }
                     .font(.footnote)
                 }
@@ -513,12 +522,24 @@ struct SettingsView: View {
         }
     }
 
-    private func presentBanner(_ incoming: BannerMessage) {
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
-        }
+    nonisolated static func shouldPresentNotificationFailureBanner(
+        message: String?,
+        isPermissionDenied: Bool
+    ) -> Bool {
+        guard let message, !message.isEmpty else { return false }
+        return !isPermissionDenied
     }
 
+    @discardableResult
+    private func presentBanner(_ incoming: BannerMessage) -> Bool {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+            return true
+        }
+        return false
+    }
+
+    @discardableResult
     private func presentBanner(
         _ message: String,
         severity: BannerSeverity,
@@ -528,7 +549,7 @@ struct SettingsView: View {
         retryLabel: String = "Retry",
         onRetry: (@MainActor () -> Void)? = nil,
         onDismiss: (@MainActor () -> Void)? = nil
-    ) {
+    ) -> Bool {
         presentBanner(BannerMessage(
             message: message,
             severity: severity,

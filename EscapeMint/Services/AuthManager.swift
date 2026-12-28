@@ -580,7 +580,11 @@ final class AuthManager {
             return
         }
         guard externalAccessChangedOverride == nil, FundDataStore.shared.isLoaded else { return }
-        StoreDockBadge.update(actionableCount: FundDataStore.shared.actionableFunds.count, locked: false)
+        DismissedAlertsStore.shared.refresh()
+        StoreDockBadge.update(
+            actionableFunds: FundDataStore.shared.actionableFunds,
+            locked: false
+        )
     }
     #endif
 
