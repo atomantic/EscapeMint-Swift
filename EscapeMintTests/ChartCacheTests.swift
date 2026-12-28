@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import EscapeMint
 
@@ -216,6 +217,182 @@ final class ChartCacheTests: XCTestCase {
 
         cache.cacheDerivPoints(nil, fundId: "fund-a", version: 2)
         XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 2))
+    }
+
+    // MARK: - Observation Isolation
+
+    @MainActor
+    private final class ObservationCounter {
+        var count = 0
+        var isArmed = false
+    }
+
+    @MainActor
+    private func observeOnce(_ read: () -> Void) -> ObservationCounter {
+        let counter = ObservationCounter()
+        withObservationTracking {
+            read()
+        } onChange: {
+            MainActor.assumeIsolated {
+                counter.count += 1
+            }
+        }
+        return counter
+    }
+
+    @MainActor
+    func testOffScreenFundWritesAndInvalidationDoNotNotifyActiveFundObserver() {
+        let cache = ChartCache()
+        cache.cacheRows([makeRow()], fundId: "fund-a", version: 1)
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 1)
+
+        let rowsCounter = observeOnce {
+            _ = cache.cachedRows(fundId: "fund-a", version: 1)
+        }
+        let derivCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
+        }
+
+        // Writing rows, derivatives points, chart points, and invalidating a sibling fund
+        // must trigger zero notifications for fund-a.
+        cache.cacheRows([makeRow()], fundId: "fund-b", version: 1)
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-b", version: 1)
+        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)], fundId: "fund-b", version: 1)
+        cache.invalidateFundCache(fundId: "fund-b")
+
+        XCTAssertEqual(rowsCounter.count, 0, "Sibling fund mutations must not invalidate active fund rows observer")
+        XCTAssertEqual(derivCounter.count, 0, "Sibling fund mutations must not invalidate active fund derivatives observer")
+    }
+
+    @MainActor
+    func testChartPointsCacheIsObservationIgnored() {
+        let cache = ChartCache()
+        let counter = observeOnce {
+            _ = cache.cachedChartPoints(type: ValuePoint.self, fundId: "fund-a", version: 1)
+        }
+        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)], fundId: "fund-a", version: 1)
+        XCTAssertEqual(counter.count, 0, "chartPointsCache must be @ObservationIgnored")
+    }
+
+    @MainActor
+    func testActiveFundWritesInvalidationAndMemoryClearNotifyObserver() {
+        let cache = ChartCache()
+
+        // 1. Cold read -> cacheRows triggers onChange
+        let coldRowsCounter = observeOnce {
+            _ = cache.cachedRows(fundId: "fund-a", version: 1)
+        }
+        cache.cacheRows([makeRow()], fundId: "fund-a", version: 1)
+        XCTAssertEqual(coldRowsCounter.count, 1, "cacheRows for active fund must notify rows observer")
+
+        // 2. Cold read -> cacheDerivPoints triggers onChange
+        let coldDerivCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
+        }
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 1)
+        XCTAssertEqual(coldDerivCounter.count, 1, "cacheDerivPoints for active fund must notify derivatives observer")
+
+        // 3. invalidateFundCache triggers onChange for both rows and derivatives observers
+        let invalidateRowsCounter = observeOnce {
+            _ = cache.cachedRows(fundId: "fund-a", version: 1)
+        }
+        let invalidateDerivCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
+        }
+        cache.invalidateFundCache(fundId: "fund-a")
+        XCTAssertEqual(invalidateRowsCounter.count, 1, "invalidateFundCache must notify active fund rows observer")
+        XCTAssertEqual(invalidateDerivCounter.count, 1, "invalidateFundCache must notify active fund derivatives observer")
+
+        // 4. clearNonEssentialCaches triggers onChange for active fund observers and resets cache
+        cache.cacheRows([makeRow()], fundId: "fund-a", version: 1)
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 1)
+        let clearRowsCounter = observeOnce {
+            _ = cache.cachedRows(fundId: "fund-a", version: 1)
+        }
+        let clearDerivCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
+        }
+        cache.clearNonEssentialCaches()
+        XCTAssertEqual(clearRowsCounter.count, 1, "clearNonEssentialCaches must notify active fund rows observer")
+        XCTAssertEqual(clearDerivCounter.count, 1, "clearNonEssentialCaches must notify active fund derivatives observer")
+        XCTAssertNil(cache.cachedRows(fundId: "fund-a", version: 1))
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 1))
+    }
+
+    @MainActor
+    func testClearingAbsentDerivPointsTriggersZeroNotifications() {
+        let cache = ChartCache()
+
+        // Cold slot: clearing nil when nothing is cached must not notify
+        let coldCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
+        }
+        cache.cacheDerivPoints(nil, fundId: "fund-a", version: 1)
+        XCTAssertEqual(coldCounter.count, 0, "Clearing absent derivatives points must not notify observer")
+
+        // Slot with a different version cached: clearing an absent version must not notify
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 1)
+        let otherVersionCounter = observeOnce {
+            _ = cache.cachedDerivPoints(fundId: "fund-a", version: 2)
+        }
+        cache.cacheDerivPoints(nil, fundId: "fund-a", version: 2)
+        XCTAssertEqual(otherVersionCounter.count, 0, "Clearing absent version must not notify observer")
+    }
+
+    @MainActor
+    func testPrecomputeAcrossManyFundsTriggersAtMostOneNotificationForObservedFund() async {
+        let cache = ChartCache()
+        let totalFunds = 10
+        let derivativesFundCount = 4
+        let activeFundId = "fund-0"
+
+        let rowNotifications = ObservationCounter()
+        let derivNotifications = ObservationCounter()
+
+        func armRowsObserverIfNeeded() {
+            guard !rowNotifications.isArmed else { return }
+            rowNotifications.isArmed = true
+            withObservationTracking {
+                _ = cache.cachedRows(fundId: activeFundId, version: 1)
+            } onChange: {
+                MainActor.assumeIsolated {
+                    rowNotifications.count += 1
+                    rowNotifications.isArmed = false
+                }
+            }
+        }
+
+        func armDerivObserverIfNeeded() {
+            guard !derivNotifications.isArmed else { return }
+            derivNotifications.isArmed = true
+            withObservationTracking {
+                _ = cache.cachedDerivPoints(fundId: activeFundId, version: 1)
+            } onChange: {
+                MainActor.assumeIsolated {
+                    derivNotifications.count += 1
+                    derivNotifications.isArmed = false
+                }
+            }
+        }
+
+        // Simulate SwiftUI re-evaluating body after each invalidation while precomputeFundCharts
+        // warms F funds (including D derivatives funds) with Task.yield() between funds.
+        for idx in 0..<totalFunds {
+            armRowsObserverIfNeeded()
+            armDerivObserverIfNeeded()
+
+            let fid = "fund-\(idx)"
+            cache.cacheRows([makeRow()], fundId: fid, version: 1)
+            if idx < derivativesFundCount {
+                cache.cacheDerivPoints([makeDerivPoint()], fundId: fid, version: 1)
+            }
+            await Task.yield()
+        }
+
+        XCTAssertEqual(rowNotifications.count, 1,
+                       "Precomputing \(totalFunds) funds must notify the observed fund's rows at most once (not \(totalFunds) times)")
+        XCTAssertEqual(derivNotifications.count, 1,
+                       "Precomputing \(derivativesFundCount) derivatives funds must notify the observed fund's derivatives at most once (not \(derivativesFundCount) times)")
     }
 
     // MARK: - Helpers
