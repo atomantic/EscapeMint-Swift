@@ -180,26 +180,40 @@ struct EntryTrace: View {
         return values.map { high == low ? 0.5 : ($0 - low) / (high - low) }
     }
 
+    private static func tracePath(_ values: [Double], in size: CGSize) -> Path {
+        var path = Path()
+        let width = size.width - 6
+        let height = size.height - 6
+        for (index, value) in values.enumerated() {
+            let x = 3 + width * CGFloat(index) / CGFloat(values.count - 1)
+            let y = 3 + height * CGFloat(1 - value)
+            let point = CGPoint(x: x, y: y)
+            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
+    }
+
+    private func formattedValue(_ entry: FundEntry) -> String {
+        formatCurrency(isCash ? entry.cashFundBalance : entry.postActionValue)
+    }
+
     var body: some View {
         let values = Self.samples(entries, isCash: isCash)
         if values.count > 1 {
-            let first = entries[entries.count - values.count]
-            let last = entries[entries.count - 1]
+            let kind = isCash ? "balance" : "value"
+            let first = formattedValue(entries[entries.count - values.count])
+            let last = formattedValue(entries[entries.count - 1])
             Canvas { context, size in
-                var path = Path()
-                for (i, value) in values.enumerated() {
-                    let point = CGPoint(x: 3 + (size.width - 6) * CGFloat(i) / CGFloat(values.count - 1),
-                                        y: 3 + (size.height - 6) * (1 - value))
-                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                }
+                let path = Self.tracePath(values, in: size)
                 context.stroke(path, with: .color(.chartBlue), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
                 if let end = path.currentPoint {
-                    context.fill(Path(ellipseIn: CGRect(x: end.x - 2.5, y: end.y - 2.5, width: 5, height: 5)), with: .color(.chartBlue))
+                    let dot = CGRect(x: end.x - 2.5, y: end.y - 2.5, width: 5, height: 5)
+                    context.fill(Path(ellipseIn: dot), with: .color(.chartBlue))
                 }
             }
             .frame(height: 26)
-            .accessibilityLabel("Recorded \(isCash ? "balance" : "value") over \(values.count) entries")
-            .accessibilityValue("\(formatCurrency(isCash ? first.cashFundBalance : first.postActionValue)) to \(formatCurrency(isCash ? last.cashFundBalance : last.postActionValue))")
+            .accessibilityLabel("Recorded \(kind) over \(values.count) entries")
+            .accessibilityValue("\(first) to \(last)")
         }
     }
 }
