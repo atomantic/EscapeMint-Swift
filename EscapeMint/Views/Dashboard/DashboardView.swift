@@ -295,10 +295,6 @@ struct DashboardView: View, SizeClassAware {
 
     var platforms: [String] { store.platforms }
 
-    private var sampleFundCount: Int {
-        store.funds.filter { isTestPlatform($0.platform) }.count
-    }
-
     /// True when at least one fund has entry data worth showing metrics for
     private var hasEntryData: Bool {
         chartDataAvailable || (store.isLoaded && closedSummaries.contains { !$0.fund.entries.isEmpty })
@@ -400,7 +396,9 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         #endif
         }
@@ -460,52 +458,8 @@ struct DashboardView: View, SizeClassAware {
         !store.isLoaded || store.pendingFundCount > 0 || store.readError != nil
     }
 
-    @ViewBuilder
     private var loadingBanner: some View {
-        if let error = store.readError {
-            HStack {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Retry") {
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(ICloudSyncMonitor.shared.isSyncing)
-            }
-            .padding(12)
-            .cardStyle()
-        } else if !store.isLoaded {
-            EscapeMintLoadingBanner(
-                message: store.loadingPhase.message,
-                progress: store.funds.isEmpty ? nil : store.loadProgress,
-                loadedCount: store.loadedFundCount,
-                totalCount: store.funds.count
-            )
-        } else if store.pendingFundCount > 0 {
-            let unreadable = store.isICloud ? store.unreadableFundIds.sorted() : store.pendingFundIds.sorted()
-            let waiting = store.pendingFundCount - unreadable.count
-            if waiting > 0 {
-                EscapeMintLoadingBanner(
-                    message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
-                    progress: nil,
-                    loadedCount: store.funds.count,
-                    totalCount: store.funds.count + store.pendingFundCount
-                )
-            }
-            if !unreadable.isEmpty {
-                Label(
-                    "Couldn’t read \(unreadable.count) \(unreadable.count == 1 ? "fund" : "funds"). Check the fund files: \(unreadable.joined(separator: ", "))",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .cardStyle()
-            }
-        }
+        PortfolioStatusBanner(store: store)
     }
 
     @ViewBuilder
@@ -515,29 +469,11 @@ struct DashboardView: View, SizeClassAware {
                 dashboardHeader
                 loadingBanner
                 if store.isLoaded && !store.funds.isEmpty {
-                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
-                        SampleDataBanner(
-                            sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed,
-                            onRemoved: { deleted in
-                                presentBanner(BannerMessage(
-                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
-                                    severity: .success
-                                ))
-                            },
-                            onError: { error, retry in
-                                let message = "Failed to remove sample data. \(error.localizedDescription)"
-                                presentBanner(BannerMessage(
-                                    message: message,
-                                    severity: .error,
-                                    copyText: message,
-                                    copyLabel: "Copy Error",
-                                    retryLabel: "Retry",
-                                    onRetry: retry
-                                ))
-                            }
-                        )
-                    }
+                    SampleDataBanner(
+                        sampleFundCount: store.sampleFundCount,
+                        isDismissed: $sampleDataBannerDismissed,
+                        onBanner: { presentBanner($0) }
+                    )
                     if !filteredAlerts.isEmpty {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
                     }
@@ -583,30 +519,12 @@ struct DashboardView: View, SizeClassAware {
                 if store.isLoaded && !store.funds.isEmpty {
                     // iOS header controls
                     iosHeaderControls
-                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
-                        SampleDataBanner(
-                            sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed,
-                            onRemoved: { deleted in
-                                presentBanner(BannerMessage(
-                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
-                                    severity: .success
-                                ))
-                            },
-                            onError: { error, retry in
-                                let message = "Failed to remove sample data. \(error.localizedDescription)"
-                                presentBanner(BannerMessage(
-                                    message: message,
-                                    severity: .error,
-                                    copyText: message,
-                                    copyLabel: "Copy Error",
-                                    retryLabel: "Retry",
-                                    onRetry: retry
-                                ))
-                            }
-                        )
-                        .padding(.horizontal)
-                    }
+                    SampleDataBanner(
+                        sampleFundCount: store.sampleFundCount,
+                        isDismissed: $sampleDataBannerDismissed,
+                        horizontalPadding: true,
+                        onBanner: { presentBanner($0) }
+                    )
                     switch selectedSegment {
                     case .funds:
                         if !filteredAlerts.isEmpty {
@@ -834,7 +752,9 @@ struct DashboardView: View, SizeClassAware {
                 headerControls(compact: true)
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         }
     }
@@ -1347,31 +1267,14 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private func exploreSampleData() {
-        guard !isLoadingSampleData, !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        guard !isLoadingSampleData, !activity.isBusy, !activity.isCheckingBackup else { return }
         isLoadingSampleData = true
         Task {
-            defer {
-                isLoadingSampleData = false
-                activity.end()
-            }
-            do {
-                let count = try await store.loadTestData()
-                sampleDataBannerDismissed = false
-                presentBanner(BannerMessage(
-                    message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                    severity: .success
-                ))
-            } catch {
-                let message = "Failed to load sample data. \(error.localizedDescription)"
-                presentBanner(BannerMessage(
-                    message: message,
-                    severity: .error,
-                    copyText: message,
-                    copyLabel: "Copy Error",
-                    retryLabel: "Retry",
-                    onRetry: { exploreSampleData() }
-                ))
-            }
+            defer { isLoadingSampleData = false }
+            await SampleDataBanner.performLoad(
+                activity: activity,
+                onBanner: { presentBanner($0) }
+            )
         }
     }
 

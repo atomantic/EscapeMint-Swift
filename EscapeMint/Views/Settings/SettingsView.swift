@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -33,7 +34,6 @@ struct SettingsView: View {
     @State private var showStrategyGuide = false
     @State private var showCreateFund = false
     @State private var pendingWelcomeAction: WelcomeAction?
-    @State private var backupShareItem: BackupShareItem?
     @State private var auth = AuthManager.shared
     @State private var notifications = DCANotificationManager.shared
     #if DEBUG
@@ -115,23 +115,25 @@ struct SettingsView: View {
                 IntroGuideView(isPresented: $showStrategyGuide)
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
             #if DEBUG
             .sheet(isPresented: $showLoadingPreview) {
                 LoadingPreviewSheet()
             }
             #endif
-            .sheet(item: $backupShareItem) { item in
+            .sheet(item: backupShareItemBinding) { item in
                 ShareSheetView(items: [item.url]) { completed, error in
-                    handleShareExportCompletion(completed: completed, error: error)
+                    handleShareExportCompletion(for: item, completed: completed, error: error)
                 }
             }
             .alert("Clear All Data?", isPresented: $showClearConfirm) {
                 Button("Cancel", role: .cancel) {}
                 Button("Clear", role: .destructive) { clearDataWithBackup() }
             } message: {
-                Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use Import from Backup (.json).")
+                Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use \(Self.dataImportButtonTitle).")
             }
             .alert("Load Test Data", isPresented: $showLoadTestConfirm) {
                 Button("Cancel", role: .cancel) {}
@@ -362,15 +364,15 @@ struct SettingsView: View {
 
         Section("Import / Export") {
             Button {
-                importCoordinator.pickImport(mode: .backupJSONOnly)
+                importCoordinator.pickImport(mode: Self.dataImportPickerMode)
             } label: {
                 if importCoordinator.isCheckingBackup {
                     dataActionProgressLabel("Checking backup…")
                 } else {
                     dataActionRowLabel(
-                        title: "Import from Backup (.json)",
+                        title: Self.dataImportButtonTitle,
                         systemImage: "square.and.arrow.down",
-                        activeTitle: "Importing backup…",
+                        activeTitle: "Importing…",
                         isActive: importCoordinator.isImporting || activity.activeOperation == .importBackup
                     )
                 }
@@ -477,6 +479,9 @@ struct SettingsView: View {
     }
 
     // MARK: - Actions
+
+    static let dataImportPickerMode: PortfolioImportPickerMode = .backupOrFolder
+    static let dataImportButtonTitle = "Import Backup or Folder"
 
     /// Returns `true` when an error represents explicit user cancellation of a file picker.
     nonisolated static func isUserCancellation(_ error: Error) -> Bool {
@@ -629,9 +634,23 @@ struct SettingsView: View {
         }
     }
 
-    private func handleShareExportCompletion(completed: Bool, error: Error?) {
-        if let error, !Self.isUserCancellation(error) {
-            let message = "Export failed. \(error.localizedDescription)"
+    private var backupShareItemBinding: Binding<BackupShareItem?> {
+        Binding(
+            get: { exportCoordinator.activeShareItem },
+            set: { newValue in
+                if newValue == nil {
+                    exportCoordinator.dismissActiveSharePresentation()
+                }
+            }
+        )
+    }
+
+    private func handleShareExportCompletion(for item: BackupShareItem, completed: Bool, error: Error?) {
+        switch exportCoordinator.completeShare(for: item, completed: completed, error: error) {
+        case .saved:
+            presentBanner("Backup saved", severity: .success)
+        case .failed(let errorDescription):
+            let message = "Export failed. \(errorDescription)"
             presentBanner(
                 message,
                 severity: .error,
@@ -640,8 +659,8 @@ struct SettingsView: View {
                 retryLabel: "Retry",
                 onRetry: { exportBackup() }
             )
-        } else if completed {
-            presentBanner("Backup saved", severity: .success)
+        case .cancelled, .ignored:
+            break
         }
     }
 
@@ -654,8 +673,7 @@ struct SettingsView: View {
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else
-                let url = try await FundDataStore.shared.exportToBackupJSON()
-                backupShareItem = BackupShareItem(url: url)
+                _ = try await exportCoordinator.prepareShareBackup()
                 #endif
             } catch {
                 guard !isAppLocked else { return }
@@ -839,15 +857,54 @@ private struct SettingsAppIcon: View {
     #endif
 }
 
-struct BackupShareItem: Identifiable {
-    let id = UUID()
+struct BackupShareItem: Identifiable, Equatable, Sendable {
+    let id: UUID
     let url: URL
+    let generation: Int
+
+    init(id: UUID = UUID(), url: URL, generation: Int = 0) {
+        self.id = id
+        self.url = url
+        self.generation = generation
+    }
 }
 
-/// Lock-aware coordinator for macOS backup save-panel export.
-/// Tracks the active `NSSavePanel` weakly, bumps a generation token on lock or view
-/// disappearance, verifies unlocked state before presenting and before writing, and
-/// cleans up the temporary export file as soon as the export finishes or cancels.
+/// Owns the single temporary backup file created for an active iOS share sheet
+/// so it is removed deterministically on lock, view disappearance, completion,
+/// replacement, or coordinator deallocation without touching unrelated exports.
+private final class PendingShareFileBox: Sendable {
+    private let urlLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    private let removeTemporaryFile: @Sendable (URL) -> Void
+
+    init(removeTemporaryFile: @escaping @Sendable (URL) -> Void) {
+        self.removeTemporaryFile = removeTemporaryFile
+    }
+
+    func replace(with newURL: URL?) {
+        let previous = urlLock.withLock { current -> URL? in
+            let old = current
+            current = newURL
+            return old
+        }
+        if let previous, previous != newURL {
+            removeTemporaryFile(previous)
+        }
+    }
+
+    func clearAndRemove() {
+        replace(with: nil)
+    }
+
+    deinit {
+        clearAndRemove()
+    }
+}
+
+/// Lock-aware coordinator for macOS save-panel and iOS share-sheet backup exports.
+/// Tracks the active `NSSavePanel` weakly and owns the active iOS `BackupShareItem`
+/// and its temporary file, bumps a generation token on lock or view disappearance,
+/// verifies unlocked state before presenting/writing/completing, and cleans up only
+/// its owned temporary export file on invalidation, completion, or teardown.
 @MainActor
 @Observable
 final class BackupExportCoordinator {
@@ -875,6 +932,18 @@ final class BackupExportCoordinator {
         case blockedByLock
     }
 
+    enum ShareCompletionOutcome: Equatable, Sendable {
+        case saved
+        case failed(String)
+        case cancelled
+        case ignored
+    }
+
+    private struct ShareIdentity: Equatable {
+        let id: UUID
+        let generation: Int
+    }
+
     typealias SavePanelPresenter = @MainActor (
         _ suggestedFilename: String,
         _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
@@ -882,6 +951,8 @@ final class BackupExportCoordinator {
 
     private(set) var isPresentationSuppressed = false
     private(set) var exportGeneration = 0
+    private(set) var activeShareItem: BackupShareItem?
+    private var presentedShareIdentity: ShareIdentity?
     #if os(macOS)
     private weak var activeSavePanel: NSSavePanel?
     #endif
@@ -890,6 +961,7 @@ final class BackupExportCoordinator {
     private let operations: Operations
     private let isUnlocked: @MainActor () -> Bool
     private let savePanelPresenterOverride: SavePanelPresenter?
+    private let pendingShareFile: PendingShareFileBox
 
     init(
         operations: Operations = .live,
@@ -899,6 +971,7 @@ final class BackupExportCoordinator {
         self.operations = operations
         self.isUnlocked = isUnlocked
         self.savePanelPresenterOverride = presentSavePanel
+        self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: operations.removeTemporaryFile)
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
@@ -908,9 +981,13 @@ final class BackupExportCoordinator {
         }
     }
 
-    /// Cancels any active save panel and invalidates in-flight export generations.
+    /// Cancels any active save panel, clears any presented iOS share item and its
+    /// owned temporary file, and invalidates in-flight export generations.
     func invalidateActiveExport() {
         exportGeneration &+= 1
+        activeShareItem = nil
+        presentedShareIdentity = nil
+        pendingShareFile.clearAndRemove()
         #if os(macOS)
         if let panel = activeSavePanel {
             activeSavePanel = nil
@@ -923,8 +1000,83 @@ final class BackupExportCoordinator {
         }
     }
 
+    /// Clears the SwiftUI `.sheet(item:)` presentation without invalidating the
+    /// pending share completion callback that UIKit may still deliver asynchronously.
+    func dismissActiveSharePresentation() {
+        activeShareItem = nil
+    }
+
     func shouldAcceptExport(generation: Int) -> Bool {
         !isPresentationSuppressed && isUnlocked() && exportGeneration == generation
+    }
+
+    /// Exports a temporary backup JSON file for the iOS share sheet, storing it as
+    /// `activeShareItem` for presentation or removing it and returning `nil` if the
+    /// app locks or invalidates before completion.
+    @discardableResult
+    func prepareShareBackup() async throws -> BackupShareItem? {
+        guard !isPresentationSuppressed && isUnlocked() else {
+            return nil
+        }
+
+        exportGeneration &+= 1
+        let generation = exportGeneration
+        activeShareItem = nil
+        presentedShareIdentity = nil
+        pendingShareFile.clearAndRemove()
+
+        let url: URL
+        do {
+            url = try await operations.exportToBackupJSON()
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return nil
+            }
+            throw error
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            operations.removeTemporaryFile(url)
+            return nil
+        }
+
+        let item = BackupShareItem(url: url, generation: generation)
+        pendingShareFile.replace(with: url)
+        activeShareItem = item
+        presentedShareIdentity = ShareIdentity(id: item.id, generation: generation)
+        return item
+    }
+
+    /// Completes a presented iOS share sheet scoped to its item identity and export
+    /// generation. Stale completions (e.g. after lock -> unlock or a newer export)
+    /// are ignored so they cannot surface stale success or error banners.
+    func completeShare(
+        for item: BackupShareItem,
+        completed: Bool,
+        error: Error?
+    ) -> ShareCompletionOutcome {
+        guard let expected = presentedShareIdentity,
+              expected.id == item.id,
+              expected.generation == item.generation else {
+            return .ignored
+        }
+
+        presentedShareIdentity = nil
+        if activeShareItem?.id == item.id {
+            activeShareItem = nil
+        }
+        pendingShareFile.clearAndRemove()
+
+        guard shouldAcceptExport(generation: item.generation) else {
+            return .ignored
+        }
+        if let error {
+            if SettingsView.isUserCancellation(error) {
+                return .cancelled
+            }
+            return .failed(error.localizedDescription)
+        }
+        return completed ? .saved : .cancelled
     }
 
     func exportBackup() async throws -> ExportOutcome {
@@ -935,7 +1087,15 @@ final class BackupExportCoordinator {
         exportGeneration &+= 1
         let generation = exportGeneration
 
-        let url = try await operations.exportToBackupJSON()
+        let url: URL
+        do {
+            url = try await operations.exportToBackupJSON()
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            throw error
+        }
         defer {
             operations.removeTemporaryFile(url)
         }

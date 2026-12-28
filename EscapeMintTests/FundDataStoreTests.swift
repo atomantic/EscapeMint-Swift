@@ -1020,14 +1020,21 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(coordinator.activeBanner)
         XCTAssertEqual(dismissedCount, 1)
 
-        // Higher-severity error replaces an active warning; clearSilently skips onDismiss.
+        // Higher-severity error replaces an active warning; clearSource skips onDismiss.
         var warningDismissed = false
+        var errorDismissed = false
         XCTAssertTrue(coordinator.present("Sync warning", severity: .warning, onDismiss: { warningDismissed = true }))
-        XCTAssertTrue(coordinator.present("Disk write failed again", severity: .error))
+        XCTAssertTrue(coordinator.present(
+            "Disk write failed again",
+            severity: .error,
+            sourceID: "diskWrite",
+            onDismiss: { errorDismissed = true }
+        ))
         XCTAssertEqual(coordinator.activeBanner?.severity, .error)
-        coordinator.clearSilently()
+        coordinator.clearSource("diskWrite")
         XCTAssertNil(coordinator.activeBanner)
         XCTAssertFalse(warningDismissed)
+        XCTAssertFalse(errorDismissed)
     }
 
     func testInlineFeedbackViewSeverityFormatting() {

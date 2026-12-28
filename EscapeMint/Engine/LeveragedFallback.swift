@@ -336,7 +336,6 @@ struct PathRiskLibrary: Codable, Sendable {
 
 struct PathRiskResult {
     let finalValue: Double
-    let totalContributed: Double
     let annualizedIRR: Double
     let maxDrawdown: Double
     let minimumValue: Double
@@ -353,7 +352,6 @@ struct PathComparison {
     let benchmark: PathRiskResult
     /// Peak-to-trough of the synthetic 3x price itself, not the portfolio.
     let instrumentMaxDrawdown: Double
-    let instrumentEndPrice: Double
 }
 
 func loadPathRiskLibrary(from url: URL) -> PathRiskLibrary? {
@@ -474,8 +472,7 @@ func compareLeveragedPath(
         leveragedOnly: only.result,
         fallback: withFallback.result,
         benchmark: held,
-        instrumentMaxDrawdown: priceMaxDrawdown(leveraged),
-        instrumentEndPrice: leveraged.last ?? 0
+        instrumentMaxDrawdown: priceMaxDrawdown(leveraged)
     )
 }
 
@@ -487,7 +484,6 @@ private struct PathBuy {
 private struct PathPortfolioDraft {
     var result: PathRiskResult
     var buys: [PathBuy]
-    var contributions: [(date: String, amount: Double)]
 }
 
 private func runPathPortfolio(
@@ -580,14 +576,12 @@ private func runPathPortfolio(
     }
 
     let finalValue = points.last?.value ?? cash
-    let contributed = contributions.reduce(0) { $0 + $1.amount }
     let finalDate = bars.last?.date ?? ""
     let irr = includeIRR
         ? annualizedIRR(contributions: contributions, finalValue: finalValue, finalDate: finalDate)
         : .nan
     let result = PathRiskResult(
         finalValue: finalValue,
-        totalContributed: contributed,
         annualizedIRR: irr,
         maxDrawdown: maxDrawdown,
         minimumValue: minimumValue == .greatestFiniteMagnitude ? finalValue : minimumValue,
@@ -597,5 +591,5 @@ private func runPathPortfolio(
         totalBought: totalBought,
         points: points
     )
-    return PathPortfolioDraft(result: result, buys: buys, contributions: contributions)
+    return PathPortfolioDraft(result: result, buys: buys)
 }
