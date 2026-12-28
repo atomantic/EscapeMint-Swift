@@ -47,6 +47,7 @@
 		1BD5D9C76D003B85ED6D2C2E /* EntryColumns.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A1A407DBC865895E7439F3D /* EntryColumns.swift */; };
 		1C31C8C48EEF4758BEED3877 /* FundMetricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD7045F4A08A28EE158CB394 /* FundMetricsTests.swift */; };
 		1CA8B07A2B186B8B449AE2D3 /* CreateFundView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716845DB9D559691A02AEFAE /* CreateFundView.swift */; };
+		1D1DD3BCB3951C9E29DE8616 /* CardGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CAB05F31E0A8982A6708268 /* CardGrid.swift */; };
 		1DF7906C9A87D19195BFCDFD /* DashboardStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F14784B46B5B8D8B93B7D2CC /* DashboardStateTests.swift */; };
 		1E5B429A3205F8FE3D60B1F0 /* StatBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0D6554AB71D71AEFD5CB7BA /* StatBox.swift */; };
 		204E9721E790338C60C1F67E /* robinhoodtest-spxl.tsv in Resources */ = {isa = PBXBuildFile; fileRef = 21D4714188FFBF94FFC7D146 /* robinhoodtest-spxl.tsv */; };
@@ -254,6 +255,7 @@
 		BF9F8885045B3594D0D28670 /* DerivativesEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5439BBC1177FF1E1731CC88A /* DerivativesEngine.swift */; };
 		C0E7BD4DD95B42116A303CA3 /* PortfolioEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53C89115C135EEDC05D6679 /* PortfolioEngine.swift */; };
 		C2A8374CF4F5098EE0E88FF5 /* SafetyBackupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2664599CD2BE5EA0A9569A0D /* SafetyBackupTests.swift */; };
+		C3266FDEFEE4ED25A5EBBD38 /* CardGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CAB05F31E0A8982A6708268 /* CardGrid.swift */; };
 		C36A1E39CA3F5E7BD8F1F087 /* EntryHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 762CA3A59DB3B401014402C2 /* EntryHelpers.swift */; };
 		C4620EF21E3AA1DD2B12A22C /* path-risk-daily.json in Resources */ = {isa = PBXBuildFile; fileRef = FFD6EE4D6701D55ECFD79113 /* path-risk-daily.json */; };
 		C4AA05448FD4159C2D5F38AB /* IsolatedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60701529C87BD5979DB64216 /* IsolatedStore.swift */; };
@@ -474,6 +476,7 @@
 		8B8F396D11C7250A3C9E3B8D /* EscapeMintWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = EscapeMintWidget.entitlements; sourceTree = "<group>"; };
 		8BE70FEE4606E172F2EC261A /* ChartCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChartCache.swift; sourceTree = "<group>"; };
 		8BE8950DBDF58E24133D5122 /* slv-weekly.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = "slv-weekly.json"; sourceTree = "<group>"; };
+		8CAB05F31E0A8982A6708268 /* CardGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardGrid.swift; sourceTree = "<group>"; };
 		8F26600F8259B5BEBBFB1C99 /* WidgetDataProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetDataProvider.swift; sourceTree = "<group>"; };
 		8F291ED879F79ED3CD9C9D9C /* AppIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntentsTests.swift; sourceTree = "<group>"; };
 		901DE7227B6D143E00180E6F /* EntrySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySheetView.swift; sourceTree = "<group>"; };
@@ -852,6 +855,7 @@
 				D994E24E5977A476800CBF10 /* AccessibilityPrimitives.swift */,
 				0A610DF59FC710361DC78558 /* AccessibleChartDescriptor.swift */,
 				790A13522F5A73353E58C1F4 /* AccessibleChartInspection.swift */,
+				8CAB05F31E0A8982A6708268 /* CardGrid.swift */,
 				A13E8AB694D0180BCFCD3976 /* ChartInstruments.swift */,
 				2FFC02FF4A02F27F78E85CE1 /* CollapsibleSectionHeader.swift */,
 				78146FC52E9061B1A1504136 /* EntryFormHelpers.swift */,
@@ -1168,6 +1172,7 @@
 				84A52F16EF27156A386853DE /* BacktestEngine.swift in Sources */,
 				CE6E624BE9136E786FFF12F2 /* BacktestTransactions.swift in Sources */,
 				1AA71BFCED97656280FF3C07 /* BacktestView.swift in Sources */,
+				1D1DD3BCB3951C9E29DE8616 /* CardGrid.swift in Sources */,
 				F49F845AE442ECAABA2AAD85 /* ChartCache.swift in Sources */,
 				98596881B1E480A3DE1C8CD6 /* ChartInstruments.swift in Sources */,
 				5053D1A9A6AF0AC66A3DFB1B /* ChartSeries.swift in Sources */,
@@ -1284,6 +1289,7 @@
 				DBF3B221C34D9633C2A18EDF /* BacktestEngine.swift in Sources */,
 				CDBED69DCFAFCF4B3A2D830B /* BacktestTransactions.swift in Sources */,
 				0FC73A03BA9BAE5BA0A47AE8 /* BacktestView.swift in Sources */,
+				C3266FDEFEE4ED25A5EBBD38 /* CardGrid.swift in Sources */,
 				2190D7F27C871D712C231810 /* ChartCache.swift in Sources */,
 				A9E38A052B4A0B0504CCBBA1 /* ChartInstruments.swift in Sources */,
 				3C982E833ACF982F33FAE6B1 /* ChartSeries.swift in Sources */,

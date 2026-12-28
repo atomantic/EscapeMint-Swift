@@ -130,13 +130,6 @@ func dashboardFundsSummaryDescriptors(
     ]
 }
 
-private struct MetricsGridWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 900
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 /// Loads and persists collapsed platform section keys (`active:<platform>` / `closed:<platform>`).
 /// When no preference is saved yet, waits for a complete portfolio snapshot (loaded, no read
 /// error, no pending iCloud funds, and summaries synchronized with the current fund generation)
@@ -271,7 +264,9 @@ struct DashboardView: View, SizeClassAware {
     @State private var mix = PortfolioMix(active: [])
     @State private var filteredPortfolio = PortfolioMetrics()
     @State private var cashFundCount: Int = 0
-    @State private var metricsGridWidth: CGFloat = 900
+    #if os(macOS)
+    @State private var fundColumnCapacity = 1
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var tableColumnScaleMetric: CGFloat = 100
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
@@ -520,10 +515,6 @@ struct DashboardView: View, SizeClassAware {
                         if showInstruments { overview(compact: false) }
                         metricsGrid
                     }
-                }
-                if !activeSummaries.isEmpty || !closedSummaries.isEmpty { toolbarRow }
-                fundList
-                if store.isLoaded && !store.funds.isEmpty {
                     if let chartScope {
                         if let points = cache.dashboardTimeSeries[chartScope] {
                             let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
@@ -535,7 +526,14 @@ struct DashboardView: View, SizeClassAware {
                         chartsEmptyStateCard(for: reason)
                     }
                 }
+                if !activeSummaries.isEmpty || !closedSummaries.isEmpty { toolbarRow }
+                fundList
             }
+            #if os(macOS)
+            .onGeometryChange(for: Int.self) { proxy in
+                CardGrid(minimumWidth: 355, spacing: 10, maxColumns: 3).columnCapacity(width: proxy.size.width)
+            } action: { fundColumnCapacity = $0 }
+            #endif
             .padding()
         }
         .background(Color.bg, ignoresSafeAreaEdges: .all)
@@ -731,7 +729,7 @@ struct DashboardView: View, SizeClassAware {
         DashboardFundSizeChart(points: points)
         DashboardLiquidValueChart(points: points)
         DashboardValueChart(points: points)
-        DashboardMarginChart(marginData: marginPoints)
+        if !marginPoints.isEmpty { DashboardMarginChart(marginData: marginPoints) }
         DashboardCashVsAssetChart(points: points)
     }
 
@@ -877,22 +875,7 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private var metricsGrid: some View {
         let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
-        let fullColCount = descriptors.count - (showInstruments ? 2 : 0)
-        // Narrow detail panes (e.g. Stage Manager) squeeze ~62pt cards that truncate
-        // every value; step the column count down so cards stay legible.
-        let colCount = typeSize.isAccessibilitySize ? 1 : (metricsGridWidth >= CGFloat(fullColCount * 136) ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2))
-        metricsGridContent(descriptors: descriptors, colCount: colCount)
-            .background {
-                GeometryReader { geo in
-                    Color.clear.preference(key: MetricsGridWidthKey.self, value: geo.size.width)
-                }
-            }
-            .onPreferenceChange(MetricsGridWidthKey.self) { metricsGridWidth = $0 }
-    }
-
-    @ViewBuilder
-    private func metricsGridContent(descriptors: [DashboardMetricDescriptor], colCount: Int) -> some View {
-        LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 10), count: colCount), spacing: 10) {
+        CardGrid(minimumWidth: 148, spacing: 10, maxColumns: typeSize.isAccessibilitySize ? 1 : .max) {
             ForEach(descriptors.dropFirst(showInstruments ? 2 : 0)) { metric in
                 MetricCard(
                     label: metric.label,
@@ -910,21 +893,19 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
-        // Allocation pie charts — adaptive grid so columns reflow cleanly on narrow macOS panes
+        Text("Portfolio charts")
+            .font(.headline).foregroundStyle(.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .sectionHeading()
         if !activeSummaries.isEmpty {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 260), spacing: 8, alignment: .top)],
-                alignment: .leading,
-                spacing: 8
-            ) {
+            CardGrid(minimumWidth: 260, spacing: 10) {
                 FundAllocationChart(summaries: activeSummaries)
                 PortfolioAllocationChart(summaries: activeSummaries)
                 PlatformAllocationChart(summaries: activeSummaries)
             }
         }
 
-        // Time series charts — adaptive grid so columns reflow on narrow detail panes
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 8)], spacing: 8) {
+        CardGrid(minimumWidth: 290, spacing: 10, maxColumns: 4) {
             timeSeriesCharts(points: points, marginPoints: marginPoints)
         }
     }
@@ -1046,7 +1027,10 @@ struct DashboardView: View, SizeClassAware {
                 Section {
                     if !collapsed {
                         #if os(macOS)
-                        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, min(3, platformFunds.count)))
+                        // Keep large portfolios lazy, with enough rows to avoid squeezing cards.
+                        let capacity = typeSize.isAccessibilitySize ? 1 : fundColumnCapacity
+                        let count = CardGrid.balancedColumns(count: platformFunds.count, capacity: capacity)
+                        let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: count)
                         LazyVGrid(columns: columns, spacing: 10) {
                             ForEach(platformFunds, id: \.fund.id) { summary in
                                 Button {

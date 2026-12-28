@@ -194,6 +194,7 @@ struct FundDetailView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.accessiblePlain)
+                    .padding(.trailing, 10)
                     if !Self.canTakeAction(status: fund.config.status) {
                         Button { showReopenConfirm = true } label: {
                             Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
@@ -299,7 +300,6 @@ struct FundDetailView: View {
                             .fontWeight(.medium)
                     }
                 }
-                .fixedSize(horizontal: true, vertical: false)
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], alignment: .leading, spacing: 6) {
                     configSummaryBadges(config: config, features: features)
@@ -316,7 +316,6 @@ struct FundDetailView: View {
                         Spacer()
                         configStrategyTrailingDetails(config: config, state: state, fund: fund)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 6) {
                         configStrategyLeadingDetails(config: config)
@@ -327,9 +326,9 @@ struct FundDetailView: View {
         }
         .font(.caption)
         .foregroundStyle(.textMuted)
-        .padding(8)
-        .background(Color.bgCard)
-        .clipShape(.rect(cornerRadius: 8))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .cardStyle()
     }
 
     @ViewBuilder
@@ -441,7 +440,7 @@ struct FundDetailView: View {
         }
     }
 
-    // MARK: - Charts (macOS - 2 columns)
+    // MARK: - Charts (macOS)
 
     private func shouldShowCharts(fund: FundData, summary: FundSummary) -> Bool {
         fund.entries.count >= 3 || summary.closedMetrics != nil
@@ -459,7 +458,7 @@ struct FundDetailView: View {
     private func chartsGridMac(fund: FundData, summary: FundSummary) -> some View {
         if shouldShowCharts(fund: fund, summary: summary) {
             // Reflow the charts when the detail pane narrows.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12)], spacing: 12) {
+            CardGrid(minimumWidth: 290) {
                 stateCard(summary: summary)
                 if fund.config.fund_type == .derivatives {
                     if let pts = derivPoints {
@@ -476,7 +475,7 @@ struct FundDetailView: View {
                     APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
                 }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 390), spacing: 12)], spacing: 12) {
+            CardGrid(minimumWidth: 390) {
                 if fund.config.fund_type == .derivatives {
                     if let pts = derivPoints {
                         let cb = fund.config.chart_bounds
@@ -880,6 +879,7 @@ struct EntryTableColumn: Identifiable, Equatable, Sendable {
 
 enum EntryTableLayout {
     static let columnSpacing: CGFloat = 6
+    static let rowInset: CGFloat = 4
     static var editColumnWidth: CGFloat {
         max(30, Layout.minAccessibleTargetSize)
     }
@@ -1086,6 +1086,13 @@ enum EntryTableAccessibility {
     }
 }
 
+private extension View {
+    func entryColumn(_ column: EntryTableColumn, scale: CGFloat) -> some View {
+        frame(minWidth: EntryTableLayout.columnWidth(column.id, scale: scale), maxWidth: .infinity,
+              alignment: EntryTableLayout.columnAlignment(column.id))
+    }
+}
+
 private struct FundEntriesTableView: View, Equatable {
     let fundId: String
     let entries: [FundEntry]
@@ -1112,6 +1119,7 @@ private struct FundEntriesTableView: View, Equatable {
     var body: some View {
         let scale = columnScale
         let contentWidth = EntryTableLayout.contentWidth(for: columns, scale: scale)
+            + EntryTableLayout.columnSpacing + 2 * EntryTableLayout.rowInset
         let rows = computedRows
 
         ScrollView(.horizontal, showsIndicators: true) {
@@ -1120,13 +1128,14 @@ private struct FundEntriesTableView: View, Equatable {
                 HStack(spacing: EntryTableLayout.columnSpacing) {
                     ForEach(columns) { col in
                         Text(col.label)
-                            .frame(width: EntryTableLayout.columnWidth(col.id, scale: scale), alignment: EntryTableLayout.columnAlignment(col.id))
+                            .entryColumn(col, scale: scale)
                     }
                     Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
                 }
                 .font(.caption2).fontWeight(.semibold)
                 .foregroundStyle(.textMuted)
                 .padding(.vertical, 4)
+                .padding(.horizontal, EntryTableLayout.rowInset)
                 .accessibilityHidden(true)
 
                 Divider().background(Color.bgInput)
@@ -1153,7 +1162,7 @@ private struct FundEntriesTableView: View, Equatable {
                     }
                 }
             }
-            .frame(minWidth: contentWidth)
+            .containerRelativeFrame(.horizontal) { width, _ in max(width, contentWidth) }
         }
         .scrollIndicators(.visible)
     }
@@ -1198,7 +1207,7 @@ private struct EntryRowView: View, Equatable {
             HStack(spacing: EntryTableLayout.columnSpacing) {
                 ForEach(columns) { col in
                     entryCell(columnId: col.id)
-                        .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
+                        .entryColumn(col, scale: columnScale)
                 }
                 Image(systemName: "ellipsis.circle")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1207,7 +1216,7 @@ private struct EntryRowView: View, Equatable {
             }
             .font(.caption)
             .foregroundStyle(.textPrimary)
-            .padding(.vertical, 3).padding(.horizontal, 4)
+            .padding(.vertical, 3).padding(.horizontal, EntryTableLayout.rowInset)
             .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
             .clipShape(.rect(cornerRadius: 4))
         }
@@ -1217,7 +1226,7 @@ private struct EntryRowView: View, Equatable {
         HStack(spacing: EntryTableLayout.columnSpacing) {
             ForEach(columns) { col in
                 entryCell(columnId: col.id)
-                    .frame(width: EntryTableLayout.columnWidth(col.id, scale: columnScale), alignment: EntryTableLayout.columnAlignment(col.id))
+                    .entryColumn(col, scale: columnScale)
             }
             Button {
                 onEdit(entry, entryIndex)
@@ -1232,7 +1241,7 @@ private struct EntryRowView: View, Equatable {
         }
         .font(.caption)
         .foregroundStyle(.textPrimary)
-        .padding(.vertical, 3).padding(.horizontal, 4)
+        .padding(.vertical, 3).padding(.horizontal, EntryTableLayout.rowInset)
         .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
         .clipShape(.rect(cornerRadius: 4))
         .accessibleTableRow(columns: accessibleColumns, isButton: false)

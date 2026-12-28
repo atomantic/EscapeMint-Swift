@@ -42,6 +42,16 @@ final class InstrumentTests: XCTestCase {
         XCTAssertTrue(EntryTrace.samples([first, FundEntry(date: "2025-01-03", value: .nan)]).isEmpty)
     }
 
+    @MainActor
+    func testCashTraceUsesBalancesIncludingExplicitZero() {
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 12, cash: 40),
+            FundEntry(date: "2025-01-02", value: 14, cash: 0),
+            FundEntry(date: "2025-01-03", value: 10)
+        ]
+        XCTAssertEqual(EntryTrace.samples(entries, isCash: true), [1, 0, 0.25])
+    }
+
     func testCursorOnlyLinksMatchingDatesAndRejectsLateClear() throws {
         let points = computePortfolioTimeSeries([PreviewData.stockFund])
         let first = try XCTUnwrap(points.first)

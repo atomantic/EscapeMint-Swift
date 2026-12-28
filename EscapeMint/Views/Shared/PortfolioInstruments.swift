@@ -61,6 +61,7 @@ struct PortfolioMix {
 
 struct AllocationInstrument: View {
     let mix: PortfolioMix
+    var showsAmounts = false
     @State private var selected: FundCategory?
 
     var body: some View {
@@ -79,7 +80,9 @@ struct AllocationInstrument: View {
             .clipShape(.rect(cornerRadius: 4))
             .accessibilityHidden(true)
             AllocationScale()
-            FlowLayout(spacing: 12, lineSpacing: 4, alignment: .leading) {
+            let layout = showsAmounts ? AnyLayout(VStackLayout(spacing: 4))
+                : AnyLayout(FlowLayout(spacing: 12, lineSpacing: 4, alignment: .leading))
+            layout {
                 ForEach(mix.parts) { part in
                     Button {
                         selected = selected == part.id ? nil : part.id
@@ -87,7 +90,12 @@ struct AllocationInstrument: View {
                         HStack(spacing: 5) {
                             CategoryBadge(category: part.id, size: 9)
                             Text(part.name)
+                            if showsAmounts {
+                                Spacer()
+                                Text(formatCurrency(part.value)).monospacedDigit().foregroundStyle(.textSecondary)
+                            }
                             Text(formatPercent(part.fraction)).monospacedDigit().fontWeight(.semibold)
+                                .frame(minWidth: showsAmounts ? 60 : nil, alignment: .trailing)
                             Image(systemName: selected == part.id ? "chevron.up" : "chevron.down")
                                 .font(.caption2).accessibilityHidden(true)
                         }
@@ -163,16 +171,20 @@ struct PortfolioHistory: View {
 /// Recent recorded values, evenly spaced by entry, not by calendar day.
 struct EntryTrace: View {
     let entries: [FundEntry]
-    static func samples(_ entries: [FundEntry]) -> [Double] {
-        let values = entries.suffix(24).map(\.postActionValue)
+    var isCash = false
+
+    static func samples(_ entries: [FundEntry], isCash: Bool = false) -> [Double] {
+        let values = entries.suffix(24).map { isCash ? $0.cashFundBalance : $0.postActionValue }
         guard values.count > 1, values.allSatisfy(\.isFinite),
               let low = values.min(), let high = values.max(), (high - low).isFinite else { return [] }
         return values.map { high == low ? 0.5 : ($0 - low) / (high - low) }
     }
 
     var body: some View {
-        let values = Self.samples(entries)
+        let values = Self.samples(entries, isCash: isCash)
         if values.count > 1 {
+            let first = entries[entries.count - values.count]
+            let last = entries[entries.count - 1]
             Canvas { context, size in
                 var path = Path()
                 for (i, value) in values.enumerated() {
@@ -186,8 +198,8 @@ struct EntryTrace: View {
                 }
             }
             .frame(height: 26)
-            .accessibilityLabel("Recorded value over \(values.count) entries")
-            .accessibilityValue("\(formatCurrency(entries[entries.count - values.count].postActionValue)) to \(formatCurrency(entries[entries.count - 1].postActionValue))")
+            .accessibilityLabel("Recorded \(isCash ? "balance" : "value") over \(values.count) entries")
+            .accessibilityValue("\(formatCurrency(isCash ? first.cashFundBalance : first.postActionValue)) to \(formatCurrency(isCash ? last.cashFundBalance : last.postActionValue))")
         }
     }
 }
@@ -304,7 +316,7 @@ struct FundInstruments: View {
         let interval = ReviewInterval(fund: fund, today: todayString())
         let showTarget = state.expectedTargetUsd > 0 && state.actualValueUsd >= 0 && !fund.entries.isEmpty
         if !summary.isCash, fund.config.fund_type != .derivatives, fund.config.status != .closed, showTarget || interval != nil {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 275), spacing: 24)], alignment: .leading, spacing: 12) {
+            CardGrid(minimumWidth: 275, spacing: 16) {
                 if showTarget {
                     ValueComparison(label: "Equity", amount: state.actualValueUsd, referenceLabel: "Target",
                                     reference: state.expectedTargetUsd, decimals: fund.config.dollarDec)
@@ -342,7 +354,7 @@ struct PortfolioOverview: View {
             }
             if !mix.parts.isEmpty {
                 if !horizontal { Divider() }
-                AllocationInstrument(mix: mix)
+                AllocationInstrument(mix: mix, showsAmounts: horizontal && points.count >= 2)
                     .frame(maxWidth: horizontal ? 340 : .infinity, alignment: .leading)
             }
         }

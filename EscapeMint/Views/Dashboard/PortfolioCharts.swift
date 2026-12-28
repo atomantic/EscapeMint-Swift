@@ -368,6 +368,7 @@ struct PortfolioAllocationChart: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(8)
         .cardStyle()
     }
@@ -563,6 +564,7 @@ struct AllocationPieChart: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(8)
         .cardStyle()
     }

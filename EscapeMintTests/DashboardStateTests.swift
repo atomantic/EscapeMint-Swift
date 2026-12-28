@@ -216,6 +216,26 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertFalse(DashboardView.shouldLoadCharts(isMacOS: true, showCharts: false, segment: .analytics))
     }
 
+    func testDashboardGridBalancesHistoryWithAndWithoutMargin() {
+        let charts = CardGrid(minimumWidth: 290, spacing: 10, maxColumns: 4)
+        XCTAssertEqual(charts.rowCounts(for: 7, width: 1238), [4, 3])
+        XCTAssertEqual(charts.rowCounts(for: 6, width: 1238), [3, 3])
+        XCTAssertEqual(charts.rowCounts(for: 7, width: 920), [3, 2, 2])
+        XCTAssertEqual(charts.rowCounts(for: 0, width: 0), [])
+        XCTAssertEqual(CardGrid.balancedColumns(count: 4, capacity: 3), 2)
+        XCTAssertEqual(CardGrid.balancedColumns(count: 5, capacity: 3), 3)
+    }
+
+    func testFundChartsFillWideRowsAndRespectMinimumWidths() {
+        let charts = CardGrid(minimumWidth: 290)
+        XCTAssertEqual(charts.rowCounts(for: 3, width: 1238), [3])
+        XCTAssertEqual(charts.rowCounts(for: 2, width: 1238), [2])
+        XCTAssertEqual(charts.rowCounts(for: 1, width: 1238), [1])
+        XCTAssertEqual(charts.rowCounts(for: 2, width: 592), [2])
+        XCTAssertEqual(charts.rowCounts(for: 2, width: 591), [1, 1])
+        XCTAssertEqual(charts.rowCounts(for: 2, width: 0), [1, 1])
+    }
+
     func testMacOSChartsDefaultOff() {
         XCTAssertFalse(DashboardView.defaultShowCharts)
     }
