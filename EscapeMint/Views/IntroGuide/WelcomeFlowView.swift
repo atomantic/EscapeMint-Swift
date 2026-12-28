@@ -107,10 +107,8 @@ struct WelcomeFlowView: View {
                     setStep(step)
                 } label: {
                     StepProgressIndicator(state: state, currentWidth: 28)
-                        .frame(minWidth: 36, minHeight: 32)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.accessiblePlain)
                 .disabled(isLoadingSampleData)
                 .accessibilityLabel("Step \(step.rawValue) of \(totalSteps)")
                 .accessibilityValue(state.accessibilityValue)
@@ -234,7 +232,7 @@ struct WelcomeFlowView: View {
                 .padding(12)
                 .cardStyle(borderColor: Color.mint.opacity(0.3))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // Full-surface Strategy Guide card button
         }
     }
 

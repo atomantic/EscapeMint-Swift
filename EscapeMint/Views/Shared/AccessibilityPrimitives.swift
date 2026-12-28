@@ -32,7 +32,10 @@ struct AccessibleTableColumn: Sendable, Equatable {
     }
 
     static func signed(_ name: String, formattedValue: String, numericValue: Double) -> AccessibleTableColumn {
-        let direction = numericValue >= 0 ? "gain" : "loss"
+        guard numericValue.isFinite,
+              let direction = MetricTrend.forValue(numericValue).accessibilityWord else {
+            return AccessibleTableColumn(name, value: formattedValue)
+        }
         return AccessibleTableColumn(name, value: "\(formattedValue), \(direction)")
     }
 }

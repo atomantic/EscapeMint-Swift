@@ -409,7 +409,7 @@ struct AuditTrailView: View {
                         .font(.caption).foregroundStyle(.mint)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
             }
 
             Spacer()
@@ -561,7 +561,7 @@ struct AuditTrailView: View {
                         .foregroundStyle(.textSecondary)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
                 .accessibilityLabel("Clear \(label.lowercased()) date")
             }
         } else {
@@ -622,7 +622,7 @@ struct AuditTrailView: View {
                         .padding(.horizontal, 12)
                         .background(Color.bgCard)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // Full-row audit table button
                     .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
 
                     Divider().opacity(0.5)
@@ -657,7 +657,7 @@ struct AuditTrailView: View {
     private func iosEntriesList(_ filteredEntries: [AuditEntry]) -> some View {
         LazyVStack(spacing: 6) {
             ForEach(filteredEntries) { entry in
-                NavigationLink(destination: FundDetailView(fundId: entry.fundId)) {
+                NavigationLink(value: FundDestination(fundId: entry.fundId)) {
                     let resolvedAction = entry.action ?? .HOLD
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -697,7 +697,7 @@ struct AuditTrailView: View {
                     .background(Color.bgCard)
                     .clipShape(.rect(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // Full-surface audit card button
                 .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
             }
         }
@@ -754,12 +754,28 @@ struct AuditTrailView: View {
 #if DEBUG
 #Preview("AuditTrail") {
     PreviewData.seedStore()
-    return NavigationStack { AuditTrailView() }
+    return NavigationStack {
+        AuditTrailView()
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
 }
 
 #Preview("AuditTrail — Dark") {
     PreviewData.seedStore()
-    return NavigationStack { AuditTrailView() }
-        .preferredColorScheme(.dark)
+    return NavigationStack {
+        AuditTrailView()
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
+    .preferredColorScheme(.dark)
 }
 #endif

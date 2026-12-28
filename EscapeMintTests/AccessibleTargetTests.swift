@@ -9,17 +9,13 @@ final class AccessibleTargetTests: XCTestCase {
     /// `.buttonStyle(.plain)` without `.minAccessibleTarget()`.
     /// Any new `.buttonStyle(.plain)` call outside this exact count fails the test.
     private static let allowedUnguardedPlainButtonCounts: [String: Int] = [
-        "EscapeMint/Theme/PlatformModifiers.swift": 2,            // Banner Copy & Retry action chips
         "EscapeMint/Views/AuditTrail/AuditTrailView.swift": 2,    // Full-row audit table row & iOS card
         "EscapeMint/Views/Dashboard/DashboardView.swift": 4,      // FundCardView cards (x3) & fundTable row
-        "EscapeMint/Views/FundDetail/FundDetailView.swift": 1,    // macOS full-width EntryRow button
-        "EscapeMint/Views/IntroGuide/WelcomeFlowView.swift": 2,   // Step pill (36x32) & Strategy Guide card
+        "EscapeMint/Views/IntroGuide/WelcomeFlowView.swift": 1,   // Full-surface Strategy Guide card
         "EscapeMint/Views/Platform/PlatformDetailView.swift": 2,  // Full-row fund table row & iOS fund card
         "EscapeMint/Views/Platforms/PlatformsView.swift": 2,      // Platform card buttons (macOS & iOS)
-        "EscapeMint/Views/Settings/SettingsView.swift": 1,        // Loading preview close button (.title2 + 12pt padding)
         "EscapeMint/Views/Shared/MetricCard.swift": 1,            // Full MetricCard card surface
         "EscapeMint/Views/Shared/PortfolioEmptyStateView.swift": 2, // Full EmptyStateActionCard & Strategy Guide link
-        "EscapeMint/Views/Shared/SampleDataBanner.swift": 1,      // Dismiss button with explicit 28x28 frame
     ]
 
     func testMinimumAccessibleTargetSizeMeetsPlatformGuidelines() {

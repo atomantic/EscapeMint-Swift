@@ -58,3 +58,10 @@ custom_rules:
       - string
     message: "nonisolated(unsafe) must include a trailing // justification comment (see CONTRIBUTING.md)."
     severity: error
+  plain_button_style_justification:
+    name: "Accessible Plain Button Style"
+    included: "(^|/)(EscapeMint|EscapeMintWidget|Shared)/.*\\.swift$"
+    excluded: "(^|/)(EscapeMintTests|EscapeMintUITests)/.*\\.swift$"
+    regex: '^(?!\s*//)[^\n]*\.buttonStyle\(\.plain\)(?![^\n]*//)'
+    message: "Use .buttonStyle(.accessiblePlain) or add a trailing // justification comment for full-surface or pre-guarded .buttonStyle(.plain) controls."
+    severity: error

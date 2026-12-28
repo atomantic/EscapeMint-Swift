@@ -237,7 +237,13 @@ struct EditFundView: View {
             dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .dollarDecimals)
         }
 
-        if !isCashFund(fund.config.fund_type) {
+        if !isTradingFund {
+            Section("Cash Yield") {
+                dcaTipField("Cash APY (%)", tip: DCAHelp.cashApy, text: $fields.cashApy, placeholder: "0", kind: fields.cashApyValidationKind)
+            }
+        }
+
+        if features.supportsShares {
             Section {
                 Picker("Equity input", selection: $equityInput) {
                     Text("Direct (enter portfolio value)").tag(EquityInputMethod.direct)
@@ -290,7 +296,14 @@ struct EditFundView: View {
     private func invalidNumericFieldNames(in tab: Int) -> [String] {
         switch tab {
         case 0:
-            return isValidNumericInput(dollarDecimals, kind: .dollarDecimals) ? [] : ["Dollar decimals"]
+            var invalid: [String] = []
+            if !isValidNumericInput(dollarDecimals, kind: .dollarDecimals) {
+                invalid.append("Dollar decimals")
+            }
+            if !isTradingFund && !isValidNumericInput(fields.cashApy, kind: fields.cashApyValidationKind) {
+                invalid.append("Cash APY")
+            }
+            return invalid
         case 1:
             return fields.invalidDCAFieldNames()
         case 2:
@@ -343,13 +356,19 @@ struct EditFundView: View {
         return issues
     }
 
-    private var tabValidation: FormTabValidation {
+    private func tabValidation(for activeFields: FundFormFields) -> FormTabValidation {
+        var generalChecks: [(String, NumericFieldKind)] = [
+            (dollarDecimals, .dollarDecimals),
+        ]
+        if !isTradingFund {
+            generalChecks.append((activeFields.cashApy, activeFields.cashApyValidationKind))
+        }
         var tabs: [Int: [(String, NumericFieldKind)]] = [
-            0: [(dollarDecimals, .dollarDecimals)],
+            0: generalChecks,
         ]
         if isTradingFund {
-            tabs[1] = fields.dcaValidationChecks
-            tabs[2] = fields.optionsValidationChecks(isTradingFund: isTradingFund)
+            tabs[1] = activeFields.dcaValidationChecks
+            tabs[2] = activeFields.optionsValidationChecks(isTradingFund: isTradingFund)
         }
         return FormTabValidation.validate(
             tabs: tabs,
@@ -357,25 +376,38 @@ struct EditFundView: View {
         )
     }
 
+    private var tabValidation: FormTabValidation {
+        tabValidation(for: fields)
+    }
+
     /// Save is blocked while the identity is unsafe or any number field can't be read.
     var canSave: Bool {
         !tabValidation.hasErrors
     }
 
-    func updatedConfig() -> FundConfig {
+    func canSave(fields overrideFields: FundFormFields) -> Bool {
+        !tabValidation(for: overrideFields).hasErrors
+    }
+
+    func updatedConfig(
+        fields overrideFields: FundFormFields? = nil,
+        category overrideCategory: FundCategory? = nil
+    ) -> FundConfig {
+        let activeFields = overrideFields ?? fields
         var config = fund.config
-        config.target_apy = (parseDecimalInput(fields.targetApy) ?? 0) / 100
-        config.input_min_usd = parseDecimalInput(fields.inputMin) ?? 0
-        config.input_mid_usd = parseDecimalInput(fields.inputMid) ?? 0
-        config.input_max_usd = parseDecimalInput(fields.inputMax) ?? 0
-        config.interval_days = max(0, parseIntegerInput(fields.intervalDays) ?? 7)
-        config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct)
-        config.min_profit_usd = parseDecimalInput(fields.minProfit) ?? 0
-        config.category = category
+        config.target_apy = (parseDecimalInput(activeFields.targetApy) ?? 0) / 100
+        config.input_min_usd = parseDecimalInput(activeFields.inputMin) ?? 0
+        config.input_mid_usd = parseDecimalInput(activeFields.inputMid) ?? 0
+        config.input_max_usd = parseDecimalInput(activeFields.inputMax) ?? 0
+        config.interval_days = max(0, parseIntegerInput(activeFields.intervalDays) ?? 7)
+        config.max_at_pct = maxThresholdStored(entered: activeFields.maxAtPct)
+        config.min_profit_usd = parseDecimalInput(activeFields.minProfit) ?? 0
+        config.cash_apy = activeFields.resolvedCashApy(original: fund.config.cash_apy)
+        config.category = overrideCategory ?? category
         config.status = status
-        config.accumulate = fields.accumulate
-        config.manage_cash = fields.manageCash
-        config.margin_enabled = fields.marginEnabled
+        config.accumulate = activeFields.accumulate
+        config.manage_cash = activeFields.manageCash
+        config.margin_enabled = activeFields.marginEnabled
         config.dividend_reinvest = dividendReinvest
         config.interest_reinvest = interestReinvest
         config.expense_from_fund = expenseFromFund
@@ -383,7 +415,7 @@ struct EditFundView: View {
         config.dollar_decimals = dd == 2 ? nil : dd
         config.equity_input = equityInput == .direct ? nil : equityInput
         let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        fields.applyFallback(to: &config, ticker: cleanTicker, mode: .edit(existingEnabled: fund.config.fallback_enabled))
+        activeFields.applyFallback(to: &config, ticker: cleanTicker, mode: .edit(existingEnabled: fund.config.fallback_enabled))
         return config
     }
 

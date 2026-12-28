@@ -80,7 +80,7 @@ struct MorningSummaryIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
-        let phrase = portfolioResponse(PortfolioVoiceSummary.morningSummary)
+        let phrase = portfolioResponse { PortfolioVoiceSummary.morningSummary($0) }
         return .result(
             dialog: IntentDialog(stringLiteral: phrase),
             view: IntentSnippetView(headline: "Morning Summary", message: phrase)

@@ -13,6 +13,7 @@ struct EntrySheetView: View {
     let onSaved: () -> Void
 
     @State private var model: EntryFormModel
+    @State private var showDerivativesOptional = false
     @State private var isSaving = false
     @State private var showDiscardConfirm = false
     @State private var saveError: String? = nil
@@ -44,6 +45,9 @@ struct EntrySheetView: View {
     }
 
     private var navigationTitleText: String {
+        if model.isDerivatives {
+            return "Add Futures Entry"
+        }
         if advancedEntryMode {
             return model.isCash ? "Cash Balance Entry" : "Add Entry"
         }
@@ -53,7 +57,23 @@ struct EntrySheetView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if advancedEntryMode {
+                if model.isDerivatives {
+                    Form {
+                        #if os(iOS)
+                        Section {
+                            Text("Add Futures Entry")
+                                .font(.title2.bold())
+                                .foregroundStyle(.textPrimary)
+                                .sectionHeading()
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 0, trailing: 4))
+                        }
+                        #endif
+                        DerivativesEntryFormSection(model: model, showOptional: $showDerivativesOptional)
+                    }
+                    .formStyle(.grouped)
+                } else if advancedEntryMode {
                     QuickEntryFormContent(model: model, showInlineTitle: true)
                 } else {
                     GuidedAddEntryContent(
@@ -85,11 +105,13 @@ struct EntrySheetView: View {
                     .disabled(isSaving)
                 }
                 #if os(iOS)
-                ToolbarItem(placement: .principal) {
-                    layoutToggle
+                if !model.isDerivatives {
+                    ToolbarItem(placement: .principal) {
+                        layoutToggle
+                    }
                 }
                 #endif
-                if advancedEntryMode {
+                if model.isDerivatives || advancedEntryMode {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { save() }
                             .disabled(isSaving || !model.canSave)
@@ -97,10 +119,11 @@ struct EntrySheetView: View {
                 }
             }
             .onChange(of: advancedEntryMode) { _, newValue in
+                guard !model.isDerivatives else { return }
                 model.switchLayout(toQuick: newValue)
             }
             .onChange(of: model.step) { _, _ in
-                guard !advancedEntryMode else { return }
+                guard !model.isDerivatives && !advancedEntryMode else { return }
                 Task { @MainActor in
                     isStepTitleFocused = true
                 }
@@ -134,9 +157,11 @@ struct EntrySheetView: View {
                     .sectionHeading()
                     .accessibilityFocused($isStepTitleFocused)
                 Spacer()
-                layoutToggle
+                if !model.isDerivatives {
+                    layoutToggle
+                }
             }
-            if !advancedEntryMode {
+            if !model.isDerivatives && !advancedEntryMode {
                 GuidedStepIndicator(step: model.step, total: 3)
             }
         }
@@ -151,7 +176,7 @@ struct EntrySheetView: View {
         isSaving = true
 
         var writes: [(fundId: String, entry: FundEntry)] = [(fund.id, entry)]
-        if !model.isCash, let cashWrite = buildCashSyncWrite(fundId: fund.id, entry: entry) {
+        if !model.isCash && !model.isDerivatives, let cashWrite = buildCashSyncWrite(fundId: fund.id, entry: entry) {
             writes.append(cashWrite)
         }
 

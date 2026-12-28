@@ -163,4 +163,83 @@ final class LiveRecommendationTests: XCTestCase {
         let rec = Recommendation(action: .BUY, amount: 42.0001, reasoning: "1x fallback active", routeTicker: "QQQ")
         XCTAssertEqual(recommendationTitle(rec, decimals: 4), "BUY QQQ $42.0001")
     }
+
+    // MARK: - Cached Base FundState
+
+    private func derivativesFund() -> FundData {
+        let config = FundConfig(
+            fund_type: .derivatives, status: .active,
+            target_apy: 0.10, interval_days: 7,
+            input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+            max_at_pct: -0.25, min_profit_usd: 100,
+            cash_apy: 0, manage_cash: true, accumulate: true
+        )
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 1050, action: .BUY, amount: 500, price: 100, contracts: 5),
+        ]
+        return FundData(platform: "coinbase", ticker: "btc-perp", config: config, entries: entries)
+    }
+
+    func testBaseStateOverloadMatchesUncachedAcrossFundTypes() {
+        var marginFund = selfCashFund(deposit: 1030, buy: 1000, marginAvailable: 500)
+        marginFund.config.margin_enabled = true
+
+        let cases: [(name: String, fund: FundData, externalCash: Double?)] = [
+            ("self-cash", selfCashFund(deposit: 1500, buy: 1000), nil),
+            ("external-cash", externalCashFund(), 75),
+            ("margin-enabled", marginFund, nil),
+            ("derivatives", derivativesFund(), nil),
+        ]
+        let equities: [Double] = [600, 950, 1020, 1800]
+
+        for testCase in cases {
+            let baseState = baseFundStateForLiveEquity(
+                fund: testCase.fund,
+                externalCashAvailable: testCase.externalCash
+            )
+            for equity in equities {
+                let cachedState = fundStateForLiveEquity(baseState: baseState, currentEquity: equity)
+                let uncachedState = fundStateForLiveEquity(
+                    fund: testCase.fund,
+                    currentEquity: equity,
+                    externalCashAvailable: testCase.externalCash
+                )
+                XCTAssertEqual(cachedState.cashAvailableUsd, uncachedState.cashAvailableUsd, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.expectedTargetUsd, uncachedState.expectedTargetUsd, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.actualValueUsd, uncachedState.actualValueUsd, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.startInputUsd, uncachedState.startInputUsd, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.gainUsd, uncachedState.gainUsd, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.gainPct, uncachedState.gainPct, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedState.targetDiffUsd, uncachedState.targetDiffUsd, accuracy: 1e-9, testCase.name)
+
+                let cachedRec = recommendationForLiveEquity(
+                    fund: testCase.fund,
+                    baseState: baseState,
+                    currentEquity: equity
+                )
+                let uncachedRec = recommendationForLiveEquity(
+                    fund: testCase.fund,
+                    currentEquity: equity,
+                    externalCashAvailable: testCase.externalCash
+                )
+                XCTAssertEqual(cachedRec?.action, uncachedRec?.action, testCase.name)
+                XCTAssertEqual(cachedRec?.amount ?? -1, uncachedRec?.amount ?? -1, accuracy: 1e-9, testCase.name)
+                XCTAssertEqual(cachedRec?.reasoning, uncachedRec?.reasoning, testCase.name)
+                XCTAssertEqual(cachedRec?.routeTicker, uncachedRec?.routeTicker, testCase.name)
+            }
+        }
+    }
+
+    func testBaseFundStateForLiveEquityRespectsAsOfDate() {
+        let fund = selfCashFund(deposit: 1500, buy: 1000)
+        let early = baseFundStateForLiveEquity(fund: fund, externalCashAvailable: nil, asOfDate: "2025-01-10")
+        let later = baseFundStateForLiveEquity(fund: fund, externalCashAvailable: nil, asOfDate: "2027-01-10")
+        XCTAssertGreaterThan(later.expectedTargetUsd, early.expectedTargetUsd)
+
+        let earlyRec = recommendationForLiveEquity(fund: fund, baseState: early, currentEquity: 1150)
+        let laterRec = recommendationForLiveEquity(fund: fund, baseState: later, currentEquity: 1150)
+        XCTAssertEqual(earlyRec?.action, .SELL)
+        XCTAssertEqual(laterRec?.action, .BUY)
+    }
 }
