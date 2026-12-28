@@ -165,6 +165,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         /// Holds a failing rename, and makes every later directory read fail.
         let renameGate: BatchPersistenceGate?
         let configUpdateGate: BatchPersistenceGate?
+        let statusUpdateGate: BatchPersistenceGate?
+        let postStatusWriteGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
         let entryReadDelay: TimeInterval
@@ -177,12 +179,16 @@ final class FundDataStoreInjectionTests: XCTestCase {
              renameGate: BatchPersistenceGate? = nil,
              failConfigUpdates: Bool = false,
              configUpdateGate: BatchPersistenceGate? = nil,
+             statusUpdateGate: BatchPersistenceGate? = nil,
+             postStatusWriteGate: BatchPersistenceGate? = nil,
              entryReadDelay: TimeInterval = 0,
              unreadableEntryIds: Set<String> = []) {
             self.failRenames = failRenames
             self.failConfigUpdates = failConfigUpdates
             self.renameGate = renameGate
             self.configUpdateGate = configUpdateGate
+            self.statusUpdateGate = statusUpdateGate
+            self.postStatusWriteGate = postStatusWriteGate
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -407,6 +413,33 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 state.funds[fundId]?.config = config
                 return true
             }
+        }
+        func updateFundStatus(
+            fundId: String,
+            expected: FundStatus?,
+            to status: FundStatus
+        ) async throws -> FundStatusUpdateResult {
+            if let statusUpdateGate {
+                await statusUpdateGate.hold()
+            } else if let configUpdateGate {
+                await configUpdateGate.hold()
+            }
+            if failConfigUpdates { throw CocoaError(.fileWriteOutOfSpace) }
+            let result: FundStatusUpdateResult = lock.withLock { state in
+                state.events.append("updateFundStatus")
+                guard var existing = state.funds[fundId] else { return .missing }
+                let currentStatus = existing.config.status ?? .active
+                if let expected, currentStatus != expected {
+                    return .statusMismatch(current: existing.config)
+                }
+                existing.config.status = status
+                state.funds[fundId] = existing
+                return .updated(existing.config)
+            }
+            if let postStatusWriteGate {
+                await postStatusWriteGate.hold()
+            }
+            return result
         }
         @discardableResult
         func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool {
@@ -1288,7 +1321,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let versionBefore = store.contentVersion(for: fund.id)
         XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
 
-        let ok = await store.setFundStatus(fundId: fund.id, status: .active)
+        let ok = await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
 
         XCTAssertFalse(ok)
         XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
@@ -1309,7 +1342,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let store = FundDataStore(store: fake)
         await store.loadIfNeeded()
 
-        let reopenTask = Task { await store.setFundStatus(fundId: fund.id, status: .active) }
+        let reopenTask = Task { await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active) }
         await gate.waitUntilHeld()
 
         // While persistence is still in flight, memory and summaries must stay closed.
@@ -1391,5 +1424,121 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertFalse(viewModel.isReopening)
         XCTAssertEqual(store.fund(byId: fundA.id)?.config.status, .active)
         XCTAssertEqual(store.fund(byId: fundB.id)?.config.status, .closed)
+    }
+
+    func testSetFundStatusPreservesNewerDiskFieldsAndHistoryCache() async throws {
+        var closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        closedConfig.target_apy = 0.12
+        let fund = FundData(platform: "fakestore", ticker: "rmw", config: closedConfig, entries: sampleEntries())
+        let statusGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], statusUpdateGate: statusGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let reopenTask = Task {
+            await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        }
+        await statusGate.waitUntilHeld()
+
+        // Simulate concurrent disk writes (derived history_cache + newer config field)
+        // landing before the actor-owned status RMW executes.
+        let metrics = ClosedFundMetrics(
+            totalInvestedUsd: 1000, totalReturnedUsd: 1250,
+            totalDividendsUsd: 10, totalCashInterestUsd: 0, totalExpensesUsd: 0,
+            netGainUsd: 260, returnPct: 0.26, apy: 0.45,
+            startDate: "2024-01-01", endDate: "2024-06-01", durationDays: 152
+        )
+        let cache = FundHistoryCache(entryFingerprint: "concurrent-fp", closedMetrics: metrics)
+        var diskFund = try XCTUnwrap(fake.storedFund(fund.id))
+        diskFund.config.dollar_decimals = 4
+        diskFund.config.chart_bounds = ["value": ChartBounds(yMin: 10, yMax: 2000)]
+        fake.overwriteStoredFund(diskFund)
+        let cacheWrote = try await fake.updateHistoryCache(fundId: fund.id, cache: cache)
+        XCTAssertTrue(cacheWrote)
+
+        await statusGate.release()
+        let ok = await reopenTask.value
+
+        XCTAssertTrue(ok)
+        let diskAfter = try XCTUnwrap(fake.storedFund(fund.id))
+        XCTAssertEqual(diskAfter.config.status, .active)
+        XCTAssertEqual(diskAfter.config.history_cache, cache)
+        XCTAssertEqual(diskAfter.config.dollar_decimals, 4)
+        XCTAssertEqual(diskAfter.config.chart_bounds?["value"], ChartBounds(yMin: 10, yMax: 2000))
+
+        let liveAfter = try XCTUnwrap(store.fund(byId: fund.id))
+        XCTAssertEqual(liveAfter.config.status, .active)
+        XCTAssertEqual(liveAfter.config.history_cache, cache)
+        XCTAssertEqual(liveAfter.config.dollar_decimals, 4)
+        XCTAssertEqual(liveAfter.config.chart_bounds?["value"], ChartBounds(yMin: 10, yMax: 2000))
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.config.status, .active)
+    }
+
+    func testDelayedReopenDoesNotOverwriteConcurrentNewerStatusChange() async throws {
+        var closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        closedConfig.target_apy = 0.12
+        let fund = FundData(platform: "fakestore", ticker: "delayed", config: closedConfig, entries: sampleEntries())
+        let postWriteGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], postStatusWriteGate: postWriteGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // Start reopening closed -> active; pause after the disk write before resuming on MainActor.
+        let reopenTask = Task {
+            await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        }
+        await postWriteGate.waitUntilHeld()
+
+        // A newer edit/status change commits `.closed` and updates `target_apy` while
+        // the delayed reopen completion is still in flight.
+        var newerClosedConfig = fund.config
+        newerClosedConfig.status = .closed
+        newerClosedConfig.target_apy = 0.42
+        let editOk = await store.updateConfig(fundId: fund.id, config: newerClosedConfig)
+        XCTAssertTrue(editOk)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .closed)
+
+        await postWriteGate.release()
+        let reopenOk = await reopenTask.value
+
+        XCTAssertFalse(reopenOk, "Superseded delayed reopen must not report success or overwrite newer edit")
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.42)
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.42)
+        XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+    }
+
+    func testSetFundStatusRejectsStaleExpectedStatusWhenDiskChangedConcurrently() async throws {
+        var closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        closedConfig.target_apy = 0.12
+        let fund = FundData(platform: "fakestore", ticker: "mismatch", config: closedConfig, entries: sampleEntries())
+        let statusGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], statusUpdateGate: statusGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let reopenTask = Task {
+            await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        }
+        await statusGate.waitUntilHeld()
+
+        // Disk was already updated concurrently to `.active` with a newer target_apy.
+        var externalDiskFund = try XCTUnwrap(fake.storedFund(fund.id))
+        externalDiskFund.config.status = .active
+        externalDiskFund.config.target_apy = 0.55
+        fake.overwriteStoredFund(externalDiskFund)
+
+        await statusGate.release()
+        let ok = await reopenTask.value
+
+        XCTAssertFalse(ok, "Expected closed->active transition must reject when disk is no longer closed")
+        XCTAssertNil(store.lastDiskWriteError, "Status mismatch must not record a disk write error")
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.55)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.55)
     }
 }

@@ -97,6 +97,17 @@ final class FundDataStore {
     }
     private var pendingPersistenceCount = 0
     private var persistenceWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Monotonic per-fund token reserved before config/status mutations suspend,
+    /// so a delayed status-only RMW completion never overwrites a newer edit.
+    private var latestConfigMutationToken: [String: Int] = [:]
+    private var nextConfigMutationToken = 0
+
+    private func reserveConfigMutationToken(for fundId: String) -> Int {
+        nextConfigMutationToken += 1
+        let token = nextConfigMutationToken
+        latestConfigMutationToken[fundId] = token
+        return token
+    }
 
     private func beginPersistenceBarrier() {
         pendingPersistenceCount += 1
@@ -911,6 +922,7 @@ final class FundDataStore {
         funds.append(contentsOf: newFunds)
         loadedFundCount = funds.count
         for fund in newFunds {
+            _ = reserveConfigMutationToken(for: fund.id)
             bumpFundVersion(fund.id)
         }
         do {
@@ -938,6 +950,7 @@ final class FundDataStore {
         guard let idx = funds.firstIndex(where: { $0.id == fund.id }) else { return }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        _ = reserveConfigMutationToken(for: fund.id)
         funds[idx] = fund
         bumpFundVersion(fund.id)
         do {
@@ -997,6 +1010,7 @@ final class FundDataStore {
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
             forgetFund(id: oldId)
+            _ = reserveConfigMutationToken(for: newFund.id)
             bumpFundVersion(newFund.id)
         }
         funds = snapshot
@@ -1030,6 +1044,7 @@ final class FundDataStore {
     private func forgetFund(id: String) {
         fundMetricsCache.removeValue(forKey: id)
         fundVersions.removeValue(forKey: id)
+        _ = reserveConfigMutationToken(for: id)
         // The version restarts if this id is re-created; drop caches keyed on it.
         notifyFundInvalidated(id)
     }
@@ -1321,6 +1336,7 @@ final class FundDataStore {
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        _ = reserveConfigMutationToken(for: fundId)
         funds[idx].config = config
         bumpFundVersion(fundId)
         var wroteSuccessfully = false
@@ -1351,42 +1367,96 @@ final class FundDataStore {
         return wroteSuccessfully
     }
 
-    /// Durably updates a fund's status (`active` / `closed`). Unlike optimistic
-    /// mutations, in-memory `funds` and derived `summaries` are only updated after
-    /// disk persistence succeeds, so a failed write never leaves a closed fund
-    /// looking active in memory. Returns `true` when the status change persisted.
+    /// Durably transitions a fund's status (`active` / `closed`) using an actor-owned,
+    /// status-only read-modify-write against the latest on-disk config. Unlike optimistic
+    /// mutations, in-memory `funds` and derived `summaries` are only updated after disk
+    /// persistence succeeds, and only if no newer config/status mutation superseded this
+    /// fund while persistence was in flight. Returns `true` when the transition persisted
+    /// and was reconciled into memory.
     @discardableResult
-    func setFundStatus(fundId: String, status: FundStatus) async -> Bool {
+    func setFundStatus(
+        fundId: String,
+        expected: FundStatus? = nil,
+        to status: FundStatus
+    ) async -> Bool {
         guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
-        var updatedConfig = currentFund.config
-        updatedConfig.status = status
+        if let expected, (currentFund.config.status ?? .active) != expected {
+            return false
+        }
 
+        let mutationToken = reserveConfigMutationToken(for: fundId)
         beginPersistenceBarrier()
         defer { finishPersistedMutation() }
 
+        let result: FundStatusUpdateResult
         do {
-            let wrote = try await store.updateConfig(fundId: fundId, config: updatedConfig)
-            if !wrote {
+            let storeResult = try await store.updateFundStatus(
+                fundId: fundId,
+                expected: expected,
+                to: status
+            )
+            switch storeResult {
+            case .updated(let committedConfig):
+                result = .updated(committedConfig)
+            case .statusMismatch(let currentConfig):
+                result = .statusMismatch(current: currentConfig)
+            case .missing:
                 // Re-read after the suspension: a concurrent delete must not be
-                // recreated, while a not-yet-written fund should be materialized whole.
-                guard var committedFund = funds.first(where: { $0.id == fundId }) else {
+                // recreated, and a newer local edit must not be overwritten.
+                guard latestConfigMutationToken[fundId] == mutationToken,
+                      var committedFund = funds.first(where: { $0.id == fundId }) else {
+                    return false
+                }
+                if let expected, (committedFund.config.status ?? .active) != expected {
                     return false
                 }
                 committedFund.config.status = status
                 try await store.writeFund(committedFund)
+                result = .updated(committedFund.config)
             }
         } catch {
             recordDiskError("updating fund status", error)
             return false
         }
 
-        ICloudSyncMonitor.shared.markLocalWrite()
-        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
-        let generation = beginMutation()
-        funds[idx].config.status = status
-        bumpFundVersion(fundId)
-        await recomputeCommittedState(generation: generation)
-        return true
+        switch result {
+        case .updated(let committedConfig):
+            ICloudSyncMonitor.shared.markLocalWrite()
+            guard let idx = funds.firstIndex(where: { $0.id == fundId }),
+                  latestConfigMutationToken[fundId] == mutationToken else {
+                // A newer mutation superseded this fund while persistence was in flight;
+                // preserve the newer in-memory config and status instead of overwriting it.
+                return false
+            }
+            var reconciledConfig = committedConfig
+            // Preserve a concurrently patched derived `history_cache` if it landed in
+            // memory after our disk read and the committed config did not carry one.
+            if reconciledConfig.history_cache == nil,
+               let liveCache = funds[idx].config.history_cache {
+                reconciledConfig.history_cache = liveCache
+            }
+            let generation = beginMutation()
+            funds[idx].config = reconciledConfig
+            bumpFundVersion(fundId)
+            await recomputeCommittedState(generation: generation)
+            return true
+
+        case .statusMismatch(let currentConfig):
+            // Disk status no longer matched `expected`; reconcile memory with the latest
+            // on-disk config only if no newer local mutation has occurred for this fund.
+            if let idx = funds.firstIndex(where: { $0.id == fundId }),
+               latestConfigMutationToken[fundId] == mutationToken,
+               funds[idx].config != currentConfig {
+                let generation = beginMutation()
+                funds[idx].config = currentConfig
+                bumpFundVersion(fundId)
+                await recomputeCommittedState(generation: generation)
+            }
+            return false
+
+        case .missing:
+            return false
+        }
     }
 
     // MARK: - Advanced Tools (Recalculate / Interpolate)

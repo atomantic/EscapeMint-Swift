@@ -40,7 +40,7 @@ final class FundDetailViewModel {
         requestGeneration == currentGeneration && requestFundId == currentFundId
     }
 
-    /// Durably reopen `fund` via `store.setFundStatus(fundId:status:)`.
+    /// Durably reopen `fund` via `store.setFundStatus(fundId:expected:to:)`.
     /// Keeps `isReopening` active while persistence is in flight and only updates
     /// UI state / returns a banner if the request still matches the current fund
     /// identity and generation upon completion.
@@ -56,7 +56,7 @@ final class FundDetailViewModel {
         let ticker = fund.ticker.uppercased()
         isReopening = true
 
-        let ok = await store.setFundStatus(fundId: targetFundId, status: .active)
+        let ok = await store.setFundStatus(fundId: targetFundId, expected: .closed, to: .active)
 
         guard Self.shouldApplyReopenCompletion(
             requestGeneration: requestGeneration,
