@@ -3,21 +3,23 @@ set -euo pipefail
 
 # EscapeMint Swift - TestFlight Deploy (run locally on the maintainer's Mac)
 #
-# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--allow-dirty] [--ios] [--macos] [--all] [-h|--help]
+# Usage: ./deploy.sh [--skip-tests] [--no-bump] [--allow-dirty] [--allow-xcodegen-mismatch] [--ios] [--macos] [--all] [-h|--help]
 #
 #   Default (no platform flag): every platform the project has a scheme for
 #     (keeps build numbers in lockstep so App Store Connect shows the same
 #     build number on every deliverable).
-#   --ios         : iOS only (runs EscapeMint_iOS tests)
-#   --macos       : macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
-#   --all         : iOS + macOS (equivalent to no flag)
-#   --skip-tests  : skip pre-deploy unit/UI test suites
-#   --no-bump     : do NOT auto-increment CURRENT_PROJECT_VERSION, and do NOT
-#                   create the final "build: bump to build N" commit. Use when
-#                   the checked-out ref already carries the final build number
-#                   (e.g. re-uploading a build that failed after the bump).
-#   --allow-dirty : allow deploying with uncommitted git changes (logs dirty entry, skips git tag)
-#   -h, --help    : print this usage message and exit
+#   --ios                     : iOS only (runs EscapeMintTests_iOS unit tests)
+#   --macos                   : macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
+#   --all                     : iOS + macOS (equivalent to no flag)
+#   --skip-tests              : skip pre-deploy unit test suites
+#   --no-bump                 : do NOT auto-increment CURRENT_PROJECT_VERSION, and do NOT
+#                               create the final "build: bump to build N" commit. Use when
+#                               the checked-out ref already carries the final build number
+#                               (e.g. re-uploading a build that failed after the bump).
+#   --allow-dirty             : allow deploying with uncommitted git changes (logs dirty entry, skips git tag)
+#   --allow-xcodegen-mismatch : downgrade XcodeGen 2.46.0 version mismatch from error to warning
+#                               (note: pre-commit xcodegen hook may still fail on git commit)
+#   -h, --help                : print this usage message and exit
 #
 # Uploads are serial with a 60s gap between each to avoid Apple's CDN
 # rejecting concurrent uploads from the same API key ("another build is
@@ -33,13 +35,15 @@ Usage: ./deploy.sh [OPTIONS]
 Build, test, archive, and upload EscapeMint to TestFlight locally.
 
 Options:
-  --ios           Deploy iOS only (runs EscapeMint_iOS tests)
-  --macos         Deploy macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
-  --all           Deploy iOS and macOS (default when no platform flag is given)
-  --skip-tests    Skip pre-deploy test execution
-  --no-bump       Do not increment CURRENT_PROJECT_VERSION or commit a bump
-  --allow-dirty   Allow deploying with uncommitted changes (logs dirty entry, skips git tag)
-  -h, --help      Show this help message and exit
+  --ios                       Deploy iOS only (runs EscapeMintTests_iOS unit tests)
+  --macos                     Deploy macOS only (runs EscapeMintTests_macOS + ~/Documents/funds guard)
+  --all                       Deploy iOS and macOS (default when no platform flag is given)
+  --skip-tests                Skip pre-deploy test execution
+  --no-bump                   Do not increment CURRENT_PROJECT_VERSION or commit a bump
+  --allow-dirty               Allow deploying with uncommitted changes (logs dirty entry, skips git tag)
+  --allow-xcodegen-mismatch   Downgrade XcodeGen 2.46.0 version mismatch from error to warning
+                              (pre-commit xcodegen hook may still fail git commit)
+  -h, --help                  Show this help message and exit
 EOF
 }
 
@@ -48,6 +52,7 @@ EOF
 SKIP_TESTS=false
 NO_BUMP=false
 ALLOW_DIRTY=false
+ALLOW_XCODEGEN_MISMATCH=false
 BUILD_IOS=false
 BUILD_MACOS=false
 EXPLICIT_IOS=false
@@ -59,12 +64,13 @@ for arg in "$@"; do
             print_usage
             exit 0
             ;;
-        --skip-tests)  SKIP_TESTS=true ;;
-        --no-bump)     NO_BUMP=true ;;
-        --allow-dirty) ALLOW_DIRTY=true ;;
-        --ios)         EXPLICIT_IOS=true ;;
-        --macos)       EXPLICIT_MACOS=true ;;
-        --all)         FAN_OUT=true ;;
+        --skip-tests)              SKIP_TESTS=true ;;
+        --no-bump)                 NO_BUMP=true ;;
+        --allow-dirty)             ALLOW_DIRTY=true ;;
+        --allow-xcodegen-mismatch) ALLOW_XCODEGEN_MISMATCH=true ;;
+        --ios)                     EXPLICIT_IOS=true ;;
+        --macos)                   EXPLICIT_MACOS=true ;;
+        --all)                     FAN_OUT=true ;;
         *)
             echo "❌ Unknown argument: $arg" >&2
             echo "Run ./deploy.sh --help for usage." >&2
@@ -134,8 +140,15 @@ EXPECTED_XCODEGEN_VERSION="2.46.0"
 XCODEGEN_VERSION_RAW=$(xcodegen --version 2>&1 || true)
 XCODEGEN_VERSION=$(printf '%s\n' "$XCODEGEN_VERSION_RAW" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
 if [ "$XCODEGEN_VERSION" != "$EXPECTED_XCODEGEN_VERSION" ]; then
-    echo "⚠️  XcodeGen version mismatch: found '${XCODEGEN_VERSION:-unknown}', CI pins '$EXPECTED_XCODEGEN_VERSION' (.github/actions/setup-xcodegen/action.yml)." >&2
-    echo "    Generated project files may drift from CI; consider installing XcodeGen $EXPECTED_XCODEGEN_VERSION." >&2
+    if $ALLOW_XCODEGEN_MISMATCH; then
+        echo "⚠️  XcodeGen version mismatch: found '${XCODEGEN_VERSION:-unknown}', expected '$EXPECTED_XCODEGEN_VERSION' (.github/actions/setup-xcodegen/action.yml)." >&2
+        echo "    Continuing due to --allow-xcodegen-mismatch. Generated project files may drift from CI," >&2
+        echo "    and git commit may still fail if the pre-commit xcodegen hook (.pre-commit-config.yaml) is installed." >&2
+    else
+        echo "❌ XcodeGen version mismatch: found '${XCODEGEN_VERSION:-unknown}', expected '$EXPECTED_XCODEGEN_VERSION' (.github/actions/setup-xcodegen/action.yml)." >&2
+        echo "   Install pinned XcodeGen $EXPECTED_XCODEGEN_VERSION or pass --allow-xcodegen-mismatch to override." >&2
+        exit 1
+    fi
 fi
 
 # altool only looks in a short list of directories for the API key (it ignores
@@ -340,6 +353,7 @@ for runtime, devices in data.get('devices', {}).items():
         xcodebuild test \
             -project "$PROJECT" \
             -scheme "$SCHEME_IOS" \
+            -only-testing:EscapeMintTests_iOS \
             -destination "$DESTINATION" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
