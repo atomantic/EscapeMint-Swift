@@ -44,7 +44,7 @@ struct MotionPauseButton: View {
                         .minAccessibleTarget()
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // .minAccessibleTarget() applied
             .accessibilityLabel(labelText)
             .help(labelText)
         }

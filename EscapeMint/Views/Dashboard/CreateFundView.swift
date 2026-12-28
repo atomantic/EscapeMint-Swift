@@ -346,17 +346,24 @@ struct CreateFundView: View {
     @ViewBuilder
     private func styledTextField(
         _ label: String,
-        iosPrompt: String,
+        iosPlaceholder: String,
         macPlaceholder: String,
         text: Binding<String>,
         accessibilityHint: String = "",
+        disableAutocorrection: Bool = false,
+        disableAutoCapitalization: Bool = false,
         style: FundFormStyle
     ) -> some View {
         switch style {
         case .grouped:
-            TextField(iosPrompt, text: text)
-                .accessibilityLabel(label)
-                .accessibilityHint(accessibilityHint)
+            LabeledTextFieldRow(
+                label: label,
+                placeholder: iosPlaceholder,
+                text: text,
+                accessibilityHint: accessibilityHint,
+                disableAutocorrection: disableAutocorrection,
+                disableAutoCapitalization: disableAutoCapitalization
+            )
         case .macCard:
             let isAccessibility = dynamicTypeSize.isAccessibilitySize
             AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
@@ -415,10 +422,12 @@ struct CreateFundView: View {
     private func fundIdentityFields(style: FundFormStyle) -> some View {
         styledTextField(
             "Platform",
-            iosPrompt: "Platform (e.g. robinhood)",
+            iosPlaceholder: "e.g. robinhood",
             macPlaceholder: "robinhood",
             text: $platform,
             accessibilityHint: platformAccessibilityHint,
+            disableAutocorrection: true,
+            disableAutoCapitalization: true,
             style: style
         )
         .noAutoCapitalization()
@@ -430,10 +439,11 @@ struct CreateFundView: View {
         if style == .macCard { fundFormDivider }
         styledTextField(
             "Ticker",
-            iosPrompt: "Ticker (e.g. TQQQ)",
+            iosPlaceholder: "e.g. TQQQ",
             macPlaceholder: "TQQQ",
             text: $ticker,
             accessibilityHint: tickerAccessibilityHint,
+            disableAutocorrection: true,
             style: style
         )
         .uppercaseCapitalization()
@@ -603,7 +613,7 @@ struct CreateFundView: View {
                             }
                             .minAccessibleTarget()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain) // Pre-guarded with .minAccessibleTarget()
                         .accessibilityLabel(existingPlatform.capitalized)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityHint("Selects \(existingPlatform.capitalized) as the platform")
@@ -745,6 +755,7 @@ struct CreateFundView: View {
             HStack {
                 Text("Create Fund")
                     .font(.title3).fontWeight(.bold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 Button { handleCancel() } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -796,6 +807,7 @@ struct CreateFundView: View {
         // while minHeight lets the user shrink the window without clipping fields.
         .frame(minWidth: 760, idealWidth: 840, minHeight: 420, idealHeight: 560, alignment: .top)
         .background(Color.bg)
+        .navigationTitle("Create Fund")
     }
 
     private func macPanel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -803,6 +815,7 @@ struct CreateFundView: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(.textPrimary)
+                .sectionHeading()
             VStack(spacing: 0) {
                 content()
             }

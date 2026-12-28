@@ -1037,7 +1037,7 @@ struct DashboardView: View, SizeClassAware {
                                     FundCardView(summary: summary)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.plain) // Full-surface FundCardView button
                             }
                         }
                         #else
@@ -1047,7 +1047,7 @@ struct DashboardView: View, SizeClassAware {
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.plain) // Full-surface FundCardView link
                                 }
                             }
                         } else {
@@ -1056,7 +1056,7 @@ struct DashboardView: View, SizeClassAware {
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.plain) // Full-surface FundCardView link
                                 }
                             }
                         }
@@ -1186,7 +1186,7 @@ struct DashboardView: View, SizeClassAware {
                             .background(Color.bgCard)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain) // Full-row fund table button
                         .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                         Divider().background(Color.bgInput)

@@ -42,7 +42,7 @@ struct InfoTipLabel: View {
                     .foregroundStyle(.textMuted)
                     .minAccessibleTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // .minAccessibleTarget() applied
             .accessibilityLabel("More information about \(label)")
             .accessibilityHint("Shows help for \(label)")
             #if os(macOS)

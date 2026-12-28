@@ -282,9 +282,25 @@ final class EntryFormModel {
     /// Shared field-activation rules used by both validation and entry builders so hidden
     /// or unsupported fields never silently block Save, override active inputs, or clobber
     /// existing values on edit.
+    private var isAmountActive: Bool {
+        if isCash {
+            return isEditing || layout == .quick || action != .HOLD
+        }
+        if isDerivatives {
+            return true
+        }
+        return action != .HOLD
+    }
     private var isMarginActive: Bool { features.supportsMargin }
     private var isContractsActive: Bool { isDerivativesTradeAction }
     private var isSharesActive: Bool { !isCash && !isDerivatives && features.supportsShares }
+    private var isActualSharesActive: Bool {
+        guard isSharesActive else { return false }
+        if !isEditing && layout == .guided {
+            return equityInput == .shares_price && action != .HOLD
+        }
+        return true
+    }
     private var isPriceActive: Bool {
         if isDerivatives { return isDerivativesTradeAction }
         return isSharesActive && (isEditing || layout == .quick)
@@ -297,7 +313,7 @@ final class EntryFormModel {
     private var isCashInterestActive: Bool { isCash }
     private var isFundSizeActive: Bool { !isCash && !isDerivatives && isEditing }
     private var isCashMovementActive: Bool { !isCash && !isDerivatives && !isEditing }
-    private var isEquityAfterActive: Bool { !isDerivatives && !isEditing && layout == .guided }
+    private var isEquityAfterActive: Bool { !isDerivatives && !isEditing && layout == .guided && action != .HOLD }
     private var isSharesForDcaActive: Bool { !isCash && !isDerivatives && !isEditing && layout == .guided && equityInput == .shares_price }
 
     /// Pre-action equity (or cash balance) derived from the active inputs.
@@ -393,8 +409,8 @@ final class EntryFormModel {
             && equityAfterValidationError == nil
     }
 
-    /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
-    /// `isDerivatives`, `equityInput`, and `features` so hidden fields never silently disable Save.
+    /// Only validates fields currently active for the form's `mode`, `layout`, `action`, `isCash`,
+    /// `isDerivatives`, `equityInput`, and `features` so hidden or disabled fields never silently disable Save.
     private var activeNumericFields: [String] {
         if isDerivatives {
             var fields = [amount, cashOverride, unrealizedPnl, marginLocked, liquidationPrice]
@@ -414,7 +430,7 @@ final class EntryFormModel {
         }
 
         var fields = [equity, fee]
-        if isCash || action != .HOLD {
+        if isAmountActive {
             fields.append(amount)
         }
         if isMarginActive {
@@ -423,7 +439,7 @@ final class EntryFormModel {
         if isCashInterestActive {
             fields.append(cashInterest)
         }
-        if isSharesActive {
+        if isActualSharesActive {
             fields.append(shares)
         }
         if isPriceActive {
@@ -1054,8 +1070,8 @@ final class EntryFormModel {
             return entry
         }
 
-        let amt = roundCurrency(parseFormulaValue(amount))
-        var parsedShares = isSharesActive ? parseFormulaValue(shares) : 0
+        let amt = isAmountActive ? roundCurrency(parseFormulaValue(amount)) : 0
+        var parsedShares = isActualSharesActive ? parseFormulaValue(shares) : 0
         let fullExit = isFullExit && amt > 0
 
         // Execution price: prefer active explicit price field, else derive in shares-price mode.

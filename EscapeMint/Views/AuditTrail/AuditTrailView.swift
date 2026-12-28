@@ -760,9 +760,7 @@ struct AuditTrailView: View {
             }
             .frame(maxWidth: 180)
 
-            TextField("Search ticker or notes...", text: $tickerSearch)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 220)
+            tickerFilterField(maxFieldWidth: 220)
 
             fromDateFilter
             toDateFilter
@@ -775,7 +773,7 @@ struct AuditTrailView: View {
                         .font(.caption).foregroundStyle(.mint)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
             }
 
             Spacer()
@@ -786,10 +784,28 @@ struct AuditTrailView: View {
     // MARK: - iOS Filters
 
     @ViewBuilder
+    private func tickerFilterField(maxFieldWidth: CGFloat? = nil) -> some View {
+        AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 6, verticalSpacing: 4) {
+            Text("Search")
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
+
+            TextField("", text: $tickerSearch, prompt: Text("Search ticker or notes..."))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: maxFieldWidth)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Search")
+                .accessibilityHint("Filter audit entries by ticker symbol or notes")
+        }
+    }
+
+    @ViewBuilder
     private func compactFilters(isRefreshing: Bool) -> some View {
         VStack(spacing: 8) {
-            TextField("Search ticker or notes...", text: $tickerSearch)
-                .textFieldStyle(.roundedBorder)
+            tickerFilterField(maxFieldWidth: .infinity)
 
             HStack(spacing: 8) {
                 Picker("Platform", selection: $platformFilter) {
@@ -962,7 +978,7 @@ struct AuditTrailView: View {
                         .foregroundStyle(.textSecondary)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
                 .accessibilityLabel("Clear \(label.lowercased()) date")
             }
         } else {
@@ -1026,7 +1042,7 @@ struct AuditTrailView: View {
                         .padding(.horizontal, 12)
                         .background(Color.bgCard)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // Full-row audit table button
                     .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
 
                     Divider().opacity(0.5)
@@ -1106,7 +1122,7 @@ struct AuditTrailView: View {
                     .background(Color.bgCard)
                     .clipShape(.rect(cornerRadius: 8))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // Full-surface audit card button
                 .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
             }
         }
