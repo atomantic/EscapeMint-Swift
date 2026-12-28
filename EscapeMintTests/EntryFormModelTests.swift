@@ -607,4 +607,285 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(model.liveRecommendation?.amount ?? -1, lastUncached?.amount ?? -1, accuracy: 1e-9)
         XCTAssertLessThan(cachedElapsed, uncachedElapsed, "Cached keystroke updates (\(cachedElapsed)s) should beat uncached (\(uncachedElapsed)s)")
     }
+
+    // MARK: - Non-Negative Trade Amounts and Equity
+
+    func testQuickTradingRejectsNegativeEquityAndAmountIncludingFormulas() throws {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.action = .BUY
+        model.equity = "1000"
+        model.amount = "150"
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.equityValidationError)
+        XCTAssertNil(model.tradeAmountValidationError)
+
+        // Negative plain trade amount
+        model.amount = "-50"
+        XCTAssertFalse(model.numbersAreValid)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.tradeAmountValidationError)
+        XCTAssertNil(model.buildNewEntry())
+
+        // Negative formula trade amount
+        model.amount = "=100-250"
+        XCTAssertFalse(model.numbersAreValid)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.tradeAmountValidationError)
+        XCTAssertNil(model.buildNewEntry())
+
+        // Negative equity (plain and formula)
+        model.amount = "150"
+        model.equity = "-10"
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.equityValidationError)
+        XCTAssertNil(model.buildNewEntry())
+
+        model.equity = "=10-50"
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.equityValidationError)
+        XCTAssertNil(model.buildNewEntry())
+
+        // Valid zero equity and positive amount saves cleanly
+        model.equity = "0"
+        model.amount = "150"
+        XCTAssertTrue(model.canSave)
+        let entry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(entry.value, 0)
+        XCTAssertEqual(entry.amount, 150)
+    }
+
+    func testTradingHoldIgnoresDisabledNegativeAmountText() throws {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.equity = "1000"
+        model.action = .BUY
+        model.amount = "-150"
+        XCTAssertFalse(model.canSave)
+
+        // Switching to HOLD disables Amount ($) so stale negative text must not block Save.
+        model.action = .HOLD
+        XCTAssertNil(model.tradeAmountValidationError)
+        XCTAssertTrue(model.numbersAreValid)
+        XCTAssertTrue(model.canSave)
+        let entry = try XCTUnwrap(model.buildNewEntry())
+        XCTAssertEqual(entry.action, .HOLD)
+        XCTAssertNil(entry.amount)
+
+        // Same behavior in Guided Step 2 and Step 3 preview sync.
+        let guided = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        guided.equity = "1000"
+        guided.advanceGuidedStep()
+        guided.action = .HOLD
+        guided.amount = "=10-50"
+        XCTAssertTrue(guided.canAdvanceFromStep2)
+        XCTAssertTrue(guided.currentStepNumbersValid)
+        XCTAssertNil(guided.step2AmountValidationError)
+        guided.advanceGuidedStep()
+        XCTAssertEqual(guided.equityAfter, "1000.00")
+        XCTAssertTrue(guided.canSave)
+    }
+
+    func testGuidedTradingStep2AndStep3RejectNegativeAmountsAndAlignPreview() {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+        model.equity = "1000"
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 2)
+
+        model.action = .BUY
+        model.amount = "-100"
+        XCTAssertFalse(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.currentStepNumbersValid)
+        XCTAssertNotNil(model.step2AmountValidationError)
+
+        model.amount = "=10-50"
+        XCTAssertFalse(model.canAdvanceFromStep2)
+        XCTAssertFalse(model.currentStepNumbersValid)
+        XCTAssertNotNil(model.step2AmountValidationError)
+
+        // Step 3 preview must not mask negative trading amounts with abs().
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "")
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildNewEntry())
+
+        // Valid positive amount restores preview and allows advancing/saving.
+        model.amount = "150"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertTrue(model.currentStepNumbersValid)
+        XCTAssertNil(model.step2AmountValidationError)
+        model.advanceGuidedStep()
+        XCTAssertEqual(model.step, 3)
+        XCTAssertEqual(model.equityAfter, "1150.00")
+        XCTAssertTrue(model.canSave)
+
+        // Negative equity before or equity after on Step 3 clears preview and blocks Save.
+        model.equity = "-100"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "")
+        XCTAssertNotNil(model.equityValidationError)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildNewEntry())
+
+        model.equity = "1000"
+        model.syncEquityAfterFromAmountAndBefore()
+        XCTAssertEqual(model.equityAfter, "1150.00")
+        model.equityAfter = "-25"
+        XCTAssertNotNil(model.equityAfterValidationError)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildNewEntry())
+    }
+
+    func testEditModeRejectsLegacyAndEditedNegativeTradingValues() throws {
+        // Legacy entry with negative equity disables Save with inline error.
+        let legacyNegativeEquity = FundEntry(date: "2026-01-10", value: -250, action: .BUY, amount: 100)
+        let legacyEquityModel = EntryFormModel.forEdit(
+            entry: legacyNegativeEquity,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        XCTAssertNotNil(legacyEquityModel.equityValidationError)
+        XCTAssertFalse(legacyEquityModel.canSave)
+        XCTAssertNil(legacyEquityModel.buildEditedEntry())
+
+        // Fixing equity re-enables Save and persists non-negative value.
+        legacyEquityModel.equity = "250"
+        XCTAssertNil(legacyEquityModel.equityValidationError)
+        XCTAssertTrue(legacyEquityModel.canSave)
+        let fixedEquity = try XCTUnwrap(legacyEquityModel.buildEditedEntry())
+        XCTAssertEqual(fixedEquity.value, 250)
+        XCTAssertEqual(fixedEquity.amount, 100)
+
+        // Legacy entry with negative trade amount disables Save and rejects negative amountOverride.
+        let legacyNegativeAmount = FundEntry(date: "2026-01-10", value: 1000, action: .SELL, amount: -75)
+        let legacyAmountModel = EntryFormModel.forEdit(
+            entry: legacyNegativeAmount,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        XCTAssertNotNil(legacyAmountModel.tradeAmountValidationError)
+        XCTAssertFalse(legacyAmountModel.canSave)
+        XCTAssertNil(legacyAmountModel.buildEditedEntry())
+
+        legacyAmountModel.amount = "75"
+        XCTAssertTrue(legacyAmountModel.canSave)
+        XCTAssertNil(legacyAmountModel.buildEditedEntry(amountOverride: "=10-50"))
+        let fixedAmount = try XCTUnwrap(legacyAmountModel.buildEditedEntry())
+        XCTAssertEqual(fixedAmount.amount, 75)
+    }
+
+    func testEditNoteOnlyOnHoldPreservesDeliberateNegativeAmount() throws {
+        let holdWithNegativeAmount = FundEntry(
+            date: "2026-01-10",
+            value: 1000,
+            action: .HOLD,
+            amount: -150,
+            notes: "Original note"
+        )
+        let model = EntryFormModel.forEdit(
+            entry: holdWithNegativeAmount,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+
+        // Note-only edit on an existing HOLD preserves its deliberate signed negative amount.
+        model.notes = "Updated note"
+        XCTAssertNil(model.tradeAmountValidationError)
+        XCTAssertTrue(model.canSave)
+        let saved = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(saved.action, .HOLD)
+        XCTAssertEqual(saved.amount, -150)
+        XCTAssertEqual(saved.notes, "Updated note")
+
+        // Explicit amountOverride with HOLD also retains signed semantics.
+        let savedWithOverride = try XCTUnwrap(
+            model.buildEditedEntry(amountOverride: model.amount, notesOverride: "Override note")
+        )
+        XCTAssertEqual(savedWithOverride.action, .HOLD)
+        XCTAssertEqual(savedWithOverride.amount, -150)
+        XCTAssertEqual(savedWithOverride.notes, "Override note")
+
+        // Switching to BUY re-enables non-negative validation on the negative amount.
+        model.action = .BUY
+        XCTAssertNotNil(model.tradeAmountValidationError)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildEditedEntry())
+
+        model.amount = "150"
+        XCTAssertNil(model.tradeAmountValidationError)
+        XCTAssertTrue(model.canSave)
+        let savedBuy = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(savedBuy.action, .BUY)
+        XCTAssertEqual(savedBuy.amount, 150)
+
+        // Switching a BUY entry to HOLD still clears the leftover trade amount.
+        let buyModel = EntryFormModel.forEdit(
+            entry: FundEntry(date: "2026-01-10", value: 1000, action: .BUY, amount: 150),
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        buyModel.action = .HOLD
+        let convertedHold = try XCTUnwrap(buyModel.buildEditedEntry())
+        XCTAssertEqual(convertedHold.action, .HOLD)
+        XCTAssertNil(convertedHold.amount)
+    }
+
+    func testCashQuickAndEditKeepSignedAmountsWhileRejectingNegativeBalanceBefore() throws {
+        let fund = cashFund(balance: 500)
+        let quick = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        quick.equity = "-100"
+        quick.amount = "50"
+        XCTAssertNotNil(quick.equityValidationError)
+        XCTAssertFalse(quick.withdrawalIsTooLarge)
+        XCTAssertNil(quick.projectedCashBalanceAfter)
+        XCTAssertFalse(quick.canSave)
+        XCTAssertNil(quick.buildNewEntry())
+
+        // Signed negative cash withdrawal remains valid when balance is non-negative.
+        quick.equity = "500"
+        quick.amount = "=10-60"
+        XCTAssertNil(quick.equityValidationError)
+        XCTAssertNil(quick.tradeAmountValidationError)
+        XCTAssertTrue(quick.canSave)
+        let withdrawal = try XCTUnwrap(quick.buildNewEntry())
+        XCTAssertEqual(withdrawal.action, .WITHDRAW)
+        XCTAssertEqual(withdrawal.amount, 50)
+        XCTAssertEqual(withdrawal.cashFundBalance, 450)
+    }
+
+    func testSavedTradeEntriesSatisfyCashSyncParity() throws {
+        let trading = stockFund(manageCash: false)
+        let cash = cashFund(balance: 1000)
+        let model = EntryFormModel.forCreate(fund: trading, startInQuickLayout: true)
+        model.date = parseISODate("2026-01-10")
+        model.equity = "1100"
+        model.action = .BUY
+
+        // Negative trade amount cannot be built (never reaches buildCashSyncEntry).
+        model.amount = "-200"
+        XCTAssertNil(model.buildNewEntry())
+
+        // Positive trade amount builds an entry that cash sync mirrors cleanly.
+        model.amount = "200"
+        let tradeEntry = try XCTUnwrap(model.buildNewEntry())
+        let syncResult = buildCashSyncEntry(source: trading, entry: tradeEntry, cashFund: cash)
+        switch syncResult {
+        case .success(let write):
+            XCTAssertEqual(write.fundId, cash.id)
+            XCTAssertEqual(write.entry.action, .WITHDRAW)
+            XCTAssertEqual(write.entry.amount, 200)
+            XCTAssertEqual(write.entry.cashFundBalance, 800)
+        case .failure(let reason):
+            XCTFail("Expected cash sync to succeed for valid positive trade, got \(reason)")
+        }
+    }
 }
