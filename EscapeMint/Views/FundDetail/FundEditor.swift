@@ -71,6 +71,16 @@ struct FundEditorForm<Content: View>: View {
     let save: () -> Void
     @ViewBuilder let content: () -> Content
 
+    init(title: String, isSaving: Bool, canSave: Bool, isDirty: Bool,
+         save: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.isSaving = isSaving
+        self.canSave = canSave
+        self.isDirty = isDirty
+        self.save = save
+        self.content = content
+    }
+
     var body: some View {
         layout.formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm, onDiscard: { dismiss() })
     }
