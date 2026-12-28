@@ -251,6 +251,84 @@ final class PlatformViewSnapshotTests: XCTestCase {
         XCTAssertTrue(PlatformsView.buildPlatformInfos(from: []).isEmpty)
     }
 
+    // MARK: - PlatformsView.shouldShowEmptyState
+
+    func testShouldShowEmptyStateHidesDuringInitialAndProgressiveLoad() {
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: true,
+                isLoaded: false,
+                pendingFundCount: 0,
+                readError: nil
+            )
+        )
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: false,
+                isLoaded: false,
+                pendingFundCount: 0,
+                readError: nil
+            )
+        )
+    }
+
+    func testShouldShowEmptyStateHidesWhenPendingICloudFundsExist() {
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: true,
+                isLoaded: true,
+                pendingFundCount: 2,
+                readError: nil
+            )
+        )
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: false,
+                isLoaded: true,
+                pendingFundCount: 1,
+                readError: nil
+            )
+        )
+    }
+
+    func testShouldShowEmptyStateHidesOnReadError() {
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: true,
+                isLoaded: true,
+                pendingFundCount: 0,
+                readError: "Failed to read funds directory"
+            )
+        )
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: true,
+                isLoaded: false,
+                pendingFundCount: 0,
+                readError: "Failed to read funds directory"
+            )
+        )
+    }
+
+    func testShouldShowEmptyStateHidesWhenPlatformsExistAndShowsWhenTrulyEmpty() {
+        XCTAssertFalse(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: false,
+                isLoaded: true,
+                pendingFundCount: 0,
+                readError: nil
+            )
+        )
+        XCTAssertTrue(
+            PlatformsView.shouldShowEmptyState(
+                isEmpty: true,
+                isLoaded: true,
+                pendingFundCount: 0,
+                readError: nil
+            )
+        )
+    }
+
     #if os(macOS)
     @MainActor
     func testMacSidebarPlatformNavItemDisambiguatesActiveAndClosedSections() {
