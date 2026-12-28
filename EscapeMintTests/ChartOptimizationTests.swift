@@ -175,7 +175,13 @@ final class ChartOptimizationTests: XCTestCase {
         ]
 
         // Auto bounds when user bounds are nil
-        let autoMeta = APYChartMetadata(points: points, bounds: nil)
+        let autoMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: true,
+            primary: \.realizedAPY,
+            secondary: \.liquidAPY
+        )
         let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
         let expectedAuto = apyAutoBounds(allValues)
         XCTAssertTrue(autoMeta.hasNegative)
@@ -184,7 +190,13 @@ final class ChartOptimizationTests: XCTestCase {
 
         // Explicit user bounds override auto bounds
         let customBounds = ChartBounds(yMin: -0.5, yMax: 0.8)
-        let customMeta = APYChartMetadata(points: points, bounds: customBounds)
+        let customMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: customBounds,
+            isPercent: true,
+            primary: \.realizedAPY,
+            secondary: \.liquidAPY
+        )
         XCTAssertEqual(customMeta.effectiveBounds, customBounds)
         XCTAssertEqual(customMeta.domain, -0.5...0.8)
     }
@@ -195,11 +207,26 @@ final class ChartOptimizationTests: XCTestCase {
             PLPoint(id: "2024-02-01", date: "2024-02-01", realized: 200, liquid: 400),
         ]
 
-        let meta = PLChartMetadata(points: points, bounds: nil)
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: false,
+            primary: \.realized,
+            secondary: \.liquid
+        )
         XCTAssertTrue(meta.hasNegative)
+        XCTAssertNil(meta.effectiveBounds)
         XCTAssertEqual(meta.domain, -50.0...400.0)
 
-        let customMeta = PLChartMetadata(points: points, bounds: ChartBounds(yMin: -100, yMax: 500))
+        let customBounds = ChartBounds(yMin: -100, yMax: 500)
+        let customMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: customBounds,
+            isPercent: false,
+            primary: \.realized,
+            secondary: \.liquid
+        )
+        XCTAssertEqual(customMeta.effectiveBounds, customBounds)
         XCTAssertEqual(customMeta.domain, -100.0...500.0)
     }
 

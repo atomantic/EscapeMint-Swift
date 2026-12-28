@@ -434,6 +434,180 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(model.equity, "1000.00")
     }
 
+    // MARK: - Cached Base FundState for Live Equity Updates
+
+    func testCachedLiveRecommendationsMatchUncachedAcrossFundTypes() {
+        let selfCash = stockFund(manageCash: true)
+        let externalCash = stockFund(manageCash: false)
+
+        var marginFund = stockFund(
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .DEPOSIT, amount: 1030, fund_size: 1030),
+                FundEntry(date: "2026-01-02", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100, fund_size: 1030, margin_available: 500)
+            ],
+            manageCash: true
+        )
+        marginFund.config.margin_enabled = true
+
+        let derivatives = FundData(
+            platform: "coinbase",
+            ticker: "btc-perp",
+            config: FundConfig(
+                fund_type: .derivatives,
+                status: .active,
+                target_apy: 0.10,
+                interval_days: 7,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100,
+                cash_apy: 0,
+                manage_cash: true,
+                accumulate: true
+            ),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+                FundEntry(date: "2026-01-02", value: 1050, action: .BUY, amount: 500, price: 100, contracts: 5)
+            ]
+        )
+
+        let cases: [(name: String, fund: FundData, externalCash: Double?)] = [
+            ("self-cash", selfCash, nil),
+            ("external-cash", externalCash, 75),
+            ("margin-enabled", marginFund, nil),
+            ("derivatives", derivatives, nil),
+        ]
+        let equityInputs = ["650", "900", "1050", "1600", "2500"]
+
+        for testCase in cases {
+            let model = EntryFormModel.forCreate(
+                fund: testCase.fund,
+                externalCashAvailable: testCase.externalCash,
+                startInQuickLayout: true
+            )
+            XCTAssertEqual(model.cachedBaseFundStateDate, todayString(), testCase.name)
+
+            for eqText in equityInputs {
+                model.equity = eqText
+                model.markEquityEdited()
+                let expected = recommendationForLiveEquity(
+                    fund: testCase.fund,
+                    currentEquity: parseFormulaValue(eqText),
+                    externalCashAvailable: testCase.externalCash
+                )
+                XCTAssertEqual(model.liveRecommendation?.action, expected?.action, "\(testCase.name) @ \(eqText)")
+                XCTAssertEqual(
+                    model.liveRecommendation?.amount ?? -1,
+                    expected?.amount ?? -1,
+                    accuracy: 1e-9,
+                    "\(testCase.name) @ \(eqText)"
+                )
+                XCTAssertEqual(model.liveRecommendation?.reasoning, expected?.reasoning, "\(testCase.name) @ \(eqText)")
+                XCTAssertEqual(model.liveRecommendation?.routeTicker, expected?.routeTicker, "\(testCase.name) @ \(eqText)")
+            }
+        }
+    }
+
+    func testCachedBaseFundStateInvalidatesOnDateRollover() throws {
+        let fund = stockFund(entries: [
+            FundEntry(date: "2025-01-01", value: 0, action: .DEPOSIT, amount: 1500, fund_size: 1500),
+            FundEntry(date: "2025-01-02", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100, fund_size: 1500)
+        ])
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        XCTAssertEqual(model.cachedBaseFundStateDate, todayString())
+
+        // Compute a date 10 years beyond today so the compounded target rises above the test equity.
+        let todayDate = parseISODate(todayString())
+        let futureDate = Calendar(identifier: .gregorian).date(byAdding: .year, value: 10, to: todayDate) ?? todayDate
+        let futureDateStr = isoDateFormatter.string(from: futureDate)
+
+        // Pick an equity comfortably above today's expected target (so SELL today) but below the 10-year target (so BUY then).
+        let todayBase = baseFundStateForLiveEquity(fund: fund, externalCashAvailable: nil, asOfDate: todayString())
+        let futureBase = baseFundStateForLiveEquity(fund: fund, externalCashAvailable: nil, asOfDate: futureDateStr)
+        XCTAssertGreaterThan(futureBase.expectedTargetUsd, todayBase.expectedTargetUsd + 250)
+
+        let probeEquity = (todayBase.expectedTargetUsd + futureBase.expectedTargetUsd) / 2
+        model.equity = String(format: "%.2f", probeEquity)
+        model.markEquityEdited()
+        let beforeRollover = try XCTUnwrap(model.liveRecommendation)
+        XCTAssertEqual(beforeRollover.action, .SELL)
+
+        model.todayDateProvider = { futureDateStr }
+        model.markEquityEdited()
+        XCTAssertEqual(model.cachedBaseFundStateDate, futureDateStr)
+
+        let afterRollover = try XCTUnwrap(model.liveRecommendation)
+        let expectedFuture = try XCTUnwrap(
+            recommendationForLiveEquity(fund: fund, baseState: futureBase, currentEquity: probeEquity)
+        )
+        XCTAssertEqual(afterRollover.action, .BUY)
+        XCTAssertEqual(afterRollover.action, expectedFuture.action)
+        XCTAssertEqual(afterRollover.amount, expectedFuture.amount, accuracy: 1e-9)
+    }
+
+    func testCashFundAndEditModeNeverPopulateBaseFundStateCache() {
+        let cash = EntryFormModel.forCreate(fund: cashFund(balance: 500), startInQuickLayout: false)
+        XCTAssertNil(cash.cachedBaseFundStateDate)
+        cash.refreshLiveRecommendation(applyToFields: false)
+        cash.advanceGuidedStep()
+        XCTAssertNil(cash.cachedBaseFundStateDate)
+
+        let fund = stockFund()
+        let editModel = EntryFormModel.forEdit(
+            entry: fund.entries[1],
+            entryIndex: 1,
+            fundId: fund.id,
+            fundType: .stock,
+            fundConfig: fund.config,
+            existingEntries: fund.entries,
+            platform: fund.platform,
+            ticker: fund.ticker
+        )
+        XCTAssertNil(editModel.cachedBaseFundStateDate)
+    }
+
+    func testCachedLiveEquityUpdatesFasterThanUncachedOverLargeHistory() {
+        var entries: [FundEntry] = [
+            FundEntry(date: "2020-01-01", value: 0, action: .DEPOSIT, amount: 100_000, fund_size: 100_000)
+        ]
+        let calendar = Calendar(identifier: .gregorian)
+        let start = parseISODate("2020-01-02")
+        for dayOffset in 0..<750 {
+            let entryDate = calendar.date(byAdding: .day, value: dayOffset * 2, to: start) ?? start
+            let dateStr = isoDateFormatter.string(from: entryDate)
+            let value = 10_000.0 + Double(dayOffset) * 25.0
+            entries.append(
+                FundEntry(date: dateStr, value: value, action: .BUY, amount: 100, shares: 1, price: 100, fund_size: 100_000)
+            )
+        }
+        let fund = stockFund(entries: entries)
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        let keystrokes = (0..<60).map { String(format: "%.2f", 30_000.0 + Double($0) * 10.0) }
+
+        let cachedStart = Date()
+        for text in keystrokes {
+            model.equity = text
+            model.markEquityEdited()
+        }
+        let cachedElapsed = Date().timeIntervalSince(cachedStart)
+
+        let uncachedStart = Date()
+        var lastUncached: Recommendation?
+        for text in keystrokes {
+            lastUncached = recommendationForLiveEquity(
+                fund: fund,
+                currentEquity: parseFormulaValue(text),
+                externalCashAvailable: nil
+            )
+        }
+        let uncachedElapsed = Date().timeIntervalSince(uncachedStart)
+
+        XCTAssertEqual(model.liveRecommendation?.action, lastUncached?.action)
+        XCTAssertEqual(model.liveRecommendation?.amount ?? -1, lastUncached?.amount ?? -1, accuracy: 1e-9)
+        XCTAssertLessThan(cachedElapsed, uncachedElapsed, "Cached keystroke updates (\(cachedElapsed)s) should beat uncached (\(uncachedElapsed)s)")
+    }
+
     // MARK: - Non-Negative Trade Amounts and Equity
 
     func testQuickTradingRejectsNegativeEquityAndAmountIncludingFormulas() throws {

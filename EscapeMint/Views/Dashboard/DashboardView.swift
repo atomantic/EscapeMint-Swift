@@ -94,6 +94,42 @@ func dashboardMetricDescriptors(
     return items
 }
 
+func dashboardFundsSummaryDescriptors(
+    for portfolio: PortfolioMetrics
+) -> [DashboardMetricDescriptor] {
+    let canonicalTooltips = Dictionary(
+        uniqueKeysWithValues: dashboardMetricDescriptors(for: portfolio, cashFundCount: 0).map { ($0.label, $0.tooltip) }
+    )
+    return [
+        DashboardMetricDescriptor(
+            label: "Fund Size",
+            value: formatCurrency(portfolio.totalFundSize),
+            sub: "\(portfolio.funds.count) funds",
+            tooltip: canonicalTooltips["Total Fund Size"] ?? ""
+        ),
+        DashboardMetricDescriptor(
+            label: "Value",
+            value: formatCurrency(portfolio.totalValue),
+            sub: "\(portfolio.activeFunds) active",
+            tooltip: canonicalTooltips["Current Value"] ?? ""
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized",
+            value: formatCurrencySigned(portfolio.totalRealizedGains),
+            color: Color.gain(portfolio.totalRealizedGains, includingZero: false),
+            tooltip: canonicalTooltips["Realized Gain"] ?? "",
+            trend: MetricTrend.forValue(portfolio.totalRealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid",
+            value: formatCurrencySigned(portfolio.totalGainUsd),
+            color: Color.gain(portfolio.totalGainUsd),
+            tooltip: canonicalTooltips["Liquid Gain"] ?? "",
+            trend: MetricTrend.forValue(portfolio.totalGainUsd)
+        ),
+    ]
+}
+
 private struct MetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -458,52 +494,8 @@ struct DashboardView: View, SizeClassAware {
         !store.isLoaded || store.pendingFundCount > 0 || store.readError != nil
     }
 
-    @ViewBuilder
     private var loadingBanner: some View {
-        if let error = store.readError {
-            HStack {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Retry") {
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(ICloudSyncMonitor.shared.isSyncing)
-            }
-            .padding(12)
-            .cardStyle()
-        } else if !store.isLoaded {
-            EscapeMintLoadingBanner(
-                message: store.loadingPhase.message,
-                progress: store.funds.isEmpty ? nil : store.loadProgress,
-                loadedCount: store.loadedFundCount,
-                totalCount: store.funds.count
-            )
-        } else if store.pendingFundCount > 0 {
-            let unreadable = store.isICloud ? store.unreadableFundIds.sorted() : store.pendingFundIds.sorted()
-            let waiting = store.pendingFundCount - unreadable.count
-            if waiting > 0 {
-                EscapeMintLoadingBanner(
-                    message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
-                    progress: nil,
-                    loadedCount: store.funds.count,
-                    totalCount: store.funds.count + store.pendingFundCount
-                )
-            }
-            if !unreadable.isEmpty {
-                Label(
-                    "Couldn’t read \(unreadable.count) \(unreadable.count == 1 ? "fund" : "funds"). Check the fund files: \(unreadable.joined(separator: ", "))",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .cardStyle()
-            }
-        }
+        PortfolioStatusBanner(store: store)
     }
 
     @ViewBuilder
@@ -688,24 +680,20 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var iosFundsSummaryGrid: some View {
-        let p = filteredPortfolio
+        let descriptors = dashboardFundsSummaryDescriptors(for: filteredPortfolio)
         let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
-            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
-            MetricCard(
-                label: "Realized",
-                value: formatCurrencySigned(p.totalRealizedGains),
-                color: Color.gain(p.totalRealizedGains, includingZero: false),
-                trend: MetricTrend.forValue(p.totalRealizedGains)
-            )
-            MetricCard(
-                label: "Liquid",
-                value: formatCurrencySigned(p.totalGainUsd),
-                color: Color.gain(p.totalGainUsd),
-                trend: MetricTrend.forValue(p.totalGainUsd)
-            )
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
+            }
         }
         .padding(.horizontal)
     }
@@ -1234,15 +1222,17 @@ struct DashboardView: View, SizeClassAware {
         return columns
     }
 
-    private static let fundTableMinWidth: CGFloat = 960
+    private static let fundTableMinWidth: CGFloat = 1000
+
+    static let fundTableColumnSpecs: [(label: String, alignment: Alignment, minWidth: CGFloat)] = [
+        ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
+        ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
+        ("Realized APY", .trailing, 95), ("Liquid", .trailing, 100), ("Liquid APY", .trailing, 95),
+        ("Entries", .trailing, 55)
+    ]
 
     private var tableColumns: [(label: String, alignment: Alignment, minWidth: CGFloat)] {
-        [
-            ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
-            ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
-            ("R.APY", .trailing, 80), ("Liquid", .trailing, 100), ("L.APY", .trailing, 80),
-            ("Entries", .trailing, 55)
-        ]
+        Self.fundTableColumnSpecs
     }
 
     private var emptyState: some View {

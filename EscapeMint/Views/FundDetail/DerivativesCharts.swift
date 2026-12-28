@@ -126,7 +126,6 @@ struct ChartBoundsButton: View {
     @State private var showPopover = false
     @State private var minText = ""
     @State private var maxText = ""
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var fieldMinWidth: CGFloat = 90
     @ScaledMetric(relativeTo: .body) private var popoverMinWidth: CGFloat = 220
 

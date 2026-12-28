@@ -40,8 +40,6 @@ struct PortfolioEntry: TimelineEntry {
     let state: WidgetEntryState
     private let snapshot: WidgetSnapshot?
 
-    typealias EntryState = WidgetEntryState
-
     init(snapshot: WidgetSnapshot) {
         self.date = snapshot.updatedAt
         self.totalValue = snapshot.totalValue

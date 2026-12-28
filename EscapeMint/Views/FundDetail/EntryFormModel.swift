@@ -79,6 +79,12 @@ final class EntryFormModel {
     private var seededShares: String = ""
     private var didSeedStep2: Bool = false
     private var userEditedEquity: Bool = false
+    @ObservationIgnored private var cachedBaseFundState: (asOfDate: String, state: FundState)? = nil
+    @ObservationIgnored var todayDateProvider: () -> String = todayString
+
+    var cachedBaseFundStateDate: String? {
+        cachedBaseFundState?.asOfDate
+    }
 
     struct FormSnapshot: Equatable {
         var date: String
@@ -567,12 +573,26 @@ final class EntryFormModel {
         cashInterest = cleanNum(entry.cash_interest)
     }
 
+    private func baseFundState() -> FundState {
+        let asOfDate = todayDateProvider()
+        if let cached = cachedBaseFundState, cached.asOfDate == asOfDate {
+            return cached.state
+        }
+        let state = baseFundStateForLiveEquity(
+            fund: fundSnapshot,
+            externalCashAvailable: externalCashAvailable,
+            asOfDate: asOfDate
+        )
+        cachedBaseFundState = (asOfDate: asOfDate, state: state)
+        return state
+    }
+
     private func preliminaryDcaReference() -> Double {
         let last = prefilledEquityValue(for: existingEntries)
         if let rec = recommendationForLiveEquity(
             fund: fundSnapshot,
-            currentEquity: last,
-            externalCashAvailable: externalCashAvailable
+            baseState: baseFundState(),
+            currentEquity: last
         ), rec.amount > 0 {
             return rec.amount
         }
@@ -663,8 +683,8 @@ final class EntryFormModel {
         let eq = currentEquity
         let rec = recommendationForLiveEquity(
             fund: fundSnapshot,
-            currentEquity: eq,
-            externalCashAvailable: externalCashAvailable
+            baseState: baseFundState(),
+            currentEquity: eq
         )
         let recChanged = !didSeedStep2
             || rec?.action != liveRecommendation?.action
