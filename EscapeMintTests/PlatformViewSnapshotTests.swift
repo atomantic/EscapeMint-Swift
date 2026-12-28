@@ -157,6 +157,30 @@ final class PlatformViewSnapshotTests: XCTestCase {
         XCTAssertEqual(closedOnly.totalInterest, 10, accuracy: 0.001)
         XCTAssertEqual(closedOnly.liquidPL, 1_250, accuracy: 0.001)
         XCTAssertEqual(closedOnly.liquidPct, 0)
+        XCTAssertEqual(closedOnly.activeFundCount, 0)
+        XCTAssertEqual(closedOnly.totalFundCount, 1)
+        XCTAssertEqual(closedOnly.fundsSummaryText, "0 active / 1 total")
+    }
+
+    func testPlatformDetailSnapshotFundsSummaryTextMatchesActiveAndTotalCounts() {
+        let summaries = [
+            makeSummary(platform: "robinhood", ticker: "tqqq", status: .active, currentValue: 1_000),
+            makeSummary(platform: "robinhood", ticker: "spxl", status: nil, currentValue: 2_000),
+            makeSummary(platform: "robinhood", ticker: "soxl", status: .closed, currentValue: 0),
+        ]
+
+        let snapshot = PlatformDetailSnapshot.build(from: summaries, platform: "robinhood")
+        XCTAssertEqual(snapshot.activeFundCount, 2)
+        XCTAssertEqual(snapshot.totalFundCount, 3)
+        XCTAssertEqual(snapshot.fundsSummaryText, "2 active / 3 total")
+    }
+
+    func testPlatformDetailTableHeadersSpellOutRealizedAndLiquidAPY() {
+        XCTAssertTrue(PlatformDetailView.fundTableHeaders.contains("Realized APY"))
+        XCTAssertTrue(PlatformDetailView.fundTableHeaders.contains("Liquid APY"))
+        XCTAssertFalse(PlatformDetailView.fundTableHeaders.contains("R.APY"))
+        XCTAssertFalse(PlatformDetailView.fundTableHeaders.contains("L.APY"))
+        XCTAssertGreaterThanOrEqual(PlatformDetailView.fundTableMinWidth, 1000)
     }
 
     // MARK: - PlatformsView.buildPlatformInfos
