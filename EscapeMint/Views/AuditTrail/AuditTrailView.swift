@@ -394,9 +394,7 @@ struct AuditTrailView: View {
             }
             .frame(maxWidth: 180)
 
-            TextField("Search ticker...", text: $tickerSearch)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 200)
+            tickerFilterField(maxFieldWidth: 160)
 
             fromDateFilter
             toDateFilter
@@ -420,10 +418,28 @@ struct AuditTrailView: View {
     // MARK: - iOS Filters
 
     @ViewBuilder
+    private func tickerFilterField(maxFieldWidth: CGFloat? = nil) -> some View {
+        AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 6, verticalSpacing: 4) {
+            Text("Ticker")
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
+
+            TextField("", text: $tickerSearch, prompt: Text("Search ticker..."))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: maxFieldWidth)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Ticker")
+                .accessibilityHint("Filter audit entries by ticker symbol")
+        }
+    }
+
+    @ViewBuilder
     private var compactFilters: some View {
         VStack(spacing: 8) {
-            TextField("Search ticker...", text: $tickerSearch)
-                .textFieldStyle(.roundedBorder)
+            tickerFilterField(maxFieldWidth: .infinity)
 
             HStack(spacing: 8) {
                 Picker("Platform", selection: $platformFilter) {

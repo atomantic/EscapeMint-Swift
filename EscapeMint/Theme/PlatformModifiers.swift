@@ -31,13 +31,14 @@ func postAccessibilityAnnouncement(_ message: String, priority: ToastSeverity = 
 struct DebouncedErrorAnnouncementModifier: ViewModifier {
     let errorMessage: String?
     var delay: Duration = .milliseconds(600)
+    var announceInitial: Bool = false
 
     @State private var announcementTask: Task<Void, Never>?
     @State private var lastAnnouncedError: String?
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: errorMessage) { _, newError in
+            .onChange(of: errorMessage, initial: announceInitial) { _, newError in
                 announcementTask?.cancel()
                 announcementTask = nil
                 guard let newError, !newError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -60,8 +61,16 @@ struct DebouncedErrorAnnouncementModifier: ViewModifier {
 }
 
 extension View {
-    func debouncedErrorAnnouncement(_ errorMessage: String?, delay: Duration = .milliseconds(600)) -> some View {
-        modifier(DebouncedErrorAnnouncementModifier(errorMessage: errorMessage, delay: delay))
+    func debouncedErrorAnnouncement(
+        _ errorMessage: String?,
+        delay: Duration = .milliseconds(600),
+        announceInitial: Bool = false
+    ) -> some View {
+        modifier(DebouncedErrorAnnouncementModifier(
+            errorMessage: errorMessage,
+            delay: delay,
+            announceInitial: announceInitial
+        ))
     }
 }
 

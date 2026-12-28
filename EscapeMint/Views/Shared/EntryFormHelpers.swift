@@ -540,6 +540,14 @@ struct FormValidationBanner: View {
         self.onAction = { _ in onAction() }
     }
 
+    var announcementMessage: String? {
+        let messages = items
+            .map { $0.message.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !messages.isEmpty else { return nil }
+        return messages.joined(separator: " ")
+    }
+
     var body: some View {
         if !items.isEmpty {
             Section {
@@ -561,6 +569,7 @@ struct FormValidationBanner: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
             }
         }
     }
@@ -704,10 +713,11 @@ func guidedStepNumbersAreValid(
             return isValidNonNegativeFormulaInput(sharesForDca, locale: locale)
         }
     case 2:
+        guard action != .HOLD else { return true }
         if isCash {
             return isValidFormulaInput(actualAmount, locale: locale)
         }
-        if action != .HOLD && !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
+        if !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
             return false
         }
         if equityInput == .shares_price && !isValidFormulaInput(actualShares, locale: locale) {
@@ -716,15 +726,12 @@ func guidedStepNumbersAreValid(
         return true
     default:
         var syntaxFields = [
-            enteredEquity, sharesForDca, actualShares,
+            enteredEquity, sharesForDca,
             equityBeforeOverride,
             dividend, marginAvailable, marginBorrowed, cashInterest, fee,
         ]
-        if isCash || action != .HOLD {
-            syntaxFields.append(actualAmount)
-        }
         if action != .HOLD {
-            syntaxFields.append(equityAfterOverride)
+            syntaxFields += [actualAmount, actualShares, equityAfterOverride]
         }
         guard syntaxFields.allSatisfy({ isValidFormulaInput($0, locale: locale) }) else {
             return false
