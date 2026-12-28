@@ -75,9 +75,9 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ScaledMetric(relativeTo: .caption) private var allocationLabelMinWidth: CGFloat = 42
     @ScaledMetric(relativeTo: .caption) private var allocationPctMinWidth: CGFloat = 34
     #if os(macOS)
-    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 85
+    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 110
     #else
-    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 70
+    @ScaledMetric(relativeTo: .caption) private var styledSliderLabelMinWidth: CGFloat = 100
     #endif
     @ScaledMetric(relativeTo: .caption) private var styledSliderValueMinWidth: CGFloat = 72
 
@@ -624,15 +624,19 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
             styledSlider("Initial Cash", value: $draftConfig.initialCash,
                          range: 1000...100000, step: 1000,
+                         tip: DCAHelp.initialCash,
                          format: { formatCurrency($0) })
             styledSlider("Target APY", value: $draftConfig.targetAPY,
                          range: 0...1, step: 0.01,
+                         tip: DCAHelp.targetApy,
                          format: { "\(Int($0 * 100))%" })
             styledSlider("Min Profit", value: $draftConfig.minProfitUSD,
                          range: 0...5000, step: 50,
+                         tip: DCAHelp.minProfit,
                          format: { formatCurrency($0) })
             styledSlider("Cash APY", value: $draftConfig.cashAPY,
                          range: 0...0.10, step: 0.005,
+                         tip: DCAHelp.cashApy,
                          format: { String(format: "%.1f%%", $0 * 100) })
         }
         .frame(maxWidth: .infinity)
@@ -647,12 +651,15 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
             styledSlider("Min (\u{2265} target)", value: $draftConfig.inputMin,
                          range: 0...1000, step: 10,
+                         tip: DCAHelp.minDCA,
                          format: { formatCurrency($0) })
             styledSlider("Mid (< target)", value: $draftConfig.inputMid,
                          range: 0...1000, step: 10,
+                         tip: DCAHelp.midDCA,
                          format: { formatCurrency($0) })
             styledSlider("Max (\u{2264} \(Int(draftConfig.maxAtPct * 100))%)", value: $draftConfig.inputMax,
                          range: 0...1000, step: 10,
+                         tip: DCAHelp.maxDCA,
                          format: { formatCurrency($0) })
 
             let thresholdBinding = Binding<Double>(
@@ -661,6 +668,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             )
             styledSlider("Threshold", value: thresholdBinding,
                          range: 10...50, step: 5,
+                         tip: DCAHelp.maxThreshold,
                          format: { "-\(Int($0))%" })
         }
         .frame(maxWidth: .infinity)
@@ -836,13 +844,20 @@ struct BacktestConfigPanel: View, SizeClassAware {
     @ViewBuilder
     private func styledSlider(_ label: String, value: Binding<Double>,
                               range: ClosedRange<Double>, step: Double,
+                              tip: String? = nil,
                               format: @escaping (Double) -> String) -> some View {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(label)
-                        .font(.caption).foregroundStyle(.textMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if let tip {
+                        InfoTipLabel(label: label, tip: tip)
+                            .font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(label)
+                            .font(.caption).foregroundStyle(.textMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Spacer(minLength: 8)
                     Text(format(value.wrappedValue))
                         .font(.caption.monospaced()).foregroundStyle(.textSecondary)
@@ -857,10 +872,17 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
         } else {
             HStack(spacing: 4) {
-                Text(label)
-                    .font(.caption).foregroundStyle(.textMuted)
-                    .frame(minWidth: styledSliderLabelMinWidth, alignment: .leading)
-                    .lineLimit(1)
+                if let tip {
+                    InfoTipLabel(label: label, tip: tip)
+                        .font(.caption)
+                        .frame(minWidth: styledSliderLabelMinWidth, alignment: .leading)
+                        .lineLimit(1)
+                } else {
+                    Text(label)
+                        .font(.caption).foregroundStyle(.textMuted)
+                        .frame(minWidth: styledSliderLabelMinWidth, alignment: .leading)
+                        .lineLimit(1)
+                }
                 CompactSlider(value: manualEditBinding(value), range: range, step: step, tint: .mint) {
                     commitDraft()
                 }

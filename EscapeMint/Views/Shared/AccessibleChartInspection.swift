@@ -9,14 +9,7 @@ struct ChartReadoutLine: Equatable, Sendable {
     let label: String
     let value: String
     let color: Color
-    let style: ChartSeriesStyle?
-
-    init(label: String, value: String, color: Color, style: ChartSeriesStyle? = nil) {
-        self.label = label
-        self.value = value
-        self.color = color
-        self.style = style
-    }
+    let style: ChartSeriesStyle
 }
 
 // MARK: - Chart Hover Rule Line
@@ -205,33 +198,22 @@ struct ChartReadoutBanner: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder
     private func readoutSwatch(for line: ChartReadoutLine) -> some View {
-        if let style = line.style {
-            ZStack {
-                Path { path in
-                    path.move(to: CGPoint(x: 0, y: 4))
-                    path.addLine(to: CGPoint(x: 10, y: 4))
-                }
-                .stroke(line.color, style: StrokeStyle(lineWidth: style.lineWidth, dash: style.dash))
-                if let symbolName = style.symbol?.sfSymbolName {
-                    Image(systemName: symbolName)
-                        .font(.system(size: 5, weight: .bold))
-                        .foregroundStyle(line.color)
-                }
+        let style = line.style
+        return ZStack {
+            Path { path in
+                path.move(to: CGPoint(x: 0, y: 4))
+                path.addLine(to: CGPoint(x: 10, y: 4))
             }
-            .frame(width: 10, height: 8)
-            .accessibilityHidden(true)
-        } else {
-            Circle()
-                .fill(line.color)
-                .overlay {
-                    Circle()
-                        .stroke(Color.controlBorder, lineWidth: 0.75)
-                }
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
+            .stroke(line.color, style: StrokeStyle(lineWidth: style.lineWidth, dash: style.dash))
+            if let symbolName = style.symbol?.sfSymbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 5, weight: .bold))
+                    .foregroundStyle(line.color)
+            }
         }
+        .frame(width: 10, height: 8)
+        .accessibilityHidden(true)
     }
 }
 

@@ -243,7 +243,7 @@ struct EditFundView: View {
             }
         }
 
-        if !isCashFund(fund.config.fund_type) {
+        if features.supportsShares {
             Section {
                 Picker("Equity input", selection: $equityInput) {
                     Text("Direct (enter portfolio value)").tag(EquityInputMethod.direct)

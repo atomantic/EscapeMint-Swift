@@ -688,11 +688,12 @@ final class OnboardingAndImportTests: XCTestCase {
         await coordinator.performDirectoryImport(from: folderURL)
         XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
         XCTAssertTrue(coordinator.bannerMessage?.message.contains("No fund files found") == true)
-        XCTAssertFalse(coordinator.isShowingBanner)
+        XCTAssertTrue(coordinator.isPresentationSuppressed)
 
         // Unlocking unsuppresses presentation so the deferred error surfaces.
         coordinator.setPresentationSuppressed(false)
-        XCTAssertTrue(coordinator.isShowingBanner)
+        XCTAssertFalse(coordinator.isPresentationSuppressed)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
     }
 
     func testStaleFileImporterAndSameURLValidationResultsAreRejectedAfterLockUnlock() async {

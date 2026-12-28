@@ -101,42 +101,6 @@ struct DualSeriesChartMetadata: Equatable {
     }
 }
 
-struct PLChartMetadata: Equatable {
-    let hasNegative: Bool
-    let domain: ClosedRange<Double>
-
-    init(points: [PLPoint], bounds: ChartBounds?) {
-        let meta = DualSeriesChartMetadata(
-            points: points,
-            bounds: bounds,
-            isPercent: false,
-            primary: \.realized,
-            secondary: \.liquid
-        )
-        self.hasNegative = meta.hasNegative
-        self.domain = meta.domain
-    }
-}
-
-struct APYChartMetadata: Equatable {
-    let hasNegative: Bool
-    let effectiveBounds: ChartBounds?
-    let domain: ClosedRange<Double>
-
-    init(points: [APYPoint], bounds: ChartBounds?) {
-        let meta = DualSeriesChartMetadata(
-            points: points,
-            bounds: bounds,
-            isPercent: true,
-            primary: \.realizedAPY,
-            secondary: \.liquidAPY
-        )
-        self.hasNegative = meta.hasNegative
-        self.effectiveBounds = meta.effectiveBounds
-        self.domain = meta.domain
-    }
-}
-
 // MARK: - Chart Views
 
 struct ValueChartView: View {
@@ -211,9 +175,9 @@ struct ValueChartView: View {
                     .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                         let d = config.dollarDec
                         return [
-                            ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
-                            ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
-                            ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .chartGreen),
+                            ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint, style: .solid),
+                            ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple, style: .dotted),
+                            ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .chartGreen, style: .dashed),
                         ]
                     }
                 } else {
@@ -354,8 +318,8 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                     .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
                         [
-                            ChartReadoutLine(label: primary.label, value: formatValue(primary.value(pt)), color: primary.color),
-                            ChartReadoutLine(label: secondary.label, value: formatValue(secondary.value(pt)), color: secondary.color),
+                            ChartReadoutLine(label: primary.label, value: formatValue(primary.value(pt)), color: primary.color, style: primary.style),
+                            ChartReadoutLine(label: secondary.label, value: formatValue(secondary.value(pt)), color: secondary.color, style: secondary.style),
                         ]
                     }
                 } else {
@@ -475,6 +439,28 @@ struct CapturedProfitChartView: View {
     let version: Int
     @State private var points: [ProfitPoint]?
 
+    nonisolated static func readoutLines(
+        for point: ProfitPoint,
+        dollarDecimals: Int,
+        hasExtracted: Bool,
+        hasDividends: Bool,
+        hasInterest: Bool
+    ) -> [ChartReadoutLine] {
+        var lines: [ChartReadoutLine] = [
+            ChartReadoutLine(label: "Total", value: formatCurrency(point.total, decimals: dollarDecimals), color: .mint, style: .solid)
+        ]
+        if hasExtracted {
+            lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(point.cumExtracted, decimals: dollarDecimals), color: .mint, style: .solid))
+        }
+        if hasDividends {
+            lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(point.cumDividend, decimals: dollarDecimals), color: .chartGreen, style: .dashed))
+        }
+        if hasInterest {
+            lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(point.cumInterest, decimals: dollarDecimals), color: .chartAmber, style: .dotted))
+        }
+        return lines
+    }
+
     private func makeChartDescriptor(
         points: [ProfitPoint],
         hasExtracted: Bool,
@@ -566,12 +552,13 @@ struct CapturedProfitChartView: View {
                     .chartLegend(.hidden)
                     .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
-                        let dd = config.dollarDec
-                        var lines: [ChartReadoutLine] = []
-                        if hasExtracted { lines.append(ChartReadoutLine(label: "Extracted", value: formatCurrency(pt.cumExtracted, decimals: dd), color: .mint, style: .solid)) }
-                        if hasDividends { lines.append(ChartReadoutLine(label: "Dividends", value: formatCurrency(pt.cumDividend, decimals: dd), color: .chartGreen, style: .dashed)) }
-                        if hasInterest { lines.append(ChartReadoutLine(label: "Interest", value: formatCurrency(pt.cumInterest, decimals: dd), color: .chartAmber, style: .dotted)) }
-                        return lines
+                        Self.readoutLines(
+                            for: pt,
+                            dollarDecimals: config.dollarDec,
+                            hasExtracted: hasExtracted,
+                            hasDividends: hasDividends,
+                            hasInterest: hasInterest
+                        )
                     }
                 } else {
                     EMChartEmptyState()

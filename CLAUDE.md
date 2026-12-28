@@ -58,12 +58,13 @@ xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_iOS \
 xcodebuild test -project EscapeMint.xcodeproj -scheme EscapeMint_macOS \
   -only-testing:EscapeMintTests_macOS \
   -destination 'platform=macOS' -configuration Debug CODE_SIGNING_ALLOWED=NO -quiet
-./deploy.sh --help        # Show all deploy flags and usage
-./deploy.sh               # TestFlight deploy (iOS + macOS; runs per-platform tests, tags v<version>-b<build>)
-./deploy.sh --macos       # macOS-only deploy (runs EscapeMintTests_macOS + ~/Documents/funds isolation check)
-./deploy.sh --ios         # iOS-only deploy (runs EscapeMint_iOS tests)
-./deploy.sh --allow-dirty # Override clean git working tree check (logs dirty entry, skips git tag)
-./deploy.sh --skip-tests  # Skip pre-deploy tests
+./deploy.sh --help                    # Show all deploy flags and usage
+./deploy.sh                           # TestFlight deploy (iOS + macOS; enforces XcodeGen 2.46.0, runs unit tests, tags v<version>-b<build>)
+./deploy.sh --macos                   # macOS-only deploy (runs EscapeMintTests_macOS + ~/Documents/funds isolation check)
+./deploy.sh --ios                     # iOS-only deploy (runs EscapeMintTests_iOS unit tests)
+./deploy.sh --allow-dirty             # Override clean git working tree check (logs dirty entry, skips git tag)
+./deploy.sh --allow-xcodegen-mismatch # Downgrade XcodeGen 2.46.0 mismatch to warning (pre-commit hook may still fail commit)
+./deploy.sh --skip-tests              # Skip pre-deploy tests
 git push --follow-tags    # Push build-bump commit and annotated release tag
 ```
 

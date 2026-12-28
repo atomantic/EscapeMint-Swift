@@ -84,6 +84,15 @@ struct PlatformsView: View {
         }
     }
 
+    nonisolated static func shouldShowEmptyState(
+        isEmpty: Bool,
+        isLoaded: Bool,
+        pendingFundCount: Int,
+        readError: String?
+    ) -> Bool {
+        isEmpty && isLoaded && pendingFundCount == 0 && readError == nil
+    }
+
     private var currentPlatformInfos: [PlatformInfo] {
         if cachedRevision == store.revision {
             return cachedPlatformInfos
@@ -93,14 +102,21 @@ struct PlatformsView: View {
 
     var body: some View {
         let infos = currentPlatformInfos
+        let showEmptyState = Self.shouldShowEmptyState(
+            isEmpty: infos.isEmpty,
+            isLoaded: store.isLoaded,
+            pendingFundCount: store.pendingFundCount,
+            readError: store.readError
+        )
         return ScrollView {
             VStack(spacing: 16) {
                 #if os(macOS)
                 header(count: infos.count)
                 #endif
-                if infos.isEmpty {
+                PortfolioStatusBanner(store: store)
+                if showEmptyState {
                     emptyState
-                } else {
+                } else if !infos.isEmpty {
                     SampleDataBanner(
                         sampleFundCount: store.sampleFundCount,
                         isDismissed: $sampleDataBannerDismissed,
@@ -200,8 +216,10 @@ struct PlatformsView: View {
 
     @ViewBuilder
     private func platformList(_ infos: [PlatformInfo]) -> some View {
-        ForEach(infos) { info in
-            platformCard(info)
+        LazyVStack(spacing: 16) {
+            ForEach(infos) { info in
+                platformCard(info)
+            }
         }
     }
 

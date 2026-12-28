@@ -2,8 +2,112 @@ import SwiftUI
 
 /// Persists snoozed alert IDs stamped with their local calendar date so overdue
 /// reminders stay hidden for the rest of the day and automatically return the next day.
-enum DismissedAlertsStore {
-    static func calendarDayKey(for date: Date = Date(), calendar: Calendar = .current) -> String {
+@MainActor @Observable
+final class DismissedAlertsStore {
+    static let shared = DismissedAlertsStore(
+        notificationCenter: RuntimeEnvironment.isRunningUnitTests ? nil : .default
+    )
+
+    private(set) var dismissedIds: Set<String>
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let storageKey: String
+    @ObservationIgnored private let nowProvider: () -> Date
+    @ObservationIgnored private let calendarProvider: () -> Calendar
+    @ObservationIgnored private var dayChangeObserver: (any NSObjectProtocol)?
+    @ObservationIgnored var onChange: ((Set<String>) -> Void)?
+
+    init(
+        defaults: UserDefaults = .standard,
+        key: String = AppStorageKeys.dismissedAlerts,
+        now: @escaping () -> Date = Date.init,
+        calendar: @escaping () -> Calendar = { .current },
+        notificationCenter: NotificationCenter? = nil
+    ) {
+        self.defaults = defaults
+        self.storageKey = key
+        self.nowProvider = now
+        self.calendarProvider = calendar
+        self.dismissedIds = Self.load(from: defaults, key: key, now: now(), calendar: calendar())
+
+        if let notificationCenter {
+            dayChangeObserver = notificationCenter.addObserver(
+                forName: .NSCalendarDayChanged,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refresh()
+                }
+            }
+        }
+    }
+
+    func setDismissedIds(_ ids: Set<String>) {
+        guard ids != dismissedIds else { return }
+        dismissedIds = ids
+        Self.save(ids, to: defaults, key: storageKey, now: nowProvider(), calendar: calendarProvider())
+        onChange?(dismissedIds)
+    }
+
+    @discardableResult
+    func toggle(_ id: String) -> Bool {
+        var updated = dismissedIds
+        let snoozed = updated.insert(id).inserted
+        if !snoozed {
+            updated.remove(id)
+        }
+        setDismissedIds(updated)
+        return snoozed
+    }
+
+    func dismiss(_ id: String) {
+        var updated = dismissedIds
+        updated.insert(id)
+        setDismissedIds(updated)
+    }
+
+    func restore(_ id: String) {
+        var updated = dismissedIds
+        updated.remove(id)
+        setDismissedIds(updated)
+    }
+
+    func restore(ids: some Sequence<String>) {
+        var updated = dismissedIds
+        updated.subtract(ids)
+        setDismissedIds(updated)
+    }
+
+    /// Reloads snoozed IDs for the current calendar day, pruning any prior-day entries.
+    /// Returns `true` when the active dismissed set changed.
+    @discardableResult
+    func refresh(now: Date? = nil, calendar: Calendar? = nil) -> Bool {
+        let loaded = Self.load(
+            from: defaults,
+            key: storageKey,
+            now: now ?? nowProvider(),
+            calendar: calendar ?? calendarProvider()
+        )
+        guard loaded != dismissedIds else { return false }
+        dismissedIds = loaded
+        onChange?(dismissedIds)
+        return true
+    }
+
+    func unsnoozedCount(for actionableFunds: [ActionableFund]) -> Int {
+        Self.unsnoozedCount(for: actionableFunds, dismissedIds: dismissedIds)
+    }
+
+    nonisolated static func unsnoozedCount(
+        for actionableFunds: [ActionableFund],
+        dismissedIds: Set<String>
+    ) -> Int {
+        actionableFunds.reduce(0) { count, fund in
+            count + (dismissedIds.contains(fund.id) ? 0 : 1)
+        }
+    }
+
+    nonisolated static func calendarDayKey(for date: Date = Date(), calendar: Calendar = .current) -> String {
         let components = calendar.dateComponents([.year, .month, .day], from: date)
         return String(
             format: "%04d-%02d-%02d",
@@ -13,7 +117,7 @@ enum DismissedAlertsStore {
         )
     }
 
-    static func load(
+    nonisolated static func load(
         from defaults: UserDefaults = .standard,
         key: String = AppStorageKeys.dismissedAlerts,
         now: Date = Date(),
@@ -34,7 +138,7 @@ enum DismissedAlertsStore {
         return Set(active.keys)
     }
 
-    static func save(
+    nonisolated static func save(
         _ ids: Set<String>,
         to defaults: UserDefaults = .standard,
         key: String = AppStorageKeys.dismissedAlerts,
@@ -134,7 +238,7 @@ struct ActionableFundsBanner: View {
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        LazyHStack(spacing: 8) {
                             ForEach(visibleFunds) { af in
                                 ActionableFundCard(actionableFund: af, isDismissed: dismissedIds.contains(af.id)) {
                                     let wasSnoozed = dismissedIds.insert(af.id).inserted
