@@ -1188,9 +1188,8 @@ extension StorageFallbackTests {
         XCTAssertEqual(expectedCloudStats.fundCount, 3)
 
         let cloudURLBox = OSAllocatedUnfairLock<URL?>(initialState: nil)
-        let fm = SignedInICloudFileManager(localDocuments: localDocuments)
         let store = FundStore(
-            fileManager: fm,
+            fileManager: SignedInICloudFileManager(localDocuments: localDocuments),
             skipICloud: false,
             ubiquityURLProvider: { cloudURLBox.withLock { $0 } }
         )
@@ -1220,7 +1219,7 @@ extension StorageFallbackTests {
         // Verify testFundCount() also re-scans when storage switches mid-scan.
         let cloudURLBox2 = OSAllocatedUnfairLock<URL?>(initialState: nil)
         let store2 = FundStore(
-            fileManager: fm,
+            fileManager: SignedInICloudFileManager(localDocuments: localDocuments),
             skipICloud: false,
             ubiquityURLProvider: { cloudURLBox2.withLock { $0 } }
         )
