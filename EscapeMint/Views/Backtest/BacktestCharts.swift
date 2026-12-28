@@ -210,10 +210,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
-                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple),
-                    ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.green),
-                    ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.cyan),
+                    ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange, style: .solid),
+                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple, style: .dotted),
+                    ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.green, style: .dashDot),
+                    ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.cyan, style: .dashed),
                 ]
             }
         }
@@ -277,9 +277,9 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
-                    ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan),
-                    ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint),
+                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue, style: .solid),
+                    ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan, style: .dashed),
+                    ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint, style: .dotted),
                 ]
             }
         }
@@ -388,9 +388,9 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple),
-                    ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.orange),
-                    ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint),
+                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple, style: .solid),
+                    ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.orange, style: .dashed),
+                    ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint, style: .dotted),
                 ]
             }
         }

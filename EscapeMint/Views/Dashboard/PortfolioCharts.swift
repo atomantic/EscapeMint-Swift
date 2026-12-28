@@ -146,15 +146,70 @@ struct PortfolioAllocationChart: View {
         }
     }
 
+    nonisolated static func makeChartDescriptor(
+        categories: [(label: String, value: Double)]
+    ) -> LazyAccessibleChartDescriptor? {
+        guard !categories.isEmpty else { return nil }
+        let chartTitle = "Portfolio Allocation"
+        let summary = AccessibleChartDescriptor.categoricalSummary(
+            slices: categories,
+            yFormat: .currency(decimals: 2)
+        )
+        let key = AccessibleChartDescriptorKey(
+            title: chartTitle,
+            summary: summary,
+            pointCount: categories.count,
+            seriesCount: 1,
+            contentFingerprint: AccessibleChartContentFingerprint.categorical(slices: categories)
+        )
+        return LazyAccessibleChartDescriptor(key: key) {
+            AccessibleChartDescriptor.categorical(
+                title: chartTitle,
+                summary: summary,
+                categoryAxisTitle: "Category",
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                slices: categories
+            )
+        }
+    }
+
+    nonisolated static func categoryRowAccessibilityLabel(
+        label: String,
+        value: Double,
+        percentage: Double
+    ) -> String {
+        "\(label): \(formatCurrency(value)), \(formatPercent(percentage))"
+    }
+
+    nonisolated static func marginRowAccessibilityLabel(
+        available: Double,
+        borrowed: Double
+    ) -> String {
+        var parts = ["Margin Capacity: \(formatCurrency(available)) available"]
+        if borrowed > 0 {
+            parts.append("\(formatCurrency(borrowed)) used")
+        }
+        parts.append("Borrowing capacity from holdings (not an allocation)")
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         // Compute the category grouping once; `categories` builds a Dictionary(grouping:)
         // and was previously re-evaluated for every ForEach iteration and by `total`.
         let categories = self.categories
         let total = categories.reduce(0) { $0 + $1.value }
         let margin = marginStats
+        let descriptor = Self.makeChartDescriptor(
+            categories: categories.map { (label: $0.label, value: $0.value) }
+        )
         VStack(alignment: .leading, spacing: 8) {
             Text("Portfolio Allocation")
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
+                .accessibleChart(
+                    label: descriptor?.accessibilityLabel ?? "Portfolio Allocation. No allocation data.",
+                    lazyDescriptor: descriptor
+                )
 
             ForEach(categories.indices, id: \.self) { i in
                 let cat = categories[i]
@@ -199,7 +254,10 @@ struct PortfolioAllocationChart: View {
                             .frame(width: geo.size.width * pct, height: 6)
                     }
                     .frame(height: 6)
+                    .accessibilityHidden(true)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Self.categoryRowAccessibilityLabel(label: cat.label, value: cat.value, percentage: pct))
             }
 
             if margin.available > 0 || margin.borrowed > 0 {
@@ -250,9 +308,12 @@ struct PortfolioAllocationChart: View {
                         }
                     }
                     .frame(height: 6)
+                    .accessibilityHidden(true)
                     Text("Borrowing capacity from holdings (not an allocation)")
                         .font(.caption2).foregroundStyle(.textMuted)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Self.marginRowAccessibilityLabel(available: margin.available, borrowed: margin.borrowed))
             }
         }
         .padding(8)
@@ -282,6 +343,20 @@ struct AllocationPieChart: View {
         }
         let visible = Array(slices.prefix(maxCount))
         return (visible, slices.count - visible.count)
+    }
+
+    nonisolated static func legendRowAccessibilityLabel(
+        for slice: AllocationPieSlice,
+        total: Double
+    ) -> String {
+        let pct = total > 0 ? slice.value / total : 0
+        var parts = ["Rank \(slice.rank)"]
+        if let category = slice.category {
+            parts.append("\(category.displayName) category")
+        }
+        parts.append("\(slice.label): \(formatCurrency(slice.value))")
+        parts.append(formatPercent(pct))
+        return parts.joined(separator: ", ")
     }
 
     private var total: Double { slices.reduce(0) { $0 + $1.value } }
@@ -420,7 +495,10 @@ struct AllocationPieChart: View {
                                     .frame(width: geo.size.width * pct, height: 4)
                             }
                             .frame(height: 4)
+                            .accessibilityHidden(true)
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Self.legendRowAccessibilityLabel(for: slice, total: chartTotal))
                     }
                     if legend.omittedCount > 0 {
                         Text("+ \(legend.omittedCount) more")
@@ -521,11 +599,11 @@ private struct DashboardPerformanceChart: View {
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
-                    var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
+                    var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint, style: .solid)]
                     if let unrealized {
-                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange))
+                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange, style: .dashed))
                     }
-                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue))
+                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue, style: liquidStyle))
                     return lines
                 }
             } else {
@@ -629,8 +707,8 @@ struct DashboardValueChart: View {
                 .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
-                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
-                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange, style: .solid),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple, style: .dashed),
                     ]
                 }
             } else {
@@ -646,6 +724,7 @@ struct DashboardFundSizeChart: View {
     private let fundColors = Color.fundPalette
 
     nonisolated static let maxVisibleTickers = 5
+    nonisolated static let otherReadoutStyle = ChartSeriesStyle(dash: [2, 2], lineWidth: 1.5, symbol: .plus)
 
     nonisolated static func overflowTickerCount(for tickers: [String]) -> Int {
         max(0, tickers.count - maxVisibleTickers)
@@ -677,7 +756,8 @@ struct DashboardFundSizeChart: View {
                 ChartReadoutLine(
                     label: "Other (\(remaining.count) \(unit))",
                     value: formatCurrency(otherTotal),
-                    color: .textSecondary
+                    color: .textSecondary,
+                    style: otherReadoutStyle
                 )
             )
         }
@@ -836,8 +916,8 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                 .accessibleChartInspection(title: title, entries: data, lazyDescriptor: chartDescriptor) { pt in
                     let pair = values(pt)
                     return [
-                        ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint),
-                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .purple),
+                        ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint, style: .solid),
+                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .purple, style: .dashed),
                     ]
                 }
             } else {
