@@ -159,7 +159,9 @@ struct BacktestView: View, SizeClassAware {
             IntroGuideView(isPresented: $showIntroGuide)
         }
         .sheet(item: $fundCreationPreset) { preset in
-            CreateFundView(preset: preset) {}
+            CreateFundView(preset: preset) { fundId in
+                notifyFundCreated(id: fundId)
+            }
         }
     }
 

@@ -78,16 +78,23 @@ struct CreateFundView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .callout) private var macRowMinHeight: CGFloat = 34
-    let onCreated: () -> Void
+    private let store: FundDataStore?
     private let preset: FundCreationPreset?
+    let onCreated: (String) -> Void
+
+    private var activeStore: FundDataStore {
+        store ?? .shared
+    }
 
     @State private var platform: String
     @State private var ticker: String
     @State private var fundType: FundType
     @State private var category: FundCategory
     @State private var hasManuallySelectedCategory = false
+    @State private var didAutoFillCashTicker = false
     @State private var fields: FundFormFields
     @State private var cashBalance: String
+    @State private var platformCashApy: String
     @State private var selectedTab = 0
     @State private var isSaving = false
     @State private var hasEditedIdentity = false
@@ -98,6 +105,8 @@ struct CreateFundView: View {
 
     var manageCash: Bool { fields.manageCash }
     var cashBalanceInput: String { cashBalance }
+    var currentPlatform: String { platform }
+    var availablePlatforms: [String] { activeStore.platforms }
 
     private struct FormSnapshot: Equatable {
         var platform: String
@@ -106,6 +115,7 @@ struct CreateFundView: View {
         var category: FundCategory
         var fields: FundFormFields
         var cashBalance: String
+        var platformCashApy: String
     }
 
     private var currentSnapshot: FormSnapshot {
@@ -115,7 +125,8 @@ struct CreateFundView: View {
             fundType: fundType,
             category: category,
             fields: fields,
-            cashBalance: cashBalance
+            cashBalance: cashBalance,
+            platformCashApy: platformCashApy
         )
     }
 
@@ -129,16 +140,23 @@ struct CreateFundView: View {
         }
     }
 
-    init(initialPlatform: String = "", preset: FundCreationPreset? = nil, onCreated: @escaping () -> Void) {
-        self.onCreated = onCreated
+    init(
+        initialPlatform: String = "",
+        preset: FundCreationPreset? = nil,
+        store: FundDataStore? = nil,
+        onCreated: @escaping (String) -> Void
+    ) {
+        self.store = store
         self.preset = preset
-        let cleanPlatform = initialPlatform.lowercased().trimmingCharacters(in: .whitespaces)
+        self.onCreated = onCreated
+        let cleanPlatform = initialPlatform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let initialTicker = preset?.ticker ?? ""
         let initialFundType = preset?.fundType ?? .stock
         let initialCategory = preset?.category ?? .volatility
         let initialFields = preset?.fields ?? FundFormFields(defaultsFor: initialFundType)
         // Always keep real platform cash blank by default so simulated Backtest cash is never silently persisted.
         let initialCash = ""
+        let initialPlatformCashApy = cashApyDisplay(stored: fundTypeDefaults[.cash]?.cash_apy)
 
         _platform = State(initialValue: cleanPlatform)
         _ticker = State(initialValue: initialTicker)
@@ -146,13 +164,15 @@ struct CreateFundView: View {
         _category = State(initialValue: initialCategory)
         _fields = State(initialValue: initialFields)
         _cashBalance = State(initialValue: initialCash)
+        _platformCashApy = State(initialValue: initialPlatformCashApy)
         baselineSnapshot = FormSnapshot(
             platform: cleanPlatform,
             ticker: initialTicker,
             fundType: initialFundType,
             category: initialCategory,
             fields: initialFields,
-            cashBalance: initialCash
+            cashBalance: initialCash,
+            platformCashApy: initialPlatformCashApy
         )
     }
 
@@ -166,7 +186,7 @@ struct CreateFundView: View {
         let symbol = ticker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var ids = ["\(name)-\(symbol)"]
         if needsPlatformCash && !platformCashExists { ids.append("\(name)-cash") }
-        return FundDataStore.shared.creationConflict(for: ids)
+        return activeStore.creationConflict(for: ids)
     }
 
     private var platformAccessibilityHint: String {
@@ -203,7 +223,18 @@ struct CreateFundView: View {
     }
 
     private var extraOptionsChecks: [FundFormFields.NumericCheck] {
-        showPlatformCashField ? [.init(label: "Cash balance", value: cashBalance, kind: .decimal)] : []
+        guard showPlatformCashField else { return [] }
+        return [
+            .init(label: "Cash balance", value: cashBalance, kind: .nonNegativeDecimal),
+            .init(label: "Platform cash APY", value: platformCashApy, kind: .nonNegativeDecimal),
+        ]
+    }
+
+    private var directCashChecks: [FundFormFields.NumericCheck] {
+        [
+            .init(label: "Starting balance", value: cashBalance, kind: .nonNegativeDecimal),
+            .init(label: "Cash APY", value: fields.cashApy, kind: .nonNegativeDecimal),
+        ]
     }
 
     /// Invalid numeric field names grouped by tab (0 = DCA, 1 = Options).
@@ -243,8 +274,11 @@ struct CreateFundView: View {
 
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
     private var numericFieldsValid: Bool {
-        let extra = FundFormFields.validationPairs(for: extraOptionsChecks)
-        return fields.numericFieldsValid(isTradingFund: isTradingFund, extraChecks: extra)
+        if isTradingFund {
+            let extra = FundFormFields.validationPairs(for: extraOptionsChecks)
+            return fields.numericFieldsValid(isTradingFund: true, extraChecks: extra)
+        }
+        return directCashChecks.allSatisfy { isValidNumericInput($0.value, kind: $0.kind) }
     }
 
     private var isTradingFund: Bool { fundType.isTradingType }
@@ -253,7 +287,7 @@ struct CreateFundView: View {
     private var showPlatformCashField: Bool { needsPlatformCash && !platformCashExists && !platform.isEmpty }
 
     private var platformCashFundId: String? {
-        let store = FundDataStore.shared
+        let store = activeStore
         // A cash fund still downloading from iCloud exists too; never recreate it empty.
         return existingCashFundId(
             platform: platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
@@ -287,6 +321,24 @@ struct CreateFundView: View {
 
     nonisolated static func resolvedCategory(current: FundCategory, ticker: String, hasManualSelection: Bool) -> FundCategory {
         hasManualSelection ? current : autoCategory(for: ticker)
+    }
+
+    static func resolvedTickerForFundTypeChange(
+        currentTicker: String,
+        newType: FundType,
+        wasAutoFilledCash: Bool
+    ) -> (ticker: String, isAutoFilledCash: Bool) {
+        let trimmed = currentTicker.trimmingCharacters(in: .whitespacesAndNewlines)
+        if newType == .cash {
+            if trimmed.isEmpty {
+                return ("cash", true)
+            }
+            return (currentTicker, wasAutoFilledCash && trimmed.lowercased() == "cash")
+        }
+        if wasAutoFilledCash && trimmed.lowercased() == "cash" {
+            return ("", false)
+        }
+        return (currentTicker, false)
     }
 
     // MARK: - Shared Form Content
@@ -374,6 +426,7 @@ struct CreateFundView: View {
         .onChange(of: platform) { _, _ in
             hasEditedIdentity = true
         }
+        platformSuggestionChips(style: style)
         if style == .macCard { fundFormDivider }
         styledTextField(
             "Ticker",
@@ -387,6 +440,9 @@ struct CreateFundView: View {
         .autocorrectionDisabled()
         .onChange(of: ticker) { _, newTicker in
             hasEditedIdentity = true
+            if didAutoFillCashTicker && newTicker.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "cash" {
+                didAutoFillCashTicker = false
+            }
             category = Self.resolvedCategory(
                 current: category,
                 ticker: newTicker,
@@ -453,6 +509,15 @@ struct CreateFundView: View {
         }
         .onChange(of: fundType) { _, newType in
             fields.applyDefaults(for: newType)
+            let resolved = Self.resolvedTickerForFundTypeChange(
+                currentTicker: ticker,
+                newType: newType,
+                wasAutoFilledCash: didAutoFillCashTicker
+            )
+            didAutoFillCashTicker = resolved.isAutoFilledCash
+            if resolved.ticker != ticker {
+                ticker = resolved.ticker
+            }
             selectedTab = 0
         }
 
@@ -502,15 +567,119 @@ struct CreateFundView: View {
     }
 
     @ViewBuilder
+    private func platformSuggestionChips(style: FundFormStyle) -> some View {
+        let platforms = availablePlatforms
+        if !platforms.isEmpty {
+            let normalizedCurrent = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Existing platforms")
+                    .font(.caption)
+                    .foregroundStyle(.textSecondary)
+                FlowLayout(spacing: 6, lineSpacing: 6, alignment: .leading) {
+                    ForEach(platforms, id: \.self) { existingPlatform in
+                        let isSelected = normalizedCurrent == existingPlatform.lowercased()
+                        Button {
+                            platform = existingPlatform
+                            hasEditedIdentity = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.bold))
+                                        .accessibilityHidden(true)
+                                }
+                                Text(existingPlatform.capitalized)
+                                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            }
+                            .padding(.vertical, 5)
+                            .padding(.horizontal, 10)
+                            .background(isSelected ? Color.accentFill : Color.bgInput)
+                            .foregroundStyle(isSelected ? .onAccentFill : .textSecondary)
+                            .clipShape(.rect(cornerRadius: 6))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(isSelected ? Color.textPrimary.opacity(0.6) : .clear, lineWidth: 1.5)
+                            }
+                            .minAccessibleTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(existingPlatform.capitalized)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityHint("Selects \(existingPlatform.capitalized) as the platform")
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, style == .macCard ? 6 : 2)
+        }
+    }
+
+    @ViewBuilder
+    private func directCashSection(style: FundFormStyle) -> some View {
+        let defaultCashApyPlaceholder = cashApyDisplay(stored: fundTypeDefaults[.cash]?.cash_apy)
+        switch style {
+        case .grouped:
+            Section {
+                fundFormTipField(
+                    "Starting balance ($)",
+                    tip: "Initial cash balance for this fund. A positive amount records an initial deposit entry.",
+                    text: $cashBalance,
+                    placeholder: "0",
+                    kind: .nonNegativeDecimal,
+                    style: .grouped
+                )
+                fundFormTipField(
+                    "Cash APY (%)",
+                    tip: DCAHelp.cashApy,
+                    text: $fields.cashApy,
+                    placeholder: defaultCashApyPlaceholder,
+                    kind: .nonNegativeDecimal,
+                    style: .grouped
+                )
+            } header: {
+                Text("Cash Settings")
+            } footer: {
+                Text("A positive starting balance records an initial deposit entry.")
+            }
+        case .macCard:
+            fundFormTipField(
+                "Starting balance ($)",
+                tip: "Initial cash balance for this fund. A positive amount records an initial deposit entry.",
+                text: $cashBalance,
+                placeholder: "0",
+                kind: .nonNegativeDecimal,
+                style: .macCard
+            )
+            fundFormDivider
+            fundFormTipField(
+                "Cash APY (%)",
+                tip: DCAHelp.cashApy,
+                text: $fields.cashApy,
+                placeholder: defaultCashApyPlaceholder,
+                kind: .nonNegativeDecimal,
+                style: .macCard
+            )
+            Text("A positive starting balance records an initial deposit entry.")
+                .font(.caption)
+                .foregroundStyle(.textMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+        }
+    }
+
+    @ViewBuilder
     private func platformCashSection(style: FundFormStyle) -> some View {
         if showPlatformCashField {
+            let defaultCashApyPlaceholder = cashApyDisplay(stored: fundTypeDefaults[.cash]?.cash_apy)
             switch style {
             case .grouped:
                 Section {
-                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", style: .grouped)
+                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", kind: .nonNegativeDecimal, style: .grouped)
                     if let simulatedCash = preset?.simulatedInitialCash, simulatedCash > 0 {
                         simulatedCashHandoffNote(simulatedCash: simulatedCash, style: .grouped)
                     }
+                    fundFormTipField("Platform cash APY (%)", tip: DCAHelp.cashApy, text: $platformCashApy, placeholder: defaultCashApyPlaceholder, kind: .nonNegativeDecimal, style: .grouped)
                 } header: {
                     Text("Platform Cash")
                 } footer: {
@@ -520,10 +689,12 @@ struct CreateFundView: View {
                 fundFormDivider
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Platform Cash").font(.caption).fontWeight(.semibold).foregroundStyle(.textSecondary)
-                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", style: .macCard)
+                    fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", kind: .nonNegativeDecimal, style: .macCard)
                     if let simulatedCash = preset?.simulatedInitialCash, simulatedCash > 0 {
                         simulatedCashHandoffNote(simulatedCash: simulatedCash, style: .macCard)
                     }
+                    fundFormDivider
+                    fundFormTipField("Platform cash APY (%)", tip: DCAHelp.cashApy, text: $platformCashApy, placeholder: defaultCashApyPlaceholder, kind: .nonNegativeDecimal, style: .macCard)
                     Text("A cash fund will be created for \(platform) to track available cash.").font(.caption).foregroundStyle(.textMuted)
                 }
             }
@@ -532,7 +703,13 @@ struct CreateFundView: View {
 
     @ViewBuilder
     private func optionsContent(style: FundFormStyle) -> some View {
-        FundSellCashFormSection(fields: $fields, supportsMargin: getFeatures(fundType).supportsMargin, minProfitPlaceholder: "100", style: style)
+        FundSellCashFormSection(
+            fields: $fields,
+            supportsMargin: getFeatures(fundType).supportsMargin,
+            minProfitPlaceholder: "100",
+            cashApyPlaceholder: cashApyDisplay(stored: fundTypeDefaults[fundType]?.cash_apy),
+            style: style
+        )
         if style == .macCard { fundFormDivider }
         FundFallbackFormSection(fields: $fields, ticker: ticker, footer: Self.fallbackFooter, style: style)
         platformCashSection(style: style)
@@ -593,6 +770,8 @@ struct CreateFundView: View {
                             macPanel("DCA Strategy") { FundDCAFormSection(fields: $fields, useCreatePlaceholders: true, style: .macCard) }
                             macPanel("Options") { optionsContent(style: .macCard) }
                         }
+                    } else {
+                        macPanel("Cash Settings") { directCashSection(style: .macCard) }
                     }
                 }
                 .padding(20)
@@ -646,7 +825,11 @@ struct CreateFundView: View {
         Form {
             Section("Fund Identity") { fundIdentityFields(style: .grouped) }
             Section("Type & Category") { typeCategoryFields(style: .grouped) }
-            if isTradingFund { tabbedDCAOptions }
+            if isTradingFund {
+                tabbedDCAOptions
+            } else {
+                directCashSection(style: .grouped)
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("Create Fund")
@@ -671,6 +854,7 @@ struct CreateFundView: View {
         category: FundCategory,
         fields: FundFormFields,
         cashBalance: String,
+        platformCashApy: String = "",
         existingFunds: [FundData],
         today: String = todayString()
     ) -> [FundData] {
@@ -692,6 +876,7 @@ struct CreateFundView: View {
         if let v = parseIntegerInput(fields.intervalDays) { config.interval_days = max(0, v) }
         if let v = parseDecimalInput(fields.minProfit) { config.min_profit_usd = v }
         if parseDecimalInput(fields.maxAtPct) != nil { config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct) }
+        if let v = parseDecimalInput(fields.cashApy) { config.cash_apy = v / 100 }
         config.accumulate = fields.accumulate
         config.manage_cash = fields.manageCash
         if needsPlatformCash, let cashFundId = existingCashId {
@@ -700,11 +885,19 @@ struct CreateFundView: View {
         config.margin_enabled = fields.marginEnabled
         fields.applyFallback(to: &config, ticker: ticker, mode: .create(isTradingFund: isTradingFund))
 
+        var initialEntries: [FundEntry] = []
+        if fundType == .cash {
+            let startingBalance = parseDecimalInput(cashBalance) ?? 0
+            if startingBalance > 0 {
+                initialEntries = [FundEntry(date: today, value: startingBalance, cash: startingBalance, action: .DEPOSIT, amount: startingBalance, fund_size: startingBalance)]
+            }
+        }
+
         let fund = FundData(
             platform: cleanPlatform,
             ticker: cleanTicker,
             config: config,
-            entries: []
+            entries: initialEntries
         )
 
         var fundsToCreate = [fund]
@@ -713,6 +906,7 @@ struct CreateFundView: View {
             cashConfig.fund_type = .cash
             cashConfig.status = .active
             cashConfig.category = .liquidity
+            if let v = parseDecimalInput(platformCashApy) { cashConfig.cash_apy = v / 100 }
             let balance = parseDecimalInput(cashBalance) ?? 0
             var cashFund = FundData(platform: cleanPlatform, ticker: "cash", config: cashConfig, entries: [])
             if balance > 0 {
@@ -728,7 +922,7 @@ struct CreateFundView: View {
         guard canCreate, !isSaving else { return }
         isSaving = true
 
-        let store = FundDataStore.shared
+        let store = activeStore
         let fundsToCreate = Self.buildFundsToCreate(
             platform: platform,
             ticker: ticker,
@@ -736,13 +930,15 @@ struct CreateFundView: View {
             category: category,
             fields: fields,
             cashBalance: cashBalance,
+            platformCashApy: platformCashApy,
             existingFunds: store.funds + store.pendingFunds.values
         )
+        let createdFundId = fundsToCreate[0].id
 
         Task {
             let ok = await store.addFunds(fundsToCreate)
             if ok {
-                onCreated()
+                onCreated(createdFundId)
                 dismiss()
             } else {
                 isSaving = false
@@ -755,11 +951,11 @@ struct CreateFundView: View {
 
 #if DEBUG
 #Preview("CreateFund") {
-    CreateFundView(onCreated: {})
+    CreateFundView(onCreated: { _ in })
 }
 
 #Preview("CreateFund — Dark") {
-    CreateFundView(onCreated: {})
+    CreateFundView(onCreated: { _ in })
         .preferredColorScheme(.dark)
 }
 #endif
