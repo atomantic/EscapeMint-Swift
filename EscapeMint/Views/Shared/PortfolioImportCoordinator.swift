@@ -178,10 +178,6 @@ final class PortfolioImportCoordinator {
             && (pendingBackupFundCount != nil || pendingBackupCountFailed)
     }
 
-    var isShowingBanner: Bool {
-        !isPresentationSuppressed && bannerMessage != nil
-    }
-
     func setPresentationSuppressed(_ suppressed: Bool) {
         isPresentationSuppressed = suppressed
         if suppressed {

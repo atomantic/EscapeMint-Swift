@@ -35,7 +35,6 @@ struct BacktestView: View, SizeClassAware {
     private var result: BacktestResult? { cache.backtestResult }
     private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
     private var backtestError: BacktestError? { cache.backtestError }
-    private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
 
