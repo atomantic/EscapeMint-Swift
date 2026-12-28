@@ -1161,6 +1161,96 @@ extension StorageFallbackTests {
         let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
         XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
     }
+
+    func testOffActorStatsRescanWhenStorageSwitchesDuringScan() async throws {
+        let localDocuments = tempDir.appending(path: "Documents", directoryHint: .isDirectory)
+        let localFunds = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let iCloudRoot = tempDir.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let iCloudFunds = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: localFunds, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: iCloudFunds, withIntermediateDirectories: true)
+
+        // Seed 1 fund in local storage and 3 funds (including 2 test funds) in iCloud storage.
+        let localSeedStore = FundStore(fundsDirectory: localFunds)
+        try await localSeedStore.writeFund(recoveryFund("local-btc", value: 100))
+
+        let cloudSeedStore = FundStore(fundsDirectory: iCloudFunds)
+        let cloudFunds = [
+            FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto, status: .active),
+                     entries: [entry("2025-01-01", 1000)]),
+            FundData(platform: "coinbasetest", ticker: "eth", config: FundConfig(fund_type: .crypto, status: .active),
+                     entries: [entry("2025-01-01", 2000)]),
+            FundData(platform: "robinhoodtest", ticker: "tqqq", config: FundConfig(fund_type: .stock, status: .active),
+                     entries: [entry("2025-01-01", 3000)]),
+        ]
+        try await cloudSeedStore.writeFunds(cloudFunds)
+        let expectedCloudStats = await cloudSeedStore.dataStats()
+        XCTAssertEqual(expectedCloudStats.fundCount, 3)
+
+        let cloudURLBox = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let fm = SignedInICloudFileManager(localDocuments: localDocuments)
+        let store = FundStore(
+            fileManager: fm,
+            skipICloud: false,
+            ubiquityURLProvider: { cloudURLBox.withLock { $0 } }
+        )
+        await store.resolveStorageLocation()
+        XCTAssertFalse(store.isICloud, "store should start on local fallback while ubiquity URL is nil")
+
+        // Switch storage to iCloud the first time dataStats() suspends mid-scan.
+        let switchedForStats = OSAllocatedUnfairLock(initialState: false)
+        await store.setOnStatsScanSuspend {
+            let shouldSwitch = switchedForStats.withLock { already -> Bool in
+                if already { return false }
+                already = true
+                return true
+            }
+            if shouldSwitch {
+                cloudURLBox.withLock { $0 = iCloudRoot }
+                _ = await store.retryICloudIfNeeded(maxAttempts: 1, delay: .zero)
+            }
+        }
+
+        let stats = await store.dataStats()
+        await store.setOnStatsScanSuspend(nil)
+        XCTAssertTrue(store.isICloud)
+        XCTAssertEqual(stats.fundCount, 3, "dataStats() must re-scan the active iCloud directory after a mid-scan switch")
+        XCTAssertEqual(stats.totalBytes, expectedCloudStats.totalBytes)
+
+        // Verify testFundCount() also re-scans when storage switches mid-scan.
+        let cloudURLBox2 = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let store2 = FundStore(
+            fileManager: fm,
+            skipICloud: false,
+            ubiquityURLProvider: { cloudURLBox2.withLock { $0 } }
+        )
+        await store2.resolveStorageLocation()
+        XCTAssertFalse(store2.isICloud)
+
+        let switchedForTestCount = OSAllocatedUnfairLock(initialState: false)
+        await store2.setOnStatsScanSuspend {
+            let shouldSwitch = switchedForTestCount.withLock { already -> Bool in
+                if already { return false }
+                already = true
+                return true
+            }
+            if shouldSwitch {
+                cloudURLBox2.withLock { $0 = iCloudRoot }
+                _ = await store2.retryICloudIfNeeded(maxAttempts: 1, delay: .zero)
+            }
+        }
+
+        let testCount = await store2.testFundCount()
+        await store2.setOnStatsScanSuspend(nil)
+        XCTAssertTrue(store2.isICloud)
+        XCTAssertEqual(testCount, 2, "testFundCount() must re-scan the active iCloud directory after a mid-scan switch")
+    }
+}
+
+private final class SignedInICloudFileManager: LocalDocumentsFileManager {
+    override var ubiquityIdentityToken: (any NSCoding & NSCopying & NSObjectProtocol)? {
+        NSString(string: "test-icloud-token")
+    }
 }
 
 private final class MigrationFileCounts: Sendable {

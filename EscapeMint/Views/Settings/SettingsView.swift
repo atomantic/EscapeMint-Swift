@@ -18,8 +18,7 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var appearance = AppearanceManager.shared
     private var store: FundDataStore { .shared }
-    @State private var fundCount = 0
-    @State private var dataSize = "..."
+    @State private var statsRefresher = SettingsStatsRefresher()
     @State private var importCoordinator = PortfolioImportCoordinator()
     @State private var exportCoordinator = BackupExportCoordinator()
     @State private var activity = DataActivityTracker.shared
@@ -27,7 +26,6 @@ struct SettingsView: View {
     @State private var showClearConfirm = false
     @State private var showLoadTestConfirm = false
     @State private var showRemoveTestConfirm = false
-    @State private var testFundCount = 0
     @AppStorage(AppStorageKeys.showIntroOnLaunch) var showIntroOnLaunch = false
     @AppStorage(AppStorageKeys.advancedTools) var advancedToolsEnabled = false
     @AppStorage(AppStorageKeys.advancedEntryMode) var advancedEntryMode = false
@@ -46,22 +44,8 @@ struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
     #endif
 
-    private struct StatsRefreshKey: Equatable {
-        let revision: Int
-        let isICloud: Bool
-        #if os(iOS)
-        let selectedTab: SettingsTab
-        #endif
-    }
-
-    @State private var lastStatsRevision: Int?
-
-    private var statsRefreshKey: StatsRefreshKey {
-        #if os(iOS)
-        StatsRefreshKey(revision: store.revision, isICloud: store.isICloud, selectedTab: selectedTab)
-        #else
-        StatsRefreshKey(revision: store.revision, isICloud: store.isICloud)
-        #endif
+    private var statsRefreshKey: SettingsStatsRefreshKey {
+        SettingsStatsRefreshKey.make(from: store, isDataTabVisible: shouldRefreshDataStats)
     }
 
     private var shouldRefreshDataStats: Bool {
@@ -80,12 +64,11 @@ struct SettingsView: View {
         tabContainer
             .task { await notifications.checkAuthorization() }
             .task(id: statsRefreshKey) {
-                guard store.hasSyncedSummaries else { return }
-                await refreshStats()
+                await statsRefresher.refreshIfNeeded(from: store, isDataTabVisible: shouldRefreshDataStats)
             }
             .onAppear {
                 importCoordinator.onImportCompleted = {
-                    if store.revision == lastStatsRevision {
+                    if statsRefresher.lastCompletedKey == statsRefreshKey {
                         await refreshStats()
                     }
                 }
@@ -154,13 +137,13 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Load Test Data") { loadTestData() }
             } message: {
-                Text("This will create 5 demo funds simulating DCA investing over 5 years:\n\n\u{2022} coinbasetest-btc (Bitcoin)\n\u{2022} robinhoodtest-tqqq (3x Nasdaq ETF)\n\u{2022} robinhoodtest-spxl (3x S&P 500 ETF)\n\u{2022} Plus cash funds for each platform\(testFundCount > 0 ? "\n\nExisting test funds will be replaced." : "")")
+                Text("This will create 5 demo funds simulating DCA investing over 5 years:\n\n\u{2022} coinbasetest-btc (Bitcoin)\n\u{2022} robinhoodtest-tqqq (3x Nasdaq ETF)\n\u{2022} robinhoodtest-spxl (3x S&P 500 ETF)\n\u{2022} Plus cash funds for each platform\(statsRefresher.testFundCount > 0 ? "\n\nExisting test funds will be replaced." : "")")
             }
             .alert("Remove Test Data?", isPresented: $showRemoveTestConfirm) {
                 Button("Cancel", role: .cancel) {}
                 Button("Remove", role: .destructive) { removeTestData() }
             } message: {
-                Text("This will delete all \(testFundCount) test \(testFundCount == 1 ? "fund" : "funds") (coinbasetest, robinhoodtest platforms). Your real funds will not be affected.")
+                Text("This will delete all \(statsRefresher.testFundCount) test \(statsRefresher.testFundCount == 1 ? "fund" : "funds") (coinbasetest, robinhoodtest platforms). Your real funds will not be affected.")
             }
             .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
     }
@@ -339,8 +322,8 @@ struct SettingsView: View {
     private var dataSections: some View {
         Section("Storage") {
             LabeledContent("Location", value: store.isICloud ? "iCloud Drive" : "Local")
-            LabeledContent("Funds", value: "\(fundCount)")
-            LabeledContent("Data Size", value: dataSize)
+            LabeledContent("Funds", value: "\(statsRefresher.fundCount)")
+            LabeledContent("Data Size", value: statsRefresher.dataSize)
             if let error = store.readError {
                 InlineFeedbackView(message: error, severity: .error)
             } else if store.pendingFundCount > 0 {
@@ -418,7 +401,7 @@ struct SettingsView: View {
                 )
             }
             .disabled(isDataBusy)
-            if testFundCount > 0 {
+            if statsRefresher.testFundCount > 0 {
                 Button(role: .destructive) {
                     showRemoveTestConfirm = true
                 } label: {
@@ -441,7 +424,7 @@ struct SettingsView: View {
                     isActive: activity.activeOperation == .clearAllData
                 )
             }
-            .disabled(fundCount == 0 || isDataBusy)
+            .disabled(statsRefresher.fundCount == 0 || isDataBusy)
         }
 
         Section {
@@ -575,9 +558,9 @@ struct SettingsView: View {
 
     private func syncWithICloud() {
         Task {
-            let revisionBefore = store.revision
+            let keyBefore = statsRefreshKey
             await ICloudSyncMonitor.shared.syncNow()
-            if store.revision == revisionBefore {
+            if statsRefreshKey == keyBefore {
                 await refreshStats()
             }
             let message = ICloudSyncMonitor.manualSyncStatusMessage(
@@ -610,15 +593,7 @@ struct SettingsView: View {
     }
 
     private func refreshStats() async {
-        guard shouldRefreshDataStats else { return }
-        let revisionAtStart = store.revision
-        let stats = await FundDataStore.shared.dataStats()
-        let testCount = await FundDataStore.shared.testFundCount()
-        guard !Task.isCancelled else { return }
-        fundCount = stats.fundCount
-        dataSize = stats.formattedSize
-        testFundCount = testCount
-        lastStatsRevision = revisionAtStart
+        await statsRefresher.refresh(from: store, isDataTabVisible: shouldRefreshDataStats)
     }
 
     private func handleWelcomeDismiss() {
@@ -711,10 +686,10 @@ struct SettingsView: View {
 
     private func executeLoadTestData() async {
         do {
-            let revisionBefore = store.revision
+            let keyBefore = statsRefreshKey
             let count = try await FundDataStore.shared.loadTestData()
             UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-            if store.revision == revisionBefore {
+            if statsRefreshKey == keyBefore {
                 await refreshStats()
             }
             presentBanner("Created \(count) test \(count == 1 ? "fund" : "funds") with simulated DCA history", severity: .success)
@@ -733,9 +708,9 @@ struct SettingsView: View {
     private func removeTestData() {
         runDataOperation(.removeTestData) {
             do {
-                let revisionBefore = store.revision
+                let keyBefore = statsRefreshKey
                 let count = try await FundDataStore.shared.deleteTestFunds()
-                if store.revision == revisionBefore {
+                if statsRefreshKey == keyBefore {
                     await refreshStats()
                 }
                 presentBanner("Removed \(count) test \(count == 1 ? "fund" : "funds")", severity: .success)
@@ -763,9 +738,9 @@ struct SettingsView: View {
     private func clearDataWithBackup() {
         runDataOperation(.clearAllData) {
             do {
-                let revisionBefore = store.revision
+                let keyBefore = statsRefreshKey
                 let result = try await FundDataStore.shared.clearAllDataWithBackup()
-                if store.revision == revisionBefore {
+                if statsRefreshKey == keyBefore {
                     await refreshStats()
                 }
                 if let backupURL = result.backupURL {

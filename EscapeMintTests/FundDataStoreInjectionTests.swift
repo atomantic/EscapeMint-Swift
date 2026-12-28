@@ -153,6 +153,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var dataStatsCallCount = 0
             var testFundCountCallCount = 0
             var unreadableEntryIds: Set<String> = []
+            var cloudEnabled = false
+            var failDirectoryReads = false
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
             var events: [String] = []
@@ -161,7 +163,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let batchPersistenceGate: BatchPersistenceGate?
         private let writePersistenceGate: BatchPersistenceGate?
         private let resolveGate: BatchPersistenceGate?
-        let cloudEnabled: Bool
+        private let dataStatsGate: BatchPersistenceGate?
         let failRenames: Bool
         /// Holds a failing rename, and makes every later directory read fail.
         let renameGate: BatchPersistenceGate?
@@ -172,6 +174,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         init(seed: [FundData] = [], batchPersistenceGate: BatchPersistenceGate? = nil,
              writePersistenceGate: BatchPersistenceGate? = nil,
              resolveGate: BatchPersistenceGate? = nil,
+             dataStatsGate: BatchPersistenceGate? = nil,
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
              downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false,
              renameGate: BatchPersistenceGate? = nil,
@@ -182,13 +185,14 @@ final class FundDataStoreInjectionTests: XCTestCase {
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
-            self.cloudEnabled = cloudEnabled
+            self.dataStatsGate = dataStatsGate
             self.readGate = readGate
             self.downloadRequested = downloadRequested
             self.entryReadDelay = entryReadDelay
             lock.withLock { state in
                 for fund in seed { state.funds[fund.id] = fund }
                 state.unreadableEntryIds = unreadableEntryIds
+                state.cloudEnabled = cloudEnabled
             }
         }
 
@@ -217,10 +221,12 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func overwriteStoredFund(_ fund: FundData) { lock.withLock { $0.funds[fund.id] = fund } }
         /// Simulate a deletion made elsewhere (another device) by removing a stored fund.
         func removeStoredFund(_ id: String) { lock.withLock { _ = $0.funds.removeValue(forKey: id) } }
+        func setCloudEnabled(_ enabled: Bool) { lock.withLock { $0.cloudEnabled = enabled } }
+        func setFailDirectoryReads(_ fail: Bool) { lock.withLock { $0.failDirectoryReads = fail } }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
-        // iCloud lifecycle: this fake is purely local, so it always reports "no iCloud".
-        nonisolated var isICloud: Bool { cloudEnabled }
+        // iCloud lifecycle: this fake is purely local unless `cloudEnabled` is set.
+        nonisolated var isICloud: Bool { lock.withLock { $0.cloudEnabled } }
         nonisolated func hasDownloadedFundFiles(id: String) -> Bool { false }
         nonisolated func requestPendingICloudDownloads() {
             lock.withLock { state in
@@ -271,7 +277,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
         }
         func readFundDirectory() async throws -> FundDirectorySnapshot {
-            if renameGate != nil { throw CocoaError(.fileReadUnknown) }
+            if renameGate != nil || lock.withLock({ $0.failDirectoryReads }) {
+                throw CocoaError(.fileReadUnknown)
+            }
             return lock.withLock { state in
                 state.readAllCount += 1
                 state.events.append("readFundDirectory")
@@ -435,11 +443,15 @@ final class FundDataStoreInjectionTests: XCTestCase {
         // exercise these paths, so they return inert in-memory results derived from the
         // seeded map — enough to satisfy the protocol without touching the filesystem.
         func dataStats() async -> FundStore.DataStats {
-            lock.withLock { state in
+            let snapshot = lock.withLock { state -> FundStore.DataStats in
                 state.dataStatsCallCount += 1
                 state.events.append("dataStats")
-                return FundStore.DataStats(fundCount: state.funds.count, totalBytes: 0)
+                return FundStore.DataStats(fundCount: state.funds.count, totalBytes: state.funds.count * 512)
             }
+            if let dataStatsGate {
+                await dataStatsGate.hold()
+            }
+            return snapshot
         }
         func testFundCount() async -> Int {
             lock.withLock { state in
@@ -1403,5 +1415,156 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let preflightCount = await store.currentFundCount()
         XCTAssertEqual(preflightCount, 100)
         XCTAssertEqual(fake.dataStatsCallCount, 1, "backup preflight must not scan disk when loaded")
+    }
+
+    func testLoadedNoOpFullAndTargetedReloadKeepSummariesSyncedAndRefreshSettings() async {
+        let realA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let realB = makeFund(platform: "robinhood", ticker: "tqqq", entries: sampleEntries())
+        let testFund = makeFund(platform: "coinbasetest", ticker: "eth", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [realA, realB, testFund])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+        let revisionAfterLoad = store.revision
+        XCTAssertTrue(store.hasSyncedSummaries)
+        XCTAssertTrue(store.hasSettledHealthyState)
+
+        // Ordinary no-op full reload must keep hasSyncedSummaries true and allow Settings refresh.
+        await store.reload()
+        XCTAssertEqual(store.revision, revisionAfterLoad, "no-op full reload should not bump revision")
+        XCTAssertTrue(store.hasSyncedSummaries, "no-op full reload must restore settled summaries state")
+        XCTAssertTrue(store.hasSettledHealthyState)
+
+        let fullReloadRefresher = SettingsStatsRefresher()
+        let fullKey = SettingsStatsRefreshKey.make(from: store)
+        XCTAssertTrue(fullKey.shouldAutoRefresh)
+        await fullReloadRefresher.refreshIfNeeded(from: store)
+        XCTAssertEqual(fullReloadRefresher.fundCount, 3)
+        XCTAssertEqual(fullReloadRefresher.testFundCount, 1)
+        XCTAssertNotEqual(fullReloadRefresher.dataSize, "...")
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+        XCTAssertEqual(fake.testFundCountCallCount, 0)
+
+        // Ordinary no-op targeted reload must also keep hasSyncedSummaries true and allow Settings refresh.
+        await store.reload(fundIds: [realA.id])
+        XCTAssertEqual(store.revision, revisionAfterLoad, "no-op targeted reload should not bump revision")
+        XCTAssertTrue(store.hasSyncedSummaries, "no-op targeted reload must restore settled summaries state")
+        XCTAssertTrue(store.hasSettledHealthyState)
+
+        let targetedReloadRefresher = SettingsStatsRefresher()
+        let targetedKey = SettingsStatsRefreshKey.make(from: store)
+        XCTAssertTrue(targetedKey.shouldAutoRefresh)
+        await targetedReloadRefresher.refreshIfNeeded(from: store)
+        XCTAssertEqual(targetedReloadRefresher.fundCount, 3)
+        XCTAssertEqual(targetedReloadRefresher.testFundCount, 1)
+        XCTAssertEqual(fake.dataStatsCallCount, 2)
+        XCTAssertEqual(fake.testFundCountCallCount, 0)
+    }
+
+    func testSettingsRefresherPreservesDiskFallbackOnReadErrorAndUnsettledState() async {
+        let realFund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let testFund = makeFund(platform: "coinbasetest", ticker: "btc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [realFund, testFund])
+        let store = FundDataStore(store: fake)
+
+        // Before initial load (unsettled): Settings still falls back to disk stats.
+        XCTAssertFalse(store.isLoaded)
+        XCTAssertFalse(store.hasSyncedSummaries)
+        let unsettledRefresher = SettingsStatsRefresher()
+        XCTAssertTrue(SettingsStatsRefreshKey.make(from: store).shouldAutoRefresh)
+        await unsettledRefresher.refreshIfNeeded(from: store)
+        XCTAssertEqual(unsettledRefresher.fundCount, 2)
+        XCTAssertEqual(unsettledRefresher.testFundCount, 1)
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+        XCTAssertEqual(fake.testFundCountCallCount, 1)
+
+        // Load cleanly, then fail a reload to enter readError state.
+        await store.loadIfNeeded()
+        fake.setFailDirectoryReads(true)
+        await store.reload()
+        XCTAssertNotNil(store.readError)
+        XCTAssertFalse(store.hasSyncedSummaries)
+        XCTAssertFalse(store.hasSettledHealthyState)
+
+        // readError must preserve disk stats fallback for Settings, currentFundCount, and testFundCount.
+        let errorKey = SettingsStatsRefreshKey.make(from: store)
+        XCTAssertTrue(errorKey.hasReadError)
+        XCTAssertTrue(errorKey.shouldAutoRefresh)
+
+        let errorRefresher = SettingsStatsRefresher()
+        await errorRefresher.refreshIfNeeded(from: store)
+        XCTAssertEqual(errorRefresher.fundCount, 2)
+        XCTAssertEqual(errorRefresher.testFundCount, 1)
+        XCTAssertEqual(fake.dataStatsCallCount, 2)
+        XCTAssertEqual(fake.testFundCountCallCount, 2)
+
+        let fallbackBackupCount = await store.currentFundCount()
+        XCTAssertEqual(fallbackBackupCount, 2)
+        XCTAssertEqual(fake.dataStatsCallCount, 3,
+                       "currentFundCount() must fall back to disk when readError is set")
+    }
+
+    func testCurrentFundCountRequiresHealthySettledStateDuringInFlightMutation() async {
+        let fund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], batchPersistenceGate: gate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let writeTask = Task {
+            await store.appendEntries(writes: [
+                (fundId: fund.id, entry: FundEntry(date: "2025-02-01", value: 1300, action: .HOLD))
+            ])
+        }
+        await gate.waitUntilHeld()
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertEqual(store.pendingFundCount, 0)
+        XCTAssertNil(store.readError)
+        XCTAssertFalse(store.hasSyncedSummaries)
+        XCTAssertFalse(store.hasSettledHealthyState)
+
+        // Unsettled mutation must fall back to store.dataStats().fundCount.
+        let unsettledCount = await store.currentFundCount()
+        XCTAssertEqual(unsettledCount, 1)
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+
+        await gate.release()
+        _ = await writeTask.value
+        XCTAssertTrue(store.hasSettledHealthyState)
+
+        // Settled healthy state uses in-memory funds.count with no additional disk scan.
+        let settledCount = await store.currentFundCount()
+        XCTAssertEqual(settledCount, 1)
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+    }
+
+    func testSettingsRefresherFencesStaleAsyncResultWhenStateChangesMidScan() async {
+        let fundA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fundB = makeFund(platform: "robinhood", ticker: "tqqq", entries: sampleEntries())
+        let statsGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fundA, fundB], dataStatsGate: statsGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let refresher = SettingsStatsRefresher()
+        let staleRefresh = Task {
+            await refresher.refreshIfNeeded(from: store)
+        }
+        await statsGate.waitUntilHeld()
+
+        // Mutate store while the earlier scan is suspended mid-flight.
+        let fundC = makeFund(platform: "coinbasetest", ticker: "eth", entries: sampleEntries())
+        await store.addFund(fundC)
+
+        // Release the paused scan; its stale 2-fund snapshot must be discarded.
+        await statsGate.release()
+        await staleRefresh.value
+        XCTAssertEqual(refresher.fundCount, 0, "stale scan result must not commit after store state changed")
+        XCTAssertNil(refresher.lastCompletedKey)
+
+        // A fresh scan against the current key commits the up-to-date 3-fund stats.
+        await refresher.refreshIfNeeded(from: store)
+        XCTAssertEqual(refresher.fundCount, 3)
+        XCTAssertEqual(refresher.testFundCount, 1)
+        XCTAssertEqual(refresher.lastCompletedKey, SettingsStatsRefreshKey.make(from: store))
     }
 }
