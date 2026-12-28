@@ -239,8 +239,10 @@ final class FundDataStore {
     /// state without the store reaching into Services / ChartCache / AppKit itself.
     struct RecomputeContext: Sendable {
         let funds: [FundData]
-        let actionableCount: Int
+        let actionableFunds: [ActionableFund]
         let fundVersions: [String: Int]
+
+        var actionableCount: Int { actionableFunds.count }
     }
 
     private var recomputeObservers: [@MainActor (RecomputeContext) -> Void] = []
@@ -1763,7 +1765,7 @@ final class FundDataStore {
         // debounced services side effects, the macOS dock badge). The store no longer
         // references ChartCache / Services / AppKit directly. Observers own their own
         // debounce + cancellation.
-        let context = RecomputeContext(funds: funds, actionableCount: actionableFunds.count, fundVersions: fundVersions)
+        let context = RecomputeContext(funds: funds, actionableFunds: actionableFunds, fundVersions: fundVersions)
         for observer in recomputeObservers { observer(context) }
     }
 
