@@ -461,8 +461,49 @@ final class EntryFormModel {
         )
     }
 
+    /// Action-specific validation error for derivatives entries (`nil` when required fields are valid).
+    var derivativesValidationError: String? {
+        derivativesValidationError(amountOverride: nil)
+    }
+
+    private func derivativesValidationError(amountOverride: String?) -> String? {
+        guard isDerivatives else { return nil }
+        let amtText = (amountOverride ?? amount).trimmingCharacters(in: .whitespaces)
+        switch action {
+        case .BUY, .SELL:
+            let contractsTrimmed = contracts.trimmingCharacters(in: .whitespaces)
+            if contractsTrimmed.isEmpty || !isValidFormulaInput(contractsTrimmed) || parseFormulaValue(contractsTrimmed) <= 0 {
+                return "Enter positive contracts, price, and amount to save."
+            }
+            let priceTrimmed = price.trimmingCharacters(in: .whitespaces)
+            if priceTrimmed.isEmpty || !isValidFormulaInput(priceTrimmed) || parseFormulaValue(priceTrimmed) <= 0 {
+                return "Enter positive contracts, price, and amount to save."
+            }
+            if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) <= 0 {
+                return "Enter positive contracts, price, and amount to save."
+            }
+            let feeTrimmed = fee.trimmingCharacters(in: .whitespaces)
+            if !feeTrimmed.isEmpty && (!isValidFormulaInput(feeTrimmed) || roundCurrency(parseFormulaValue(feeTrimmed)) < 0) {
+                return "Fee cannot be negative."
+            }
+            return nil
+        case .DEPOSIT, .WITHDRAW, .FEE:
+            if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) <= 0 {
+                return "Enter a positive amount to save."
+            }
+            return nil
+        case .FUNDING, .INTEREST, .REBATE:
+            if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) == 0 {
+                return "Enter a non-zero amount (positive = received, negative = paid)."
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     var canSave: Bool {
-        numbersAreValid && !withdrawalIsTooLarge
+        numbersAreValid && !withdrawalIsTooLarge && derivativesValidationError == nil
     }
 
     var step1ValidationError: String? {
@@ -556,16 +597,16 @@ final class EntryFormModel {
         date = parseISODate(entry.date)
         if isDerivatives {
             action = entry.action ?? .BUY
-            amount = cleanNum(entry.amount)
-            contracts = cleanShares(entry.contracts)
-            price = cleanShares(entry.price)
-            fee = cleanNum(entry.fee)
-            cashOverride = cleanNum(entry.cash)
-            unrealizedPnl = cleanNum(entry.unrealized_pnl)
-            marginLocked = cleanNum(entry.margin_locked)
-            liquidationPrice = cleanShares(entry.liquidation_price)
-            marginAvailable = cleanNum(entry.margin_available)
-            marginBorrowed = cleanNum(entry.margin_borrowed)
+            amount = formatOptionalDerivativeCurrency(entry.amount)
+            contracts = formatOptionalDerivativeDecimal(entry.contracts)
+            price = formatOptionalDerivativeDecimal(entry.price)
+            fee = formatOptionalDerivativeCurrency(entry.fee)
+            cashOverride = formatOptionalDerivativeCurrency(entry.cash)
+            unrealizedPnl = formatOptionalDerivativeCurrency(entry.unrealized_pnl)
+            marginLocked = formatOptionalDerivativeCurrency(entry.margin_locked)
+            liquidationPrice = formatOptionalDerivativeDecimal(entry.liquidation_price)
+            marginAvailable = formatOptionalDerivativeCurrency(entry.margin_available)
+            marginBorrowed = formatOptionalDerivativeCurrency(entry.margin_borrowed)
             notes = entry.notes ?? ""
             return
         }
@@ -859,33 +900,23 @@ final class EntryFormModel {
 
         if isDerivatives {
             var entry = FundEntry(date: dateStr, value: 0, action: action)
-            let amt = roundCurrency(parseFormulaValue(amount))
-            if amt != 0 { entry.amount = amt }
+            entry.amount = parseOptionalDerivativeValue(amount, roundToCurrency: true)
             if isContractsActive {
-                let c = parseFormulaValue(contracts)
-                if c != 0 { entry.contracts = c }
+                entry.contracts = parseOptionalDerivativeValue(contracts, roundToCurrency: false)
             }
             if isPriceActive {
-                let p = parseFormulaValue(price)
-                if p != 0 { entry.price = p }
+                entry.price = parseOptionalDerivativeValue(price, roundToCurrency: false)
             }
             if isFeeActive {
-                let f = roundCurrency(parseFormulaValue(fee))
-                if f != 0 { entry.fee = f }
+                entry.fee = parseOptionalDerivativeValue(fee, roundToCurrency: true)
             }
-            let cashVal = roundCurrency(parseFormulaValue(cashOverride))
-            if cashVal != 0 { entry.cash = cashVal }
-            let upnl = roundCurrency(parseFormulaValue(unrealizedPnl))
-            if upnl != 0 { entry.unrealized_pnl = upnl }
-            let ml = roundCurrency(parseFormulaValue(marginLocked))
-            if ml != 0 { entry.margin_locked = ml }
-            let lp = parseFormulaValue(liquidationPrice)
-            if lp != 0 { entry.liquidation_price = lp }
+            entry.cash = parseOptionalDerivativeValue(cashOverride, roundToCurrency: true)
+            entry.unrealized_pnl = parseOptionalDerivativeValue(unrealizedPnl, roundToCurrency: true)
+            entry.margin_locked = parseOptionalDerivativeValue(marginLocked, roundToCurrency: true)
+            entry.liquidation_price = parseOptionalDerivativeValue(liquidationPrice, roundToCurrency: false)
             if isMarginActive {
-                let ma = roundCurrency(parseFormulaValue(marginAvailable))
-                if ma != 0 { entry.margin_available = ma }
-                let mb = roundCurrency(parseFormulaValue(marginBorrowed))
-                if mb != 0 { entry.margin_borrowed = mb }
+                entry.margin_available = parseOptionalDerivativeValue(marginAvailable, roundToCurrency: true)
+                entry.margin_borrowed = parseOptionalDerivativeValue(marginBorrowed, roundToCurrency: true)
             }
             if !notes.isEmpty { entry.notes = notes }
             return entry
@@ -968,40 +999,31 @@ final class EntryFormModel {
         updated.date = isoDateFormatter.string(from: date)
 
         if isDerivatives {
+            guard numbersAreValid, derivativesValidationError(amountOverride: amtText) == nil else { return nil }
             updated.action = action
-            let amt = roundCurrency(parseFormulaValue(amtText))
-            updated.amount = amt != 0 ? amt : nil
+            updated.amount = parseOptionalDerivativeValue(amtText, roundToCurrency: true)
             if isContractsActive {
-                let c = parseFormulaValue(contracts)
-                updated.contracts = c != 0 ? c : nil
+                updated.contracts = parseOptionalDerivativeValue(contracts, roundToCurrency: false)
             } else {
                 updated.contracts = nil
             }
             if isPriceActive {
-                let p = parseFormulaValue(price)
-                updated.price = p != 0 ? p : nil
+                updated.price = parseOptionalDerivativeValue(price, roundToCurrency: false)
             } else {
                 updated.price = nil
             }
             if isFeeActive {
-                let f = roundCurrency(parseFormulaValue(fee))
-                updated.fee = f != 0 ? f : nil
+                updated.fee = parseOptionalDerivativeValue(fee, roundToCurrency: true)
             } else {
                 updated.fee = nil
             }
-            let cashVal = roundCurrency(parseFormulaValue(cashOverride))
-            updated.cash = cashVal != 0 ? cashVal : nil
-            let upnl = roundCurrency(parseFormulaValue(unrealizedPnl))
-            updated.unrealized_pnl = upnl != 0 ? upnl : nil
-            let ml = roundCurrency(parseFormulaValue(marginLocked))
-            updated.margin_locked = ml != 0 ? ml : nil
-            let lp = parseFormulaValue(liquidationPrice)
-            updated.liquidation_price = lp != 0 ? lp : nil
+            updated.cash = parseOptionalDerivativeValue(cashOverride, roundToCurrency: true)
+            updated.unrealized_pnl = parseOptionalDerivativeValue(unrealizedPnl, roundToCurrency: true)
+            updated.margin_locked = parseOptionalDerivativeValue(marginLocked, roundToCurrency: true)
+            updated.liquidation_price = parseOptionalDerivativeValue(liquidationPrice, roundToCurrency: false)
             if isMarginActive {
-                let mav = roundCurrency(parseFormulaValue(marginAvailable))
-                updated.margin_available = mav != 0 ? mav : nil
-                let mbr = roundCurrency(parseFormulaValue(marginBorrowed))
-                updated.margin_borrowed = mbr != 0 ? mbr : nil
+                updated.margin_available = parseOptionalDerivativeValue(marginAvailable, roundToCurrency: true)
+                updated.margin_borrowed = parseOptionalDerivativeValue(marginBorrowed, roundToCurrency: true)
             }
             updated.notes = noteText.isEmpty ? nil : noteText
             return updated
@@ -1054,6 +1076,35 @@ final class EntryFormModel {
     }
 
     // MARK: - Formatting Helpers
+
+    /// Parses a derivatives text field while distinguishing blank (absent -> `nil`) from an
+    /// explicit numeric value including `0` (present -> `0.0`).
+    private func parseOptionalDerivativeValue(_ text: String, roundToCurrency: Bool) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, isValidFormulaInput(trimmed) else { return nil }
+        let raw = parseFormulaValue(trimmed)
+        let value = roundToCurrency ? roundCurrency(raw) : raw
+        return value == 0 ? 0 : value
+    }
+
+    /// Formats an optional currency value for derivatives edit seeding, preserving explicit `0`
+    /// as `"0"` while rendering `nil` as `""`.
+    private func formatOptionalDerivativeCurrency(_ value: Double?) -> String {
+        guard let value else { return "" }
+        let normalized = value == 0 ? 0 : value
+        if normalized.truncatingRemainder(dividingBy: 1) == 0 {
+            return String(format: "%.0f", normalized)
+        }
+        return String(format: "%.\(dd)f", normalized)
+    }
+
+    /// Formats an optional quantity/price value for derivatives edit seeding, preserving explicit
+    /// `0` as `"0"` while rendering `nil` as `""`.
+    private func formatOptionalDerivativeDecimal(_ value: Double?) -> String {
+        guard let value else { return "" }
+        let normalized = value == 0 ? 0 : value
+        return formatTrimmedDecimal(normalized)
+    }
 
     func roundCurrency(_ value: Double) -> Double {
         roundedCurrency(value, decimals: dd)

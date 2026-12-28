@@ -268,11 +268,16 @@ struct DerivativesEntryFormSection: View {
 
     @ViewBuilder
     private var actionFooter: some View {
-        switch model.action {
-        case .FUNDING, .INTEREST, .REBATE:
-            Text("Positive = received, negative = paid")
-        default:
-            EmptyView()
+        if let error = model.derivativesValidationError {
+            Text(error)
+                .foregroundStyle(.textSecondary)
+        } else {
+            switch model.action {
+            case .FUNDING, .INTEREST, .REBATE:
+                Text("Positive = received, negative = paid")
+            default:
+                EmptyView()
+            }
         }
     }
 

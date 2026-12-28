@@ -671,12 +671,14 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertNil(switched.price)
         XCTAssertNil(switched.fee)
 
-        // Switching back to SELL re-activates contracts validation.
+        // Switching back to SELL re-activates trade validation (bad contracts and negative amount from FUNDING).
         model.action = .SELL
         XCTAssertTrue(model.isDerivativesTradeAction)
         XCTAssertFalse(model.canSave)
 
         model.contracts = "2"
+        XCTAssertFalse(model.canSave, "Negative amount from FUNDING must block SELL")
+        model.amount = "1000"
         XCTAssertTrue(model.canSave)
 
         // Invalid optional override fields surface in invalidOptionalFieldNames and block Save.
@@ -685,5 +687,238 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertFalse(model.canSave)
         XCTAssertEqual(model.invalidOptionalFieldNames, ["Unrealized P&L ($)", "Liquidation Price ($)"])
         XCTAssertNotNil(model.collapsedOptionalValidationMessage)
+    }
+
+    func testDerivativesActionSpecificValidationBlocksEmptyAndInvalidValues() throws {
+        let fund = derivativesFund()
+        let model = EntryFormModel.forCreate(fund: fund)
+
+        // Default empty BUY must not be saveable.
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNotNil(model.derivativesValidationError)
+        XCTAssertNil(model.buildNewEntry())
+
+        // BUY/SELL require positive contracts, price, and amount, and non-negative optional fee.
+        for tradeAction in [FundAction.BUY, .SELL] {
+            model.action = tradeAction
+            model.contracts = "1"
+            model.price = "50000"
+            model.amount = ""
+            model.fee = ""
+            XCTAssertFalse(model.canSave)
+            XCTAssertNil(model.buildNewEntry())
+
+            model.amount = "0"
+            XCTAssertFalse(model.canSave)
+
+            model.amount = "-100"
+            XCTAssertFalse(model.canSave)
+
+            model.amount = "50000"
+            model.contracts = "0"
+            XCTAssertFalse(model.canSave)
+
+            model.contracts = "-1"
+            XCTAssertFalse(model.canSave)
+
+            model.contracts = "1"
+            model.price = "0"
+            XCTAssertFalse(model.canSave)
+
+            model.price = "-100"
+            XCTAssertFalse(model.canSave)
+
+            model.price = "50000"
+            model.fee = "-2"
+            XCTAssertFalse(model.canSave)
+
+            model.fee = "0"
+            XCTAssertTrue(model.canSave)
+            let saved = try XCTUnwrap(model.buildNewEntry())
+            XCTAssertEqual(saved.action, tradeAction)
+            XCTAssertEqual(saved.fee, 0)
+        }
+
+        // DEPOSIT/WITHDRAW/FEE require a positive amount.
+        for positiveAction in [FundAction.DEPOSIT, .WITHDRAW, .FEE] {
+            model.action = positiveAction
+            model.amount = ""
+            XCTAssertFalse(model.canSave)
+            XCTAssertNil(model.buildNewEntry())
+
+            model.amount = "0"
+            XCTAssertFalse(model.canSave)
+
+            model.amount = "-25"
+            XCTAssertFalse(model.canSave)
+
+            model.amount = "25"
+            XCTAssertTrue(model.canSave)
+            XCTAssertNotNil(model.buildNewEntry())
+        }
+
+        // FUNDING/INTEREST/REBATE require a non-zero signed amount.
+        for signedAction in [FundAction.FUNDING, .INTEREST, .REBATE] {
+            model.action = signedAction
+            model.amount = ""
+            XCTAssertFalse(model.canSave)
+            XCTAssertNil(model.buildNewEntry())
+
+            model.amount = "0"
+            XCTAssertFalse(model.canSave)
+            XCTAssertNil(model.buildNewEntry())
+
+            model.amount = "-10.50"
+            XCTAssertTrue(model.canSave)
+            XCTAssertEqual(model.buildNewEntry()?.amount, -10.50)
+
+            model.amount = "10.50"
+            XCTAssertTrue(model.canSave)
+            XCTAssertEqual(model.buildNewEntry()?.amount, 10.50)
+        }
+
+        // Edit mode also rejects invalid required fields.
+        let original = FundEntry(date: "2026-02-10", value: 0, action: .BUY, amount: 1000, price: 500, contracts: 2)
+        let editModel = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+        editModel.contracts = ""
+        XCTAssertFalse(editModel.canSave)
+        XCTAssertNil(editModel.buildEditedEntry())
+    }
+
+    func testDerivativesExplicitZeroOverridesCreateEditAndNoteOnlyPreservation() throws {
+        // 1. Create a closing/liquidation SELL with explicit zero overrides and blank liquidationPrice.
+        let fund = derivativesFund()
+        let createModel = EntryFormModel.forCreate(fund: fund)
+        createModel.date = parseISODate("2026-02-20")
+        createModel.action = .SELL
+        createModel.contracts = "1"
+        createModel.price = "35000"
+        createModel.amount = "35000"
+        createModel.fee = "0"
+        createModel.cashOverride = "0"
+        createModel.unrealizedPnl = "0"
+        createModel.marginLocked = "0"
+        createModel.liquidationPrice = ""
+        createModel.marginAvailable = "0"
+        createModel.marginBorrowed = "0"
+        createModel.notes = "Liquidation reset"
+
+        XCTAssertTrue(createModel.canSave)
+        let created = try XCTUnwrap(createModel.buildNewEntry())
+        XCTAssertEqual(created.cash, 0, "Explicit zero cash override must not collapse to nil")
+        XCTAssertEqual(created.unrealized_pnl, 0, "Explicit zero uPnL override must not collapse to nil")
+        XCTAssertEqual(created.margin_locked, 0, "Explicit zero margin_locked must not collapse to nil")
+        XCTAssertEqual(created.margin_available, 0, "Explicit zero margin_available must not collapse to nil")
+        XCTAssertEqual(created.margin_borrowed, 0, "Explicit zero margin_borrowed must not collapse to nil")
+        XCTAssertEqual(created.fee, 0, "Explicit zero fee must not collapse to nil")
+        XCTAssertNil(created.liquidation_price, "Blank liquidationPrice must stay nil")
+
+        // Verify DerivativesAccumulator honors explicit zero cash & uPnL rather than falling back.
+        var acc = DerivativesAccumulator()
+        acc.apply(FundEntry(date: "2026-02-01", value: 0, action: .DEPOSIT, amount: 10000))
+        acc.apply(FundEntry(date: "2026-02-02", value: 0, action: .BUY, amount: 40000, price: 40000, contracts: 2))
+        acc.apply(created)
+        XCTAssertEqual(acc.effectiveMarginBalance, 0, accuracy: 0.001)
+        XCTAssertEqual(acc.unrealized, 0, accuracy: 0.001)
+
+        // 2. Edit seeding preserves explicit zero as "0" and nil as "".
+        var entryWithExpense = created
+        entryWithExpense.expense = 42.0
+        let editModel = EntryFormModel.forEdit(
+            entry: entryWithExpense,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+        XCTAssertEqual(editModel.cashOverride, "0")
+        XCTAssertEqual(editModel.unrealizedPnl, "0")
+        XCTAssertEqual(editModel.marginLocked, "0")
+        XCTAssertEqual(editModel.marginAvailable, "0")
+        XCTAssertEqual(editModel.marginBorrowed, "0")
+        XCTAssertEqual(editModel.fee, "0")
+        XCTAssertEqual(editModel.liquidationPrice, "")
+        XCTAssertFalse(editModel.isDirty)
+
+        // 3. Note-only edit preserves all observed zero fields and untouched fields.
+        editModel.notes = "Liquidation reset confirmed"
+        XCTAssertTrue(editModel.isDirty)
+        let noteOnlyEdited = try XCTUnwrap(editModel.buildEditedEntry())
+        XCTAssertEqual(noteOnlyEdited.notes, "Liquidation reset confirmed")
+        XCTAssertEqual(noteOnlyEdited.cash, 0)
+        XCTAssertEqual(noteOnlyEdited.unrealized_pnl, 0)
+        XCTAssertEqual(noteOnlyEdited.margin_locked, 0)
+        XCTAssertEqual(noteOnlyEdited.margin_available, 0)
+        XCTAssertEqual(noteOnlyEdited.margin_borrowed, 0)
+        XCTAssertEqual(noteOnlyEdited.fee, 0)
+        XCTAssertNil(noteOnlyEdited.liquidation_price)
+        XCTAssertEqual(noteOnlyEdited.expense, 42.0)
+
+        // 4. Clearing a zero field to blank turns only that field into nil.
+        editModel.cashOverride = ""
+        editModel.unrealizedPnl = ""
+        let clearedEdited = try XCTUnwrap(editModel.buildEditedEntry())
+        XCTAssertNil(clearedEdited.cash)
+        XCTAssertNil(clearedEdited.unrealized_pnl)
+        XCTAssertEqual(clearedEdited.margin_locked, 0)
+        XCTAssertEqual(clearedEdited.margin_available, 0)
+        XCTAssertEqual(clearedEdited.margin_borrowed, 0)
+    }
+
+    func testDerivativesSignedFundingInterestRebateCreateAndEdit() throws {
+        let fund = derivativesFund()
+        let signedCases: [(FundAction, String, Double, String, Double)] = [
+            (.FUNDING, "-18.75", -18.75, "22.50", 22.50),
+            (.INTEREST, "9.40", 9.40, "-4.15", -4.15),
+            (.REBATE, "-2.25", -2.25, "6.80", 6.80),
+        ]
+
+        var acc = DerivativesAccumulator()
+        acc.apply(FundEntry(date: "2026-02-01", value: 0, action: .DEPOSIT, amount: 1000))
+
+        for (index, (action, createText, expectedCreate, editText, expectedEdit)) in signedCases.enumerated() {
+            let createModel = EntryFormModel.forCreate(fund: fund)
+            createModel.date = parseISODate(String(format: "2026-02-%02d", index + 2))
+            createModel.action = action
+            createModel.amount = createText
+
+            XCTAssertTrue(createModel.canSave)
+            let created = try XCTUnwrap(createModel.buildNewEntry())
+            XCTAssertEqual(created.action, action)
+            XCTAssertEqual(created.amount ?? 0, expectedCreate, accuracy: 0.001)
+
+            // Round-trip through edit: verify seeded signed text and flipping sign on edit.
+            let editModel = EntryFormModel.forEdit(
+                entry: created,
+                entryIndex: index,
+                fundId: "coinbase-btc-perp",
+                fundType: .derivatives,
+                fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+            )
+            XCTAssertEqual(editModel.amount, createText)
+            XCTAssertTrue(editModel.canSave)
+
+            let unchanged = try XCTUnwrap(editModel.buildEditedEntry())
+            XCTAssertEqual(unchanged.amount ?? 0, expectedCreate, accuracy: 0.001)
+
+            editModel.amount = editText
+            XCTAssertTrue(editModel.canSave)
+            let flipped = try XCTUnwrap(editModel.buildEditedEntry())
+            XCTAssertEqual(flipped.amount ?? 0, expectedEdit, accuracy: 0.001)
+            acc.apply(flipped)
+        }
+
+        XCTAssertEqual(acc.cumFunding, 22.50, accuracy: 0.001)
+        XCTAssertEqual(acc.cumInterest, -4.15, accuracy: 0.001)
+        XCTAssertEqual(acc.cumRebates, 6.80, accuracy: 0.001)
+        // 1000 + 22.50 - 4.15 + 6.80 = 1025.15
+        XCTAssertEqual(acc.marginBalance, 1025.15, accuracy: 0.001)
     }
 }
