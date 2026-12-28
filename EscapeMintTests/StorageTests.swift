@@ -947,13 +947,15 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(result.failures.count, 1)
         XCTAssertEqual(result.failures.first?.fundId, invalidId)
 
-        let reloadedFirst = try XCTUnwrap(await store.readFundById(first.id))
+        let maybeReloadedFirst = await store.readFundById(first.id)
+        let reloadedFirst = try XCTUnwrap(maybeReloadedFirst)
         XCTAssertEqual(reloadedFirst.config.history_cache, firstCache)
         XCTAssertEqual(reloadedFirst.config.dollar_decimals, 4)
         XCTAssertEqual(reloadedFirst.config.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
         XCTAssertEqual(reloadedFirst.config.target_apy, 0.12)
 
-        let reloadedSecond = try XCTUnwrap(await store.readFundById(second.id))
+        let maybeReloadedSecond = await store.readFundById(second.id)
+        let reloadedSecond = try XCTUnwrap(maybeReloadedSecond)
         XCTAssertEqual(reloadedSecond.config.history_cache, secondCache)
         XCTAssertEqual(reloadedSecond.config.dollar_decimals, 4)
         XCTAssertEqual(reloadedSecond.config.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
@@ -989,7 +991,8 @@ final class StorageTests: XCTestCase {
         XCTAssertTrue(result.writtenFundIds.isEmpty)
         XCTAssertTrue(result.failures.isEmpty)
         for fund in funds {
-            let reloaded = try XCTUnwrap(await store.readFundById(fund.id))
+            let maybeReloaded = await store.readFundById(fund.id)
+            let reloaded = try XCTUnwrap(maybeReloaded)
             XCTAssertNil(reloaded.config.history_cache)
         }
     }
@@ -1041,7 +1044,8 @@ final class StorageTests: XCTestCase {
 
         XCTAssertEqual(batchResult.writtenFundIds.count, fundCount)
         XCTAssertTrue(batchResult.failures.isEmpty)
-        let sampleReloaded = try XCTUnwrap(await store.readFundById(funds[fundCount - 1].id))
+        let maybeSampleReloaded = await store.readFundById(funds[fundCount - 1].id)
+        let sampleReloaded = try XCTUnwrap(maybeSampleReloaded)
         XCTAssertEqual(sampleReloaded.config.history_cache, batchedCache)
 
         let summary = "50 closed-fund history_cache writes: sequential=\(sequentialDuration) (\(fundCount) actor hops), "
