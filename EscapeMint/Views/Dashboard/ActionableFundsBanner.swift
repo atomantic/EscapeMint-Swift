@@ -134,7 +134,7 @@ struct ActionableFundsBanner: View {
                     }
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        LazyHStack(spacing: 8) {
                             ForEach(visibleFunds) { af in
                                 ActionableFundCard(actionableFund: af, isDismissed: dismissedIds.contains(af.id)) {
                                     let wasSnoozed = dismissedIds.insert(af.id).inserted

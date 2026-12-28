@@ -247,7 +247,7 @@ struct PlatformDetailView: View {
                 .sectionHeading()
 
             ScrollView(.horizontal, showsIndicators: true) {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 Grid(horizontalSpacing: 8) {
                     GridRow {
                         Text("Fund").frame(maxWidth: .infinity, alignment: .leading)
@@ -370,50 +370,52 @@ struct PlatformDetailView: View {
                 .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
-            ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
-                NavigationLink(destination: FundDetailView(fundId: s.fund.id)) {
-                    VStack(spacing: 6) {
-                        HStack {
-                            CategoryBadge(category: s.fund.config.category, size: 10)
-                            Text(s.fund.ticker.uppercased())
-                                .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
-                            Text(s.features.label)
-                                .font(.caption2).foregroundStyle(.textMuted)
-                            if s.fund.config.status == .closed {
-                                Text("Closed").font(.caption2)
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Color.bgInput, in: .rect(cornerRadius: 3))
-                                    .foregroundStyle(.textMuted)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
+                    NavigationLink(destination: FundDetailView(fundId: s.fund.id)) {
+                        VStack(spacing: 6) {
+                            HStack {
+                                CategoryBadge(category: s.fund.config.category, size: 10)
+                                Text(s.fund.ticker.uppercased())
+                                    .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                                Text(s.features.label)
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                if s.fund.config.status == .closed {
+                                    Text("Closed").font(.caption2)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Color.bgInput, in: .rect(cornerRadius: 3))
+                                        .foregroundStyle(.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                    .accessibilityHidden(true)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2).foregroundStyle(.textMuted)
-                                .accessibilityHidden(true)
-                        }
 
-                        let miniStatColumns = dynamicTypeSize.isAccessibilitySize
-                            ? [GridItem(.flexible())]
-                            : [GridItem(.flexible()), GridItem(.flexible())]
-                        LazyVGrid(columns: miniStatColumns, spacing: 4) {
-                            fundMiniStat("Value", formatCurrency(s.currentValue))
-                            fundMiniStat("Unrealized", formatCurrencySigned(s.unrealizedGains),
-                                         color: Color.gain(s.unrealizedGains),
-                                         trend: MetricTrend.forValue(s.unrealizedGains))
-                            fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
-                                         color: Color.gain(s.effectiveRealized, includingZero: false),
-                                         trend: MetricTrend.forValue(s.effectiveRealized))
-                            fundMiniStat("L.APY", formatPercentSigned(s.effectiveLiquidAPY),
-                                         color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
-                                         trend: MetricTrend.forValue(s.effectiveLiquidAPY),
-                                         accessibilityLabel: "Liquid APY")
+                            let miniStatColumns = dynamicTypeSize.isAccessibilitySize
+                                ? [GridItem(.flexible())]
+                                : [GridItem(.flexible()), GridItem(.flexible())]
+                            LazyVGrid(columns: miniStatColumns, spacing: 4) {
+                                fundMiniStat("Value", formatCurrency(s.currentValue))
+                                fundMiniStat("Unrealized", formatCurrencySigned(s.unrealizedGains),
+                                             color: Color.gain(s.unrealizedGains),
+                                             trend: MetricTrend.forValue(s.unrealizedGains))
+                                fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
+                                             color: Color.gain(s.effectiveRealized, includingZero: false),
+                                             trend: MetricTrend.forValue(s.effectiveRealized))
+                                fundMiniStat("L.APY", formatPercentSigned(s.effectiveLiquidAPY),
+                                             color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
+                                             trend: MetricTrend.forValue(s.effectiveLiquidAPY),
+                                             accessibilityLabel: "Liquid APY")
+                            }
                         }
+                        .padding(12)
+                        .background(Color.bgCard)
+                        .clipShape(.rect(cornerRadius: 10))
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(12)
-                    .background(Color.bgCard)
-                    .clipShape(.rect(cornerRadius: 10))
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
     }

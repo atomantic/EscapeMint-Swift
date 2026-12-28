@@ -220,8 +220,10 @@ struct PlatformsView: View {
 
     @ViewBuilder
     private func platformList(_ infos: [PlatformInfo]) -> some View {
-        ForEach(infos) { info in
-            platformCard(info)
+        LazyVStack(spacing: 16) {
+            ForEach(infos) { info in
+                platformCard(info)
+            }
         }
     }
 
