@@ -1161,6 +1161,304 @@ extension StorageFallbackTests {
         let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
         XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
     }
+
+    // MARK: - In-Memory Validation & Fast-Path iCloud Sync Commits
+
+    private func stageSpyICloudStore(
+        blockedSuffix: String? = nil,
+        hideFromListingSuffix: String? = nil,
+        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
+    ) throws -> (store: FundStore, cloud: URL, local: URL, synced: URL, fm: StageAndBlockICloudFileManager) {
+        let root = tempDir.appending(path: "stage-spy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let cloud = root.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = root.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let fm = StageAndBlockICloudFileManager(
+            localDocuments: localDocuments,
+            blockedSuffix: blockedSuffix,
+            hideFromListingSuffix: hideFromListingSuffix,
+            swapToDirectoryOnSecondFileExistsSuffix: swapToDirectoryOnSecondFileExistsSuffix
+        )
+        for directory in [cloud, local] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        return (FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm), cloud, local, synced, fm)
+    }
+
+    func testICloudSyncMigrationAndMergeSkipStageFilesAndReuseParsedMergeData() async throws {
+        let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+        let localStore = FundStore(fundsDirectory: local)
+
+        // 1. syncFirstRunFund (upload new fund)
+        let fund = recoveryFund("sync-asset", value: 100)
+        try await localStore.writeFund(fund)
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        var stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 1)
+        XCTAssertEqual(stats.tsvFullParses, 1)
+        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "syncFirstRunFund must not touch .stage paths")
+
+        // 2. mergeOfflineChanges (offline edit on local + cloud -> zero commit JSON decodes & zero commit TSV parses)
+        try await localStore.appendEntry(fundId: fund.id, entry: entry("2025-02-01", 150))
+        try await store.appendEntry(fundId: fund.id, entry: entry("2025-02-02", 175))
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 0, "mergeOfflineChanges must not re-decode FundConfig during commit")
+        XCTAssertEqual(stats.tsvFullParses, 0, "mergeOfflineChanges must not re-parse TSV during commit")
+        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "mergeOfflineChanges must not touch .stage paths")
+        let merged = await store.readFundById(fund.id)
+        XCTAssertEqual(merged?.entries.map(\.date), ["2025-01-01", "2025-02-01", "2025-02-02"])
+
+        // 3. executeRevalidatedMigration (repair missing member in cloud)
+        try FileManager.default.removeItem(at: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 1)
+        XCTAssertEqual(stats.tsvFullParses, 1)
+        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "executeRevalidatedMigration must not touch .stage paths")
+
+        let cloudFiles = try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false))
+        XCTAssertTrue(cloudFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
+    }
+
+    func testICloudMigrationAndSyncRejectCorruptLocalFilesBeforeTouchingCloud() async throws {
+        // 1. Corrupt local TSV during syncFirstRunFund
+        do {
+            let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+            let id = "corrupt-first"
+            let cfg = FundConfig(fund_id: id, fund_type: .stock, status: .active, target_apy: 0.10)
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: local.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try Data([0xFF, 0xFE, 0x80])
+                .write(to: local.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+
+            await store.resetPairCommitStats()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected syncFirstRunFund to reject invalid UTF-8 local TSV")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore")
+                XCTAssertEqual(error.code, 7)
+            }
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false)).isEmpty)
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 2. Corrupt local JSON during executeRevalidatedMigration (repair branch)
+        do {
+            let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+            let localStore = FundStore(fundsDirectory: local)
+            let fund = recoveryFund("corrupt-repair", value: 50)
+            try await localStore.writeFund(fund)
+            try await store.migrateToICloudIfNeeded()
+
+            // Remove cloud JSON so migration tries to repair from local JSON, then corrupt local JSON.
+            try FileManager.default.removeItem(at: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+            let cloudTSVBytes = try Data(contentsOf: cloud.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory))
+            try Data("{ not valid json".utf8)
+                .write(to: local.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+
+            await store.resetPairCommitStats()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected executeRevalidatedMigration to reject corrupt local JSON")
+            } catch {}
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertEqual(
+                try Data(contentsOf: cloud.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)),
+                cloudTSVBytes
+            )
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+    }
+
+    func testICloudSyncMigrationAndMergeRollBackLiveConfigOnSecondWriteFailure() async throws {
+        // 1. syncFirstRunFund rollback when TSV target is blocked
+        do {
+            let id = "rb-first-run"
+            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+                blockedSuffix: "Cloud/funds/\(id).tsv",
+                hideFromListingSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            try await localStore.writeFund(recoveryFund(id, value: 10))
+            try FileManager.default.createDirectory(
+                at: cloud.appending(path: "\(id).tsv", directoryHint: .notDirectory),
+                withIntermediateDirectories: true
+            )
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected syncFirstRunFund to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 2. executeRevalidatedMigration rollback when TSV target is blocked
+        do {
+            let id = "rb-revalidated"
+            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+                blockedSuffix: "Cloud/funds/\(id).tsv",
+                hideFromListingSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            try await localStore.writeFund(recoveryFund("anchor-fund", value: 10))
+            try await store.migrateToICloudIfNeeded()
+
+            try await localStore.writeFund(recoveryFund(id, value: 25))
+            try FileManager.default.createDirectory(
+                at: cloud.appending(path: "\(id).tsv", directoryHint: .notDirectory),
+                withIntermediateDirectories: true
+            )
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected executeRevalidatedMigration to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 3. mergeOfflineChanges rollback restores exact prior cloud config bytes
+        do {
+            let id = "rb-merge"
+            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+                swapToDirectoryOnSecondFileExistsSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            var fund = recoveryFund(id, value: 10)
+            try await localStore.writeFund(fund)
+            try await store.migrateToICloudIfNeeded()
+
+            // Edit local config & entries so mergeOfflineChanges writes both config and TSV.
+            let cloudConfigURL = cloud.appending(path: "\(id).json", directoryHint: .notDirectory)
+            let originalCloudConfigBytes = try Data(contentsOf: cloudConfigURL)
+            fund.config.target_apy = 0.45
+            fund.entries.append(entry("2025-02-01", 99))
+            try await localStore.writeFund(fund)
+
+            fm.armSwapOnSecondFileExists()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected mergeOfflineChanges to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertEqual(try Data(contentsOf: cloudConfigURL), originalCloudConfigBytes)
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+    }
+}
+
+private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
+    private struct State {
+        var stagePaths: [String] = []
+        var swapArmed = false
+        var seenCount = 0
+    }
+
+    private let blockedSuffix: String?
+    private let hideFromListingSuffix: String?
+    private let swapToDirectoryOnSecondFileExistsSuffix: String?
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(
+        localDocuments: URL,
+        blockedSuffix: String? = nil,
+        hideFromListingSuffix: String? = nil,
+        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
+    ) {
+        self.blockedSuffix = blockedSuffix
+        self.hideFromListingSuffix = hideFromListingSuffix
+        self.swapToDirectoryOnSecondFileExistsSuffix = swapToDirectoryOnSecondFileExistsSuffix
+        super.init(localDocuments: localDocuments)
+    }
+
+    var stagePathsTouched: [String] {
+        state.withLock { $0.stagePaths }
+    }
+
+    func armSwapOnSecondFileExists() {
+        state.withLock {
+            $0.swapArmed = true
+            $0.seenCount = 0
+        }
+    }
+
+    private func recordIfStage(_ path: String) {
+        if path.hasSuffix(".stage") {
+            state.withLock { $0.stagePaths.append(path) }
+        }
+    }
+
+    override func contentsOfDirectory(
+        at url: URL,
+        includingPropertiesForKeys keys: [URLResourceKey]?,
+        options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        let items = try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        guard let hideFromListingSuffix else { return items }
+        return items.filter { !$0.path(percentEncoded: false).hasSuffix(hideFromListingSuffix) }
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        if let blockedSuffix, path.hasSuffix(blockedSuffix) { return false }
+        if let suffix = swapToDirectoryOnSecondFileExistsSuffix, path.hasSuffix(suffix) {
+            let shouldSwap = state.withLock { s -> Bool in
+                guard s.swapArmed else { return false }
+                s.seenCount += 1
+                return s.seenCount == 2
+            }
+            if shouldSwap {
+                let url = URL(fileURLWithPath: path)
+                try? super.removeItem(at: url)
+                try? super.createDirectory(at: url, withIntermediateDirectories: true)
+                return false
+            }
+        }
+        return super.fileExists(atPath: path)
+    }
+
+    override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        recordIfStage(path)
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    override func removeItem(at URL: URL) throws {
+        recordIfStage(URL.path(percentEncoded: false))
+        try super.removeItem(at: URL)
+    }
+
+    override func removeItem(atPath path: String) throws {
+        recordIfStage(path)
+        try super.removeItem(atPath: path)
+    }
+
+    override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
+        recordIfStage(path)
+        return super.createFile(atPath: path, contents: data, attributes: attr)
+    }
 }
 
 private final class MigrationFileCounts: Sendable {

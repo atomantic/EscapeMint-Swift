@@ -615,6 +615,20 @@ actor FundStore {
     }
     private(set) var lastMigrationStats = MigrationStats()
 
+    /// Instrumentation counters for fund-pair commits, exposed internally so unit tests
+    /// can assert disk write counts and single-decode / zero-reparse behavior.
+    struct PairCommitStats: Sendable, Equatable {
+        var livePairCommits = 0
+        var liveFileWrites = 0
+        var configJSONDecodes = 0
+        var tsvFullParses = 0
+    }
+    private(set) var pairCommitStats = PairCommitStats()
+
+    func resetPairCommitStats() {
+        pairCommitStats = PairCommitStats()
+    }
+
     /// Test-only hook invoked during the off-actor change-check suspension point so
     /// regression tests can deterministically mutate remote, local, or account state
     /// while `migrateToICloudIfNeeded()` is suspended.
@@ -1216,11 +1230,10 @@ actor FundStore {
                 Self.logger.info("☁️ fund deleted on another device, moving local copy to backups: \(id, privacy: .private)")
                 try archiveDeletedFund(id: id, local: local, manifest: &manifest, manifestDirty: &manifestDirty)
             } else {
-                try replaceFundPair(
-                    id: id,
-                    configData: Data(contentsOf: local.config),
-                    tsvData: Data(contentsOf: local.tsv)
-                )
+                let configData = try Data(contentsOf: local.config)
+                let tsvData = try Data(contentsOf: local.tsv)
+                try validateFundPair(configData: configData, tsvData: tsvData)
+                try replaceValidatedFundPair(id: id, configData: configData, tsvData: tsvData)
                 try recordSyncedCopy(id: id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
             }
             return
@@ -1228,11 +1241,10 @@ actor FundStore {
 
         // Repair only the missing member using live cloud presence: the cloud file may
         // contain newer data than the local fallback even when its companion disappeared.
-        try replaceFundPair(
-            id: id,
-            configData: Data(contentsOf: cloudState.hasConfig ? cloud.config : local.config),
-            tsvData: Data(contentsOf: cloudState.hasTSV ? cloud.tsv : local.tsv)
-        )
+        let configData = try Data(contentsOf: cloudState.hasConfig ? cloud.config : local.config)
+        let tsvData = try Data(contentsOf: cloudState.hasTSV ? cloud.tsv : local.tsv)
+        try validateFundPair(configData: configData, tsvData: tsvData)
+        try replaceValidatedFundPair(id: id, configData: configData, tsvData: tsvData)
     }
 
     private struct FundFiles {
@@ -1324,17 +1336,19 @@ actor FundStore {
             return
         }
         if !hasTSV && !hasConfig {
-            try replaceFundPair(id: record.id, configData: Data(contentsOf: local.config), tsvData: Data(contentsOf: local.tsv))
+            let configData = try Data(contentsOf: local.config)
+            let tsvData = try Data(contentsOf: local.tsv)
+            try validateFundPair(configData: configData, tsvData: tsvData)
+            try replaceValidatedFundPair(id: record.id, configData: configData, tsvData: tsvData)
             try recordSyncedCopy(id: record.id, from: local, in: synced, manifest: &manifest, manifestDirty: &manifestDirty)
             return
         }
         // Repair only the missing member: the cloud file may contain newer data
         // than the local fallback even when its companion has disappeared.
-        try replaceFundPair(
-            id: record.id,
-            configData: Data(contentsOf: hasConfig ? cloud.config : local.config),
-            tsvData: Data(contentsOf: hasTSV ? cloud.tsv : local.tsv)
-        )
+        let configData = try Data(contentsOf: hasConfig ? cloud.config : local.config)
+        let tsvData = try Data(contentsOf: hasTSV ? cloud.tsv : local.tsv)
+        try validateFundPair(configData: configData, tsvData: tsvData)
+        try replaceValidatedFundPair(id: record.id, configData: configData, tsvData: tsvData)
     }
 
     /// Fund settings without the derived history cache, which is rewritten on its own.
@@ -1394,7 +1408,7 @@ actor FundStore {
         let configData = try Data(contentsOf: localSettingsWin ? local.config : cloud.config)
         let tsvData = try merged == cloudEntries ? Data(contentsOf: cloud.tsv) : Data(buildTSV(merged).utf8)
         if localSettingsWin || merged != cloudEntries {
-            try replaceFundPair(id: id, configData: configData, tsvData: tsvData)
+            try replaceValidatedFundPair(id: id, configData: configData, tsvData: tsvData)
             Self.logger.info("☁️ merged offline edits into iCloud: \(id, privacy: .private)")
         }
         try configData.write(to: local.config, options: .atomic)
@@ -1858,70 +1872,30 @@ actor FundStore {
         return stamped
     }
 
-    /// Stage both members of a fund pair before replacing either live file. If the
-    /// second replacement fails, restore the exact prior bytes (or remove files that
-    /// did not exist before), so a failed update cannot turn a readable pair into an
-    /// orphan config/TSV.
-    private func replaceFundPair(id: String, configData: Data, tsvData: Data) throws {
-        try requireSafeFundID(id)
-        let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
-        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
-        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
+    /// Decode a fund config payload in memory, recording the decode for instrumentation.
+    private func decodeFundConfig(from configData: Data) throws -> FundConfig {
+        pairCommitStats.configJSONDecodes += 1
+        return try JSONDecoder().decode(FundConfig.self, from: configData)
+    }
+
+    /// Validate raw TSV bytes in memory via UTF-8 decoding and `readableTSV` without
+    /// touching disk.
+    private func validateTSVData(_ tsvData: Data) throws {
+        pairCommitStats.tsvFullParses += 1
+        guard let content = String(data: tsvData, encoding: .utf8),
+              readableTSV(content) != nil else {
             throw Self.incompletePortfolio
-        }
-        let transactionID = UUID().uuidString
-        let stagedConfig = fundsDirectory.appending(path: ".\(id).\(transactionID).json.stage", directoryHint: .notDirectory)
-        let stagedTSV = fundsDirectory.appending(path: ".\(id).\(transactionID).tsv.stage", directoryHint: .notDirectory)
-        // Absence is a valid "new pair" state; unreadable existing data is not.
-        // Capture both prior files before staging or touching either live member.
-        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
-            try Data(contentsOf: configURL)
-        } else {
-            nil
-        }
-        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
-            try Data(contentsOf: tsvURL)
-        } else {
-            nil
-        }
-
-        defer {
-            try? fileManager.removeItem(at: stagedConfig)
-            try? fileManager.removeItem(at: stagedTSV)
-            // Rollback writes also replace file objects and must retain protection.
-            applyCompleteProtection(to: configURL)
-            applyCompleteProtection(to: tsvURL)
-        }
-
-        // Validate staged content before touching the committed pair.
-        try configData.write(to: stagedConfig, options: .atomic)
-        try tsvData.write(to: stagedTSV, options: .atomic)
-        applyCompleteProtection(to: stagedConfig)
-        applyCompleteProtection(to: stagedTSV)
-        _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: stagedConfig))
-        guard readableTSV(try String(contentsOf: stagedTSV, encoding: .utf8)) != nil else { throw Self.incompletePortfolio }
-
-        do {
-            try configData.write(to: configURL, options: .atomic)
-            try tsvData.write(to: tsvURL, options: .atomic)
-        } catch {
-            // Best-effort rollback is still preferable to leaving a known partial
-            // update. If rollback itself fails, report that explicitly rather than
-            // pretending the prior pair survived.
-            do {
-                if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
-                if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
-            } catch {
-                throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
-            }
-            throw error
         }
     }
 
+    /// Validate raw JSON config and TSV payloads in memory before committing live files.
+    private func validateFundPair(configData: Data, tsvData: Data) throws {
+        _ = try decodeFundConfig(from: configData)
+        try validateTSVData(tsvData)
+    }
+
     /// Commit a pre-validated fund pair directly to its live files without writing
-    /// intermediate `.stage` files inside `fundsDirectory`. Preserves iCloud placeholder
+    /// intermediate temporary files inside `fundsDirectory`. Preserves iCloud placeholder
     /// checks, prior-bytes capture, atomic live writes, rollback, and file protection.
     private func replaceValidatedFundPair(id: String, configData: Data, tsvData: Data) throws {
         try requireSafeFundID(id)
@@ -1949,9 +1923,12 @@ actor FundStore {
             applyCompleteProtection(to: tsvURL)
         }
 
+        pairCommitStats.livePairCommits += 1
         do {
             try configData.write(to: configURL, options: .atomic)
+            pairCommitStats.liveFileWrites += 1
             try tsvData.write(to: tsvURL, options: .atomic)
+            pairCommitStats.liveFileWrites += 1
         } catch {
             // Best-effort rollback is still preferable to leaving a known partial
             // update. If rollback itself fails, report that explicitly rather than
@@ -1974,6 +1951,9 @@ actor FundStore {
         if fund.entries.isEmpty, !allowClearingEntries {
             try requireNoEntriesToClear(fundId: fund.id)
         }
+        guard Self.hasReadableEntries(fund.entries) else {
+            throw Self.incompletePortfolio
+        }
 
         // Write config with metadata.
         let configWithMeta = Self.configByStampingDiskIdentity(
@@ -1984,7 +1964,7 @@ actor FundStore {
         )
         let configData = try JSONEncoder.pretty.encode(configWithMeta)
         let tsvData = Data(buildTSV(fund.entries).utf8)
-        try replaceFundPair(id: fund.id, configData: configData, tsvData: tsvData)
+        try replaceValidatedFundPair(id: fund.id, configData: configData, tsvData: tsvData)
     }
 
     /// Keep linked additions in one actor turn, so a disk reload cannot observe
@@ -2456,12 +2436,13 @@ actor FundStore {
                 let configData = try Data(contentsOf: jsonFile)
                 let tsvData = try Data(contentsOf: tsvFile)
                 // Do not let a mismatched persisted identifier redirect this pair.
-                let config = try JSONDecoder().decode(FundConfig.self, from: configData)
+                let config = try decodeFundConfig(from: configData)
                 if let persistedID = config.fund_id, !persistedID.isEmpty,
                    persistedID != baseName || !Self.isSafeFundID(persistedID) {
                     throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
                 }
-                try replaceFundPair(id: baseName, configData: configData, tsvData: tsvData)
+                try validateTSVData(tsvData)
+                try replaceValidatedFundPair(id: baseName, configData: configData, tsvData: tsvData)
                 imported += 1
             } catch {
                 Self.logger.warning("skipping directory fund '\(baseName, privacy: .private)': \(error.localizedDescription, privacy: .public)")
@@ -2507,9 +2488,9 @@ actor FundStore {
         return set
     }()
 
-    /// Validate backup entries before serializing TSV so malformed dates, control scalars
-    /// (including CRLF), or non-finite values fail fast during preflight.
-    private static func hasReadableBackupEntries(_ entries: [FundEntry]) -> Bool {
+    /// Validate typed entries before serializing TSV so malformed dates, control scalars
+    /// (including CRLF), or non-finite values fail fast without reparsing serialized TSV.
+    private static func hasReadableEntries(_ entries: [FundEntry]) -> Bool {
         for entry in entries {
             let trimmedDate = entry.date.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedDate.isEmpty,
@@ -2535,7 +2516,7 @@ actor FundStore {
             guard !fund.platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !fund.ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   seen.insert(fund.id).inserted else { continue }
-            guard Self.hasReadableBackupEntries(fund.entries) else {
+            guard Self.hasReadableEntries(fund.entries) else {
                 throw NSError(domain: "FundStore", code: 8, userInfo: [
                     NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
                 ])

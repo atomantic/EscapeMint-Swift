@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 /// Tests for FundStore import/export, TSV/JSON round-trip, and backup functionality.
@@ -944,9 +945,404 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(untouched?.platform, "old")
         XCTAssertEqual(untouched?.entries.count, 1)
     }
+
+    // MARK: - In-Memory Validation & Fast-Path Pair Commits
+
+    func testWriteFundWriteFundsAndRenameFundsSkipStageFilesAndReparsing() async throws {
+        let fundsDir = tempDir.appending(path: "fast-path-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        let spyFM = StageObservingFileManager()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12, interval_days: 7)
+        let entries = [FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000)]
+
+        // 1. Single writeFund
+        let single = FundData(platform: "broker", ticker: "solo", config: config, entries: entries)
+        try await store.writeFund(single)
+        var stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 0)
+        XCTAssertEqual(stats.tsvFullParses, 0)
+        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "writeFund must never touch .stage paths")
+
+        // 2. Batch writeFunds
+        await store.resetPairCommitStats()
+        let batch = (0..<3).map { idx in
+            FundData(platform: "alpha", ticker: "t\(idx)", config: config, entries: entries)
+        }
+        try await store.writeFunds(batch)
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 3)
+        XCTAssertEqual(stats.liveFileWrites, 6)
+        XCTAssertEqual(stats.configJSONDecodes, 0)
+        XCTAssertEqual(stats.tsvFullParses, 0)
+        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "writeFunds must never touch .stage paths")
+
+        // 3. Batch renameFunds
+        await store.resetPairCommitStats()
+        let edits = batch.map { fund -> (oldId: String, newFund: FundData) in
+            var renamed = fund
+            renamed.platform = "beta"
+            renamed.config.fund_id = "beta-\(fund.ticker)"
+            return (fund.id, renamed)
+        }
+        try await store.renameFunds(edits)
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 3)
+        XCTAssertEqual(stats.liveFileWrites, 6)
+        XCTAssertEqual(stats.configJSONDecodes, 0)
+        XCTAssertEqual(stats.tsvFullParses, 0)
+        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "renameFunds must never touch .stage paths")
+
+        let filesOnDisk = try FileManager.default.contentsOfDirectory(atPath: fundsDir.path(percentEncoded: false))
+        XCTAssertTrue(filesOnDisk.filter { $0.hasSuffix(".stage") }.isEmpty)
+        XCTAssertEqual(filesOnDisk.count, 8) // 1 solo + 3 renamed pairs
+    }
+
+    func testWriteFundRejectsMalformedDatesAndNonFiniteValuesBeforeTouchingLiveFiles() async throws {
+        let fundsDir = tempDir.appending(path: "write-validation-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        let store = FundStore(fundsDirectory: fundsDir)
+
+        let valid = FundData(
+            platform: "broker",
+            ticker: "safe",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await store.writeFund(valid)
+        let configURL = fundsDir.appending(path: "\(valid.id).json", directoryHint: .notDirectory)
+        let tsvURL = fundsDir.appending(path: "\(valid.id).tsv", directoryHint: .notDirectory)
+        let originalConfigBytes = try Data(contentsOf: configURL)
+        let originalTSVBytes = try Data(contentsOf: tsvURL)
+
+        let badEntries: [(String, FundEntry)] = [
+            ("empty date", FundEntry(date: "", value: 200)),
+            ("whitespace date", FundEntry(date: "   ", value: 200)),
+            ("tab in date", FundEntry(date: "2025-01-02\tbad", value: 200)),
+            ("newline in date", FundEntry(date: "2025-01-02\nbad", value: 200)),
+            ("crlf in date", FundEntry(date: "2025-01-02\r\nbad", value: 200)),
+            ("nan value", FundEntry(date: "2025-01-02", value: .nan)),
+            ("pos inf value", FundEntry(date: "2025-01-02", value: .infinity)),
+            ("neg inf value", FundEntry(date: "2025-01-02", value: -.infinity)),
+            ("overflow value", FundEntry(date: "2025-01-02", value: .greatestFiniteMagnitude)),
+        ]
+
+        await store.resetPairCommitStats()
+        for (label, badEntry) in badEntries {
+            var badFund = valid
+            badFund.config.target_apy = 0.99
+            badFund.entries = [badEntry]
+            do {
+                try await store.writeFund(badFund)
+                XCTFail("Expected writeFund to reject \(label)")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore", label)
+                XCTAssertEqual(error.code, 7, label)
+            }
+        }
+
+        let stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 0)
+        XCTAssertEqual(stats.liveFileWrites, 0)
+        XCTAssertEqual(try Data(contentsOf: configURL), originalConfigBytes)
+        XCTAssertEqual(try Data(contentsOf: tsvURL), originalTSVBytes)
+    }
+
+    func testImportFromDirectoryDecodesConfigOnceAndSkipsCorruptTSVWithoutTouchingLiveFiles() async throws {
+        let fundsDir = tempDir.appending(path: "import-target-funds", directoryHint: .isDirectory)
+        let sourceDir = tempDir.appending(path: "import-source-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+        let spyFM = StageObservingFileManager()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+
+        let existing = FundData(
+            platform: "broker",
+            ticker: "existing",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await store.writeFund(existing)
+        let existingConfigURL = fundsDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory)
+        let existingTSVURL = fundsDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory)
+        let originalConfigBytes = try Data(contentsOf: existingConfigURL)
+        let originalTSVBytes = try Data(contentsOf: existingTSVURL)
+
+        func writePair(id: String, tsvData: Data) throws {
+            let cfg = FundConfig(fund_id: id, fund_type: .stock, status: .active, target_apy: 0.25)
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try tsvData.write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+
+        let validTSV = Data(buildTSV([FundEntry(date: "2025-02-01", value: 250)]).utf8)
+        try writePair(id: "broker-good1", tsvData: validTSV)
+        try writePair(id: "broker-good2", tsvData: validTSV)
+        try writePair(id: existing.id, tsvData: Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8))
+        try writePair(id: "broker-badutf8", tsvData: Data([0xFF, 0xFE, 0x80]))
+        try writePair(id: "broker-badheader", tsvData: Data("foo\tbar\n1\t2\n".utf8))
+
+        await store.resetPairCommitStats()
+        let imported = try await store.importFromDirectory(sourceDir)
+        let stats = await store.pairCommitStats
+
+        XCTAssertEqual(imported, 2)
+        XCTAssertEqual(stats.livePairCommits, 2)
+        XCTAssertEqual(stats.liveFileWrites, 4)
+        XCTAssertEqual(stats.configJSONDecodes, 5, "importFromDirectory must decode FundConfig once per fund")
+        XCTAssertEqual(stats.tsvFullParses, 5)
+        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "importFromDirectory must not touch .stage paths")
+        XCTAssertEqual(try Data(contentsOf: existingConfigURL), originalConfigBytes)
+        XCTAssertEqual(try Data(contentsOf: existingTSVURL), originalTSVBytes)
+
+        let filesOnDisk = try FileManager.default.contentsOfDirectory(atPath: fundsDir.path(percentEncoded: false))
+        XCTAssertTrue(filesOnDisk.filter { $0.hasSuffix(".stage") }.isEmpty)
+    }
+
+    func testSecondWriteFailureRollsBackLiveConfigForWriteFundsRenameAndImport() async throws {
+        let baseConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10)
+        let updatedConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.30)
+        let baseEntries = [FundEntry(date: "2025-01-01", value: 100)]
+        let updatedEntries = [FundEntry(date: "2025-01-02", value: 200)]
+
+        // 1. writeFund rollback
+        do {
+            let dir = tempDir.appending(path: "rb-writeFund", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let seed = FundStore(fundsDirectory: dir)
+            let fund = FundData(platform: "broker", ticker: "one", config: baseConfig, entries: baseEntries)
+            try await seed.writeFund(fund)
+            let configURL = dir.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+            let tsvURL = dir.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
+            let originalConfig = try Data(contentsOf: configURL)
+            try FileManager.default.removeItem(at: tsvURL)
+            try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
+
+            let fm = StageObservingFileManager(blockedSuffix: "\(fund.id).tsv")
+            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            let updated = FundData(platform: "broker", ticker: "one", config: updatedConfig, entries: updatedEntries)
+            do {
+                try await store.writeFund(updated)
+                XCTFail("Expected writeFund to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertEqual(try Data(contentsOf: configURL), originalConfig)
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 2. writeFunds rollback (removes newly created config when TSV write fails)
+        do {
+            let dir = tempDir.appending(path: "rb-writeFunds", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let fund = FundData(platform: "broker", ticker: "newone", config: updatedConfig, entries: updatedEntries)
+            let configURL = dir.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+            let tsvURL = dir.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
+            try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
+
+            let fm = StageObservingFileManager(blockedSuffix: "\(fund.id).tsv")
+            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            do {
+                try await store.writeFunds([fund])
+                XCTFail("Expected writeFunds to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path(percentEncoded: false)))
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 3. renameFunds rollback
+        do {
+            let dir = tempDir.appending(path: "rb-renameFunds", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let seed = FundStore(fundsDirectory: dir)
+            let first = FundData(platform: "old", ticker: "aaa", config: baseConfig, entries: baseEntries)
+            let second = FundData(platform: "old", ticker: "bbb", config: baseConfig, entries: baseEntries)
+            try await seed.writeFunds([first, second])
+
+            let blockedTSV = dir.appending(path: "new-bbb.tsv", directoryHint: .notDirectory)
+            try FileManager.default.createDirectory(at: blockedTSV, withIntermediateDirectories: true)
+
+            var movedFirst = first
+            movedFirst.platform = "new"
+            movedFirst.config.fund_id = "new-aaa"
+            var movedSecond = second
+            movedSecond.platform = "new"
+            movedSecond.config.fund_id = "new-bbb"
+
+            let fm = StageObservingFileManager(blockedSuffix: "new-bbb.tsv")
+            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            do {
+                try await store.renameFunds([(first.id, movedFirst), (second.id, movedSecond)])
+                XCTFail("Expected renameFunds to fail when second TSV target is blocked")
+            } catch {}
+            let restoredFirst = await seed.readFundById(first.id)
+            XCTAssertEqual(restoredFirst?.platform, "old")
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: dir.appending(path: "new-bbb.json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+
+        // 4. importFromDirectory rollback
+        do {
+            let dir = tempDir.appending(path: "rb-importDir-target", directoryHint: .isDirectory)
+            let sourceDir = tempDir.appending(path: "rb-importDir-source", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+            let seed = FundStore(fundsDirectory: dir)
+            let existing = FundData(platform: "broker", ticker: "imp", config: baseConfig, entries: baseEntries)
+            try await seed.writeFund(existing)
+            let configURL = dir.appending(path: "\(existing.id).json", directoryHint: .notDirectory)
+            let tsvURL = dir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory)
+            let originalConfig = try Data(contentsOf: configURL)
+            try FileManager.default.removeItem(at: tsvURL)
+            try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
+
+            var srcCfg = updatedConfig
+            srcCfg.fund_id = existing.id
+            try JSONEncoder.pretty.encode(srcCfg)
+                .write(to: sourceDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory))
+            try Data(buildTSV(updatedEntries).utf8)
+                .write(to: sourceDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory))
+
+            let fm = StageObservingFileManager(blockedSuffix: "\(existing.id).tsv")
+            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            do {
+                _ = try await store.importFromDirectory(sourceDir)
+                XCTFail("Expected importFromDirectory to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertEqual(try Data(contentsOf: configURL), originalConfig)
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+    }
+
+    func testBatchWriteRenameAndDirectoryImportBenchmarkRegression() async throws {
+        let fundCount = 25
+        let entriesPerFund = 20
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12, interval_days: 7)
+
+        let funds: [FundData] = (0..<fundCount).map { fundIdx in
+            let entries = (0..<entriesPerFund).map { entryIdx in
+                let date = String(format: "2025-01-%02d", entryIdx + 1)
+                return FundEntry(
+                    date: date,
+                    value: Double((fundIdx + 1) * 100 + entryIdx * 10),
+                    action: entryIdx == 0 ? .BUY : .HOLD,
+                    amount: entryIdx == 0 ? Double((fundIdx + 1) * 100) : nil
+                )
+            }
+            return FundData(platform: "bench", ticker: "f\(fundIdx)", config: config, entries: entries)
+        }
+
+        let fundsDir = tempDir.appending(path: "bench-funds", directoryHint: .isDirectory)
+        let importDir = tempDir.appending(path: "bench-import", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: importDir, withIntermediateDirectories: true)
+
+        let spyFM = StageObservingFileManager()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+        let clock = ContinuousClock()
+
+        // 1. Batch fund creation
+        await store.resetPairCommitStats()
+        let writeStart = clock.now
+        try await store.writeFunds(funds)
+        let writeElapsed = writeStart.duration(to: clock.now)
+        let writeStats = await store.pairCommitStats
+        XCTAssertEqual(writeStats.livePairCommits, fundCount)
+        XCTAssertEqual(writeStats.liveFileWrites, fundCount * 2)
+        XCTAssertEqual(writeStats.configJSONDecodes, 0)
+        XCTAssertEqual(writeStats.tsvFullParses, 0)
+        XCTAssertLessThan(writeElapsed, .seconds(10))
+
+        // 2. Batch platform rename
+        let renameEdits = funds.map { fund -> (oldId: String, newFund: FundData) in
+            var renamed = fund
+            renamed.platform = "bench2"
+            renamed.config.fund_id = "bench2-\(fund.ticker)"
+            return (fund.id, renamed)
+        }
+        await store.resetPairCommitStats()
+        let renameStart = clock.now
+        try await store.renameFunds(renameEdits)
+        let renameElapsed = renameStart.duration(to: clock.now)
+        let renameStats = await store.pairCommitStats
+        XCTAssertEqual(renameStats.livePairCommits, fundCount)
+        XCTAssertEqual(renameStats.liveFileWrites, fundCount * 2)
+        XCTAssertEqual(renameStats.configJSONDecodes, 0)
+        XCTAssertEqual(renameStats.tsvFullParses, 0)
+        XCTAssertLessThan(renameElapsed, .seconds(10))
+
+        // 3. Directory import
+        let importStore = FundStore(fundsDirectory: importDir, fileManager: spyFM)
+        await importStore.resetPairCommitStats()
+        let importStart = clock.now
+        let imported = try await importStore.importFromDirectory(fundsDir)
+        let importElapsed = importStart.duration(to: clock.now)
+        let importStats = await importStore.pairCommitStats
+        XCTAssertEqual(imported, fundCount)
+        XCTAssertEqual(importStats.livePairCommits, fundCount)
+        XCTAssertEqual(importStats.liveFileWrites, fundCount * 2)
+        XCTAssertEqual(importStats.configJSONDecodes, fundCount)
+        XCTAssertEqual(importStats.tsvFullParses, fundCount)
+        XCTAssertLessThan(importElapsed, .seconds(10))
+
+        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty)
+        let diskFiles = try FileManager.default.contentsOfDirectory(atPath: importDir.path(percentEncoded: false))
+        XCTAssertEqual(diskFiles.count, fundCount * 2)
+        XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
+    }
 }
 
 // MARK: - Test Helpers
+
+private final class StageObservingFileManager: FileManager, @unchecked Sendable {
+    private let blockedSuffix: String?
+    private let touched = OSAllocatedUnfairLock(initialState: [String]())
+
+    init(blockedSuffix: String? = nil) {
+        self.blockedSuffix = blockedSuffix
+        super.init()
+    }
+
+    var stagePathsTouched: [String] {
+        touched.withLock { $0 }
+    }
+
+    private func recordIfStage(_ path: String) {
+        if path.hasSuffix(".stage") {
+            touched.withLock { $0.append(path) }
+        }
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        if let blockedSuffix, path.hasSuffix(blockedSuffix) { return false }
+        return super.fileExists(atPath: path)
+    }
+
+    override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        recordIfStage(path)
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    override func removeItem(at URL: URL) throws {
+        recordIfStage(URL.path(percentEncoded: false))
+        try super.removeItem(at: URL)
+    }
+
+    override func removeItem(atPath path: String) throws {
+        recordIfStage(path)
+        try super.removeItem(atPath: path)
+    }
+
+    override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
+        recordIfStage(path)
+        return super.createFile(atPath: path, contents: data, attributes: attr)
+    }
+}
 
 private func formatTestNum(_ value: Any?) -> String {
     guard let v = value else { return "" }
