@@ -1285,4 +1285,275 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(state.currentReport(for: settledKey)?.entries.count, 1)
         XCTAssertEqual(state.currentReport(for: settledKey)?.buys ?? -1, 500, accuracy: 0.001)
     }
+
+    @MainActor func testAuditDisplayedReportRetainsStaleReportDuringRefreshAndRejectsOutOfOrderPublish() async throws {
+        let rows = FundDataStore.buildAuditEntries(from: [
+            FundData(
+                platform: "coinbase", ticker: "BTC", config: FundConfig(),
+                entries: [FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500, expense: 12.5)]
+            ),
+            FundData(
+                platform: "robinhood", ticker: "AAPL", config: FundConfig(),
+                entries: [FundEntry(date: "2025-01-02", value: 400, action: .BUY, amount: 400, expense: 3.25)]
+            ),
+        ])
+
+        var state = AuditTrailView.ReportState()
+        let initialKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "", dateFrom: nil, dateTo: nil
+        )
+        // Before first report settles, displayedReport is nil so initial loading state shows.
+        XCTAssertNil(state.displayedReport(for: initialKey))
+        XCTAssertFalse(state.isRefreshing(for: initialKey))
+        XCTAssertTrue(state.isUpdating(for: initialKey))
+
+        let computedInitial = await AuditTrailView.computeReportOffMain(entries: rows)
+        let initialReport = try XCTUnwrap(computedInitial)
+        XCTAssertTrue(state.publish(initialReport, for: initialKey, currentVisibleKey: initialKey))
+        XCTAssertEqual(state.displayedReport(for: initialKey)?.entries.count, 2)
+        XCTAssertFalse(state.isRefreshing(for: initialKey))
+
+        // While typing a search query, displayedReport retains the previous settled report
+        // and isRefreshing becomes true for the inline updating badge.
+        let typingKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "B", dateFrom: nil, dateTo: nil
+        )
+        let retained = try XCTUnwrap(state.displayedReport(for: typingKey))
+        XCTAssertEqual(retained.entries.count, 2)
+        XCTAssertEqual(retained.expenses, 15.75, accuracy: 0.001)
+        XCTAssertTrue(state.isRefreshing(for: typingKey))
+
+        // Out-of-order stale report for "B" is discarded once user advances to "AAPL".
+        let computedB = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "B")
+        let bReport = try XCTUnwrap(computedB)
+        let finalKey = AuditTrailView.FilterKey(
+            revision: 1, platform: nil, action: nil, ticker: "AAPL", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertFalse(state.publish(bReport, for: typingKey, currentVisibleKey: finalKey))
+        XCTAssertEqual(state.displayedReport(for: finalKey)?.entries.count, 2, "rejected stale publish must not overwrite displayed report")
+        XCTAssertTrue(state.isRefreshing(for: finalKey))
+
+        // Settling the final key replaces the displayed report cleanly.
+        let computedAAPL = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "AAPL")
+        let aaplReport = try XCTUnwrap(computedAAPL)
+        XCTAssertTrue(state.publish(aaplReport, for: finalKey, currentVisibleKey: finalKey))
+        XCTAssertEqual(state.displayedReport(for: finalKey)?.entries.count, 1)
+        XCTAssertEqual(state.displayedReport(for: finalKey)?.expenses ?? -1, 3.25, accuracy: 0.001)
+        XCTAssertFalse(state.isRefreshing(for: finalKey))
+    }
+
+    @MainActor func testAuditReportAggregatesExpensesAndMatchesNotesCaseInsensitively() async throws {
+        let fund1 = FundData(
+            platform: "coinbase", ticker: "BTC", config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500, dividend: 5, expense: 12.50, notes: "Tax-loss harvest Q1"),
+                FundEntry(date: "2025-01-08", value: 1200, action: .SELL, amount: 250, expense: 4.25, notes: "Wire fee"),
+            ]
+        )
+        let fund2 = FundData(
+            platform: "robinhood", ticker: "AAPL", config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-05", value: 300, action: .HOLD, dividend: 2, expense: nil, notes: "Quarterly tax review"),
+            ]
+        )
+        let rows = FundDataStore.buildAuditEntries(from: [fund1, fund2])
+
+        let allReport = AuditTrailView.Report(rows)
+        XCTAssertEqual(allReport.entries.count, 3)
+        XCTAssertEqual(allReport.expenses, 16.75, accuracy: 0.001)
+
+        // Notes search matches case-insensitively across tickers.
+        let taxReport = AuditTrailView.Report(rows, ticker: "TAX")
+        XCTAssertEqual(taxReport.entries.count, 2)
+        XCTAssertEqual(Set(taxReport.entries.map(\.ticker)), Set(["BTC", "AAPL"]))
+        XCTAssertEqual(taxReport.expenses, 12.50, accuracy: 0.001)
+
+        // Ticker search still matches entries with nil or unrelated notes.
+        let aaplReport = AuditTrailView.Report(rows, ticker: "aapl")
+        XCTAssertEqual(aaplReport.entries.count, 1)
+        XCTAssertEqual(aaplReport.entries.first?.ticker, "AAPL")
+        XCTAssertEqual(aaplReport.expenses, 0, accuracy: 0.001)
+
+        // Off-main report matches synchronous report for expenses and notes search.
+        let asyncTax = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "wire")
+        let settledTax = try XCTUnwrap(asyncTax)
+        XCTAssertEqual(settledTax.entries.count, 1)
+        XCTAssertEqual(settledTax.expenses, 4.25, accuracy: 0.001)
+    }
+
+    @MainActor func testAuditReportDeterministicSortingAcrossAllColumns() {
+        let rows: [AuditEntry] = [
+            AuditEntry(id: "e1", date: "2025-01-02", ticker: "MSFT", platform: "schwab", fundId: "schwab-msft", value: 2000, action: .SELL, amount: 300, dividend: nil, expense: 10, notes: "b"),
+            AuditEntry(id: "e2", date: "2025-01-03", ticker: "AAPL", platform: "coinbase", fundId: "coinbase-aapl", value: 1000, action: .BUY, amount: 500, dividend: 15, expense: nil, notes: "a"),
+            AuditEntry(id: "e3", date: "2025-01-01", ticker: "BTC", platform: "robinhood", fundId: "robinhood-btc", value: 3000, action: nil, amount: nil, dividend: 5, expense: 25, notes: "c"),
+            AuditEntry(id: "e4", date: "2025-01-02", ticker: "AAPL", platform: "coinbase", fundId: "coinbase-aapl", value: 1000, action: .BUY, amount: 100, dividend: 15, expense: 5, notes: "d"),
+        ]
+
+        // Date descending (default) with deterministic id tie-break on 2025-01-02.
+        let dateDesc = AuditTrailView.Report(rows, sortColumn: .date, sortDirection: .descending)
+        XCTAssertEqual(dateDesc.entries.map(\.id), ["e2", "e1", "e4", "e3"])
+
+        let dateAsc = AuditTrailView.Report(rows, sortColumn: .date, sortDirection: .ascending)
+        XCTAssertEqual(dateAsc.entries.map(\.id), ["e3", "e1", "e4", "e2"])
+
+        // Fund ascending (tie on AAPL breaks by date descending: e2 then e4).
+        let fundAsc = AuditTrailView.Report(rows, sortColumn: .fund, sortDirection: .ascending)
+        XCTAssertEqual(fundAsc.entries.map(\.id), ["e2", "e4", "e3", "e1"])
+
+        let fundDesc = AuditTrailView.Report(rows, sortColumn: .fund, sortDirection: .descending)
+        XCTAssertEqual(fundDesc.entries.map(\.id), ["e1", "e3", "e2", "e4"])
+
+        // Platform ascending.
+        let platformAsc = AuditTrailView.Report(rows, sortColumn: .platform, sortDirection: .ascending)
+        XCTAssertEqual(platformAsc.entries.map(\.id), ["e2", "e4", "e3", "e1"])
+
+        // Value descending & ascending.
+        let valueDesc = AuditTrailView.Report(rows, sortColumn: .value, sortDirection: .descending)
+        XCTAssertEqual(valueDesc.entries.map(\.id), ["e3", "e1", "e2", "e4"])
+
+        let valueAsc = AuditTrailView.Report(rows, sortColumn: .value, sortDirection: .ascending)
+        XCTAssertEqual(valueAsc.entries.map(\.id), ["e2", "e4", "e1", "e3"])
+
+        // Action ascending (BUY, HOLD, SELL).
+        let actionAsc = AuditTrailView.Report(rows, sortColumn: .action, sortDirection: .ascending)
+        XCTAssertEqual(actionAsc.entries.map(\.id), ["e2", "e4", "e3", "e1"])
+
+        // Optional numeric columns place nil last in both directions.
+        let amountDesc = AuditTrailView.Report(rows, sortColumn: .amount, sortDirection: .descending)
+        XCTAssertEqual(amountDesc.entries.map(\.id), ["e2", "e1", "e4", "e3"])
+
+        let amountAsc = AuditTrailView.Report(rows, sortColumn: .amount, sortDirection: .ascending)
+        XCTAssertEqual(amountAsc.entries.map(\.id), ["e4", "e1", "e2", "e3"])
+
+        let dividendAsc = AuditTrailView.Report(rows, sortColumn: .dividend, sortDirection: .ascending)
+        XCTAssertEqual(dividendAsc.entries.map(\.id), ["e3", "e2", "e4", "e1"])
+
+        let expenseDesc = AuditTrailView.Report(rows, sortColumn: .expense, sortDirection: .descending)
+        XCTAssertEqual(expenseDesc.entries.map(\.id), ["e3", "e1", "e4", "e2"])
+
+        let expenseAsc = AuditTrailView.Report(rows, sortColumn: .expense, sortDirection: .ascending)
+        XCTAssertEqual(expenseAsc.entries.map(\.id), ["e4", "e1", "e3", "e2"])
+    }
+
+    func testAuditCSVSerializationRFC4180AndFormulaInjectionNeutralization() {
+        let entries: [AuditEntry] = [
+            AuditEntry(
+                id: "1",
+                date: "2025-01-15",
+                ticker: "btc",
+                platform: "coinbase",
+                fundId: "coinbase-btc",
+                value: 1234.5,
+                action: .BUY,
+                amount: 500,
+                dividend: 12.34,
+                expense: 3.5,
+                notes: "Bought \"dip\", Q1\nline2"
+            ),
+            AuditEntry(
+                id: "2",
+                date: "2025-01-10",
+                ticker: "aapl",
+                platform: "robinhood",
+                fundId: "robinhood-aapl",
+                value: -42.1,
+                action: nil,
+                amount: nil,
+                dividend: nil,
+                expense: nil,
+                notes: "=SUM(A1:A2)"
+            ),
+            AuditEntry(
+                id: "3",
+                date: "2025-01-09",
+                ticker: "eth",
+                platform: "kraken",
+                fundId: "kraken-eth",
+                value: 800,
+                action: .SELL,
+                amount: 200,
+                dividend: nil,
+                expense: 1.25,
+                notes: "  +1+1\r\nnext"
+            ),
+        ]
+
+        let csv = AuditTrailView.serializeCSV(entries)
+        let expected = [
+            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes",
+            "2025-01-15,BTC,Coinbase,1234.50,BUY,500.00,12.34,3.50,\"Bought \"\"dip\"\", Q1\nline2\"",
+            "2025-01-10,AAPL,Robinhood,-42.10,HOLD,,,,'=SUM(A1:A2)",
+            "2025-01-09,ETH,Kraken,800.00,SELL,200.00,,1.25,\"'  +1+1\r\nnext\"",
+        ].joined(separator: "\r\n") + "\r\n"
+
+        XCTAssertEqual(csv, expected)
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("-100"), "'-100")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("@cmd"), "'@cmd")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("\tindented"), "'\tindented")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("Normal note"), "Normal note")
+    }
+
+    @MainActor func testAuditCSVExportCoordinatorRespectsLockAndCleansUpTempFile() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "test"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let destinationURL = tempDir.appendingPathComponent("exported.csv")
+        var createdTempURL: URL?
+
+        let ops = AuditCSVExportCoordinator.Operations(
+            writeTemporaryCSV: { entries, filename in
+                let url = tempDir.appendingPathComponent("tmp-\(filename)")
+                try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
+                return url
+            },
+            writeCSVAtomically: { source, dest in
+                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+
+        let lockedCoordinator = AuditCSVExportCoordinator(
+            operations: ops,
+            isUnlocked: { false },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+        let blockedOutcome = try await lockedCoordinator.exportCSV(
+            entries: sampleEntries,
+            suggestedFilename: "audit.csv"
+        )
+        XCTAssertEqual(blockedOutcome, .blockedByLock)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+
+        let liveCoordinator = AuditCSVExportCoordinator(
+            operations: ops,
+            isUnlocked: { true },
+            presentSavePanel: { filename, _ in
+                createdTempURL = tempDir.appendingPathComponent("tmp-\(filename)")
+                return destinationURL
+            }
+        )
+
+        let savedOutcome = try await liveCoordinator.exportCSV(
+            entries: sampleEntries,
+            suggestedFilename: "audit.csv"
+        )
+        XCTAssertEqual(savedOutcome, .saved(destinationURL))
+        let written = try String(contentsOf: destinationURL, encoding: .utf8)
+        XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
+        if let tempURL = createdTempURL {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporary CSV file must be cleaned up")
+        }
+    }
 }
