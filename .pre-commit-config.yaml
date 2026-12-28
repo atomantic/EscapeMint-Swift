@@ -25,12 +25,12 @@ repos:
         name: SwiftLint (0.65.1) + nonisolated(unsafe)
         entry: ./scripts/lint.sh swiftlint
         language: system
-        files: '(^\.swiftlint\.yml$|^scripts/check_nonisolated_unsafe\.py$|\.swift$)'
+        files: '((^|/)\.swiftlint\.yml$|^scripts/check_nonisolated_unsafe\.py$|\.swift$)'
         pass_filenames: false
 
       - id: xcodegen
         name: XcodeGen (2.46.0)
         entry: ./scripts/lint.sh xcodegen
         language: system
-        files: '^(project\.yml|(EscapeMint|EscapeMintWidget|Shared|EscapeMintTests|EscapeMintUITests)/.*\.swift)$'
+        files: '^(project\.yml|EscapeMint/App/Info\.plist|EscapeMintWidget/EscapeMintWidget\.entitlements|EscapeMint/Resources/.+|(EscapeMint|EscapeMintWidget|Shared|EscapeMintTests|EscapeMintUITests)/.*\.swift)$'
         pass_filenames: false

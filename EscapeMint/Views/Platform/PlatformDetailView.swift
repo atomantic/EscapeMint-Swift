@@ -139,7 +139,9 @@ struct PlatformDetailView: View {
             cachedKey = key
         }
         .sheet(isPresented: $showCreateFund) {
-            CreateFundView(initialPlatform: platform) {}
+            CreateFundView(initialPlatform: platform) { fundId in
+                notifyFundCreated(id: fundId)
+            }
         }
     }
 

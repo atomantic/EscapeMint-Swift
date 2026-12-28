@@ -1407,6 +1407,179 @@ final class ServicesTests: XCTestCase {
         XCTAssertFalse(snapshot.topFunds[2].isDueForAction)
     }
 
+    @MainActor
+    func testSnapshotComputesTopPerformerAcrossAllActiveFundsBeyondTopSeven() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-top-performer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let today = todayString()
+        var funds: [FundData] = []
+
+        // 7 due funds with modest gains fill the entire 7-slot topFunds slice.
+        for i in 1...7 {
+            funds.append(FundData(
+                platform: "coinbase", ticker: "DUE\(i)",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+                entries: [
+                    FundEntry(date: "2020-01-01", value: 0, action: .BUY, amount: 1000),
+                    FundEntry(date: "2020-01-08", value: 1100, action: .HOLD),
+                ]
+            ))
+        }
+
+        // 2 non-due active funds outside topFunds: tie on gainPct (50%), tie breaks on higher value.
+        funds.append(FundData(
+            platform: "broker", ticker: "WINSMALL",
+            config: FundConfig(fund_type: .stock, status: .active, interval_days: 30, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: today, value: 1500, action: .HOLD),
+            ]
+        ))
+        funds.append(FundData(
+            platform: "broker", ticker: "WINBIG",
+            config: FundConfig(fund_type: .stock, status: .active, interval_days: 30, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 4000),
+                FundEntry(date: today, value: 6000, action: .HOLD),
+            ]
+        ))
+
+        // Closed fund with an even higher gain must be ignored.
+        funds.append(FundData(
+            platform: "broker", ticker: "CLOSEDWIN",
+            config: FundConfig(fund_type: .stock, status: .closed, interval_days: 30, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: today, value: 3000, action: .HOLD),
+            ]
+        ))
+
+        store.seedForPreview(funds, asOfDate: today)
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snapshot.topFunds.count, 7)
+        XCTAssertFalse(snapshot.topFunds.contains { $0.ticker == "WINBIG" })
+
+        let topPerformer = try XCTUnwrap(snapshot.topPerformer)
+        XCTAssertEqual(topPerformer.ticker, "WINBIG")
+        XCTAssertEqual(topPerformer.gainPct, 50, accuracy: 0.001)
+        XCTAssertEqual(topPerformer.value, 6000, accuracy: 0.001)
+        XCTAssertEqual(PortfolioVoiceSummary.topPerformingFund(snapshot)?.ticker, "WINBIG")
+        XCTAssertTrue(PortfolioVoiceSummary.topPerformer(snapshot).contains("WINBIG"))
+    }
+
+    @MainActor
+    func testSnapshotWithZeroActiveFundsStoresNilTopPerformer() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-empty-top-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        store.seedForPreview([], asOfDate: todayString())
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertNil(snapshot.topPerformer)
+        XCTAssertEqual(PortfolioVoiceSummary.topPerformer(snapshot), PortfolioVoiceSummary.noDataMessage)
+    }
+
+    func testWidgetSnapshotBackwardCompatibleTopPerformerDecodingAndContentComparison() throws {
+        // Legacy snapshot JSON without `topPerformer` must decode with `topPerformer == nil`.
+        let legacyJSON = """
+        {
+          "totalValue": 10000,
+          "totalGainUsd": 1500,
+          "totalGainPct": 17.6,
+          "activeFunds": 2,
+          "actionableCount": 1,
+          "topFunds": [
+            {
+              "ticker": "BTC",
+              "platform": "Coinbase",
+              "value": 5000,
+              "gainPct": 12.5,
+              "isDueForAction": true,
+              "recommendedAction": "BUY",
+              "recommendedAmount": 100
+            }
+          ],
+          "updatedAt": 0
+        }
+        """
+        let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacy.topPerformer)
+        XCTAssertEqual(PortfolioVoiceSummary.topPerformingFund(legacy)?.ticker, "BTC")
+
+        let firstPerformer = WidgetFundSnapshot(
+            fundId: "broker-eth",
+            ticker: "ETH",
+            platform: "Broker",
+            value: 4000,
+            gainPct: 45.0,
+            isDueForAction: false,
+            recommendedAction: nil,
+            recommendedAmount: nil
+        )
+        let secondPerformer = WidgetFundSnapshot(
+            fundId: "broker-sol",
+            ticker: "SOL",
+            platform: "Broker",
+            value: 3000,
+            gainPct: 60.0,
+            isDueForAction: false,
+            recommendedAction: nil,
+            recommendedAmount: nil
+        )
+
+        let snapA = WidgetSnapshot(
+            totalValue: 10000,
+            totalGainUsd: 1500,
+            totalGainPct: 17.6,
+            activeFunds: 8,
+            actionableCount: 0,
+            topFunds: legacy.topFunds,
+            topPerformer: firstPerformer,
+            updatedAt: Date(timeIntervalSince1970: 100)
+        )
+        let snapSame = WidgetSnapshot(
+            totalValue: 10000,
+            totalGainUsd: 1500,
+            totalGainPct: 17.6,
+            activeFunds: 8,
+            actionableCount: 0,
+            topFunds: legacy.topFunds,
+            topPerformer: firstPerformer,
+            updatedAt: Date(timeIntervalSince1970: 200)
+        )
+        let snapDifferentTop = WidgetSnapshot(
+            totalValue: 10000,
+            totalGainUsd: 1500,
+            totalGainPct: 17.6,
+            activeFunds: 8,
+            actionableCount: 0,
+            topFunds: legacy.topFunds,
+            topPerformer: secondPerformer,
+            updatedAt: Date(timeIntervalSince1970: 200)
+        )
+
+        XCTAssertTrue(snapA.hasSameContent(as: snapSame))
+        XCTAssertFalse(snapA.hasSameContent(as: snapDifferentTop))
+
+        let encoded = try JSONEncoder().encode(snapA)
+        let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.topPerformer, firstPerformer)
+    }
+
     func testWidgetFundSnapshotBackwardCompatibleFundIdDecoding() throws {
         // Legacy JSON without `fundId` must still decode cleanly.
         let legacyJSON = """

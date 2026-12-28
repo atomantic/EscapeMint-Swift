@@ -614,6 +614,9 @@ actor FundStore {
         var offActorChangeChecks = 0
     }
     private(set) var lastMigrationStats = MigrationStats()
+    /// Instrumentation counter incremented on each `writeSyncManifest(_:in:)` write,
+    /// exposed internally so unit tests can assert batched manifest updates.
+    private(set) var syncManifestWriteCount = 0
 
     /// Instrumentation counters for fund-pair commits, exposed internally so unit tests
     /// can assert disk write counts and single-decode / zero-reparse behavior.
@@ -755,6 +758,7 @@ actor FundStore {
         let url = synced.appending(path: Self.syncManifestFilename, directoryHint: .notDirectory)
         let data = try JSONEncoder().encode(manifest)
         try data.write(to: url, options: .atomic)
+        syncManifestWriteCount += 1
         applyCompleteProtection(to: url)
     }
 
@@ -1496,11 +1500,23 @@ actor FundStore {
     }
 
     private func removeSyncedCopy(id: String) {
-        guard let synced = syncedCopyDirectory() else { return }
-        let copy = FundFiles(id: id, in: synced)
-        try? fileManager.removeItem(at: copy.config)
-        try? fileManager.removeItem(at: copy.tsv)
-        if var manifest = loadSyncManifest(in: synced), manifest.entries.removeValue(forKey: id) != nil {
+        removeSyncedCopies(ids: [id])
+    }
+
+    private func removeSyncedCopies<S: Sequence>(ids: S) where S.Element == String {
+        let uniqueIds = Set(ids)
+        guard !uniqueIds.isEmpty, let synced = syncedCopyDirectory() else { return }
+        for id in uniqueIds {
+            let copy = FundFiles(id: id, in: synced)
+            try? fileManager.removeItem(at: copy.config)
+            try? fileManager.removeItem(at: copy.tsv)
+        }
+        guard var manifest = loadSyncManifest(in: synced) else { return }
+        var manifestDirty = false
+        for id in uniqueIds where manifest.entries.removeValue(forKey: id) != nil {
+            manifestDirty = true
+        }
+        if manifestDirty {
             try? writeSyncManifest(manifest, in: synced)
         }
     }
@@ -2019,7 +2035,16 @@ actor FundStore {
 
     /// Persist a renamed pair without an actor re-entrancy gap between creating
     /// the new identity and removing the old one.
-    func renameFund(from oldId: String, to newFund: FundData) throws {
+    func renameFund(from oldId: String, to newFund: FundData) async throws {
+        try renameFund(from: oldId, to: newFund, removeLocalCopy: true, removeSyncedCopy: true)
+    }
+
+    private func renameFund(
+        from oldId: String,
+        to newFund: FundData,
+        removeLocalCopy shouldRemoveLocalCopy: Bool,
+        removeSyncedCopy shouldRemoveSyncedCopy: Bool
+    ) throws {
         resolveStorageLocation()
         try requireSafeFundID(oldId)
         if oldId != newFund.id {
@@ -2029,7 +2054,11 @@ actor FundStore {
         // refuses to replace a non-empty or unreadable TSV with a header-only file.
         try writeFund(newFund, allowClearingEntries: false)
         if oldId != newFund.id {
-            try deleteFund(id: oldId)
+            try deleteFund(
+                id: oldId,
+                removeLocalCopy: shouldRemoveLocalCopy,
+                removeSyncedCopy: shouldRemoveSyncedCopy
+            )
         }
     }
 
@@ -2037,10 +2066,11 @@ actor FundStore {
     /// between pairs. Every write uses the caller's already-committed aggregate.
     /// All or nothing: a failure restores the pairs already moved, so the rename
     /// can be retried instead of leaving the platform split across two names.
-    func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) throws {
+    func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
         resolveStorageLocation()
         // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
         var originals: [URL: Data?] = [:]
+        var removedIds: [String] = []
         do {
             for edit in edits {
                 for id in [edit.oldId, edit.newFund.id] {
@@ -2052,11 +2082,28 @@ actor FundStore {
                         originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
                     }
                 }
-                try renameFund(from: edit.oldId, to: edit.newFund)
+                try renameFund(from: edit.oldId, to: edit.newFund, removeLocalCopy: false, removeSyncedCopy: false)
+                if edit.oldId != edit.newFund.id {
+                    removedIds.append(edit.oldId)
+                }
+            }
+            if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+                for id in removedIds {
+                    for ext in ["json", "tsv"] {
+                        let url = localFunds.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                        guard originals[url] == nil else { continue }
+                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                    }
+                    try deleteFundFiles(id: id, in: localFunds)
+                }
             }
         } catch {
             restoreFiles(originals)
             throw error
+        }
+        if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+            removeSyncedCopies(ids: removedIds)
         }
     }
 
@@ -2286,12 +2333,24 @@ actor FundStore {
     }
 
     func deleteFund(id: String) throws {
+        try deleteFund(id: id, removeLocalCopy: true, removeSyncedCopy: true)
+    }
+
+    private func deleteFund(
+        id: String,
+        removeLocalCopy shouldRemoveLocalCopy: Bool = true,
+        removeSyncedCopy shouldRemoveSyncedCopy: Bool
+    ) throws {
         resolveStorageLocation()
         try requireSafeFundID(id)
         try deleteFundFiles(id: id, in: fundsDirectory)
         if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-            try deleteFundFiles(id: id, in: localFunds)
-            removeSyncedCopy(id: id)
+            if shouldRemoveLocalCopy {
+                try deleteFundFiles(id: id, in: localFunds)
+            }
+            if shouldRemoveSyncedCopy {
+                removeSyncedCopy(id: id)
+            }
         }
     }
 
@@ -2301,12 +2360,16 @@ actor FundStore {
         guard !cleanPlatform.isEmpty else { return 0 }
 
         var deletedIds = Set<String>()
+        defer {
+            if isICloud {
+                removeSyncedCopies(ids: deletedIds)
+            }
+        }
         let dirs = deletionDirectories()
         for dir in dirs {
             let ids = fundIds(onPlatform: cleanPlatform, in: dir)
             for id in ids {
                 try deleteFundFiles(id: id, in: dir)
-                if isICloud { removeSyncedCopy(id: id) }
                 deletedIds.insert(id)
             }
         }
@@ -2334,9 +2397,16 @@ actor FundStore {
             let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
             try fileManager.moveItem(at: local, to: archive)
         }
+        var deletedIds: [String] = []
+        deletedIds.reserveCapacity(funds.count)
+        defer {
+            if isICloud {
+                removeSyncedCopies(ids: deletedIds)
+            }
+        }
         for fund in funds {
             try deleteFundFiles(id: fund.id, in: fundsDirectory)
-            if isICloud { removeSyncedCopy(id: fund.id) }
+            deletedIds.append(fund.id)
         }
         return (funds.count, backupURL)
     }
@@ -2385,12 +2455,17 @@ actor FundStore {
         // Deletion needs no entries, so funds still waiting for their TSV count too.
         resolveStorageLocation()
         let listing = try readAllFundConfigs()
-        var deleted = 0
-        for fund in listing.configs where isTestPlatform(fund.platform) {
-            try deleteFund(id: fund.id)
-            deleted += 1
+        var deletedIds: [String] = []
+        defer {
+            if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+                removeSyncedCopies(ids: deletedIds)
+            }
         }
-        return deleted
+        for fund in listing.configs where isTestPlatform(fund.platform) {
+            try deleteFund(id: fund.id, removeSyncedCopy: false)
+            deletedIds.append(fund.id)
+        }
+        return deletedIds.count
     }
 
     /// Count how many test funds currently exist
