@@ -1007,6 +1007,7 @@ struct MacContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .modifier(FundEditorOverlay())
         .onChange(of: store.revision, initial: true) { _, revision in
             cachedSidebarGrouping = Self.buildSidebarGrouping(from: store.summaries)
             cachedGroupingRevision = revision

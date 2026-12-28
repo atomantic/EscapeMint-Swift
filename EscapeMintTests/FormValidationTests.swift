@@ -1633,3 +1633,13 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(DCAHelp.cashApy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
+#if os(macOS)
+extension FormValidationTests {
+    func testEditorFitsNarrowWindowsAndLeavesContextOnWideWindows() {
+        XCTAssertEqual(FundEditor.width(in: 375), 375)
+        XCTAssertEqual(FundEditor.width(in: 900), 480)
+        XCTAssertEqual(FundEditor.width(in: 1400), 644, accuracy: 0.01)
+        XCTAssertEqual(FundEditor.width(in: 2000), 680)
+    }
+}
+#endif

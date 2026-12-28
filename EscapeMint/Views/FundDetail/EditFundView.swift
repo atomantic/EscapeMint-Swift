@@ -3,7 +3,7 @@ import SwiftUI
 struct EditFundView: View {
     private static let fallbackFooter = "Leave this off for ordinary funds. For TQQQ, SOXL, or SPXL in a long bear, it sends the next buy to the 1x fund after a deep drop or a broken trend, then back when the trend recovers. Shares already held stay put. Do not use margin."
 
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = DismissFundEditor()
     let fund: FundData
     private let store: FundDataStore?
     let onSaved: (String) -> Void
@@ -24,7 +24,6 @@ struct EditFundView: View {
     @State private var dollarDecimals: String
     @State private var equityInput: EquityInputMethod
     @State private var showDeleteConfirm = false
-    @State private var showDiscardConfirm = false
     @State private var saveError: String? = nil
     @State private var showSaveError = false
     @State private var isSaving = false
@@ -130,19 +129,22 @@ struct EditFundView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        FundEditorForm(title: "Edit \(fund.ticker.uppercased())", isSaving: isSaving, canSave: canSave,
+                       isDirty: isDirty, save: save) {
+            #if os(macOS)
+            if isTradingFund {
+                sectionPicker
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+            }
+            #endif
             Form {
                 if isTradingFund {
-                    Picker("", selection: $selectedTab) {
-                        Text(tabValidation.tabTitle("General", tab: 0, selectedTab: selectedTab)).tag(0)
-                        Text(tabValidation.tabTitle("DCA", tab: 1, selectedTab: selectedTab)).tag(1)
-                        Text(tabValidation.tabTitle("Options", tab: 2, selectedTab: selectedTab)).tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityLabel("Edit Fund Section")
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-
+                    #if os(iOS)
+                    sectionPicker
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    #endif
                     FormValidationBanner(issues: offTabIssues) { tab in
                         selectedTab = tab
                     }
@@ -163,24 +165,6 @@ struct EditFundView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Edit \(fund.ticker.uppercased())")
-            #if os(macOS)
-            .frame(minWidth: 420)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        dismissIfNotSaving(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
-                            dismiss()
-                        }
-                    }
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(isSaving || !canSave)
-                }
-            }
             .confirmationDialog("Delete \(fund.ticker.uppercased())?", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { deleteFund() }
             } message: {
@@ -188,11 +172,21 @@ struct EditFundView: View {
             }
             .debouncedErrorAnnouncement(identityError)
         }
-        .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
         .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save fund changes. Please try again.", severity: .error)
     }
 
     // MARK: - Tabs
+
+    private var sectionPicker: some View {
+        Picker("", selection: $selectedTab) {
+            Text(tabValidation.tabTitle("General", tab: 0, selectedTab: selectedTab)).tag(0)
+            Text(tabValidation.tabTitle("DCA", tab: 1, selectedTab: selectedTab)).tag(1)
+            Text(tabValidation.tabTitle("Options", tab: 2, selectedTab: selectedTab)).tag(2)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Edit Fund Section")
+    }
 
     @ViewBuilder
     private var generalTab: some View {

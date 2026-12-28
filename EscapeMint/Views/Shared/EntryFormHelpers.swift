@@ -140,9 +140,11 @@ struct CashEntryFormSection: View {
                     HStack {
                         Text("Optional")
                         Spacer()
+                        #if os(iOS)
                         Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
                             .font(.caption2).foregroundStyle(.textMuted)
                             .accessibilityHidden(true)
+                        #endif
                     }
                 }
             }
@@ -357,9 +359,11 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
             } label: {
                 HStack {
                     Text("Optional"); Spacer()
+                    #if os(iOS)
                     Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
                         .font(.caption2).foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
+                    #endif
                 }
             }
         } else {

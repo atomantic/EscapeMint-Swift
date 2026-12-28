@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct EditEntryView: View {
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = DismissFundEditor()
     private var store: FundDataStore { .shared }
     let entry: FundEntry
     let entryIndex: Int
@@ -36,7 +36,6 @@ struct EditEntryView: View {
     @State private var isSaving = false
     @State private var failureBanner: BannerMessage? = nil
     @State private var showDeleteConfirm = false
-    @State private var showDiscardConfirm = false
     @State private var showOptional = true
 
     var amount: String { model.amount }
@@ -60,7 +59,8 @@ struct EditEntryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        FundEditorForm(title: "Edit Entry", isSaving: isSaving, canSave: model.canSave,
+                       isDirty: model.isDirty, save: save) {
             Form {
                 FormValidationBanner(
                     message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
@@ -98,24 +98,6 @@ struct EditEntryView: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Edit Entry")
-            #if os(macOS)
-            .frame(minWidth: 420, minHeight: 420)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        dismissIfNotSaving(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: &showDiscardConfirm) {
-                            dismiss()
-                        }
-                    }
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save() }
-                        .disabled(isSaving || !model.canSave)
-                }
-            }
             .confirmationDialog("Delete this entry?", isPresented: $showDeleteConfirm) {
                 Button("Delete", role: .destructive) { deleteEntry() }
                 Button("Cancel", role: .cancel) {}
@@ -123,7 +105,6 @@ struct EditEntryView: View {
             .banner($failureBanner)
             .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
         }
-        .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
     }
 
     // MARK: - Trading Fund Form

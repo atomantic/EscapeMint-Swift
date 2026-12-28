@@ -15,9 +15,13 @@ struct FundDetailView: View {
     @State private var showAddEntry = false
     /// One-shot: cleared once the entry sheet has been auto-presented.
     @State private var pendingAutoShowAddEntry: Bool
-    @State private var showEditFund = false
     @State private var wasDeleted = false
+    #if os(macOS)
+    @Environment(\.fundEditor) private var editor
+    #else
+    @State private var showEditFund = false
     @State private var editTarget: EditTarget?
+    #endif
     @State private var visibleColumns: Set<String> = []
     @State private var columnOrder: [String] = []
     @State private var showColumnConfig = false
@@ -134,14 +138,12 @@ struct FundDetailView: View {
                 EntrySheetView(fund: fund) {}
             }
         }
+        #if os(iOS)
         .sheet(isPresented: $showEditFund) {
             if let fund {
                 EditFundView(fund: fund, onSaved: { newFundId in
                     if newFundId != activeFundId {
                         activeFundId = newFundId
-                        #if os(macOS)
-                        NotificationCenter.default.postSelectFund(id: newFundId)
-                        #endif
                     }
                 }, onDeleted: {
                     wasDeleted = true
@@ -153,6 +155,7 @@ struct FundDetailView: View {
         .sheet(item: $editTarget) { target in
             EditEntryView(entry: target.entry, entryIndex: target.index, fundId: activeFundId, fundType: fund?.config.fund_type ?? .stock, fundConfig: fund?.config ?? FundConfig(), existingEntries: fund?.entries ?? []) {}
         }
+        #endif
         .banner($activeBanner)
     }
 
@@ -183,7 +186,7 @@ struct FundDetailView: View {
                     Text("/").font(.caption).foregroundStyle(.textMuted)
                     Text(fund.ticker.uppercased()).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                     Spacer()
-                    Button { showEditFund = true } label: {
+                    Button { editor.wrappedValue = .fund(fund) } label: {
                         Label("Edit Fund", systemImage: "gearshape")
                             .font(.callout).fontWeight(.medium)
                             .foregroundStyle(.textSecondary)
@@ -680,7 +683,11 @@ struct FundDetailView: View {
                     dollarDecimals: fund.config.dollarDec,
                     columns: orderedVisibleColumns(for: fund.config.fund_type),
                     onEdit: { entry, index in
+                        #if os(macOS)
+                        editor.wrappedValue = .entry(fund, entry, index)
+                        #else
                         editTarget = EditTarget(entry: entry, index: index)
+                        #endif
                     }
                 )
                 .equatable()
