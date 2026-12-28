@@ -660,7 +660,7 @@ struct DashboardFundSizeChart: View {
         for point: PortfolioTimeSeriesPoint,
         tickers: [String]
     ) -> [Double] {
-        point.cumulativeFundTops.count == tickers.count
+        point.cumulativeFundTops.count == tickers.count && point.cumulativeFundTopsTickers == tickers
             ? point.cumulativeFundTops
             : computeCumulativeFundTops(for: point, tickers: tickers)
     }

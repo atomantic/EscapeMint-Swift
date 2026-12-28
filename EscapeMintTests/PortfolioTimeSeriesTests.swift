@@ -357,6 +357,7 @@ final class PortfolioTimeSeriesTests: XCTestCase {
 
         // Exact parity with baseline prefix-reduction formula on every point and ticker.
         for pt in series {
+            XCTAssertEqual(pt.cumulativeFundTopsTickers, finalTickers, "Ticker order mismatch on \(pt.date)")
             XCTAssertEqual(pt.cumulativeFundTops.count, finalTickers.count, "Count mismatch on \(pt.date)")
             for i in finalTickers.indices {
                 let baseline = finalTickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }

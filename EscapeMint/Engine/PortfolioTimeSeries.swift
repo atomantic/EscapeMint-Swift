@@ -22,8 +22,10 @@ struct PortfolioTimeSeriesPoint: DateIdentifiable, Equatable {
     /// Equity of each active fund, keyed by its chart label (see `fundChartLabels`).
     let perFundValues: [String: Double]
     let sortedTickers: [String]
-    /// Precomputed cumulative stacked top values aligned with the series' final `sortedTickers` order.
+    /// Precomputed cumulative stacked top values aligned with `cumulativeFundTopsTickers`.
     var cumulativeFundTops: [Double] = []
+    /// Exact ordered tickers used to precompute `cumulativeFundTops`.
+    var cumulativeFundTopsTickers: [String] = []
 }
 
 /// Computes cumulative stacked top values for `point.perFundValues` in `tickers` order
@@ -209,6 +211,7 @@ func computePortfolioTimeSeries(_ funds: [FundData]) -> [PortfolioTimeSeriesPoin
     let finalTickers = points.last?.sortedTickers ?? []
     for i in points.indices {
         points[i].cumulativeFundTops = computeCumulativeFundTops(for: points[i], tickers: finalTickers)
+        points[i].cumulativeFundTopsTickers = finalTickers
     }
     return points
 }

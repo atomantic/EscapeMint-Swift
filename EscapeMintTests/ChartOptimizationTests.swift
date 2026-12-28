@@ -291,14 +291,54 @@ final class ChartOptimizationTests: XCTestCase {
         )
         XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: mismatched, tickers: tickers), expected)
 
-        // 3. Matching precomputed cumulativeFundTops is returned directly in O(1).
+        // 3. Same count with reordered tickers (e.g. sliced/reordered series) must recompute instead of reusing stale tops.
+        let reorderedTickers = ["CASH", "TQQQ", "VOO"]
+        let staleReorderedTops = computeCumulativeFundTops(for: withoutPrecomputed, tickers: reorderedTickers)
+        XCTAssertNotEqual(staleReorderedTops, expected)
+        let reordered = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: reorderedTickers,
+            cumulativeFundTops: staleReorderedTops,
+            cumulativeFundTopsTickers: reorderedTickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: reordered, tickers: tickers), expected)
+
+        // 4. Same count with different ticker set must also fall back cleanly.
+        let differentSet = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: tickers,
+            cumulativeFundTops: [1, 2, 3],
+            cumulativeFundTopsTickers: ["VOO", "SPY", "CASH"]
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: differentSet, tickers: tickers), expected)
+
+        // 5. Exact ticker-order match reuses precomputed cumulativeFundTops directly.
+        let sentinelTops = [111.0, 222.0, 333.0]
+        let exactMatch = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: tickers,
+            cumulativeFundTops: sentinelTops,
+            cumulativeFundTopsTickers: tickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: exactMatch, tickers: tickers), sentinelTops)
+
         let precomputed = makePortfolioPoint(
             date: "2025-01-01",
             marginAccess: 0,
             marginBorrowed: 0,
             perFundValues: perFund,
             sortedTickers: tickers,
-            cumulativeFundTops: expected
+            cumulativeFundTops: expected,
+            cumulativeFundTopsTickers: tickers
         )
         XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: precomputed, tickers: tickers), expected)
     }
@@ -342,6 +382,7 @@ final class ChartOptimizationTests: XCTestCase {
                 for: precomputedPoints[idx],
                 tickers: tickers
             )
+            precomputedPoints[idx].cumulativeFundTopsTickers = tickers
         }
         for pt in precomputedPoints {
             XCTAssertEqual(pt.cumulativeFundTops.count, fundCount)
@@ -377,6 +418,7 @@ final class ChartOptimizationTests: XCTestCase {
             var points = rawPoints
             for idx in points.indices {
                 points[idx].cumulativeFundTops = computeCumulativeFundTops(for: points[idx], tickers: tickers)
+                points[idx].cumulativeFundTopsTickers = tickers
             }
             var total = 0.0
             for pt in points {
@@ -523,7 +565,8 @@ final class ChartOptimizationTests: XCTestCase {
         marginBorrowed: Double,
         perFundValues: [String: Double] = [:],
         sortedTickers: [String] = [],
-        cumulativeFundTops: [Double] = []
+        cumulativeFundTops: [Double] = [],
+        cumulativeFundTopsTickers: [String] = []
     ) -> PortfolioTimeSeriesPoint {
         PortfolioTimeSeriesPoint(
             id: date,
@@ -543,7 +586,8 @@ final class ChartOptimizationTests: XCTestCase {
             marginBorrowed: marginBorrowed,
             perFundValues: perFundValues,
             sortedTickers: sortedTickers,
-            cumulativeFundTops: cumulativeFundTops
+            cumulativeFundTops: cumulativeFundTops,
+            cumulativeFundTopsTickers: cumulativeFundTopsTickers
         )
     }
 }
