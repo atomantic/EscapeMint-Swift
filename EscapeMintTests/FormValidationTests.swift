@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import EscapeMint
 
@@ -325,13 +326,384 @@ final class FormValidationTests: XCTestCase {
         ))
     }
 
+    func testFormulaInputValidationErrorEnforcesNonNegativeValuesAndFormulas() {
+        let enUS = Locale(identifier: "en_US")
+
+        // Blank, zero, and positive values are valid.
+        XCTAssertNil(formulaInputValidationError("", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("   ", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("0", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=50-50", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=100+25", allowNegative: false, locale: enUS))
+        XCTAssertTrue(isValidNonNegativeFormulaInput("125.50", locale: enUS))
+
+        // Negative numbers and negative formulas fail when allowNegative is false.
+        XCTAssertEqual(formulaInputValidationError("-50", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertEqual(formulaInputValidationError("=10-50", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertEqual(formulaInputValidationError("100-250", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertFalse(isValidNonNegativeFormulaInput("-1", locale: enUS))
+        XCTAssertFalse(isValidNonNegativeFormulaInput("=10-50", locale: enUS))
+
+        // Signed fields still allow negative values and formulas.
+        XCTAssertNil(formulaInputValidationError("-50", allowNegative: true, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=10-50", allowNegative: true, locale: enUS))
+
+        // Invalid syntax reports syntax error regardless of allowNegative.
+        XCTAssertEqual(formulaInputValidationError("abc", allowNegative: false, locale: enUS), "Check number")
+        XCTAssertEqual(formulaInputValidationError("abc", allowNegative: true, locale: enUS), "Check number")
+    }
+
+    func testGuidedStepValidationRejectsNegativeTradeAmountsAndEquity() {
+        let enUS = Locale(identifier: "en_US")
+
+        // Step 1 rejects negative equity and negative formula equity.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 1,
+            equityInput: .direct,
+            enteredEquity: "-10",
+            sharesForDca: "",
+            actualAmount: "",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 1,
+            equityInput: .direct,
+            enteredEquity: "=10-50",
+            sharesForDca: "",
+            actualAmount: "",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+
+        // Step 2 rejects negative trading amounts on BUY/SELL, ignores disabled amount on HOLD, and allows signed cash amounts.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "=10-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .HOLD,
+            locale: enUS
+        ))
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "500",
+            sharesForDca: "",
+            actualAmount: "-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: true,
+            action: .WITHDRAW,
+            locale: enUS
+        ))
+
+        // Step 3 rejects negative trading amount, negative equityBefore, and negative equityAfter.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "-150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "1150",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "-20",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .SELL,
+            locale: enUS
+        ))
+    }
+
     // MARK: - CreateFundView Stock Defaults
 
     @MainActor
     func testCreateFundViewDefaultsManageCashToStockDefault() {
-        let view = CreateFundView(onCreated: {})
+        let view = CreateFundView(onCreated: { _ in })
         XCTAssertEqual(view.manageCash, fundTypeDefaults[.stock]?.manage_cash ?? true)
         XCTAssertTrue(view.manageCash)
+    }
+
+    @MainActor
+    func testCreateFundResolvedTickerForFundTypeChange() {
+        // Empty ticker auto-fills "cash" when switching to .cash
+        let autoFilled = CreateFundView.resolvedTickerForFundTypeChange(
+            currentTicker: "",
+            newType: .cash,
+            wasAutoFilledCash: false
+        )
+        XCTAssertEqual(autoFilled.ticker, "cash")
+        XCTAssertTrue(autoFilled.isAutoFilledCash)
+
+        // Switching away from .cash clears an untouched auto-filled "cash" ticker
+        let cleared = CreateFundView.resolvedTickerForFundTypeChange(
+            currentTicker: "cash",
+            newType: .stock,
+            wasAutoFilledCash: true
+        )
+        XCTAssertEqual(cleared.ticker, "")
+        XCTAssertFalse(cleared.isAutoFilledCash)
+
+        // User-typed ticker is never overwritten when switching to .cash
+        let preservedOnCash = CreateFundView.resolvedTickerForFundTypeChange(
+            currentTicker: "HYSA",
+            newType: .cash,
+            wasAutoFilledCash: false
+        )
+        XCTAssertEqual(preservedOnCash.ticker, "HYSA")
+        XCTAssertFalse(preservedOnCash.isAutoFilledCash)
+
+        // Manually typed "cash" is also preserved when switching back to .stock
+        let preservedManualCash = CreateFundView.resolvedTickerForFundTypeChange(
+            currentTicker: "cash",
+            newType: .stock,
+            wasAutoFilledCash: false
+        )
+        XCTAssertEqual(preservedManualCash.ticker, "cash")
+        XCTAssertFalse(preservedManualCash.isAutoFilledCash)
+    }
+
+    @MainActor
+    func testCreateFundViewPrefillsInitialPlatformAndExposesSortedPlatforms() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+        let added = await store.addFunds([
+            FundData(platform: "robinhood", ticker: "tqqq", config: fundTypeDefaults[.stock] ?? FundConfig(fund_type: .stock), entries: []),
+            FundData(platform: "coinbase", ticker: "btc", config: fundTypeDefaults[.crypto] ?? FundConfig(fund_type: .crypto), entries: []),
+        ])
+        XCTAssertTrue(added)
+
+        let view = CreateFundView(initialPlatform: "  Robinhood ", store: store, onCreated: { _ in })
+        XCTAssertEqual(view.currentPlatform, "robinhood")
+        XCTAssertEqual(view.availablePlatforms, ["coinbase", "robinhood"])
+    }
+
+    @MainActor
+    func testEditFundViewUpdatedConfigSavesCashApyAndUpdatesCashInterest() {
+        let cashFund = FundData(
+            platform: "bank",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.045),
+            entries: []
+        )
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let editView = EditFundView(fund: cashFund, store: store, onSaved: { _ in })
+        let updated = editView.updatedConfig()
+        XCTAssertEqual(updated.cash_apy ?? 0, 0.045, accuracy: 0.0001)
+
+        let cashflows = [CashFlow(date: "2026-01-01", amountUsd: 10_000, type: .deposit)]
+        let interestAt45 = computeCashInterest(config: updated, trades: [], cashflows: cashflows, asOfDate: "2027-01-01")
+        var lowerConfig = updated
+        lowerConfig.cash_apy = 0.04
+        let interestAt40 = computeCashInterest(config: lowerConfig, trades: [], cashflows: cashflows, asOfDate: "2027-01-01")
+        XCTAssertGreaterThan(interestAt45, interestAt40)
+        XCTAssertEqual(interestAt45, 450, accuracy: 5)
+    }
+
+    @MainActor
+    func testEditFundViewPreservesUnchangedCashApyAndEnforcesNegativePolicy() {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+
+        // 1. Legacy negative rate (-0.005) on both cash and trading funds:
+        //    unchanged allows unrelated edits and preserves exact -0.005; newly entered negative is rejected.
+        for (fundType, ticker) in [(FundType.cash, "cash"), (FundType.stock, "tqqq")] {
+            let legacyFund = FundData(
+                platform: "bank",
+                ticker: ticker,
+                config: FundConfig(fund_type: fundType, status: .active, category: .liquidity, cash_apy: -0.005),
+                entries: []
+            )
+            let view = EditFundView(fund: legacyFund, store: store, onSaved: { _ in })
+            XCTAssertTrue(view.canSave, "Unchanged legacy negative APY must allow unrelated edits for \(fundType)")
+
+            let unrelatedEdit = view.updatedConfig(category: .yield)
+            XCTAssertEqual(unrelatedEdit.category, .yield)
+            XCTAssertEqual(unrelatedEdit.cash_apy, -0.005)
+
+            var newlyNegativeFields = FundFormFields(from: legacyFund)
+            newlyNegativeFields.cashApy = "-0.6"
+            XCTAssertFalse(view.canSave(fields: newlyNegativeFields), "Newly entered negative APY must be rejected for \(fundType)")
+
+            var explicitPositiveFields = FundFormFields(from: legacyFund)
+            explicitPositiveFields.cashApy = "4.25"
+            XCTAssertTrue(view.canSave(fields: explicitPositiveFields))
+            let explicitUpdated = view.updatedConfig(fields: explicitPositiveFields)
+            XCTAssertEqual(explicitUpdated.cash_apy ?? 0, 0.0425, accuracy: 1e-12)
+        }
+
+        // 2. High-precision rate (0.041234567):
+        //    unchanged preserves exact Double without 4-digit rounding; explicit update applies new rate.
+        let highPrecisionFund = FundData(
+            platform: "bank",
+            ticker: "hysa",
+            config: FundConfig(fund_type: .cash, status: .active, category: .liquidity, cash_apy: 0.041234567),
+            entries: []
+        )
+        let highPrecisionView = EditFundView(fund: highPrecisionFund, store: store, onSaved: { _ in })
+        XCTAssertTrue(highPrecisionView.canSave)
+        let preservedHighPrecision = highPrecisionView.updatedConfig(category: .yield)
+        XCTAssertEqual(preservedHighPrecision.cash_apy, 0.041234567)
+
+        var updatedHighPrecisionFields = FundFormFields(from: highPrecisionFund)
+        updatedHighPrecisionFields.cashApy = "4.5"
+        XCTAssertTrue(highPrecisionView.canSave(fields: updatedHighPrecisionFields))
+        XCTAssertEqual(
+            highPrecisionView.updatedConfig(fields: updatedHighPrecisionFields).cash_apy ?? 0,
+            0.045,
+            accuracy: 1e-12
+        )
+
+        // 3. Nil rate:
+        //    unchanged remains nil; newly entered negative is rejected; explicit update sets decimal rate.
+        let nilFund = FundData(
+            platform: "broker",
+            ticker: "spy",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility, cash_apy: nil),
+            entries: []
+        )
+        let nilView = EditFundView(fund: nilFund, store: store, onSaved: { _ in })
+        XCTAssertTrue(nilView.canSave)
+        XCTAssertNil(nilView.updatedConfig(category: .yield).cash_apy)
+
+        var negativeOnNilFields = FundFormFields(from: nilFund)
+        negativeOnNilFields.cashApy = "-0.5"
+        XCTAssertFalse(nilView.canSave(fields: negativeOnNilFields))
+
+        var positiveOnNilFields = FundFormFields(from: nilFund)
+        positiveOnNilFields.cashApy = "3.75"
+        XCTAssertTrue(nilView.canSave(fields: positiveOnNilFields))
+        XCTAssertEqual(
+            nilView.updatedConfig(fields: positiveOnNilFields).cash_apy ?? 0,
+            0.0375,
+            accuracy: 1e-12
+        )
+    }
+
+    @MainActor
+    func testFundCreatedBannerPresentsSuccessWithoutClobberingError() {
+        let coordinator = BannerCoordinator()
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock),
+            entries: []
+        )
+
+        let shown = ContentView.presentFundCreatedBanner(
+            coordinator: coordinator,
+            fundId: fund.id,
+            fund: fund
+        )
+        XCTAssertTrue(shown)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .success)
+        XCTAssertEqual(coordinator.activeBanner?.message, "Created TQQQ on Robinhood")
+
+        // An active error banner must not be clobbered by a lower-severity creation notice.
+        coordinator.present("Disk write failed", severity: .error, sourceID: "diskWrite")
+        let clobbered = ContentView.presentFundCreatedBanner(
+            coordinator: coordinator,
+            fundId: fund.id,
+            fund: fund
+        )
+        XCTAssertFalse(clobbered)
+        XCTAssertEqual(coordinator.activeBanner?.severity, .error)
+        XCTAssertEqual(coordinator.activeBanner?.message, "Disk write failed")
+    }
+
+    @MainActor
+    func testNotifyFundCreatedPostsBannerAndSelectFundNotifications() {
+        let center = NotificationCenter()
+        var createdIds: [String] = []
+        var selectedIds: [String] = []
+
+        let createdCancellable = center.fundCreatedPublisher().sink { id in
+            createdIds.append(id)
+        }
+        let selectedCancellable = center.selectFundPublisher().sink { id in
+            selectedIds.append(id)
+        }
+        defer {
+            createdCancellable.cancel()
+            selectedCancellable.cancel()
+        }
+
+        notifyFundCreated(id: "robinhood-tqqq", center: center)
+        XCTAssertEqual(createdIds, ["robinhood-tqqq"])
+        XCTAssertEqual(selectedIds, ["robinhood-tqqq"])
     }
 
     // MARK: - FundDataStore Write Return Values
@@ -543,7 +915,7 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(updatedCrypto.margin_available ?? 0, 400, accuracy: 0.001)
         XCTAssertEqual(updatedCrypto.margin_borrowed ?? 0, 50, accuracy: 0.001)
 
-        // Editing a derivatives entry preserves pre-existing hidden shares/price/dividend values.
+        // Editing a derivatives entry preserves pre-existing hidden shares/dividend values while editing active price.
         let originalDeriv = FundEntry(
             date: "2026-01-01",
             value: 2000,
@@ -551,7 +923,8 @@ final class FormValidationTests: XCTestCase {
             amount: 200,
             shares: 5,
             price: 40,
-            dividend: 3.50
+            dividend: 3.50,
+            contracts: 5
         )
         let editDeriv = EntryFormModel.forEdit(
             entry: originalDeriv,
@@ -568,7 +941,7 @@ final class FormValidationTests: XCTestCase {
         let updatedDeriv = try XCTUnwrap(editDeriv.buildEditedEntry())
         XCTAssertEqual(updatedDeriv.notes, "Edited futures")
         XCTAssertEqual(updatedDeriv.shares ?? 0, 5, accuracy: 0.001)
-        XCTAssertEqual(updatedDeriv.price ?? 0, 40, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.price ?? 0, 999, accuracy: 0.001)
         XCTAssertEqual(updatedDeriv.dividend ?? 0, 3.50, accuracy: 0.001)
     }
 
@@ -742,5 +1115,188 @@ final class FormValidationTests: XCTestCase {
 
         XCTAssertFalse(dismissedDirty)
         XCTAssertFalse(showDiscardConfirmDirty)
+    }
+
+    // MARK: - Backtest FundCreationPreset & Inline Help
+
+    func testFundCreationPresetMapsCryptoAndStockTickers() {
+        var config = BacktestConfig()
+        config.btcPct = 0.70
+        config.tqqqPct = 0.30
+        config.vtiPct = 0
+        config.gldPct = 0
+        config.slvPct = 0
+        config.initialCash = 25000
+        config.targetAPY = 0.35
+        config.minProfitUSD = 750
+        config.inputMin = 50
+        config.inputMid = 125
+        config.inputMax = 250
+        config.maxAtPct = -0.30
+        config.accumulate = false
+
+        let btcPreset = FundCreationPreset(from: config, ticker: "btc")
+        XCTAssertEqual(btcPreset.ticker, "BTC")
+        XCTAssertEqual(btcPreset.fundType, .crypto)
+        XCTAssertEqual(btcPreset.category, .sov)
+        XCTAssertEqual(btcPreset.fields.targetApy, "35")
+        XCTAssertEqual(btcPreset.fields.inputMin, "50")
+        XCTAssertEqual(btcPreset.fields.inputMid, "125")
+        XCTAssertEqual(btcPreset.fields.inputMax, "250")
+        XCTAssertEqual(btcPreset.fields.maxAtPct, "30")
+        XCTAssertEqual(btcPreset.fields.minProfit, "750")
+        XCTAssertFalse(btcPreset.fields.accumulate)
+        XCTAssertEqual(btcPreset.simulatedInitialCash, 25000)
+        XCTAssertEqual(btcPreset.simulatedInitialCashInput, "25000")
+        XCTAssertTrue(btcPreset.isFromMultiAssetBlend)
+        XCTAssertEqual(btcPreset.sourceAllocations, ["BTC", "TQQQ"])
+
+        let tqqqPreset = FundCreationPreset(from: config, ticker: "TQQQ")
+        XCTAssertEqual(tqqqPreset.ticker, "TQQQ")
+        XCTAssertEqual(tqqqPreset.fundType, .stock)
+        XCTAssertEqual(tqqqPreset.category, .volatility)
+        XCTAssertEqual(tqqqPreset.fields.targetApy, "35")
+        XCTAssertEqual(tqqqPreset.fields.maxAtPct, "30")
+    }
+
+    func testFundCreationPresetPreservesZeroStrategyValuesAndOrdersAllocations() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0.20; config.brgnxPct = 0
+        config.tqqqPct = 0.50; config.btcPct = 0; config.gldPct = 0.30; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 0
+        config.targetAPY = 0
+        config.minProfitUSD = 0
+        config.inputMin = 0
+        config.inputMid = 100
+        config.inputMax = 200
+        config.maxAtPct = -0.25
+        config.accumulate = true
+
+        XCTAssertEqual(FundCreationPreset.defaultTicker(for: config), "TQQQ")
+        XCTAssertEqual(FundCreationPreset.orderedAllocations(for: config).map(\.ticker), ["TQQQ", "GLD", "VTI"])
+
+        let preset = FundCreationPreset(from: config)
+        XCTAssertEqual(preset.ticker, "TQQQ")
+        XCTAssertEqual(preset.fields.targetApy, "0")
+        XCTAssertEqual(preset.fields.inputMin, "0")
+        XCTAssertEqual(preset.fields.minProfit, "0")
+        XCTAssertNil(preset.simulatedInitialCash)
+        XCTAssertNil(preset.simulatedInitialCashInput)
+
+        var emptyConfig = config
+        emptyConfig.vtiPct = 0; emptyConfig.tqqqPct = 0; emptyConfig.gldPct = 0
+        XCTAssertNil(FundCreationPreset.defaultTicker(for: emptyConfig))
+        XCTAssertTrue(FundCreationPreset.orderedAllocations(for: emptyConfig).isEmpty)
+    }
+
+    @MainActor
+    func testCreateFundViewWithPresetStartsCleanNotDirtyAndLeavesRealCashBlank() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 1.0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 15000
+        config.targetAPY = 0.40
+        config.minProfitUSD = 500
+        config.accumulate = false
+
+        let preset = FundCreationPreset(from: config, ticker: "TQQQ")
+        let view = CreateFundView(preset: preset, onCreated: { _ in })
+        XCTAssertFalse(view.isDirty, "Unmodified prefilled CreateFundView must not trigger discard confirmation")
+        XCTAssertEqual(view.cashBalanceInput, "", "Simulated Backtest cash must not prefill real platform cash balance")
+        XCTAssertEqual(preset.simulatedInitialCash, 15000)
+        XCTAssertFalse(preset.isFromMultiAssetBlend)
+    }
+
+    func testNewPlatformHandoffDoesNotPersistSimulatedCashWithoutExplicitBalanceOrAffirmation() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 1.0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 25000
+        config.targetAPY = 0.35
+
+        let preset = FundCreationPreset(from: config, ticker: "TQQQ")
+        var fields = preset.fields
+        fields.manageCash = false
+
+        // 1. Default blank cash balance on a new platform creates an empty cash fund (no DEPOSIT).
+        let defaultFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: "",
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(defaultFunds.map(\.id), ["fidelity-tqqq", "fidelity-cash"])
+        XCTAssertTrue(defaultFunds[1].entries.isEmpty, "New-platform handoff with blank cash must not record a DEPOSIT from simulated cash")
+
+        // 2. Explicitly entered actual balance records that exact DEPOSIT.
+        let explicitFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: "2500",
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(explicitFunds.count, 2)
+        XCTAssertEqual(explicitFunds[1].entries.count, 1)
+        XCTAssertEqual(explicitFunds[1].entries[0].action, .DEPOSIT)
+        XCTAssertEqual(explicitFunds[1].entries[0].amount, 2500)
+        XCTAssertEqual(explicitFunds[1].entries[0].cash, 2500)
+
+        // 3. Separate explicit affirmation using simulatedInitialCashInput records that affirmed balance.
+        let affirmedCash = preset.simulatedInitialCashInput ?? ""
+        XCTAssertEqual(affirmedCash, "25000")
+        let affirmedFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: affirmedCash,
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(affirmedFunds.count, 2)
+        XCTAssertEqual(affirmedFunds[1].entries.count, 1)
+        XCTAssertEqual(affirmedFunds[1].entries[0].action, .DEPOSIT)
+        XCTAssertEqual(affirmedFunds[1].entries[0].amount, 25000)
+
+        // 4. Existing platform with a cash fund leaves the existing cash fund and balance untouched.
+        var existingCashConfig = fundTypeDefaults[.cash] ?? FundConfig()
+        existingCashConfig.fund_type = .cash
+        let existingCashFund = FundData(
+            platform: "robinhood",
+            ticker: "cash",
+            config: existingCashConfig,
+            entries: [FundEntry(date: "2026-01-01", value: 1200, cash: 1200, action: .DEPOSIT, amount: 1200, fund_size: 1200)]
+        )
+        let existingPlatformFunds = CreateFundView.buildFundsToCreate(
+            platform: "robinhood",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: affirmedCash,
+            existingFunds: [existingCashFund],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(existingPlatformFunds.map(\.id), ["robinhood-tqqq"])
+        XCTAssertEqual(existingPlatformFunds[0].config.cash_fund, "robinhood-cash")
+        XCTAssertEqual(existingCashFund.entries.count, 1)
+        XCTAssertEqual(existingCashFund.entries[0].cash, 1200)
+    }
+
+    func testBacktestDCAHelpStringsAreNonEmpty() {
+        XCTAssertFalse(DCAHelp.initialCash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(DCAHelp.cashApy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }

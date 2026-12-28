@@ -6,6 +6,35 @@ import Charts
 
 // MARK: - Allocation Pie Charts
 
+enum AllocationChartEmptyState {
+    static let message = "No active funds hold a positive balance."
+
+    static func accessibilityLabel(for title: String) -> String {
+        "\(title). \(message)"
+    }
+}
+
+private struct AllocationEmptyStatePlaceholder: View {
+    let title: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "chart.pie")
+                .font(.callout)
+                .foregroundStyle(.textMuted)
+                .accessibilityHidden(true)
+            Text(AllocationChartEmptyState.message)
+                .font(.caption)
+                .foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(AllocationChartEmptyState.accessibilityLabel(for: title))
+    }
+}
+
 struct AllocationPieSlice: Identifiable, Equatable, Sendable {
     let rank: Int
     let label: String
@@ -90,7 +119,7 @@ struct FundAllocationChart: View {
 struct PlatformAllocationChart: View {
     let summaries: [FundSummary]
 
-    private var slices: [AllocationPieSlice] {
+    nonisolated static func makeSlices(from summaries: [FundSummary]) -> [AllocationPieSlice] {
         let palette = Color.platformPalette
         let grouped = Dictionary(grouping: summaries, by: { $0.fund.platform })
         return grouped.map { platform, sums in
@@ -108,6 +137,10 @@ struct PlatformAllocationChart: View {
                 category: nil
             )
         }
+    }
+
+    private var slices: [AllocationPieSlice] {
+        Self.makeSlices(from: summaries)
     }
 
     var body: some View {
@@ -146,112 +179,131 @@ struct PortfolioAllocationChart: View {
         }
     }
 
+    nonisolated static func shouldShowEmptyState(
+        categoryCount: Int,
+        marginAvailable: Double,
+        marginBorrowed: Double
+    ) -> Bool {
+        categoryCount == 0 && marginAvailable <= 0 && marginBorrowed <= 0
+    }
+
     var body: some View {
         // Compute the category grouping once; `categories` builds a Dictionary(grouping:)
         // and was previously re-evaluated for every ForEach iteration and by `total`.
         let categories = self.categories
         let total = categories.reduce(0) { $0 + $1.value }
         let margin = marginStats
+        let isEmpty = Self.shouldShowEmptyState(
+            categoryCount: categories.count,
+            marginAvailable: margin.available,
+            marginBorrowed: margin.borrowed
+        )
         VStack(alignment: .leading, spacing: 8) {
             Text("Portfolio Allocation")
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
-            ForEach(categories.indices, id: \.self) { i in
-                let cat = categories[i]
-                let pct = total > 0 ? cat.value / total : 0
-                VStack(alignment: .leading, spacing: 3) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            CategoryBadge(category: cat.category, size: 9)
-                            Text(cat.label)
-                                .font(.caption).foregroundStyle(.textSecondary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 8)
-                            Text(formatCurrency(cat.value))
-                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Text(formatPercent(pct))
-                                .font(.caption2).foregroundStyle(.textMuted)
-                                .monospacedDigit()
-                                .fixedSize(horizontal: true, vertical: false)
-                                .frame(minWidth: 44, alignment: .trailing)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
+            if isEmpty {
+                AllocationEmptyStatePlaceholder(title: "Portfolio Allocation")
+            } else {
+                ForEach(categories.indices, id: \.self) { i in
+                    let cat = categories[i]
+                    let pct = total > 0 ? cat.value / total : 0
+                    VStack(alignment: .leading, spacing: 3) {
+                        ViewThatFits(in: .horizontal) {
                             HStack(spacing: 4) {
                                 CategoryBadge(category: cat.category, size: 9)
                                 Text(cat.label)
                                     .font(.caption).foregroundStyle(.textSecondary)
-                            }
-                            HStack(spacing: 8) {
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 8)
                                 Text(formatCurrency(cat.value))
                                     .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 Text(formatPercent(pct))
                                     .font(.caption2).foregroundStyle(.textMuted)
                                     .monospacedDigit()
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    GeometryReader { geo in
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(cat.color)
-                            .frame(width: geo.size.width * pct, height: 6)
-                    }
-                    .frame(height: 6)
-                }
-            }
-
-            if margin.available > 0 || margin.borrowed > 0 {
-                Divider()
-                VStack(alignment: .leading, spacing: 3) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack {
-                            Text("Margin Capacity")
-                                .font(.caption).foregroundStyle(.textSecondary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 8)
-                            Text(formatCurrency(margin.available))
-                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if margin.borrowed > 0 {
-                                Text("(\(formatCurrency(margin.borrowed)) used)")
-                                    .font(.caption2).foregroundStyle(.textMuted)
                                     .fixedSize(horizontal: true, vertical: false)
+                                    .frame(minWidth: 44, alignment: .trailing)
                             }
-                        }
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Margin Capacity")
-                                .font(.caption).foregroundStyle(.textSecondary)
-                            FlowLayout(spacing: 6, lineSpacing: 2, alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    CategoryBadge(category: cat.category, size: 9)
+                                    Text(cat.label)
+                                        .font(.caption).foregroundStyle(.textSecondary)
+                                }
+                                HStack(spacing: 8) {
+                                    Text(formatCurrency(cat.value))
+                                        .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                    Text(formatPercent(pct))
+                                        .font(.caption2).foregroundStyle(.textMuted)
+                                        .monospacedDigit()
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        GeometryReader { geo in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(cat.color)
+                                .frame(width: geo.size.width * pct, height: 6)
+                        }
+                        .frame(height: 6)
+                    }
+                }
+
+                if margin.available > 0 || margin.borrowed > 0 {
+                    if !categories.isEmpty {
+                        Divider()
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text("Margin Capacity")
+                                    .font(.caption).foregroundStyle(.textSecondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 8)
                                 Text(formatCurrency(margin.available))
                                     .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                    .fixedSize(horizontal: true, vertical: false)
                                 if margin.borrowed > 0 {
                                     Text("(\(formatCurrency(margin.borrowed)) used)")
                                         .font(.caption2).foregroundStyle(.textMuted)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Margin Capacity")
+                                    .font(.caption).foregroundStyle(.textSecondary)
+                                FlowLayout(spacing: 6, lineSpacing: 2, alignment: .leading) {
+                                    Text(formatCurrency(margin.available))
+                                        .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                    if margin.borrowed > 0 {
+                                        Text("(\(formatCurrency(margin.borrowed)) used)")
+                                            .font(.caption2).foregroundStyle(.textMuted)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        GeometryReader { geo in
+                            let totalMargin = margin.available + margin.borrowed
+                            let borrowedPct = totalMargin > 0 ? margin.borrowed / totalMargin : 0
+                            ZStack(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .strokeBorder(Color.purple, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                    .frame(height: 6)
+                                if borrowedPct > 0 {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(Color.purple)
+                                        .frame(width: geo.size.width * borrowedPct, height: 6)
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: 6)
+                        Text("Borrowing capacity from holdings (not an allocation)")
+                            .font(.caption2).foregroundStyle(.textMuted)
                     }
-                    GeometryReader { geo in
-                        let totalMargin = margin.available + margin.borrowed
-                        let borrowedPct = totalMargin > 0 ? margin.borrowed / totalMargin : 0
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 3)
-                                .strokeBorder(Color.purple, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                                .frame(height: 6)
-                            if borrowedPct > 0 {
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Color.purple)
-                                    .frame(width: geo.size.width * borrowedPct, height: 6)
-                            }
-                        }
-                    }
-                    .frame(height: 6)
-                    Text("Borrowing capacity from holdings (not an allocation)")
-                        .font(.caption2).foregroundStyle(.textMuted)
                 }
             }
         }
@@ -288,17 +340,15 @@ struct AllocationPieChart: View {
 
     @ViewBuilder
     private func sliceBadges(for slice: AllocationPieSlice) -> some View {
-        Text("\(slice.rank)")
-            .font(.system(size: 9, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(.textPrimary)
-            .frame(width: 14, height: 14)
-            .background(Color.bgInput)
-            .clipShape(Circle())
-            .overlay {
-                Circle().stroke(Color.cardBorder, lineWidth: 1)
-            }
-            .accessibilityHidden(true)
+        ScaledRankBadge(
+            slice.rank,
+            baseDiameter: 16,
+            foregroundColor: .textPrimary,
+            backgroundColor: .bgInput,
+            borderColor: .cardBorder,
+            fontWeight: .semibold
+        )
+        .accessibilityHidden(true)
         if let category = slice.category {
             CategoryBadge(category: category, size: 9)
         }
@@ -339,92 +389,98 @@ struct AllocationPieChart: View {
             Text(title)
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
 
-            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 12) {
-                Chart(slices) { slice in
-                    SectorMark(
-                        angle: .value(slice.label, slice.value),
-                        innerRadius: .ratio(0.52),
-                        angularInset: 1.5
-                    )
-                    .foregroundStyle(slice.color)
-                    .annotation(position: .overlay) {
-                        if slice.showsInlineBadge(total: chartTotal) {
-                            Text("\(slice.rank)")
-                                .font(.system(size: 8, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(.textPrimary)
-                                .frame(width: 13, height: 13)
-                                .background(Color.bgCard)
-                                .clipShape(Circle())
+            if slices.isEmpty {
+                AllocationEmptyStatePlaceholder(title: title)
+            } else {
+                AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 12) {
+                    Chart(slices) { slice in
+                        SectorMark(
+                            angle: .value(slice.label, slice.value),
+                            innerRadius: .ratio(0.52),
+                            angularInset: 1.5
+                        )
+                        .foregroundStyle(slice.color)
+                        .annotation(position: .overlay) {
+                            if slice.showsInlineBadge(total: chartTotal) {
+                                ScaledRankBadge(
+                                    slice.rank,
+                                    baseDiameter: 15,
+                                    maxDiameter: 24,
+                                    foregroundColor: .textPrimary,
+                                    backgroundColor: .bgCard,
+                                    borderColor: nil,
+                                    fontWeight: .bold
+                                )
                                 .accessibilityHidden(true)
+                            }
                         }
                     }
-                }
-                .background(Color.bgCard)
-                .frame(width: chartDiameter, height: chartDiameter)
-                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .center)
-                .accessibleChart(
-                    label: descriptor?.accessibilityLabel ?? "\(title). No allocation data.",
-                    lazyDescriptor: descriptor
-                )
+                    .background(Color.bgCard)
+                    .frame(width: chartDiameter, height: chartDiameter)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, alignment: .center)
+                    .accessibleChart(
+                        label: descriptor?.accessibilityLabel ?? AllocationChartEmptyState.accessibilityLabel(for: title),
+                        lazyDescriptor: descriptor
+                    )
 
-                let legend = Self.compactLegendSlices(
-                    from: slices,
-                    preserveTrailingSlice: preserveTrailingSliceInLegend
-                )
-                VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 4) {
-                    ForEach(legend.visible) { slice in
-                        let pct = chartTotal > 0 ? slice.value / chartTotal : 0
-                        VStack(alignment: .leading, spacing: 2) {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                ViewThatFits(in: .horizontal) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        HStack(spacing: 4) {
-                                            sliceBadges(for: slice)
-                                            Text(slice.label)
-                                                .font(.caption).foregroundStyle(.textSecondary)
+                    let legend = Self.compactLegendSlices(
+                        from: slices,
+                        preserveTrailingSlice: preserveTrailingSliceInLegend
+                    )
+                    VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 4) {
+                        ForEach(legend.visible) { slice in
+                            let pct = chartTotal > 0 ? slice.value / chartTotal : 0
+                            VStack(alignment: .leading, spacing: 2) {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                            HStack(spacing: 4) {
+                                                sliceBadges(for: slice)
+                                                Text(slice.label)
+                                                    .font(.caption).foregroundStyle(.textSecondary)
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                            }
+                                            Spacer(minLength: 8)
+                                            Text(formatCurrency(slice.value))
+                                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                                .monospacedDigit()
                                                 .fixedSize(horizontal: true, vertical: false)
                                         }
-                                        Spacer(minLength: 8)
-                                        Text(formatCurrency(slice.value))
-                                            .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
-                                            .monospacedDigit()
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 4) {
-                                            sliceBadges(for: slice)
-                                            Text(slice.label)
-                                                .font(.caption).foregroundStyle(.textSecondary)
-                                                .fixedSize(horizontal: false, vertical: true)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 4) {
+                                                sliceBadges(for: slice)
+                                                Text(slice.label)
+                                                    .font(.caption).foregroundStyle(.textSecondary)
+                                                    .fixedSize(horizontal: false, vertical: true)
+                                            }
+                                            Text(formatCurrency(slice.value))
+                                                .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                                .monospacedDigit()
                                         }
+                                    }
+                                } else {
+                                    HStack(spacing: 4) {
+                                        sliceBadges(for: slice)
+                                        Text(slice.label)
+                                            .font(.caption).foregroundStyle(.textSecondary)
+                                            .lineLimit(1)
+                                        Spacer()
                                         Text(formatCurrency(slice.value))
                                             .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
-                                            .monospacedDigit()
                                     }
                                 }
-                            } else {
-                                HStack(spacing: 4) {
-                                    sliceBadges(for: slice)
-                                    Text(slice.label)
-                                        .font(.caption).foregroundStyle(.textSecondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(formatCurrency(slice.value))
-                                        .font(.caption).fontWeight(.medium).foregroundStyle(.textPrimary)
+                                GeometryReader { geo in
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(slice.color)
+                                        .frame(width: geo.size.width * pct, height: 4)
                                 }
+                                .frame(height: 4)
                             }
-                            GeometryReader { geo in
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(slice.color)
-                                    .frame(width: geo.size.width * pct, height: 4)
-                            }
-                            .frame(height: 4)
                         }
-                    }
-                    if legend.omittedCount > 0 {
-                        Text("+ \(legend.omittedCount) more")
-                            .font(.caption2).foregroundStyle(.textMuted)
+                        if legend.omittedCount > 0 {
+                            Text("+ \(legend.omittedCount) more")
+                                .font(.caption2).foregroundStyle(.textMuted)
+                        }
                     }
                 }
             }
@@ -656,6 +712,15 @@ struct DashboardFundSizeChart: View {
         return overflow > 0 ? "+ \(overflow) more" : nil
     }
 
+    nonisolated static func cumulativeFundTops(
+        for point: PortfolioTimeSeriesPoint,
+        tickers: [String]
+    ) -> [Double] {
+        point.cumulativeFundTops.count == tickers.count && point.cumulativeFundTopsTickers == tickers
+            ? point.cumulativeFundTops
+            : computeCumulativeFundTops(for: point, tickers: tickers)
+    }
+
     nonisolated static func readoutLines(
         for point: PortfolioTimeSeriesPoint,
         tickers: [String],
@@ -734,9 +799,10 @@ struct DashboardFundSizeChart: View {
             if data.count >= 2 && !tickers.isEmpty {
                 Chart {
                     ForEach(data) { pt in
+                        let cumulativeTops = Self.cumulativeFundTops(for: pt, tickers: tickers)
                         ForEach(tickers.indices, id: \.self) { i in
                             let ticker = tickers[i]
-                            let cumulativeTop = tickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
+                            let cumulativeTop = cumulativeTops[i]
                             AreaMark(
                                 x: .value("Date", pt.parsedDate),
                                 y: .value("Value", pt.perFundValues[ticker] ?? 0),

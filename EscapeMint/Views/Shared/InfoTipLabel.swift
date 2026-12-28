@@ -58,6 +58,7 @@ struct InfoTipLabel: View {
 // MARK: - DCA Help Text
 
 enum DCAHelp {
+    static let initialCash = "Starting cash available at the beginning of the backtest for DCA purchases and earning cash yield."
     static let targetApy = "The annual percentage yield you're targeting. The system compares current performance against this to determine buy/sell recommendations."
     static let interval = "How many days between each DCA action. 7 = weekly, 14 = biweekly, 30 = monthly."
     static let minDCA = "Amount to invest when the asset is performing at or above your target APY."
@@ -67,6 +68,7 @@ enum DCAHelp {
     static let minProfit = "Minimum dollar profit required before the system recommends selling. Prevents selling for tiny gains."
     static let accumulate = "In accumulate mode, sell recommendations only cover the DCA amount — preserving your core position. When off (harvest mode), the system may recommend selling the full position."
     static let manageCash = "When on, this fund maintains its own cash pile for DCA purchases. When off, cash is tracked at the platform level in a separate cash fund."
+    static let cashApy = "Annual percentage yield earned on idle cash balances (for example, 4.5 for 4.5% APY). Used to estimate compounded cash interest."
     static let dividendReinvest = "When on, dividends are reinvested into the fund. When off, they are paid out as cash."
     static let interestReinvest = "When on, cash interest is reinvested into the fund. When off, it is paid out as cash."
     static let expenseFromFund = "When on, expenses are paid from the fund's value. When off, they are paid from outside the fund."

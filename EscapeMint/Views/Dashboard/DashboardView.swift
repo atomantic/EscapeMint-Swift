@@ -94,6 +94,42 @@ func dashboardMetricDescriptors(
     return items
 }
 
+func dashboardFundsSummaryDescriptors(
+    for portfolio: PortfolioMetrics
+) -> [DashboardMetricDescriptor] {
+    let canonicalTooltips = Dictionary(
+        uniqueKeysWithValues: dashboardMetricDescriptors(for: portfolio, cashFundCount: 0).map { ($0.label, $0.tooltip) }
+    )
+    return [
+        DashboardMetricDescriptor(
+            label: "Fund Size",
+            value: formatCurrency(portfolio.totalFundSize),
+            sub: "\(portfolio.funds.count) funds",
+            tooltip: canonicalTooltips["Total Fund Size"] ?? ""
+        ),
+        DashboardMetricDescriptor(
+            label: "Value",
+            value: formatCurrency(portfolio.totalValue),
+            sub: "\(portfolio.activeFunds) active",
+            tooltip: canonicalTooltips["Current Value"] ?? ""
+        ),
+        DashboardMetricDescriptor(
+            label: "Realized",
+            value: formatCurrencySigned(portfolio.totalRealizedGains),
+            color: Color.gain(portfolio.totalRealizedGains, includingZero: false),
+            tooltip: canonicalTooltips["Realized Gain"] ?? "",
+            trend: MetricTrend.forValue(portfolio.totalRealizedGains)
+        ),
+        DashboardMetricDescriptor(
+            label: "Liquid",
+            value: formatCurrencySigned(portfolio.totalGainUsd),
+            color: Color.gain(portfolio.totalGainUsd),
+            tooltip: canonicalTooltips["Liquid Gain"] ?? "",
+            trend: MetricTrend.forValue(portfolio.totalGainUsd)
+        ),
+    ]
+}
+
 private struct MetricsGridWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 900
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
@@ -217,7 +253,7 @@ struct DashboardView: View, SizeClassAware {
     @AppStorage(AppStorageKeys.dashboardPlatformFilter) private var storedPlatformFilter = ""
     @AppStorage(AppStorageKeys.dashboardViewMode) private var viewMode: ViewMode = .grid
     @State private var closedTableCollapsedOverride: Bool? = nil
-    @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
+    private var dismissedAlerts: DismissedAlertsStore { .shared }
     @State private var alertStatusAnnouncement: String?
     @State private var alertStatusToken = 0
     @State private var collapsedDashPlatforms: Set<String> = []
@@ -295,10 +331,6 @@ struct DashboardView: View, SizeClassAware {
 
     var platforms: [String] { store.platforms }
 
-    private var sampleFundCount: Int {
-        store.funds.filter { isTestPlatform($0.platform) }.count
-    }
-
     /// True when at least one fund has entry data worth showing metrics for
     private var hasEntryData: Bool {
         chartDataAvailable || (store.isLoaded && closedSummaries.contains { !$0.fund.entries.isEmpty })
@@ -347,12 +379,19 @@ struct DashboardView: View, SizeClassAware {
         closedTableCollapsedOverride ?? !activeSummaries.isEmpty
     }
 
+    private var dismissedAlertIdsBinding: Binding<Set<String>> {
+        Binding(
+            get: { dismissedAlerts.dismissedIds },
+            set: { dismissedAlerts.setDismissedIds($0) }
+        )
+    }
+
     private var dismissedAlertCount: Int {
-        filteredAlerts.filter { dismissedAlertIds.contains($0.id) }.count
+        filteredAlerts.filter { dismissedAlerts.dismissedIds.contains($0.id) }.count
     }
 
     private var visibleAlertCount: Int {
-        filteredAlerts.filter { !dismissedAlertIds.contains($0.id) }.count
+        dismissedAlerts.unsnoozedCount(for: filteredAlerts)
     }
 
     private var hasAllAlertsDismissed: Bool {
@@ -361,7 +400,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func restoreDismissedAlerts() {
         let restoredCount = dismissedAlertCount
-        dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+        dismissedAlerts.restore(ids: filteredAlerts.map(\.id))
         if restoredCount > 0 {
             alertStatusAnnouncement = StatusAnnouncementFormatter.alertsRestored(count: restoredCount)
             alertStatusToken += 1
@@ -400,7 +439,9 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         #endif
         }
@@ -411,26 +452,17 @@ struct DashboardView: View, SizeClassAware {
             guard let chartScope else { return }
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onChange(of: dismissedAlertIds) { _, newValue in
-            DismissedAlertsStore.save(newValue)
-        }
         .statusAnnouncement(of: alertStatusToken) {
             alertStatusAnnouncement
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                let loaded = DismissedAlertsStore.load()
-                if loaded != dismissedAlertIds {
-                    dismissedAlertIds = loaded
-                }
+                dismissedAlerts.refresh()
             }
         }
         .onAppear {
             loadDashCollapsedState()
-            let loaded = DismissedAlertsStore.load()
-            if loaded != dismissedAlertIds {
-                dismissedAlertIds = loaded
-            }
+            dismissedAlerts.refresh()
         }
         .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
             if complete {
@@ -460,52 +492,8 @@ struct DashboardView: View, SizeClassAware {
         !store.isLoaded || store.pendingFundCount > 0 || store.readError != nil
     }
 
-    @ViewBuilder
     private var loadingBanner: some View {
-        if let error = store.readError {
-            HStack {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Retry") {
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(ICloudSyncMonitor.shared.isSyncing)
-            }
-            .padding(12)
-            .cardStyle()
-        } else if !store.isLoaded {
-            EscapeMintLoadingBanner(
-                message: store.loadingPhase.message,
-                progress: store.funds.isEmpty ? nil : store.loadProgress,
-                loadedCount: store.loadedFundCount,
-                totalCount: store.funds.count
-            )
-        } else if store.pendingFundCount > 0 {
-            let unreadable = store.isICloud ? store.unreadableFundIds.sorted() : store.pendingFundIds.sorted()
-            let waiting = store.pendingFundCount - unreadable.count
-            if waiting > 0 {
-                EscapeMintLoadingBanner(
-                    message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
-                    progress: nil,
-                    loadedCount: store.funds.count,
-                    totalCount: store.funds.count + store.pendingFundCount
-                )
-            }
-            if !unreadable.isEmpty {
-                Label(
-                    "Couldn’t read \(unreadable.count) \(unreadable.count == 1 ? "fund" : "funds"). Check the fund files: \(unreadable.joined(separator: ", "))",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .cardStyle()
-            }
-        }
+        PortfolioStatusBanner(store: store)
     }
 
     @ViewBuilder
@@ -515,31 +503,13 @@ struct DashboardView: View, SizeClassAware {
                 dashboardHeader
                 loadingBanner
                 if store.isLoaded && !store.funds.isEmpty {
-                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
-                        SampleDataBanner(
-                            sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed,
-                            onRemoved: { deleted in
-                                presentBanner(BannerMessage(
-                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
-                                    severity: .success
-                                ))
-                            },
-                            onError: { error, retry in
-                                let message = "Failed to remove sample data. \(error.localizedDescription)"
-                                presentBanner(BannerMessage(
-                                    message: message,
-                                    severity: .error,
-                                    copyText: message,
-                                    copyLabel: "Copy Error",
-                                    retryLabel: "Retry",
-                                    onRetry: retry
-                                ))
-                            }
-                        )
-                    }
+                    SampleDataBanner(
+                        sampleFundCount: store.sampleFundCount,
+                        isDismissed: $sampleDataBannerDismissed,
+                        onBanner: { presentBanner($0) }
+                    )
                     if !filteredAlerts.isEmpty {
-                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                     }
                     if hasEntryData {
                         metricsGrid
@@ -583,34 +553,16 @@ struct DashboardView: View, SizeClassAware {
                 if store.isLoaded && !store.funds.isEmpty {
                     // iOS header controls
                     iosHeaderControls
-                    if sampleFundCount > 0 && !sampleDataBannerDismissed {
-                        SampleDataBanner(
-                            sampleFundCount: sampleFundCount,
-                            isDismissed: $sampleDataBannerDismissed,
-                            onRemoved: { deleted in
-                                presentBanner(BannerMessage(
-                                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
-                                    severity: .success
-                                ))
-                            },
-                            onError: { error, retry in
-                                let message = "Failed to remove sample data. \(error.localizedDescription)"
-                                presentBanner(BannerMessage(
-                                    message: message,
-                                    severity: .error,
-                                    copyText: message,
-                                    copyLabel: "Copy Error",
-                                    retryLabel: "Retry",
-                                    onRetry: retry
-                                ))
-                            }
-                        )
-                        .padding(.horizontal)
-                    }
+                    SampleDataBanner(
+                        sampleFundCount: store.sampleFundCount,
+                        isDismissed: $sampleDataBannerDismissed,
+                        horizontalPadding: true,
+                        onBanner: { presentBanner($0) }
+                    )
                     switch selectedSegment {
                     case .funds:
                         if !filteredAlerts.isEmpty {
-                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                                 .padding(.horizontal)
                         }
                         if hasEntryData {
@@ -726,24 +678,20 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var iosFundsSummaryGrid: some View {
-        let p = filteredPortfolio
+        let descriptors = dashboardFundsSummaryDescriptors(for: filteredPortfolio)
         let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            MetricCard(label: "Fund Size", value: formatCurrency(p.totalFundSize), sub: "\(p.funds.count) funds")
-            MetricCard(label: "Value", value: formatCurrency(p.totalValue), sub: "\(p.activeFunds) active")
-            MetricCard(
-                label: "Realized",
-                value: formatCurrencySigned(p.totalRealizedGains),
-                color: Color.gain(p.totalRealizedGains, includingZero: false),
-                trend: MetricTrend.forValue(p.totalRealizedGains)
-            )
-            MetricCard(
-                label: "Liquid",
-                value: formatCurrencySigned(p.totalGainUsd),
-                color: Color.gain(p.totalGainUsd),
-                trend: MetricTrend.forValue(p.totalGainUsd)
-            )
+            ForEach(descriptors) { metric in
+                MetricCard(
+                    label: metric.label,
+                    value: metric.value,
+                    sub: metric.sub,
+                    color: metric.color,
+                    tooltip: metric.tooltip,
+                    trend: metric.trend
+                )
+            }
         }
         .padding(.horizontal)
     }
@@ -834,7 +782,9 @@ struct DashboardView: View, SizeClassAware {
                 headerControls(compact: true)
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         }
     }
@@ -999,6 +949,7 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var toolbarRow: some View {
+        let isAccessibility = typeSize.isAccessibilitySize
         HStack {
             Picker("View", selection: $viewMode) {
                 ForEach(ViewMode.allCases, id: \.self) { mode in
@@ -1006,8 +957,14 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 140)
-            Spacer()
+            .frame(
+                minWidth: isAccessibility ? nil : 140,
+                maxWidth: isAccessibility ? .infinity : nil
+            )
+            .fixedSize(horizontal: !isAccessibility, vertical: false)
+            if !isAccessibility {
+                Spacer()
+            }
         }
     }
 
@@ -1094,11 +1051,13 @@ struct DashboardView: View, SizeClassAware {
                                 }
                             }
                         } else {
-                            ForEach(platformFunds, id: \.fund.id) { summary in
-                                NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
-                                    FundCardView(summary: summary)
+                            LazyVStack(spacing: 12) {
+                                ForEach(platformFunds, id: \.fund.id) { summary in
+                                    NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
+                                        FundCardView(summary: summary)
+                                    }
+                                    .buttonStyle(.plain) // Full-surface FundCardView link
                                 }
-                                .buttonStyle(.plain) // Full-surface FundCardView link
                             }
                         }
                         #endif
@@ -1140,7 +1099,7 @@ struct DashboardView: View, SizeClassAware {
                     + 24
             )
             ScrollView(.horizontal, showsIndicators: true) {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     // Header
                     Grid(horizontalSpacing: 8) {
                         GridRow {
@@ -1263,15 +1222,17 @@ struct DashboardView: View, SizeClassAware {
         return columns
     }
 
-    private static let fundTableMinWidth: CGFloat = 960
+    private static let fundTableMinWidth: CGFloat = 1000
+
+    static let fundTableColumnSpecs: [(label: String, alignment: Alignment, minWidth: CGFloat)] = [
+        ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
+        ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
+        ("Realized APY", .trailing, 95), ("Liquid", .trailing, 100), ("Liquid APY", .trailing, 95),
+        ("Entries", .trailing, 55)
+    ]
 
     private var tableColumns: [(label: String, alignment: Alignment, minWidth: CGFloat)] {
-        [
-            ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
-            ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
-            ("R.APY", .trailing, 80), ("Liquid", .trailing, 100), ("L.APY", .trailing, 80),
-            ("Entries", .trailing, 55)
-        ]
+        Self.fundTableColumnSpecs
     }
 
     private var emptyState: some View {
@@ -1347,31 +1308,14 @@ struct DashboardView: View, SizeClassAware {
     }
 
     private func exploreSampleData() {
-        guard !isLoadingSampleData, !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        guard !isLoadingSampleData, !activity.isBusy, !activity.isCheckingBackup else { return }
         isLoadingSampleData = true
         Task {
-            defer {
-                isLoadingSampleData = false
-                activity.end()
-            }
-            do {
-                let count = try await store.loadTestData()
-                sampleDataBannerDismissed = false
-                presentBanner(BannerMessage(
-                    message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                    severity: .success
-                ))
-            } catch {
-                let message = "Failed to load sample data. \(error.localizedDescription)"
-                presentBanner(BannerMessage(
-                    message: message,
-                    severity: .error,
-                    copyText: message,
-                    copyLabel: "Copy Error",
-                    retryLabel: "Retry",
-                    onRetry: { exploreSampleData() }
-                ))
-            }
+            defer { isLoadingSampleData = false }
+            await SampleDataBanner.performLoad(
+                activity: activity,
+                onBanner: { presentBanner($0) }
+            )
         }
     }
 

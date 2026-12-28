@@ -657,7 +657,7 @@ struct AuditTrailView: View {
     private func iosEntriesList(_ filteredEntries: [AuditEntry]) -> some View {
         LazyVStack(spacing: 6) {
             ForEach(filteredEntries) { entry in
-                NavigationLink(destination: FundDetailView(fundId: entry.fundId)) {
+                NavigationLink(value: FundDestination(fundId: entry.fundId)) {
                     let resolvedAction = entry.action ?? .HOLD
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
@@ -754,12 +754,28 @@ struct AuditTrailView: View {
 #if DEBUG
 #Preview("AuditTrail") {
     PreviewData.seedStore()
-    return NavigationStack { AuditTrailView() }
+    return NavigationStack {
+        AuditTrailView()
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
 }
 
 #Preview("AuditTrail — Dark") {
     PreviewData.seedStore()
-    return NavigationStack { AuditTrailView() }
-        .preferredColorScheme(.dark)
+    return NavigationStack {
+        AuditTrailView()
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
+    .preferredColorScheme(.dark)
 }
 #endif

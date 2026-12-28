@@ -26,6 +26,14 @@ struct DashboardScope: Hashable, Sendable {
 /// what lets the off-actor compute tasks below hand their results back without data
 /// races (see the #42 audit note on the main-actor invariant). Because the cache never
 /// escapes the main actor, the stored value types need no `Sendable` conformance.
+/// Per-fund observable cache slot so writes for an off-screen fund only notify
+/// views reading that fund's rows or derivatives points.
+@MainActor @Observable
+private final class FundCacheSlot {
+    var rowsByVersion: [Int: [ComputedEntryRow]] = [:]
+    var derivPointsByVersion: [Int: [DerivativesChartPoint]] = [:]
+}
+
 @MainActor @Observable
 final class ChartCache {
     static let shared: ChartCache = {
@@ -41,8 +49,11 @@ final class ChartCache {
     /// Clear chart and row caches on memory pressure (historical data is kept by `BacktestCache`)
     func clearNonEssentialCaches() {
         chartPointsCache.removeAll()
-        fundRowsCache.removeAll()
-        fundDerivCache.removeAll()
+        for slot in fundSlots.values {
+            slot.rowsByVersion.removeAll()
+            slot.derivPointsByVersion.removeAll()
+        }
+        fundSlots.removeAll()
     }
 
     // MARK: - Dashboard Time Series
@@ -74,9 +85,19 @@ final class ChartCache {
 
     // MARK: - Fund Detail
 
-    /// Cache for per-fund computed entry rows (keyed by fundId + the store's per-fund content version)
-    private var fundRowsCache: [String: [ComputedEntryRow]] = [:]
-    private var fundDerivCache: [String: [DerivativesChartPoint]] = [:]
+    /// Lookup table of per-fund observable slots. Ignored by `ChartCache` observation
+    /// so inserting or removing sibling funds never invalidates unrelated fund views.
+    @ObservationIgnored
+    private var fundSlots: [String: FundCacheSlot] = [:]
+
+    private func slot(for fundId: String) -> FundCacheSlot {
+        if let existing = fundSlots[fundId] {
+            return existing
+        }
+        let created = FundCacheSlot()
+        fundSlots[fundId] = created
+        return created
+    }
 
     /// Separator between fund id and content version. Fund ids contain "-", so a
     /// distinct separator keeps prefix invalidation from matching sibling funds.
@@ -87,23 +108,22 @@ final class ChartCache {
     }
 
     func cachedRows(fundId: String, version: Int) -> [ComputedEntryRow]? {
-        fundRowsCache[fundCacheKey(fundId, version: version)]
+        slot(for: fundId).rowsByVersion[version]
     }
 
     func cacheRows(_ rows: [ComputedEntryRow], fundId: String, version: Int) {
-        fundRowsCache[fundCacheKey(fundId, version: version)] = rows
+        slot(for: fundId).rowsByVersion[version] = rows
     }
 
     func cachedDerivPoints(fundId: String, version: Int) -> [DerivativesChartPoint]? {
-        fundDerivCache[fundCacheKey(fundId, version: version)]
+        slot(for: fundId).derivPointsByVersion[version]
     }
 
     func cacheDerivPoints(_ points: [DerivativesChartPoint]?, fundId: String, version: Int) {
-        let key = fundCacheKey(fundId, version: version)
         if let points {
-            fundDerivCache[key] = points
-        } else {
-            fundDerivCache.removeValue(forKey: key)
+            slot(for: fundId).derivPointsByVersion[version] = points
+        } else if let slot = fundSlots[fundId], slot.derivPointsByVersion[version] != nil {
+            slot.derivPointsByVersion.removeValue(forKey: version)
         }
     }
 
@@ -140,7 +160,9 @@ final class ChartCache {
         }
     }
 
-    /// Chart points cache keyed by "\(TypeName)-\(fundId)#\(version)"
+    /// Chart points cache keyed by "\(TypeName)-\(fundId)#\(version)".
+    /// Ignored by observation because `FundCharts` reads it only inside `.task(id:)`.
+    @ObservationIgnored
     private var chartPointsCache: [String: CachedChartPoints] = [:]
 
     func cachedChartPoints<T>(type: T.Type, fundId: String, version: Int) -> [T]? {
@@ -153,16 +175,22 @@ final class ChartCache {
     }
 
     func invalidateFundCache(fundId: String) {
-        let prefix = "\(fundId)\(Self.keySeparator)"
-        for key in fundRowsCache.keys where key.hasPrefix(prefix) { fundRowsCache.removeValue(forKey: key) }
-        for key in fundDerivCache.keys where key.hasPrefix(prefix) { fundDerivCache.removeValue(forKey: key) }
+        if let slot = fundSlots[fundId] {
+            if !slot.rowsByVersion.isEmpty {
+                slot.rowsByVersion.removeAll()
+            }
+            if !slot.derivPointsByVersion.isEmpty {
+                slot.derivPointsByVersion.removeAll()
+            }
+        }
         // Chart keys are "\(TypeName)-\(fundId)#\(version)"; type names never contain "-".
-        let chartNeedle = "-" + prefix
+        let chartNeedle = "-\(fundId)\(Self.keySeparator)"
         for key in chartPointsCache.keys where key.contains(chartNeedle) { chartPointsCache.removeValue(forKey: key) }
     }
 
     // MARK: - Background Pre-computation
 
+    @ObservationIgnored
     private var precomputeTask: Task<Void, Never>?
 
     /// Pre-compute only the shared row/derivatives data in the background.

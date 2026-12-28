@@ -97,6 +97,29 @@ final class DesignTokensAndMetricsTests: XCTestCase {
         XCTAssertFalse(descriptors.contains { $0.label == "Cash Balance" })
     }
 
+    func testDashboardFundsSummaryDescriptorsCarryCanonicalTooltips() {
+        var portfolio = PortfolioMetrics()
+        portfolio.totalFundSize = 25_000
+        portfolio.totalValue = 28_500
+        portfolio.totalRealizedGains = 1_200
+        portfolio.totalGainUsd = 3_500
+        portfolio.activeFunds = 3
+
+        let canonical = Dictionary(
+            uniqueKeysWithValues: dashboardMetricDescriptors(for: portfolio, cashFundCount: 0).map { ($0.label, $0.tooltip) }
+        )
+        let summaryDescriptors = dashboardFundsSummaryDescriptors(for: portfolio)
+
+        XCTAssertEqual(summaryDescriptors.map(\.label), ["Fund Size", "Value", "Realized", "Liquid"])
+        XCTAssertEqual(summaryDescriptors[0].tooltip, canonical["Total Fund Size"])
+        XCTAssertEqual(summaryDescriptors[1].tooltip, canonical["Current Value"])
+        XCTAssertEqual(summaryDescriptors[2].tooltip, canonical["Realized Gain"])
+        XCTAssertEqual(summaryDescriptors[3].tooltip, canonical["Liquid Gain"])
+        for descriptor in summaryDescriptors {
+            XCTAssertFalse(descriptor.tooltip.isEmpty, "Missing tooltip for \(descriptor.label)")
+        }
+    }
+
     // MARK: - Help Popover Content
 
     func testDCAHelpFallbackUsesScannableParagraphs() {
