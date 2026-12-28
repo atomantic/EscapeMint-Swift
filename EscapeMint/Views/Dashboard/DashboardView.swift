@@ -794,19 +794,21 @@ struct DashboardView: View, SizeClassAware {
         HStack {
             if hasAllAlertsDismissed {
                 Button(action: restoreDismissedAlerts) {
-                    if compact {
-                        Image(systemName: "bell.badge")
+                    Group {
+                        if compact {
+                            Image(systemName: "bell.badge")
+                                .font(.callout)
+                        } else {
+                            Label(
+                                "Restore \(dismissedAlertCount) alert\(dismissedAlertCount == 1 ? "" : "s")",
+                                systemImage: "bell.badge"
+                            )
                             .font(.callout)
-                    } else {
-                        Label(
-                            "Restore \(dismissedAlertCount) alert\(dismissedAlertCount == 1 ? "" : "s")",
-                            systemImage: "bell.badge"
-                        )
-                        .font(.callout)
+                        }
                     }
+                    .actionBadge(tone: .warning)
                 }
-                .buttonStyle(.bordered)
-                .tint(.orange)
+                .buttonStyle(.accessiblePlain)
                 .help("Restore \(dismissedAlertCount) snoozed reminder\(dismissedAlertCount == 1 ? "" : "s")")
                 .accessibilityLabel("Restore \(dismissedAlertCount) snoozed \(dismissedAlertCount == 1 ? "reminder" : "reminders")")
             }

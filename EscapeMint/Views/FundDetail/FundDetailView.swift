@@ -337,8 +337,7 @@ struct FundDetailView: View {
         }
         if config.margin_enabled == true {
             Text("Margin")
-                .foregroundStyle(.infoText)
-                .tagBadge(background: Color.infoText.opacity(0.15))
+                .tagBadge(tone: .info)
         }
         if let acc = config.accumulate {
             Text(acc ? "Accumulate" : "Harvest")
@@ -541,8 +540,7 @@ struct FundDetailView: View {
         } label: {
             Text(isRecalculating ? "..." : "Recalculate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundStyle(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
+                .actionBadge(tone: .neutralAction, interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)
@@ -564,8 +562,7 @@ struct FundDetailView: View {
         } label: {
             Text("Interpolate")
                 .font(.caption2).fontWeight(.medium)
-                .foregroundStyle(.white)
-                .actionBadge(background: Color.secondary.opacity(0.7), interactive: true)
+                .actionBadge(tone: .neutralAction, interactive: true)
         }
         .disabled(isRecalculating)
         #if os(macOS)

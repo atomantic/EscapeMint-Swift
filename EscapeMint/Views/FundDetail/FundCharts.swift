@@ -644,6 +644,6 @@ func emLeverageAxis() -> some AxisContent {
 @ChartContentBuilder
 func emZeroLine() -> some ChartContent {
     RuleMark(y: .value("Zero", 0))
-        .foregroundStyle(Color.textMuted.opacity(0.4))
+        .foregroundStyle(Color.chartReferenceLine)
         .lineStyle(StrokeStyle(dash: [4, 4]))
 }

@@ -278,9 +278,9 @@ struct ActionableFundCard: View {
 
     private var borderColor: Color {
         switch actionableFund.urgency {
-        case .overdue: return .red
-        case .dueToday: return .orange
-        case .upcoming: return .yellow
+        case .overdue: return .errorBorder
+        case .dueToday: return .warningBorder
+        case .upcoming: return .cautionBorder
         }
     }
 

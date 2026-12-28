@@ -158,6 +158,77 @@ extension Color {
         lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255), // #475569
         darkHighContrast: Color(red: 148/255, green: 163/255, blue: 184/255) // #94A3B8
     )
+
+    /// Chart zero-reference line and hover inspection crosshair meeting WCAG 2.2 SC 1.4.11
+    /// (>= 3.63:1 against `bg` and `bgCard` in Light and Dark modes, strengthened in Increase Contrast).
+    static let chartReferenceLine = Color(
+        light: Color(red: 118/255, green: 132/255, blue: 152/255),          // #768498
+        dark: Color(red: 120/255, green: 138/255, blue: 162/255),           // #788AA2
+        lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255), // #475569
+        darkHighContrast: Color(red: 168/255, green: 183/255, blue: 202/255) // #A8B7CA
+    )
+
+    // Backtest allocation asset colors (all >= 4.55:1 on bg and bgCard across Light, Dark, and Increase Contrast)
+    static let assetSPXL = Color(
+        light: Color(red: 37/255, green: 99/255, blue: 235/255),            // #2563EB (blue-600)
+        dark: Color(red: 96/255, green: 165/255, blue: 250/255),            // #60A5FA (blue-400)
+        lightHighContrast: Color(red: 29/255, green: 78/255, blue: 216/255), // #1D4ED8 (blue-700)
+        darkHighContrast: Color(red: 147/255, green: 197/255, blue: 253/255) // #93C5FD (blue-300)
+    )
+    static let assetVTI = Color(
+        light: Color(red: 124/255, green: 58/255, blue: 237/255),           // #7C3AED (violet-600)
+        dark: Color(red: 167/255, green: 139/255, blue: 250/255),           // #A78BFA (violet-400)
+        lightHighContrast: Color(red: 109/255, green: 40/255, blue: 217/255), // #6D28D9 (violet-700)
+        darkHighContrast: Color(red: 196/255, green: 181/255, blue: 253/255) // #C4B5FD (violet-300)
+    )
+    static let assetBRGNX = Color(
+        light: Color(red: 14/255, green: 116/255, blue: 144/255),           // #0E7490 (cyan-700)
+        dark: Color(red: 34/255, green: 211/255, blue: 238/255),            // #22D3EE (cyan-400)
+        lightHighContrast: Color(red: 21/255, green: 94/255, blue: 117/255), // #155E75 (cyan-800)
+        darkHighContrast: Color(red: 103/255, green: 232/255, blue: 249/255) // #67E8F9 (cyan-300)
+    )
+    static let assetTQQQ = Color(
+        light: Color(red: 21/255, green: 128/255, blue: 61/255),            // #15803D (green-700)
+        dark: Color(red: 74/255, green: 222/255, blue: 128/255),            // #4ADE80 (green-400)
+        lightHighContrast: Color(red: 22/255, green: 101/255, blue: 52/255), // #166534 (green-800)
+        darkHighContrast: Color(red: 134/255, green: 239/255, blue: 172/255) // #86EFAC (green-300)
+    )
+    static let assetBTC = Color(
+        light: Color(red: 194/255, green: 65/255, blue: 12/255),            // #C2410C (orange-700)
+        dark: Color(red: 251/255, green: 146/255, blue: 60/255),            // #FB923C (orange-400)
+        lightHighContrast: Color(red: 154/255, green: 52/255, blue: 18/255), // #9A3412 (orange-800)
+        darkHighContrast: Color(red: 253/255, green: 186/255, blue: 116/255) // #FDBA74 (orange-300)
+    )
+    static let assetGLD = Color(
+        light: Color(red: 161/255, green: 98/255, blue: 7/255),             // #A16207 (yellow-700)
+        dark: Color(red: 250/255, green: 204/255, blue: 21/255),            // #FACC15 (yellow-400)
+        lightHighContrast: Color(red: 133/255, green: 77/255, blue: 14/255), // #854D0E (yellow-800)
+        darkHighContrast: Color(red: 253/255, green: 224/255, blue: 71/255) // #FDE047 (yellow-300)
+    )
+    static let assetSLV = Color(
+        light: Color(red: 100/255, green: 116/255, blue: 139/255),          // #64748B (slate-500)
+        dark: Color(red: 203/255, green: 213/255, blue: 225/255),           // #CBD5E1 (slate-300)
+        lightHighContrast: Color(red: 71/255, green: 85/255, blue: 105/255), // #475569 (slate-600)
+        darkHighContrast: Color(red: 226/255, green: 232/255, blue: 240/255) // #E2E8F0 (slate-200)
+    )
+    static let assetQQQ = Color(
+        light: Color(red: 15/255, green: 118/255, blue: 110/255),           // #0F766E (teal-700)
+        dark: Color(red: 56/255, green: 189/255, blue: 248/255),            // #38BDF8 (sky-400)
+        lightHighContrast: Color(red: 17/255, green: 94/255, blue: 89/255), // #115E59 (teal-800)
+        darkHighContrast: Color(red: 125/255, green: 211/255, blue: 252/255) // #7DD3FC (sky-300)
+    )
+    static let assetSOXX = Color(
+        light: Color(red: 190/255, green: 24/255, blue: 93/255),            // #BE185D (pink-700)
+        dark: Color(red: 244/255, green: 114/255, blue: 182/255),           // #F472B6 (pink-400)
+        lightHighContrast: Color(red: 157/255, green: 23/255, blue: 77/255), // #9D174D (pink-800)
+        darkHighContrast: Color(red: 249/255, green: 168/255, blue: 212/255) // #F9A8D4 (pink-300)
+    )
+    static let assetSOXL = Color(
+        light: Color(red: 185/255, green: 28/255, blue: 28/255),            // #B91C1C (red-700)
+        dark: Color(red: 248/255, green: 113/255, blue: 113/255),           // #F87171 (red-400)
+        lightHighContrast: Color(red: 153/255, green: 27/255, blue: 27/255), // #991B1B (red-800)
+        darkHighContrast: Color(red: 252/255, green: 165/255, blue: 165/255) // #FCA5A5 (red-300)
+    )
 }
 
 // MARK: - ShapeStyle Theme Accessors
@@ -176,6 +247,7 @@ extension ShapeStyle where Self == Color {
     static var controlBorder: Color { Color.controlBorder }
     static var cardBorder: Color { Color.cardBorder }
     static var sliderTrackBackground: Color { Color.sliderTrackBackground }
+    static var chartReferenceLine: Color { Color.chartReferenceLine }
 
     // Text
     static var textPrimary: Color { Color.textPrimary }
@@ -521,6 +593,37 @@ extension View {
 
 // MARK: - Status / Action Badges
 
+/// Semantic foreground/background pairings for status and action badges,
+/// guaranteed to meet WCAG 2.2 SC 1.4.3 (>= 4.5:1) across Light, Dark, and
+/// Increase Contrast modes without fragile `.opacity(...)` tints.
+enum BadgeTone: CaseIterable, Sendable {
+    case mint
+    case warning
+    case destructive
+    case info
+    case neutralAction
+
+    var foreground: Color {
+        switch self {
+        case .mint: return .brandMint
+        case .warning: return .warningText
+        case .destructive: return .destructiveText
+        case .info: return .infoText
+        case .neutralAction: return .onAccentFill
+        }
+    }
+
+    var background: Color {
+        switch self {
+        case .mint: return .mintBadgeFill
+        case .warning: return .warningBadgeFill
+        case .destructive: return .destructiveBadgeFill
+        case .info: return .infoBadgeFill
+        case .neutralAction: return .neutralActionFill
+        }
+    }
+}
+
 extension View {
     /// Small inline status chip (e.g. "Closed", category labels). Horizontal 6 /
     /// vertical 2 padding, rounded 4. Caller supplies the background fill.
@@ -529,6 +632,13 @@ extension View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(background)
             .clipShape(.rect(cornerRadius: 4))
+    }
+
+    /// Small inline semantic status chip pairing compliant foreground and background tokens.
+    func tagBadge(tone: BadgeTone) -> some View {
+        self
+            .foregroundStyle(tone.foreground)
+            .tagBadge(background: tone.background)
     }
 
     /// Larger action chip (e.g. BUY/SELL/recalc buttons). Horizontal 8 /
@@ -546,6 +656,13 @@ extension View {
         } else {
             badge
         }
+    }
+
+    /// Larger semantic action chip pairing compliant foreground and background tokens.
+    func actionBadge(tone: BadgeTone, interactive: Bool = false) -> some View {
+        self
+            .foregroundStyle(tone.foreground)
+            .actionBadge(background: tone.background, interactive: interactive)
     }
 }
 
