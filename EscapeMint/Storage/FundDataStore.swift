@@ -789,6 +789,11 @@ final class FundDataStore {
         try await store.exportToBackupJSON()
     }
 
+    /// Number of loaded sample/test funds.
+    var sampleFundCount: Int {
+        funds.filter { isTestPlatform($0.platform) }.count
+    }
+
     /// Generate simulated test funds with DCA history, then reload in-memory state.
     /// Returns the number of test funds created.
     func loadTestData() async throws -> Int {

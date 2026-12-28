@@ -153,12 +153,20 @@ final class PortfolioImportCoordinator {
 
     var onImportCompleted: (@MainActor () async -> Void)?
 
+    typealias PickerPresenter = @MainActor (PortfolioImportPickerMode) -> Void
+
     private let operations: Operations
     private let activity: DataActivityTracker
+    private let pickerPresenterOverride: PickerPresenter?
 
-    init(operations: Operations = .live, activity: DataActivityTracker = .shared) {
+    init(
+        operations: Operations = .live,
+        activity: DataActivityTracker = .shared,
+        presentPicker: PickerPresenter? = nil
+    ) {
         self.operations = operations
         self.activity = activity
+        self.pickerPresenterOverride = presentPicker
     }
 
     var allowedContentTypes: [UTType] {
@@ -213,8 +221,13 @@ final class PortfolioImportCoordinator {
         let expected = activeFileImporterGeneration
         activeFileImporterGeneration = nil
         guard let expected, shouldAcceptPickerResult(generation: expected) else { return }
-        if case .success(let url) = result {
+        switch result {
+        case .success(let url):
             handlePickedURL(url)
+        case .failure(let error):
+            guard !SettingsView.isUserCancellation(error) else { return }
+            importLogger.error("File importer failed: \(error.localizedDescription)")
+            presentImportErrorBanner("Couldn’t open the selected file: \(error.localizedDescription)")
         }
     }
 
@@ -244,6 +257,10 @@ final class PortfolioImportCoordinator {
     func pickImport(mode: PortfolioImportPickerMode = .backupOrFolder) {
         guard !isPresentationSuppressed, !isDataBusy else { return }
         pickerMode = mode
+        if let presentPicker = pickerPresenterOverride {
+            presentPicker(mode)
+            return
+        }
         #if os(macOS)
         pickerGeneration &+= 1
         let generation = pickerGeneration
@@ -340,10 +357,13 @@ final class PortfolioImportCoordinator {
 
         let currentCount = await operations.currentFundCount()
         let prepared: PreparedBackupImport?
+        let validationError: Error?
         do {
             prepared = try await operations.prepareBackupImport(url)
+            validationError = nil
         } catch {
             prepared = nil
+            validationError = error
         }
 
         // Ignore the result if the user already dismissed, locked, or picked another file (even at the same URL).
@@ -351,10 +371,18 @@ final class PortfolioImportCoordinator {
             guard validationToken == token else { return }
         }
         guard pendingBackupImportURL == url else { return }
+
+        if let validationError {
+            importLogger.error("Backup validation failed: \(validationError.localizedDescription)")
+            cancelPendingBackupImport()
+            presentImportErrorBanner("Couldn’t read backup file: \(validationError.localizedDescription)")
+            return
+        }
+
         existingFundCount = currentCount
         pendingPreparedBackup = prepared.flatMap { $0.fundCount > 0 ? $0 : nil }
         pendingBackupFundCount = prepared?.fundCount
-        pendingBackupCountFailed = prepared == nil
+        pendingBackupCountFailed = false
     }
 
     /// Claims the shared operation slot for an import. A repeat request from this coordinator
@@ -440,6 +468,21 @@ final class PortfolioImportCoordinator {
             ? "Replaced portfolio with \(count) \(fundWord) from backup"
             : "Merged \(count) \(fundWord) from backup"
         bannerMessage = BannerMessage(message: message, severity: .success)
+    }
+
+    private func presentImportErrorBanner(_ message: String) {
+        bannerMessage = BannerMessage(
+            message: message,
+            severity: .error,
+            persistent: true,
+            copyText: message,
+            copyLabel: "Copy Error",
+            retryLabel: "Retry",
+            onRetry: { [weak self] in
+                guard let self else { return }
+                self.pickImport(mode: self.pickerMode)
+            }
+        )
     }
 
     private func recordBackupImportFailure(_ error: Error) {

@@ -25,7 +25,7 @@ final class ChartOptimizationTests: XCTestCase {
                 date: date,
                 equity: equity,
                 cash: cash,
-                fundSize: equity + cash,
+                fundSize: cash + invested,
                 invested: invested,
                 totalInvested: invested + totalExtracted * 0.5,
                 totalExtracted: totalExtracted,
@@ -58,10 +58,9 @@ final class ChartOptimizationTests: XCTestCase {
         for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
             let daysElapsed = daysBetween(firstDate, e.date)
             let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
-            let unrealized = e.equity - max(0, e.invested)
-            let soldCostBasis = e.totalInvested - e.invested
-            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
-            let liquid = e.fundSize - initialCash
+            let unrealized = e.unrealized
+            let realized = e.realized
+            let liquid = (e.equity + e.cash) - initialCash
 
             let expectedLiquidAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
             let expectedRealizedAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
@@ -146,6 +145,78 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(sentinelPrepared.sampledEntries.first?.parsedDate, sentinel)
         XCTAssertEqual(sentinelPrepared.apyEntries.first?.parsedDate, sentinel)
         XCTAssertEqual(sentinelPrepared.apyEntries.first?.dateValue, sentinel)
+    }
+
+    func testBacktestPreparedDataEdgeCasesAndLossLiquidation() throws {
+        // Full liquidation at a loss: invested drops to 0, totalExtracted < totalInvested
+        let entries = [
+            BacktestResult.BacktestEntry(
+                date: "2024-01-01",
+                equity: 1_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: .BUY,
+                amount: 1_000,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2025-01-01",
+                equity: 0,
+                cash: 9_700,
+                fundSize: 9_700,
+                invested: 0,
+                totalInvested: 1_000,
+                totalExtracted: 700,
+                expectedTarget: 0,
+                action: .SELL,
+                amount: 700,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+        ]
+
+        let prepared = BacktestPreparedData(entries: entries, initialCash: 10_000)
+        XCTAssertEqual(prepared.apyEntries.count, 2)
+
+        // daysElapsed == 0 on first entry returns 0 for all APY series
+        let firstAPY = try XCTUnwrap(prepared.apyEntries.first)
+        XCTAssertEqual(firstAPY.liquidAPY, 0, accuracy: 1e-12)
+        XCTAssertEqual(firstAPY.realizedAPY, 0, accuracy: 1e-12)
+        XCTAssertEqual(firstAPY.unrealizedAPY, 0, accuracy: 1e-12)
+
+        // Full liquidation at a loss yields negative realized gain and negative APYs
+        let lastEntry = try XCTUnwrap(entries.last)
+        XCTAssertEqual(lastEntry.realized, -300, accuracy: 1e-12)
+        XCTAssertEqual(lastEntry.unrealized, 0, accuracy: 1e-12)
+        XCTAssertEqual(lastEntry.liquidPnL, -300, accuracy: 1e-12)
+
+        let lastAPY = try XCTUnwrap(prepared.apyEntries.last)
+        let yearsElapsed = Double(daysBetween("2024-01-01", "2025-01-01")) / FundMath.daysPerYear
+        let expectedLossAPY = -300.0 / 10_000.0 / yearsElapsed
+        XCTAssertEqual(lastAPY.realizedAPY, expectedLossAPY, accuracy: 1e-12)
+        XCTAssertEqual(lastAPY.liquidAPY, expectedLossAPY, accuracy: 1e-12)
+        XCTAssertEqual(lastAPY.unrealizedAPY, 0, accuracy: 1e-12)
+        XCTAssertTrue(prepared.hasNegativeGain)
+        XCTAssertTrue(prepared.hasNegativeAPY)
+
+        // initialCash <= 0 returns 0 for all APY series
+        for invalidCash in [0.0, -500.0] {
+            let zeroCashPrepared = BacktestPreparedData(entries: entries, initialCash: invalidCash)
+            for apy in zeroCashPrepared.apyEntries {
+                XCTAssertEqual(apy.liquidAPY, 0, accuracy: 1e-12)
+                XCTAssertEqual(apy.realizedAPY, 0, accuracy: 1e-12)
+                XCTAssertEqual(apy.unrealizedAPY, 0, accuracy: 1e-12)
+            }
+        }
     }
 
     // MARK: - APY Auto Bounds & Fund Chart Metadata

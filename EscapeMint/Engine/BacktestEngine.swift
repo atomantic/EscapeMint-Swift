@@ -226,9 +226,9 @@ struct BacktestResult {
             self.sumDividends = sumDividends
         }
 
-        // Convenience - matches web app's computed fields
+        // Convenience - matches runBacktestResult gain formulas
         var unrealized: Double { equity - max(0, invested) }
-        var realized: Double { sumCashInterest + sumDividends + totalExtracted }
+        var realized: Double { (totalExtracted - (totalInvested - invested)) + sumCashInterest + sumDividends }
         var liquidPnL: Double { realized + unrealized }
     }
 
