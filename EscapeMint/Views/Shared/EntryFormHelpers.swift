@@ -151,7 +151,7 @@ struct CashEntryFormSection: View {
         if !separateDateSection {
             DatePicker("Date", selection: $model.date, displayedComponents: .date)
         }
-        NumericFieldRow(label: "Cash Balance Before ($)", placeholder: balancePlaceholder, text: $model.equity)
+        NumericFieldRow(label: "Cash Balance Before ($)", placeholder: balancePlaceholder, text: $model.equity, allowNegative: false)
         NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
         HStack {
             Text("Cash Balance After ($)")
@@ -205,8 +205,8 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
         }
     }
     Section("Action") {
-        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value)
-        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount)
+        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value, allowNegative: false)
+        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount, allowNegative: action.wrappedValue == .HOLD)
             .disabled(action.wrappedValue == .HOLD)
             .opacity(action.wrappedValue == .HOLD ? 0.5 : 1)
     }
@@ -256,10 +256,12 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
 
 /// What a form text field must contain to be saved.
 enum NumericFieldKind: Equatable, Sendable {
-    case decimal   // Double, comma or dot separator, optional leading "$"
-    case integer   // whole number
+    case decimal            // Double, comma or dot separator, optional leading "$"
+    case nonNegativeDecimal // Non-negative Double (>= 0)
+    case nonNegativeDecimalOrLegacy(String) // Non-negative Double (>= 0), or exact unchanged legacy text
+    case integer            // whole number
     case boundedInteger(min: Int? = nil, max: Int? = nil)
-    case text      // free text, never invalid
+    case text               // free text, never invalid
 
     static let dollarDecimals: NumericFieldKind = .boundedInteger(
         min: FundConfig.dollarDecimalsRange.lowerBound,
@@ -310,6 +312,13 @@ func numericInputValidationError(_ text: String, kind: NumericFieldKind, locale:
     switch kind {
     case .decimal:
         return parseDecimalInput(trimmed, locale: locale) != nil ? nil : "Not a number"
+    case .nonNegativeDecimal:
+        guard let value = parseDecimalInput(trimmed, locale: locale) else { return "Not a number" }
+        return value >= 0 ? nil : "Must be 0 or greater"
+    case .nonNegativeDecimalOrLegacy(let legacyText):
+        if text == legacyText { return nil }
+        guard let value = parseDecimalInput(trimmed, locale: locale) else { return "Not a number" }
+        return value >= 0 ? nil : "Must be 0 or greater"
     case .integer:
         return parseIntegerInput(trimmed) != nil ? nil : "Not a number"
     case .boundedInteger(let min, let max):
@@ -537,6 +546,28 @@ func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
     return input
 }
 
+/// Inline validation error for a formula numeric field.
+/// Returns `nil` when blank or valid (and non-negative when `allowNegative` is `false`).
+func formulaInputValidationError(
+    _ input: String,
+    allowNegative: Bool = true,
+    negativeMessage: String = "Cannot be negative",
+    locale: Locale = .current
+) -> String? {
+    let trimmed = input.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty { return nil }
+    guard isValidFormulaInput(trimmed, locale: locale) else { return "Check number" }
+    if !allowNegative && parseFormulaValue(trimmed, locale: locale) < 0 {
+        return negativeMessage
+    }
+    return nil
+}
+
+/// True when the field is blank or parses as a valid non-negative formula.
+func isValidNonNegativeFormulaInput(_ input: String, locale: Locale = .current) -> Bool {
+    formulaInputValidationError(input, allowNegative: false, locale: locale) == nil
+}
+
 /// Per-step formula validation for `GuidedAddEntryContent`.
 /// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
 func guidedStepNumbersAreValid(
@@ -553,6 +584,7 @@ func guidedStepNumbersAreValid(
     marginBorrowed: String,
     cashInterest: String,
     fee: String,
+    isCash: Bool = false,
     action: FundAction = .BUY,
     locale: Locale = .current
 ) -> Bool {
@@ -560,27 +592,45 @@ func guidedStepNumbersAreValid(
     case 1:
         switch equityInput {
         case .direct:
-            return isValidFormulaInput(enteredEquity, locale: locale)
+            return isValidNonNegativeFormulaInput(enteredEquity, locale: locale)
         case .shares_price:
-            return isValidFormulaInput(sharesForDca, locale: locale)
+            return isValidNonNegativeFormulaInput(sharesForDca, locale: locale)
         }
     case 2:
         guard action != .HOLD else { return true }
-        var fields = [actualAmount]
-        if equityInput == .shares_price {
-            fields.append(actualShares)
+        if isCash {
+            return isValidFormulaInput(actualAmount, locale: locale)
         }
-        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
+        if !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
+            return false
+        }
+        if equityInput == .shares_price && !isValidFormulaInput(actualShares, locale: locale) {
+            return false
+        }
+        return true
     default:
-        var fields = [
+        var syntaxFields = [
             enteredEquity, sharesForDca,
             equityBeforeOverride,
             dividend, marginAvailable, marginBorrowed, cashInterest, fee,
         ]
         if action != .HOLD {
-            fields += [actualAmount, actualShares, equityAfterOverride]
+            syntaxFields += [actualAmount, actualShares, equityAfterOverride]
         }
-        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
+        guard syntaxFields.allSatisfy({ isValidFormulaInput($0, locale: locale) }) else {
+            return false
+        }
+        guard isValidNonNegativeFormulaInput(enteredEquity, locale: locale),
+              isValidNonNegativeFormulaInput(equityBeforeOverride, locale: locale) else {
+            return false
+        }
+        if action != .HOLD && !isValidNonNegativeFormulaInput(equityAfterOverride, locale: locale) {
+            return false
+        }
+        if !isCash && action != .HOLD && !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
+            return false
+        }
+        return true
     }
 }
 
@@ -591,6 +641,14 @@ func maxThresholdDisplay(stored: Double?) -> String {
 
 func maxThresholdStored(entered: String) -> Double {
     -abs(parseDecimalInput(entered) ?? 0) / 100
+}
+
+/// Format a stored decimal Cash APY rate (e.g. `0.044`) as a percentage string (`"4.4"`).
+/// Preserves negative legacy rates without clamping and returns `""` when `stored` is `nil`.
+func cashApyDisplay(stored: Double?) -> String {
+    guard let stored else { return "" }
+    let pct = stored == 0 ? 0 : stored * 100
+    return formatTrimmedDecimal(pct)
 }
 
 // MARK: - Number Formatting for Text Fields
