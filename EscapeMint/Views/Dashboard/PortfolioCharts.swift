@@ -340,17 +340,15 @@ struct AllocationPieChart: View {
 
     @ViewBuilder
     private func sliceBadges(for slice: AllocationPieSlice) -> some View {
-        Text("\(slice.rank)")
-            .font(.system(size: 9, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(.textPrimary)
-            .frame(width: 14, height: 14)
-            .background(Color.bgInput)
-            .clipShape(Circle())
-            .overlay {
-                Circle().stroke(Color.cardBorder, lineWidth: 1)
-            }
-            .accessibilityHidden(true)
+        ScaledRankBadge(
+            slice.rank,
+            baseDiameter: 16,
+            foregroundColor: .textPrimary,
+            backgroundColor: .bgInput,
+            borderColor: .cardBorder,
+            fontWeight: .semibold
+        )
+        .accessibilityHidden(true)
         if let category = slice.category {
             CategoryBadge(category: category, size: 9)
         }
@@ -404,14 +402,16 @@ struct AllocationPieChart: View {
                         .foregroundStyle(slice.color)
                         .annotation(position: .overlay) {
                             if slice.showsInlineBadge(total: chartTotal) {
-                                Text("\(slice.rank)")
-                                    .font(.system(size: 8, weight: .bold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.textPrimary)
-                                    .frame(width: 13, height: 13)
-                                    .background(Color.bgCard)
-                                    .clipShape(Circle())
-                                    .accessibilityHidden(true)
+                                ScaledRankBadge(
+                                    slice.rank,
+                                    baseDiameter: 15,
+                                    maxDiameter: 24,
+                                    foregroundColor: .textPrimary,
+                                    backgroundColor: .bgCard,
+                                    borderColor: nil,
+                                    fontWeight: .bold
+                                )
+                                .accessibilityHidden(true)
                             }
                         }
                     }

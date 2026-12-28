@@ -949,6 +949,7 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var toolbarRow: some View {
+        let isAccessibility = typeSize.isAccessibilitySize
         HStack {
             Picker("View", selection: $viewMode) {
                 ForEach(ViewMode.allCases, id: \.self) { mode in
@@ -956,8 +957,14 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 140)
-            Spacer()
+            .frame(
+                minWidth: isAccessibility ? nil : 140,
+                maxWidth: isAccessibility ? .infinity : nil
+            )
+            .fixedSize(horizontal: !isAccessibility, vertical: false)
+            if !isAccessibility {
+                Spacer()
+            }
         }
     }
 
