@@ -1858,20 +1858,19 @@ actor FundStore {
         return stamped
     }
 
-    /// Stage both members of a fund pair before replacing either live file. If the
-    /// second replacement fails, restore the exact prior bytes (or remove files that
-    /// did not exist before), so a failed update cannot turn a readable pair into an
-    /// orphan config/TSV.
-    private func replaceFundPair(id: String, configData: Data, tsvData: Data) throws {
+    /// Replace both members of a fund pair atomically. When `validateStaged` is `true`,
+    /// stages and validates both files before touching either live file; pass `false`
+    /// for pre-validated payloads (e.g. staged backup imports) to avoid intermediate
+    /// `.stage` file I/O inside `fundsDirectory`. If the second replacement fails,
+    /// restores the exact prior bytes (or removes files that did not exist before),
+    /// so a failed update cannot turn a readable pair into an orphan config/TSV.
+    private func replaceFundPair(id: String, configData: Data, tsvData: Data, validateStaged: Bool = true) throws {
         try requireSafeFundID(id)
         let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
         let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
             throw Self.incompletePortfolio
         }
-        let transactionID = UUID().uuidString
-        let stagedConfig = fundsDirectory.appending(path: ".\(id).\(transactionID).json.stage", directoryHint: .notDirectory)
-        let stagedTSV = fundsDirectory.appending(path: ".\(id).\(transactionID).tsv.stage", directoryHint: .notDirectory)
         // Absence is a valid "new pair" state; unreadable existing data is not.
         // Capture both prior files before staging or touching either live member.
         let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
@@ -1884,69 +1883,33 @@ actor FundStore {
         } else {
             nil
         }
+        let stagedConfig: URL?
+        let stagedTSV: URL?
+        if validateStaged {
+            let transactionID = UUID().uuidString
+            stagedConfig = fundsDirectory.appending(path: ".\(id).\(transactionID).json.stage", directoryHint: .notDirectory)
+            stagedTSV = fundsDirectory.appending(path: ".\(id).\(transactionID).tsv.stage", directoryHint: .notDirectory)
+        } else {
+            stagedConfig = nil
+            stagedTSV = nil
+        }
 
         defer {
-            try? fileManager.removeItem(at: stagedConfig)
-            try? fileManager.removeItem(at: stagedTSV)
+            if let stagedConfig { try? fileManager.removeItem(at: stagedConfig) }
+            if let stagedTSV { try? fileManager.removeItem(at: stagedTSV) }
             // Rollback writes also replace file objects and must retain protection.
             applyCompleteProtection(to: configURL)
             applyCompleteProtection(to: tsvURL)
         }
 
-        // Validate staged content before touching the committed pair.
-        try configData.write(to: stagedConfig, options: .atomic)
-        try tsvData.write(to: stagedTSV, options: .atomic)
-        applyCompleteProtection(to: stagedConfig)
-        applyCompleteProtection(to: stagedTSV)
-        _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: stagedConfig))
-        guard readableTSV(try String(contentsOf: stagedTSV, encoding: .utf8)) != nil else { throw Self.incompletePortfolio }
-
-        do {
-            try configData.write(to: configURL, options: .atomic)
-            try tsvData.write(to: tsvURL, options: .atomic)
-        } catch {
-            // Best-effort rollback is still preferable to leaving a known partial
-            // update. If rollback itself fails, report that explicitly rather than
-            // pretending the prior pair survived.
-            do {
-                if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
-                if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
-            } catch {
-                throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
-            }
-            throw error
-        }
-    }
-
-    /// Commit a pre-validated fund pair directly to its live files without writing
-    /// intermediate `.stage` files inside `fundsDirectory`. Preserves iCloud placeholder
-    /// checks, prior-bytes capture, atomic live writes, rollback, and file protection.
-    private func replaceValidatedFundPair(id: String, configData: Data, tsvData: Data) throws {
-        try requireSafeFundID(id)
-        let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
-        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
-        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
-            throw Self.incompletePortfolio
-        }
-        // Absence is a valid "new pair" state; unreadable existing data is not.
-        // Capture both prior files before touching either live member.
-        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
-            try Data(contentsOf: configURL)
-        } else {
-            nil
-        }
-        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
-            try Data(contentsOf: tsvURL)
-        } else {
-            nil
-        }
-
-        defer {
-            // Rollback writes also replace file objects and must retain protection.
-            applyCompleteProtection(to: configURL)
-            applyCompleteProtection(to: tsvURL)
+        if validateStaged, let stagedConfig, let stagedTSV {
+            // Validate staged content before touching the committed pair.
+            try configData.write(to: stagedConfig, options: .atomic)
+            try tsvData.write(to: stagedTSV, options: .atomic)
+            applyCompleteProtection(to: stagedConfig)
+            applyCompleteProtection(to: stagedTSV)
+            _ = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: stagedConfig))
+            guard readableTSV(try String(contentsOf: stagedTSV, encoding: .utf8)) != nil else { throw Self.incompletePortfolio }
         }
 
         do {
@@ -2577,7 +2540,7 @@ actor FundStore {
         var imported = 0
         for fund in prepared.funds {
             do {
-                try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
+                try replaceFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData, validateStaged: false)
                 imported += 1
             } catch {
                 Self.logger.warning("skipping backup fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")

@@ -139,7 +139,9 @@ struct PlatformDetailView: View {
             cachedKey = key
         }
         .sheet(isPresented: $showCreateFund) {
-            CreateFundView(initialPlatform: platform) {}
+            CreateFundView(initialPlatform: platform) { fundId in
+                notifyFundCreated(id: fundId)
+            }
         }
     }
 
@@ -371,7 +373,7 @@ struct PlatformDetailView: View {
                 .sectionHeading()
 
             ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
-                NavigationLink(destination: FundDetailView(fundId: s.fund.id)) {
+                NavigationLink(value: FundDestination(fundId: s.fund.id)) {
                     VStack(spacing: 6) {
                         HStack {
                             CategoryBadge(category: s.fund.config.category, size: 10)
