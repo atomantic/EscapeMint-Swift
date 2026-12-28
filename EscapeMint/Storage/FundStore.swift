@@ -1353,13 +1353,18 @@ actor FundStore {
 
     /// Fund settings without the derived history cache, which is rewritten on its own.
     private nonisolated static func settings(at url: URL) throws -> FundConfig {
-        var config = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: url))
+        try settings(from: Data(contentsOf: url))
+    }
+
+    private nonisolated static func settings(from data: Data) throws -> FundConfig {
+        var config = try JSONDecoder().decode(FundConfig.self, from: data)
         config.history_cache = nil
         return config
     }
 
-    private func readableEntries(at url: URL) throws -> [FundEntry] {
-        guard let entries = readableTSV(try String(contentsOf: url, encoding: .utf8)) else { throw Self.incompletePortfolio }
+    private func readableEntries(from data: Data) throws -> [FundEntry] {
+        guard let content = String(data: data, encoding: .utf8),
+              let entries = readableTSV(content) else { throw Self.incompletePortfolio }
         return entries
     }
 
@@ -1385,13 +1390,20 @@ actor FundStore {
         }
 
         let base = FundFiles(id: id, in: synced)
-        let localEntries = try readableEntries(at: local.tsv)
-        let cloudEntries = try readableEntries(at: cloud.tsv)
-        let localSettings = try Self.settings(at: local.config)
-        let cloudSettings = try Self.settings(at: cloud.config)
+        // Retain the exact bytes that were parsed. Re-reading a winning source later
+        // could publish bytes that changed after validation, especially during iCloud sync.
+        let localTSVData = try Data(contentsOf: local.tsv)
+        let cloudTSVData = try Data(contentsOf: cloud.tsv)
+        let localConfigData = try Data(contentsOf: local.config)
+        let cloudConfigData = try Data(contentsOf: cloud.config)
+        let localEntries = try readableEntries(from: localTSVData)
+        let cloudEntries = try readableEntries(from: cloudTSVData)
+        let localSettings = try Self.settings(from: localConfigData)
+        let cloudSettings = try Self.settings(from: cloudConfigData)
         let baseSettings = try hasBase ? Self.settings(at: base.config) : nil
+        let baseEntries = try hasBase ? readableEntries(from: Data(contentsOf: base.tsv)) : []
         let combined = try mergeOfflineEntries(
-            base: hasBase ? readableEntries(at: base.tsv) : [], local: localEntries, cloud: cloudEntries
+            base: baseEntries, local: localEntries, cloud: cloudEntries
         ).flatMap { merged in
             canPublish(merged, local: localEntries, cloud: cloudEntries, config: cloudSettings, hasBase: hasBase) ? merged : nil
         }
@@ -1405,8 +1417,18 @@ actor FundStore {
         }
         let merged = combined ?? cloudEntries
 
-        let configData = try Data(contentsOf: localSettingsWin ? local.config : cloud.config)
-        let tsvData = try merged == cloudEntries ? Data(contentsOf: cloud.tsv) : Data(buildTSV(merged).utf8)
+        // The conflict backup may have taken time. Do not overwrite a source that
+        // changed while we calculated the merge. Commit only the validated snapshots,
+        // not the fresh bytes read to detect changes.
+        guard try Data(contentsOf: local.config) == localConfigData,
+              try Data(contentsOf: local.tsv) == localTSVData,
+              try Data(contentsOf: cloud.config) == cloudConfigData,
+              try Data(contentsOf: cloud.tsv) == cloudTSVData else {
+            throw Self.incompletePortfolio
+        }
+
+        let configData = localSettingsWin ? localConfigData : cloudConfigData
+        let tsvData = merged == cloudEntries ? cloudTSVData : Data(buildTSV(merged).utf8)
         if localSettingsWin || merged != cloudEntries {
             try replaceValidatedFundPair(id: id, configData: configData, tsvData: tsvData)
             Self.logger.info("☁️ merged offline edits into iCloud: \(id, privacy: .private)")

@@ -1290,6 +1290,58 @@ extension StorageFallbackTests {
         }
     }
 
+    func testOfflineMergeRejectsChangedSourceAfterValidationBeforeLiveWrites() async throws {
+        // A conflict backup happens after the two source pairs have been parsed.
+        // Mutate the selected cloud payload during that backup, without touching
+        // the local copy or invoking any real iCloud service.
+        let cases: [(suffix: String, bytes: Data, addsLocalEntry: Bool)] = [
+            ("json", Data("{ malformed json".utf8), false),
+            ("tsv", Data([0xFF, 0xFE, 0x80]), false),
+            ("json", Data("{ malformed json".utf8), true),
+        ]
+        for scenario in cases {
+            let (store, cloud, local, synced, fm) = try stageSpyICloudStore()
+            let localStore = FundStore(fundsDirectory: local)
+            let base = recoveryFund("broker-asset", value: 10)
+            try await localStore.writeFund(base)
+            try await store.migrateToICloudIfNeeded()
+
+            var here = base, there = base
+            here.config.target_apy = 0.2
+            there.config.target_apy = 0.3
+            if scenario.addsLocalEntry {
+                here.entries.append(entry("2025-02-01", 150))
+            }
+            try await localStore.writeFund(here)
+            try await store.writeFund(there)
+
+            let localBefore = try directoryBytes(local)
+            let syncedBefore = try directoryBytes(synced)
+            let filename = "\(base.id).\(scenario.suffix)"
+            let source = cloud.appending(path: filename, directoryHint: .notDirectory)
+            var expectedCloud = try directoryBytes(cloud)
+            expectedCloud[filename] = scenario.bytes
+            fm.armConflictMutation(target: source, bytes: scenario.bytes)
+            await store.resetPairCommitStats()
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected a changed source to abort the offline merge")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore")
+                XCTAssertEqual(error.code, 7)
+            }
+            XCTAssertTrue(fm.didMutateConflictSource)
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertEqual(try directoryBytes(local), localBefore)
+            XCTAssertEqual(try directoryBytes(cloud), expectedCloud)
+            XCTAssertEqual(try directoryBytes(synced), syncedBefore)
+            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+        }
+    }
+
     func testICloudSyncMigrationAndMergeRollBackLiveConfigOnSecondWriteFailure() async throws {
         // 1. syncFirstRunFund rollback when TSV target is blocked
         do {
@@ -1376,6 +1428,8 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
         var stagePaths: [String] = []
         var swapArmed = false
         var seenCount = 0
+        var conflictMutation: (target: URL, bytes: Data)?
+        var didMutateConflictSource = false
     }
 
     private let blockedSuffix: String?
@@ -1403,6 +1457,35 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
         state.withLock {
             $0.swapArmed = true
             $0.seenCount = 0
+        }
+    }
+
+    func armConflictMutation(target: URL, bytes: Data) {
+        state.withLock { value in
+            value.conflictMutation = (target, bytes)
+            value.didMutateConflictSource = false
+        }
+    }
+
+    var didMutateConflictSource: Bool {
+        state.withLock { $0.didMutateConflictSource }
+    }
+
+    override func createDirectory(
+        at url: URL,
+        withIntermediateDirectories createIntermediates: Bool,
+        attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+        guard url.deletingLastPathComponent().lastPathComponent.hasPrefix("conflict-") else { return }
+        let mutation = state.withLock { value -> (target: URL, bytes: Data)? in
+            let pending = value.conflictMutation
+            value.conflictMutation = nil
+            return pending
+        }
+        if let mutation {
+            try mutation.bytes.write(to: mutation.target, options: .atomic)
+            state.withLock { $0.didMutateConflictSource = true }
         }
     }
 
