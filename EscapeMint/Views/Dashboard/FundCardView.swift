@@ -1,162 +1,122 @@
 import SwiftUI
 
 struct FundCardView: View {
+    struct CardStat: Equatable {
+        let label: String
+        let value: String
+        var color: Color = .textPrimary
+        var trend: MetricTrend = .neutral
+    }
+
     let summary: FundSummary
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    nonisolated static func stats(for summary: FundSummary) -> [CardStat] {
+        if summary.fund.config.status == .closed {
+            return [
+                CardStat(label: "Size", value: formatCurrency(summary.metrics.fundSize)),
+                CardStat(
+                    label: "Realized $",
+                    value: formatCurrencySigned(summary.effectiveRealized),
+                    color: Color.gain(summary.effectiveRealized),
+                    trend: MetricTrend.forValue(summary.effectiveRealized)
+                ),
+                CardStat(
+                    label: "Realized %",
+                    value: formatPercentSigned(summary.effectiveRealizedAPY),
+                    color: Color.gain(summary.effectiveRealizedAPY),
+                    trend: MetricTrend.forValue(summary.effectiveRealizedAPY)
+                ),
+            ]
+        } else if summary.isCash {
+            return [
+                CardStat(label: "Balance", value: formatCurrency(summary.currentValue)),
+                CardStat(
+                    label: "Interest",
+                    value: "+\(formatCurrency(summary.state.cashInterestUsd))",
+                    color: .mint,
+                    trend: summary.state.cashInterestUsd > 0 ? .inflow : .neutral
+                ),
+                CardStat(
+                    label: "APY",
+                    value: formatPercent(summary.realizedAPY),
+                    color: summary.realizedAPY > 0 ? .mint : .textMuted,
+                    trend: MetricTrend.forValue(summary.realizedAPY)
+                ),
+            ]
+        } else {
+            return [
+                CardStat(label: "Size", value: formatCurrency(summary.metrics.fundSize)),
+                CardStat(label: "Value", value: formatCurrency(summary.currentValue)),
+                CardStat(
+                    label: "Realized %",
+                    value: formatPercentSigned(summary.realizedAPY),
+                    color: Color.gain(summary.realizedAPY, includingZero: false),
+                    trend: MetricTrend.forValue(summary.realizedAPY)
+                ),
+                CardStat(
+                    label: "Liquid %",
+                    value: formatPercentSigned(summary.liquidAPY),
+                    color: Color.gain(summary.liquidAPY, includingZero: false),
+                    trend: MetricTrend.forValue(summary.liquidAPY)
+                ),
+            ]
+        }
+    }
+
     var body: some View {
         let fund = summary.fund
-        let value = summary.currentValue
-        let state = summary.state
-        let rec = summary.recommendation
-        let features = summary.features
-        let realizedAPY = summary.realizedAPY
-        let liquidAPY = summary.liquidAPY
+        let stats = Self.stats(for: summary)
 
         VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 6) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        CategoryBadge(category: fund.config.category, size: 10)
-                        Text(fund.ticker.uppercased())
-                            .font(.headline).foregroundStyle(.textPrimary)
+                        tickerHeader
                     }
                     FlowLayout(spacing: 6, lineSpacing: 4, alignment: .leading) {
-                        Text(features.label)
+                        Text(summary.features.label)
                             .font(.caption2).foregroundStyle(.textMuted)
                             .tagBadge(background: .bgInput)
-                        if isTestPlatform(fund.platform) {
-                            Text("Demo")
-                                .font(.caption2).fontWeight(.semibold)
-                                .tagBadge(background: Color.mint.opacity(0.18))
-                                .foregroundStyle(.mint)
-                        }
-                        if fund.config.status == .closed {
-                            Text("Closed").font(.caption2)
-                                .tagBadge(background: .bgInput)
-                                .foregroundStyle(.textMuted)
-                        }
-                        if summary.fundSharesPct > 0 {
-                            Text(formatPercent(summary.fundSharesPct))
-                                .font(.caption2).foregroundStyle(.textMuted)
-                        }
-                        if let rec {
-                            let isHold = rec.action == .HOLD
-                            Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
-                                .font(.caption2).fontWeight(.semibold)
-                                .foregroundStyle(isHold ? .textMuted : .onAccentFill)
-                                .actionBadge(background: Color.backgroundForAction(rec.action))
-                        }
+                        statusBadges
+                        actionBadge
                     }
                 }
             } else {
                 HStack {
-                    CategoryBadge(category: fund.config.category, size: 10)
-                    Text(fund.ticker.uppercased())
-                        .font(.headline).foregroundStyle(.textPrimary)
-                    Text(features.label)
+                    tickerHeader
+                    Text(summary.features.label)
                         .font(.caption2).foregroundStyle(.textMuted)
-                    if isTestPlatform(fund.platform) {
-                        Text("Demo")
-                            .font(.caption2).fontWeight(.semibold)
-                            .tagBadge(background: Color.mint.opacity(0.18))
-                            .foregroundStyle(.mint)
-                    }
-                    if fund.config.status == .closed {
-                        Text("Closed").font(.caption2)
-                            .tagBadge(background: .bgInput)
-                            .foregroundStyle(.textMuted)
-                    }
-                    if summary.fundSharesPct > 0 {
-                        Text(formatPercent(summary.fundSharesPct))
-                            .font(.caption2).foregroundStyle(.textMuted)
-                    }
+                    statusBadges
                     Spacer()
-                    if let rec {
-                        let isHold = rec.action == .HOLD
-                        Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
-                            .font(.caption2).fontWeight(.semibold)
-                            .foregroundStyle(isHold ? .textMuted : .onAccentFill)
-                            .actionBadge(background: Color.backgroundForAction(rec.action))
-                    }
+                    actionBadge
                 }
             }
 
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 8) {
-                    if fund.config.status == .closed {
-                        accessibilityStatRow(label: "Size", value: formatCurrency(summary.metrics.fundSize))
-                        Divider().background(Color.bgInput)
+                    ForEach(Array(stats.enumerated()), id: \.offset) { index, stat in
+                        if index > 0 {
+                            Divider().background(Color.bgInput)
+                        }
                         accessibilityStatRow(
-                            label: "Realized $",
-                            value: formatCurrencySigned(summary.effectiveRealized),
-                            color: Color.gain(summary.effectiveRealized),
-                            trend: MetricTrend.forValue(summary.effectiveRealized)
-                        )
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(
-                            label: "Realized %",
-                            value: formatPercentSigned(summary.effectiveRealizedAPY),
-                            color: Color.gain(summary.effectiveRealizedAPY),
-                            trend: MetricTrend.forValue(summary.effectiveRealizedAPY)
-                        )
-                    } else if summary.isCash {
-                        accessibilityStatRow(label: "Balance", value: formatCurrency(value))
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(
-                            label: "Interest",
-                            value: "+\(formatCurrency(state.cashInterestUsd))",
-                            color: .mint,
-                            trend: state.cashInterestUsd > 0 ? .inflow : .neutral
-                        )
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(
-                            label: "APY",
-                            value: formatPercent(realizedAPY),
-                            color: realizedAPY > 0 ? .mint : .textMuted,
-                            trend: MetricTrend.forValue(realizedAPY)
-                        )
-                    } else {
-                        accessibilityStatRow(label: "Size", value: formatCurrency(summary.metrics.fundSize))
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(label: "Value", value: formatCurrency(value))
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(
-                            label: "Realized %",
-                            value: formatPercentSigned(realizedAPY),
-                            color: Color.gain(realizedAPY, includingZero: false),
-                            trend: MetricTrend.forValue(realizedAPY)
-                        )
-                        Divider().background(Color.bgInput)
-                        accessibilityStatRow(
-                            label: "Liquid %",
-                            value: formatPercentSigned(liquidAPY),
-                            color: Color.gain(liquidAPY, includingZero: false),
-                            trend: MetricTrend.forValue(liquidAPY)
+                            label: stat.label,
+                            value: stat.value,
+                            color: stat.color,
+                            trend: stat.trend
                         )
                     }
                 }
             } else {
                 HStack(spacing: 12) {
-                    if fund.config.status == .closed {
-                        StatBox(label: "Size", value: formatCurrency(summary.metrics.fundSize), showCard: false)
-                        StatBox(label: "Realized $", value: formatCurrencySigned(summary.effectiveRealized),
-                                color: Color.gain(summary.effectiveRealized), showCard: false, trend: MetricTrend.forValue(summary.effectiveRealized))
-                        StatBox(label: "Realized %", value: formatPercentSigned(summary.effectiveRealizedAPY),
-                                color: Color.gain(summary.effectiveRealizedAPY), showCard: false, trend: MetricTrend.forValue(summary.effectiveRealizedAPY))
-                    } else if summary.isCash {
-                        StatBox(label: "Balance", value: formatCurrency(value), showCard: false)
-                        StatBox(label: "Interest", value: "+\(formatCurrency(state.cashInterestUsd))",
-                                color: .mint, showCard: false, trend: state.cashInterestUsd > 0 ? .inflow : .neutral)
-                        StatBox(label: "APY", value: formatPercent(realizedAPY),
-                                color: realizedAPY > 0 ? .mint : .textMuted, showCard: false, trend: MetricTrend.forValue(realizedAPY))
-                    } else {
-                        StatBox(label: "Size", value: formatCurrency(summary.metrics.fundSize), showCard: false)
-                        StatBox(label: "Value", value: formatCurrency(value), showCard: false)
-                        StatBox(label: "Realized %", value: formatPercentSigned(realizedAPY),
-                                color: Color.gain(realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(realizedAPY))
-                        StatBox(label: "Liquid %", value: formatPercentSigned(liquidAPY),
-                                color: Color.gain(liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(liquidAPY))
+                    ForEach(stats, id: \.label) { stat in
+                        StatBox(
+                            label: stat.label,
+                            value: stat.value,
+                            color: stat.color,
+                            showCard: false,
+                            trend: stat.trend
+                        )
                     }
                 }
             }
@@ -174,6 +134,43 @@ struct FundCardView: View {
         .padding(12)
         .cardStyle()
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var tickerHeader: some View {
+        CategoryBadge(category: summary.fund.config.category, size: 10)
+        Text(summary.fund.ticker.uppercased())
+            .font(.headline).foregroundStyle(.textPrimary)
+    }
+
+    @ViewBuilder
+    private var statusBadges: some View {
+        if isTestPlatform(summary.fund.platform) {
+            Text("Demo")
+                .font(.caption2).fontWeight(.semibold)
+                .tagBadge(background: Color.mint.opacity(0.18))
+                .foregroundStyle(.mint)
+        }
+        if summary.fund.config.status == .closed {
+            Text("Closed").font(.caption2)
+                .tagBadge(background: .bgInput)
+                .foregroundStyle(.textMuted)
+        }
+        if summary.fundSharesPct > 0 {
+            Text(formatPercent(summary.fundSharesPct))
+                .font(.caption2).foregroundStyle(.textMuted)
+        }
+    }
+
+    @ViewBuilder
+    private var actionBadge: some View {
+        if let rec = summary.recommendation {
+            let isHold = rec.action == .HOLD
+            Text("\(rec.action.rawValue) \(formatCurrency(rec.amount))")
+                .font(.caption2).fontWeight(.semibold)
+                .foregroundStyle(isHold ? .textMuted : .onAccentFill)
+                .actionBadge(background: Color.backgroundForAction(rec.action))
+        }
     }
 
     @ViewBuilder

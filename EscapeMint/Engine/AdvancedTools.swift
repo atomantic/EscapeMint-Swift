@@ -19,7 +19,6 @@ enum InterpolatableColumn: String, CaseIterable {
 }
 
 struct InterpolateResult {
-    let column: InterpolatableColumn
     let interpolated: Int
     let totalEntries: Int
     let knownValues: Int
@@ -143,7 +142,7 @@ func recalculateEntryPrices(entries: [FundEntry], dollarDecimals: Int) -> (entri
 /// Matches the web app's POST /funds/:id/interpolate logic.
 func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> (entries: [FundEntry], result: InterpolateResult) {
     guard !entries.isEmpty else {
-        return (entries, InterpolateResult(column: column, interpolated: 0, totalEntries: 0, knownValues: 0))
+        return (entries, InterpolateResult(interpolated: 0, totalEntries: 0, knownValues: 0))
     }
 
     // Pair each entry with a parseable date with its original index and day ordinal,
@@ -167,7 +166,7 @@ func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> 
     }
 
     guard !knownPoints.isEmpty else {
-        return (entries, InterpolateResult(column: column, interpolated: 0, totalEntries: entries.count, knownValues: 0))
+        return (entries, InterpolateResult(interpolated: 0, totalEntries: entries.count, knownValues: 0))
     }
 
     var interpolated = 0
@@ -217,7 +216,7 @@ func interpolateColumn(_ column: InterpolatableColumn, entries: [FundEntry]) -> 
         }
     }
 
-    return (result, InterpolateResult(column: column, interpolated: interpolated, totalEntries: entries.count, knownValues: knownPoints.count))
+    return (result, InterpolateResult(interpolated: interpolated, totalEntries: entries.count, knownValues: knownPoints.count))
 }
 
 // MARK: - Column Accessors

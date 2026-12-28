@@ -292,6 +292,7 @@
 		E411C6417CF80B12FEC071DF /* EntryHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 762CA3A59DB3B401014402C2 /* EntryHelpers.swift */; };
 		E4E0DD9225F3EB3FF014E108 /* tqqq-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = AA7B587266915BE35EF3BDDF /* tqqq-weekly.json */; };
 		E52B732DFC6F5AB39688B125 /* EscapeMintLoadingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 015479839B54BBA737A6903D /* EscapeMintLoadingView.swift */; };
+		E57928CBE3287A3BCDC48CC5 /* FundCardViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94D38706EEFB7F2C2583BF71 /* FundCardViewTests.swift */; };
 		E597BF86AEDC8CDFAFEFFE19 /* soxx-weekly.json in Resources */ = {isa = PBXBuildFile; fileRef = 35969C86846D10760E3EF011 /* soxx-weekly.json */; };
 		E6C3021DF3A8B16A7C437147 /* robinhoodtest-spxl.tsv in Resources */ = {isa = PBXBuildFile; fileRef = 21D4714188FFBF94FFC7D146 /* robinhoodtest-spxl.tsv */; };
 		E78FE5892BCCB09037698360 /* InfoTipLabel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E641E9CCCCA375177111F7A /* InfoTipLabel.swift */; };
@@ -313,6 +314,7 @@
 		F73C2BA7DC7C77621AEF94B7 /* coinbasetest-btc.json in Resources */ = {isa = PBXBuildFile; fileRef = 73E706FC8B143B51FB8C2E3C /* coinbasetest-btc.json */; };
 		F7B47A9723F0B8D7DF9154CF /* IntroContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CFE5DCF234170C9D9424BB9 /* IntroContent.swift */; };
 		F85646C4B05938C26C193E81 /* FundCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F80087125ABA29D4B680493 /* FundCardView.swift */; };
+		F8763AEC9DCA9DF23FA7D71C /* FundCardViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94D38706EEFB7F2C2583BF71 /* FundCardViewTests.swift */; };
 		F9AD19FCC89D6ED33D924C7D /* AuditTrailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E8011701E83725108665A2 /* AuditTrailView.swift */; };
 		F9DD4C9D4A07A068D0F561C0 /* LeveragedPathRiskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7328556BDD3FDDEC223E3AE /* LeveragedPathRiskTests.swift */; };
 		FB0DD1BA773F836A3434D1D0 /* MetricCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55C07B5D650437E29AF74984 /* MetricCard.swift */; };
@@ -466,6 +468,7 @@
 		8F291ED879F79ED3CD9C9D9C /* AppIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntentsTests.swift; sourceTree = "<group>"; };
 		901DE7227B6D143E00180E6F /* EntrySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntrySheetView.swift; sourceTree = "<group>"; };
 		9463BF27DD8F902F60445782 /* StorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageTests.swift; sourceTree = "<group>"; };
+		94D38706EEFB7F2C2583BF71 /* FundCardViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FundCardViewTests.swift; sourceTree = "<group>"; };
 		97C64495DBD617E884707AEC /* PortfolioImportCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortfolioImportCoordinator.swift; sourceTree = "<group>"; };
 		99CD5C7EC832982948D4A170 /* SemanticCuesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SemanticCuesTests.swift; sourceTree = "<group>"; };
 		99D7A4CBB9248028C4C8B2F9 /* EscapeMint.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EscapeMint.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -771,6 +774,7 @@
 				168035E121E7B31190FBF39E /* EntryOrderTests.swift */,
 				BBCB0FDCE94E2404ABEFEA3C /* FormulaParserTests.swift */,
 				61D4AEF7A5F29A338EC28111 /* FormValidationTests.swift */,
+				94D38706EEFB7F2C2583BF71 /* FundCardViewTests.swift */,
 				679004D43C774EAA48502B52 /* FundDataStoreInjectionTests.swift */,
 				E03E7F1021F4212250A332DB /* FundDataStoreTests.swift */,
 				C188FD60BA97C16ED35355C4 /* FundDetailViewModelTests.swift */,
@@ -1359,6 +1363,7 @@
 				87A854C39E1FC1EE31B9DDD4 /* EntryOrderTests.swift in Sources */,
 				B70C68E3836CF8A3D93F4F3E /* FormValidationTests.swift in Sources */,
 				A8962E758080AB26AF506BD0 /* FormulaParserTests.swift in Sources */,
+				E57928CBE3287A3BCDC48CC5 /* FundCardViewTests.swift in Sources */,
 				897EC44C399DEEB71D35FA9D /* FundDataStoreInjectionTests.swift in Sources */,
 				555BAE320CB3E158A9071351 /* FundDataStoreTests.swift in Sources */,
 				03F1DA8968EBB52E65DB3DCC /* FundDetailViewModelTests.swift in Sources */,
@@ -1410,6 +1415,7 @@
 				F5D2FA0F447F9FFF560750FA /* EntryOrderTests.swift in Sources */,
 				E8AA5FDCE108BF43DF5D3D42 /* FormValidationTests.swift in Sources */,
 				7E19C1D454FBCCFD747BF786 /* FormulaParserTests.swift in Sources */,
+				F8763AEC9DCA9DF23FA7D71C /* FundCardViewTests.swift in Sources */,
 				14A6D867103F9526E8B5D109 /* FundDataStoreInjectionTests.swift in Sources */,
 				74CFC8117128CFDD4675EFEE /* FundDataStoreTests.swift in Sources */,
 				0CBE20E39B2D1AE5E1EFDDDF /* FundDetailViewModelTests.swift in Sources */,

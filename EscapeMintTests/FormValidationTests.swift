@@ -1248,7 +1248,7 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(updatedCrypto.margin_available ?? 0, 400, accuracy: 0.001)
         XCTAssertEqual(updatedCrypto.margin_borrowed ?? 0, 50, accuracy: 0.001)
 
-        // Editing a derivatives entry preserves pre-existing hidden shares/price/dividend values.
+        // Editing a derivatives entry preserves pre-existing hidden shares/dividend values while editing active price.
         let originalDeriv = FundEntry(
             date: "2026-01-01",
             value: 2000,
@@ -1256,7 +1256,8 @@ final class FormValidationTests: XCTestCase {
             amount: 200,
             shares: 5,
             price: 40,
-            dividend: 3.50
+            dividend: 3.50,
+            contracts: 5
         )
         let editDeriv = EntryFormModel.forEdit(
             entry: originalDeriv,
@@ -1273,7 +1274,7 @@ final class FormValidationTests: XCTestCase {
         let updatedDeriv = try XCTUnwrap(editDeriv.buildEditedEntry())
         XCTAssertEqual(updatedDeriv.notes, "Edited futures")
         XCTAssertEqual(updatedDeriv.shares ?? 0, 5, accuracy: 0.001)
-        XCTAssertEqual(updatedDeriv.price ?? 0, 40, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.price ?? 0, 999, accuracy: 0.001)
         XCTAssertEqual(updatedDeriv.dividend ?? 0, 3.50, accuracy: 0.001)
     }
 
@@ -1447,5 +1448,188 @@ final class FormValidationTests: XCTestCase {
 
         XCTAssertFalse(dismissedDirty)
         XCTAssertFalse(showDiscardConfirmDirty)
+    }
+
+    // MARK: - Backtest FundCreationPreset & Inline Help
+
+    func testFundCreationPresetMapsCryptoAndStockTickers() {
+        var config = BacktestConfig()
+        config.btcPct = 0.70
+        config.tqqqPct = 0.30
+        config.vtiPct = 0
+        config.gldPct = 0
+        config.slvPct = 0
+        config.initialCash = 25000
+        config.targetAPY = 0.35
+        config.minProfitUSD = 750
+        config.inputMin = 50
+        config.inputMid = 125
+        config.inputMax = 250
+        config.maxAtPct = -0.30
+        config.accumulate = false
+
+        let btcPreset = FundCreationPreset(from: config, ticker: "btc")
+        XCTAssertEqual(btcPreset.ticker, "BTC")
+        XCTAssertEqual(btcPreset.fundType, .crypto)
+        XCTAssertEqual(btcPreset.category, .sov)
+        XCTAssertEqual(btcPreset.fields.targetApy, "35")
+        XCTAssertEqual(btcPreset.fields.inputMin, "50")
+        XCTAssertEqual(btcPreset.fields.inputMid, "125")
+        XCTAssertEqual(btcPreset.fields.inputMax, "250")
+        XCTAssertEqual(btcPreset.fields.maxAtPct, "30")
+        XCTAssertEqual(btcPreset.fields.minProfit, "750")
+        XCTAssertFalse(btcPreset.fields.accumulate)
+        XCTAssertEqual(btcPreset.simulatedInitialCash, 25000)
+        XCTAssertEqual(btcPreset.simulatedInitialCashInput, "25000")
+        XCTAssertTrue(btcPreset.isFromMultiAssetBlend)
+        XCTAssertEqual(btcPreset.sourceAllocations, ["BTC", "TQQQ"])
+
+        let tqqqPreset = FundCreationPreset(from: config, ticker: "TQQQ")
+        XCTAssertEqual(tqqqPreset.ticker, "TQQQ")
+        XCTAssertEqual(tqqqPreset.fundType, .stock)
+        XCTAssertEqual(tqqqPreset.category, .volatility)
+        XCTAssertEqual(tqqqPreset.fields.targetApy, "35")
+        XCTAssertEqual(tqqqPreset.fields.maxAtPct, "30")
+    }
+
+    func testFundCreationPresetPreservesZeroStrategyValuesAndOrdersAllocations() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0.20; config.brgnxPct = 0
+        config.tqqqPct = 0.50; config.btcPct = 0; config.gldPct = 0.30; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 0
+        config.targetAPY = 0
+        config.minProfitUSD = 0
+        config.inputMin = 0
+        config.inputMid = 100
+        config.inputMax = 200
+        config.maxAtPct = -0.25
+        config.accumulate = true
+
+        XCTAssertEqual(FundCreationPreset.defaultTicker(for: config), "TQQQ")
+        XCTAssertEqual(FundCreationPreset.orderedAllocations(for: config).map(\.ticker), ["TQQQ", "GLD", "VTI"])
+
+        let preset = FundCreationPreset(from: config)
+        XCTAssertEqual(preset.ticker, "TQQQ")
+        XCTAssertEqual(preset.fields.targetApy, "0")
+        XCTAssertEqual(preset.fields.inputMin, "0")
+        XCTAssertEqual(preset.fields.minProfit, "0")
+        XCTAssertNil(preset.simulatedInitialCash)
+        XCTAssertNil(preset.simulatedInitialCashInput)
+
+        var emptyConfig = config
+        emptyConfig.vtiPct = 0; emptyConfig.tqqqPct = 0; emptyConfig.gldPct = 0
+        XCTAssertNil(FundCreationPreset.defaultTicker(for: emptyConfig))
+        XCTAssertTrue(FundCreationPreset.orderedAllocations(for: emptyConfig).isEmpty)
+    }
+
+    @MainActor
+    func testCreateFundViewWithPresetStartsCleanNotDirtyAndLeavesRealCashBlank() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 1.0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 15000
+        config.targetAPY = 0.40
+        config.minProfitUSD = 500
+        config.accumulate = false
+
+        let preset = FundCreationPreset(from: config, ticker: "TQQQ")
+        let view = CreateFundView(preset: preset, onCreated: { _ in })
+        XCTAssertFalse(view.isDirty, "Unmodified prefilled CreateFundView must not trigger discard confirmation")
+        XCTAssertEqual(view.cashBalanceInput, "", "Simulated Backtest cash must not prefill real platform cash balance")
+        XCTAssertEqual(preset.simulatedInitialCash, 15000)
+        XCTAssertFalse(preset.isFromMultiAssetBlend)
+    }
+
+    func testNewPlatformHandoffDoesNotPersistSimulatedCashWithoutExplicitBalanceOrAffirmation() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 1.0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 25000
+        config.targetAPY = 0.35
+
+        let preset = FundCreationPreset(from: config, ticker: "TQQQ")
+        var fields = preset.fields
+        fields.manageCash = false
+
+        // 1. Default blank cash balance on a new platform creates an empty cash fund (no DEPOSIT).
+        let defaultFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: "",
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(defaultFunds.map(\.id), ["fidelity-tqqq", "fidelity-cash"])
+        XCTAssertTrue(defaultFunds[1].entries.isEmpty, "New-platform handoff with blank cash must not record a DEPOSIT from simulated cash")
+
+        // 2. Explicitly entered actual balance records that exact DEPOSIT.
+        let explicitFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: "2500",
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(explicitFunds.count, 2)
+        XCTAssertEqual(explicitFunds[1].entries.count, 1)
+        XCTAssertEqual(explicitFunds[1].entries[0].action, .DEPOSIT)
+        XCTAssertEqual(explicitFunds[1].entries[0].amount, 2500)
+        XCTAssertEqual(explicitFunds[1].entries[0].cash, 2500)
+
+        // 3. Separate explicit affirmation using simulatedInitialCashInput records that affirmed balance.
+        let affirmedCash = preset.simulatedInitialCashInput ?? ""
+        XCTAssertEqual(affirmedCash, "25000")
+        let affirmedFunds = CreateFundView.buildFundsToCreate(
+            platform: "fidelity",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: affirmedCash,
+            existingFunds: [],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(affirmedFunds.count, 2)
+        XCTAssertEqual(affirmedFunds[1].entries.count, 1)
+        XCTAssertEqual(affirmedFunds[1].entries[0].action, .DEPOSIT)
+        XCTAssertEqual(affirmedFunds[1].entries[0].amount, 25000)
+
+        // 4. Existing platform with a cash fund leaves the existing cash fund and balance untouched.
+        var existingCashConfig = fundTypeDefaults[.cash] ?? FundConfig()
+        existingCashConfig.fund_type = .cash
+        let existingCashFund = FundData(
+            platform: "robinhood",
+            ticker: "cash",
+            config: existingCashConfig,
+            entries: [FundEntry(date: "2026-01-01", value: 1200, cash: 1200, action: .DEPOSIT, amount: 1200, fund_size: 1200)]
+        )
+        let existingPlatformFunds = CreateFundView.buildFundsToCreate(
+            platform: "robinhood",
+            ticker: preset.ticker,
+            fundType: preset.fundType,
+            category: preset.category,
+            fields: fields,
+            cashBalance: affirmedCash,
+            existingFunds: [existingCashFund],
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(existingPlatformFunds.map(\.id), ["robinhood-tqqq"])
+        XCTAssertEqual(existingPlatformFunds[0].config.cash_fund, "robinhood-cash")
+        XCTAssertEqual(existingCashFund.entries.count, 1)
+        XCTAssertEqual(existingCashFund.entries[0].cash, 1200)
+    }
+
+    func testBacktestDCAHelpStringsAreNonEmpty() {
+        XCTAssertFalse(DCAHelp.initialCash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(DCAHelp.cashApy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 }
