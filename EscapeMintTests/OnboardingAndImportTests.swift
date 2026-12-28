@@ -794,6 +794,157 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(activity.activeOperation)
     }
 
+    func testSampleDataBannerLoadResetsDismissalFlagRunsHookAndPresentsSuccess() async {
+        let defaults = UserDefaults.standard
+        let previousValue = defaults.object(forKey: AppStorageKeys.sampleDataBannerDismissed)
+        defer {
+            if let previousValue {
+                defaults.set(previousValue, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            } else {
+                defaults.removeObject(forKey: AppStorageKeys.sampleDataBannerDismissed)
+            }
+        }
+        defaults.set(true, forKey: AppStorageKeys.sampleDataBannerDismissed)
+
+        let activity = DataActivityTracker()
+        var events: [String] = []
+        var capturedBanner: BannerMessage?
+
+        await SampleDataBanner.performLoad(
+            activity: activity,
+            loadTestData: { 4 },
+            sourceID: "sample-data",
+            beforePresentSuccess: {
+                XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.sampleDataBannerDismissed))
+                events.append("beforePresentSuccess")
+            },
+            onBanner: { banner in
+                events.append("onBanner")
+                capturedBanner = banner
+            }
+        )
+
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.sampleDataBannerDismissed))
+        XCTAssertEqual(events, ["beforePresentSuccess", "onBanner"])
+        XCTAssertEqual(capturedBanner?.sourceID, "sample-data")
+        XCTAssertEqual(capturedBanner?.severity, .success)
+        XCTAssertEqual(capturedBanner?.message, "Loaded 4 sample funds")
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+    }
+
+    func testSampleDataBannerLoadRespectsActivityConcurrencyGuards() async {
+        actor LoadCounter {
+            var count = 0
+            func increment() -> Int {
+                count += 1
+                return count
+            }
+        }
+
+        let counter = LoadCounter()
+        let activity = DataActivityTracker()
+        var banners: [BannerMessage] = []
+
+        activity.beginBackupCheck()
+        await SampleDataBanner.performLoad(
+            activity: activity,
+            loadTestData: { await counter.increment() },
+            onBanner: { banners.append($0) }
+        )
+        activity.endBackupCheck()
+
+        let didBeginOther = activity.begin(.importBackup)
+        XCTAssertTrue(didBeginOther)
+        await SampleDataBanner.performLoad(
+            activity: activity,
+            loadTestData: { await counter.increment() },
+            onBanner: { banners.append($0) }
+        )
+        XCTAssertEqual(activity.activeOperation, .importBackup)
+        activity.end()
+
+        let loadCount = await counter.count
+        XCTAssertEqual(loadCount, 0)
+        XCTAssertTrue(banners.isEmpty)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+    }
+
+    func testSampleDataBannerLoadSurfacesErrorWithWorkingRetry() async {
+        actor AttemptCounter {
+            var attempts = 0
+            func next() -> Int {
+                attempts += 1
+                return attempts
+            }
+        }
+
+        let defaults = UserDefaults.standard
+        let previousValue = defaults.object(forKey: AppStorageKeys.sampleDataBannerDismissed)
+        defer {
+            if let previousValue {
+                defaults.set(previousValue, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            } else {
+                defaults.removeObject(forKey: AppStorageKeys.sampleDataBannerDismissed)
+            }
+        }
+        defaults.set(true, forKey: AppStorageKeys.sampleDataBannerDismissed)
+
+        let counter = AttemptCounter()
+        let activity = DataActivityTracker()
+        var preSuccessCount = 0
+        var banners: [BannerMessage] = []
+        let retrySucceeded = expectation(description: "retry succeeded")
+
+        await SampleDataBanner.performLoad(
+            activity: activity,
+            loadTestData: {
+                let attempt = await counter.next()
+                if attempt == 1 {
+                    throw MockImportError.directoryFailed
+                }
+                return 1
+            },
+            sourceID: "sample-data",
+            beforePresentSuccess: {
+                preSuccessCount += 1
+            },
+            onBanner: { banner in
+                banners.append(banner)
+                if banner.severity == .success {
+                    retrySucceeded.fulfill()
+                }
+            }
+        )
+
+        XCTAssertEqual(preSuccessCount, 0)
+        XCTAssertTrue(defaults.bool(forKey: AppStorageKeys.sampleDataBannerDismissed))
+        XCTAssertEqual(banners.count, 1)
+        let errorBanner = banners[0]
+        XCTAssertEqual(errorBanner.sourceID, "sample-data")
+        XCTAssertEqual(errorBanner.severity, .error)
+        XCTAssertTrue(errorBanner.isPersistent)
+        XCTAssertEqual(errorBanner.copyLabel, "Copy Error")
+        XCTAssertEqual(errorBanner.copyText, errorBanner.message)
+        XCTAssertEqual(errorBanner.retryLabel, "Retry")
+        XCTAssertNotNil(errorBanner.onRetry)
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+
+        errorBanner.onRetry?()
+        await fulfillment(of: [retrySucceeded], timeout: 5)
+
+        XCTAssertEqual(preSuccessCount, 1)
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.sampleDataBannerDismissed))
+        XCTAssertEqual(banners.count, 2)
+        XCTAssertEqual(banners[1].sourceID, "sample-data")
+        XCTAssertEqual(banners[1].severity, .success)
+        XCTAssertEqual(banners[1].message, "Loaded 1 sample fund")
+        XCTAssertFalse(activity.isBusy)
+        XCTAssertNil(activity.activeOperation)
+    }
+
     // MARK: - Backup Export Coordinator
 
     @MainActor
