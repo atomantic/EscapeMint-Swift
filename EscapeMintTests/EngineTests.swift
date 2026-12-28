@@ -1706,6 +1706,144 @@ final class EngineTests: XCTestCase {
         }
     }
 
+    // MARK: - BacktestEngine: Entry & APY Parity with Summary Metrics
+
+    private func assertBacktestEntryAndAPYParity(
+        _ result: BacktestResult,
+        initialCash: Double,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let lastEntry = try XCTUnwrap(result.entries.last, file: file, line: line)
+        XCTAssertEqual(lastEntry.realized, result.realizedGain, accuracy: 1e-9, "Final entry realized must match summary realizedGain", file: file, line: line)
+        XCTAssertEqual(lastEntry.unrealized, result.unrealizedGain, accuracy: 1e-9, "Final entry unrealized must match summary unrealizedGain", file: file, line: line)
+        XCTAssertEqual(lastEntry.liquidPnL, result.liquidGain, accuracy: 1e-9, "Final entry liquidPnL must match summary liquidGain", file: file, line: line)
+
+        for entry in result.entries {
+            let expectedLiquid = (entry.equity + entry.cash) - initialCash
+            XCTAssertEqual(entry.liquidPnL, expectedLiquid, accuracy: 1e-6, "Entry liquidPnL on \(entry.date) must equal (equity + cash) - initialCash", file: file, line: line)
+        }
+
+        let prepared = BacktestPreparedData(entries: result.entries, initialCash: initialCash)
+        let firstAPY = try XCTUnwrap(prepared.apyEntries.first, file: file, line: line)
+        XCTAssertEqual(firstAPY.realizedAPY, 0, accuracy: 1e-12, "Initial entry has daysElapsed == 0", file: file, line: line)
+        XCTAssertEqual(firstAPY.liquidAPY, 0, accuracy: 1e-12, "Initial entry has daysElapsed == 0", file: file, line: line)
+        XCTAssertEqual(firstAPY.unrealizedAPY, 0, accuracy: 1e-12, "Initial entry has daysElapsed == 0", file: file, line: line)
+
+        let lastAPY = try XCTUnwrap(prepared.apyEntries.last, file: file, line: line)
+        XCTAssertEqual(lastAPY.realizedAPY, result.realizedAPY, accuracy: 1e-9, "Final APY entry realizedAPY must match summary realizedAPY", file: file, line: line)
+        XCTAssertEqual(lastAPY.liquidAPY, result.liquidAPY, accuracy: 1e-9, "Final APY entry liquidAPY must match summary liquidAPY", file: file, line: line)
+
+        let expectedUnrealizedAPY = result.daysElapsed > 0 && initialCash > 0
+            ? (result.unrealizedGain / initialCash) * (FundMath.daysPerYear / Double(result.daysElapsed))
+            : 0
+        XCTAssertEqual(lastAPY.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-9, "Final APY entry unrealizedAPY must match summary unrealizedGain annualized", file: file, line: line)
+    }
+
+    func testBacktestParityAccumulatePartialSellsWithDividendsAndInterest() throws {
+        // Strong uptrend triggers partial sells in accumulate mode while retaining invested position
+        let prices = (0..<60).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 * pow(1.03, Double(i))
+            )
+        }
+        let dividends = [12, 24, 36, 48].map { i in
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(i, from: "2024-01-01"), amount: 2.5)
+        }
+        let hist = HistoricalData(
+            ticker: "VTI", name: "VTI Test", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: dividends
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 1.0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.10
+        config.minProfitUSD = 50
+        config.cashAPY = 0.045
+        config.accumulate = true
+
+        let result = try XCTUnwrap(runBacktest(config: config, historicalData: ["VTI": hist]))
+        XCTAssertGreaterThan(result.totalSells, 0, "Expected partial sells in accumulate mode")
+        XCTAssertGreaterThan(result.sumDividends, 0, "Expected dividends to accrue")
+        XCTAssertGreaterThan(result.sumCashInterest, 0, "Expected cash interest to accrue")
+        XCTAssertGreaterThan(result.entries.last?.invested ?? 0, 0, "Accumulate mode should retain open position")
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
+    func testBacktestParityHarvestFullLiquidationWithDividendsAndInterest() throws {
+        // Strong uptrend triggers full liquidations in harvest mode (accumulate == false)
+        let prices = (0..<60).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 * pow(1.03, Double(i))
+            )
+        }
+        let dividends = [10, 20, 30, 40, 50].map { i in
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(i, from: "2024-01-01"), amount: 2.0)
+        }
+        let hist = HistoricalData(
+            ticker: "VTI", name: "VTI Test", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: dividends
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 1.0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.10
+        config.minProfitUSD = 50
+        config.cashAPY = 0.045
+        config.accumulate = false
+
+        let result = try XCTUnwrap(runBacktest(config: config, historicalData: ["VTI": hist]))
+        XCTAssertGreaterThan(result.totalSells, 0, "Expected full liquidation sells in harvest mode")
+        XCTAssertGreaterThan(result.sumDividends, 0, "Expected dividends to accrue")
+        XCTAssertGreaterThan(result.sumCashInterest, 0, "Expected cash interest to accrue")
+        let hasFullLiquidation = result.entries.contains { entry in
+            entry.action == .SELL && entry.invested == 0 && entry.totalInvested > 0
+        }
+        XCTAssertTrue(hasFullLiquidation, "Harvest mode should fully liquidate cost basis on sell")
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
+    func testBacktestParityZeroSellRun() throws {
+        // Steadily declining market produces buys only and zero sells (totalInvested == invested)
+        let prices = (0..<40).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 200.0 - Double(i) * 2.5
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "BTC", name: "BTC Test", type: "crypto",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.15
+        config.cashAPY = 0.04
+        config.accumulate = true
+
+        let result = try XCTUnwrap(runBacktest(config: config, historicalData: ["BTC": hist]))
+        XCTAssertEqual(result.totalSells, 0)
+        let lastEntry = try XCTUnwrap(result.entries.last)
+        XCTAssertEqual(lastEntry.totalInvested, lastEntry.invested, accuracy: 1e-9)
+        XCTAssertEqual(lastEntry.totalExtracted, 0, accuracy: 1e-9)
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
     // MARK: - computeAvailableDateRange: Edge Cases
 
     func testComputeAvailableDateRangeSingleAsset() {
