@@ -366,4 +366,110 @@ final class ChartSeriesTests: XCTestCase {
             XCTAssertFalse(points.isEmpty)
         }
     }
+
+    // MARK: - Deferred Date Parsing & Downsampling Parity
+
+    func testDownsampledChartSeriesPreserveParityAndParsedDates() throws {
+        var stockConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        stockConfig.accumulate = false
+
+        let cal = Calendar(identifier: .gregorian)
+        let start = cal.date(from: DateComponents(year: 2022, month: 1, day: 1))!
+        var stockEntries: [FundEntry] = []
+        var shares = 0.0
+        for i in 0..<240 {
+            // Every 4th entry shares a date with the previous entry to exercise same-day collapse
+            let dayOffset = i - (i / 4)
+            let date = isoDateFormatter.string(from: cal.date(byAdding: .day, value: dayOffset, to: start)!)
+            let price = 100.0 + Double(i % 25)
+            if i % 3 == 0 {
+                let amt = 250.0
+                shares += amt / price
+                stockEntries.append(FundEntry(
+                    date: date, value: shares * price, action: .BUY, amount: amt, shares: amt / price,
+                    dividend: i % 12 == 0 ? 4.0 : nil
+                ))
+            } else if i % 10 == 0 && shares > 1 {
+                let sellShares = shares * 0.2
+                stockEntries.append(FundEntry(
+                    date: date, value: shares * price, action: .SELL, amount: sellShares * price, shares: sellShares
+                ))
+                shares -= sellShares
+            } else {
+                stockEntries.append(FundEntry(
+                    date: date, value: shares * price, action: .HOLD, cash_interest: i % 7 == 0 ? 1.5 : nil
+                ))
+            }
+        }
+
+        let orderedStock = sortedChronologically(stockEntries)
+        let allRows = computeEntryRows(entries: orderedStock, config: stockConfig)
+        var dailyPairs: [(FundEntry, ComputedEntryRow)] = []
+        for pair in zip(orderedStock, allRows) {
+            if let last = dailyPairs.last, last.0.date == pair.0.date {
+                dailyPairs[dailyPairs.count - 1] = pair
+            } else {
+                dailyPairs.append(pair)
+            }
+        }
+        let expectedSampledPairs = sampleArray(dailyPairs, maxPoints: 60)
+
+        let plPoints = computePLPoints(entries: stockEntries, config: stockConfig)
+        let apyPoints = computeAPYPoints(entries: stockEntries, config: stockConfig)
+        let profitPoints = computeProfitPoints(entries: stockEntries, config: stockConfig)
+
+        XCTAssertEqual(plPoints.count, expectedSampledPairs.count)
+        XCTAssertEqual(apyPoints.count, expectedSampledPairs.count)
+        XCTAssertEqual(profitPoints.count, expectedSampledPairs.count)
+        XCTAssertLessThan(plPoints.count, dailyPairs.count, "History should exceed 60 days so downsampling runs")
+
+        for (idx, pair) in expectedSampledPairs.enumerated() {
+            let expectedDate = parseISODate(pair.0.date, fallback: .distantPast)
+            XCTAssertEqual(plPoints[idx].id, pair.0.date)
+            XCTAssertEqual(plPoints[idx].date, pair.0.date)
+            XCTAssertEqual(plPoints[idx].parsedDate, expectedDate)
+            XCTAssertEqual(plPoints[idx].realized, pair.1.realized, accuracy: 1e-9)
+            XCTAssertEqual(plPoints[idx].liquid, pair.1.liquidPnl, accuracy: 1e-9)
+
+            XCTAssertEqual(apyPoints[idx].id, pair.0.date)
+            XCTAssertEqual(apyPoints[idx].date, pair.0.date)
+            XCTAssertEqual(apyPoints[idx].parsedDate, expectedDate)
+            XCTAssertEqual(apyPoints[idx].realizedAPY, pair.1.realizedApy, accuracy: 1e-9)
+            XCTAssertEqual(apyPoints[idx].liquidAPY, pair.1.liquidApy, accuracy: 1e-9)
+
+            XCTAssertEqual(profitPoints[idx].id, pair.0.date)
+            XCTAssertEqual(profitPoints[idx].date, pair.0.date)
+            XCTAssertEqual(profitPoints[idx].parsedDate, expectedDate)
+        }
+
+        // Derivatives chart series: same-day collapse + downsampling + parsedDate parity
+        var derivEntries: [FundEntry] = [
+            FundEntry(date: "2022-01-01", value: 5000, action: .DEPOSIT, amount: 5000),
+        ]
+        for i in 1..<240 {
+            let dayOffset = i - (i / 4)
+            let date = isoDateFormatter.string(from: cal.date(byAdding: .day, value: dayOffset, to: start)!)
+            let price = 50.0 + Double(i % 20)
+            if i % 3 == 0 {
+                derivEntries.append(FundEntry(date: date, value: 5000, action: .BUY, amount: price * 2, price: price, contracts: 2, fee: 0.5))
+            } else if i % 8 == 0 {
+                derivEntries.append(FundEntry(date: date, value: 5000, action: .SELL, amount: price, price: price, contracts: 1, fee: 0.25))
+            } else {
+                derivEntries.append(FundEntry(date: date, value: 5000, action: .FUNDING, amount: 1.5))
+            }
+        }
+        let derivPoints = computeDerivativesChartData(entries: derivEntries, config: derivativesConfig())
+        XCTAssertEqual(derivPoints.count, expectedSampledPairs.count)
+        for point in derivPoints {
+            XCTAssertEqual(point.parsedDate, parseISODate(point.date, fallback: .distantPast))
+            XCTAssertEqual(point.dateValue, point.parsedDate)
+        }
+
+        // Malformed dates still fall back to .distantPast
+        let malformedEntries = [FundEntry(date: "not-a-date", value: 1000, action: .BUY, amount: 1000, shares: 10)]
+        XCTAssertEqual(computePLPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
+        XCTAssertEqual(computeAPYPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
+        XCTAssertEqual(computeProfitPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
+        XCTAssertEqual(computeDerivativesChartData(entries: malformedEntries, config: derivativesConfig()).first?.parsedDate, .distantPast)
+    }
 }

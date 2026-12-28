@@ -73,12 +73,22 @@ let isoDateFormatter: DateFormatter = {
     return f
 }()
 
+/// Lock-free Gregorian calendar matching `isoDateFormatter.timeZone` for canonical `yyyy-MM-dd` parsing.
+private let isoGregorianCalendar: Calendar = {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = isoDateFormatter.timeZone
+    return cal
+}()
+
 /// Thread-safe lock guarding `isoDateFormatter` (and paired display formatters)
 /// across `@MainActor` chart/UI reads and `Task.detached` background engine jobs.
 private let isoDateFormatterLock = OSAllocatedUnfairLock()
 
 private func parseISODateOptional(_ dateStr: String) -> Date? {
-    isoDateFormatterLock.withLock {
+    if let (year, month, day) = parseISODateComponents(dateStr) {
+        return isoGregorianCalendar.date(from: DateComponents(year: year, month: month, day: day))
+    }
+    return isoDateFormatterLock.withLock {
         isoDateFormatter.date(from: dateStr)
     }
 }

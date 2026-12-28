@@ -29,9 +29,9 @@ func sampleArray<T>(_ items: [T], maxPoints: Int = 60) -> [T] {
 /// date-sorted: only adjacent duplicates collapse. Charts need at most one point
 /// per date — repeated x-values from intra-day entries degenerate area fills into
 /// self-intersecting polygons and duplicate ForEach ids.
-private func latestPerDate<T>(_ items: [T], date: (T) -> String) -> [T] {
-    var daily: [T] = []
-    daily.reserveCapacity(items.count)
+private func latestPerDate<S: Sequence>(_ items: S, date: (S.Element) -> String) -> [S.Element] {
+    var daily: [S.Element] = []
+    daily.reserveCapacity(items.underestimatedCount)
 
     for item in items {
         if let last = daily.last, date(last) == date(item) {
@@ -42,10 +42,6 @@ private func latestPerDate<T>(_ items: [T], date: (T) -> String) -> [T] {
     }
 
     return daily
-}
-
-private func latestPointPerDate<T: DateIdentifiable>(_ points: [T]) -> [T] {
-    latestPerDate(points) { $0.date }
 }
 
 // MARK: - Chart Data Point Structs
@@ -222,7 +218,8 @@ private func entryRowPoints<T: DateIdentifiable>(
 ) -> [T] {
     let ordered = sortedChronologically(entries)
     let rows = computeEntryRows(entries: ordered, config: config)
-    return sampleArray(latestPointPerDate(zip(ordered, rows).map { point($0.date, $1) }))
+    let sampled = sampleArray(latestPerDate(zip(ordered, rows)) { $0.0.date })
+    return sampled.map { point($0.0.date, $0.1) }
 }
 
 func computePLPoints(entries: [FundEntry], config: FundConfig) -> [PLPoint] {
@@ -240,12 +237,21 @@ func computeAPYPoints(entries: [FundEntry], config: FundConfig) -> [APYPoint] {
 func computeProfitPoints(entries: [FundEntry], config: FundConfig) -> [ProfitPoint] {
     var acc = FundAccumulator(config: config)
     var captured = 0.0
-    let all = sortedChronologically(entries).map { entry -> ProfitPoint in
-        // Captured profit counts gains only; losses show on the P&L chart.
-        captured += max(0, acc.apply(entry).extracted)
-        return ProfitPoint(id: entry.date, date: entry.date, cumDividend: acc.sumDividends, cumInterest: acc.sumCashInterest, cumExtracted: captured)
+    let all: [(date: String, cumDividend: Double, cumInterest: Double, cumExtracted: Double)] =
+        sortedChronologically(entries).map { entry in
+            // Captured profit counts gains only; losses show on the P&L chart.
+            captured += max(0, acc.apply(entry).extracted)
+            return (entry.date, acc.sumDividends, acc.sumCashInterest, captured)
+        }
+    return sampleArray(latestPerDate(all) { $0.date }).map { item in
+        ProfitPoint(
+            id: item.date,
+            date: item.date,
+            cumDividend: item.cumDividend,
+            cumInterest: item.cumInterest,
+            cumExtracted: item.cumExtracted
+        )
     }
-    return sampleArray(latestPointPerDate(all))
 }
 
 func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint] {
@@ -282,15 +288,24 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
     let startDate = ordered.first?.date ?? ""
     var acc = DerivativesAccumulator()
 
-    let all = ordered.map { entry -> DerivativesChartPoint in
+    let snapshots: [(entry: FundEntry, state: DerivativesAccumulator)] = ordered.map { entry in
         acc.apply(entry)
+        return (entry, acc)
+    }
+
+    // Aggregate by date — keep only the last entry per date (end-of-day snapshot), then sample
+    let sampled = sampleArray(latestPerDate(snapshots) { $0.entry.date })
+
+    return sampled.map { snapshot -> DerivativesChartPoint in
+        let entry = snapshot.entry
+        let state = snapshot.state
 
         // Use TSV values if available, otherwise compute from trade data
-        let avgCostPerContract = acc.avgCostPerContract
-        let position = acc.position
-        let lastTradePrice = acc.lastTradePrice
+        let avgCostPerContract = state.avgCostPerContract
+        let position = state.position
+        let lastTradePrice = state.lastTradePrice
         let avgEntry = entry.entry_price ?? (position > 0 ? avgCostPerContract / cm : 0)
-        let costBasis = acc.totalBuyCost
+        let costBasis = state.totalBuyCost
         let marginLocked = entry.margin_locked ?? (position > 0 ? position * avgCostPerContract * imr : 0)
 
         // Dynamic leverage = Current Notional / Margin Locked (matches Coinbase's display)
@@ -307,13 +322,13 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         let liqPrice: Double = entry.liquidation_price ?? {
             guard position > 0 else { return 0 }
             let notionalSize = position * cm
-            return (costBasis - acc.marginBalance) / (notionalSize * (1.0 - mmr))
+            return (costBasis - state.marginBalance) / (notionalSize * (1.0 - mmr))
         }()
 
         // Margin balance: prefer TSV cash if available
-        let effectiveMarginBalance = entry.cash ?? acc.marginBalance
+        let effectiveMarginBalance = entry.cash ?? state.marginBalance
 
-        let capturedProfit = acc.cumRealized + acc.cumFunding + acc.cumInterest + acc.cumRebates - acc.cumFees
+        let capturedProfit = state.cumRealized + state.cumFunding + state.cumInterest + state.cumRebates - state.cumFees
         let liquidPL = capturedProfit + unrealized
 
         let days = Double(max(1, daysBetween(startDate, entry.date)))
@@ -337,14 +352,11 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
             liquidPL: liquidPL,
             realizedAPY: realizedAPY,
             liquidAPY: liquidAPY,
-            sumRealized: acc.cumRealized,
-            sumFunding: acc.cumFunding,
-            sumInterest: acc.cumInterest,
-            sumRebates: acc.cumRebates,
-            sumFees: acc.cumFees
+            sumRealized: state.cumRealized,
+            sumFunding: state.cumFunding,
+            sumInterest: state.cumInterest,
+            sumRebates: state.cumRebates,
+            sumFees: state.cumFees
         )
     }
-
-    // Aggregate by date — keep only the last entry per date (end-of-day snapshot)
-    return sampleArray(latestPointPerDate(all))
 }

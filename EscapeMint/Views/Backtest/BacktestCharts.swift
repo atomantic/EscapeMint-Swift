@@ -37,7 +37,12 @@ struct BacktestPreparedData: Sendable {
     let reversedEntries: [BacktestResult.BacktestEntry]
 
     init(entries: [BacktestResult.BacktestEntry], initialCash: Double) {
-        let sampled = sampleArray(entries, maxPoints: 120)
+        let sampled: [BacktestResult.BacktestEntry] = sampleArray(entries, maxPoints: 120).map { entry in
+            guard entry.parsedDate == nil else { return entry }
+            var populated = entry
+            populated.parsedDate = parseISODate(entry.date, fallback: .distantPast)
+            return populated
+        }
         self.sampledEntries = sampled
         self.hasNegativeGain = sampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
 
@@ -55,7 +60,13 @@ struct BacktestPreparedData: Sendable {
             let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
             let uAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
 
-            return BacktestAPYEntry(date: e.date, liquidAPY: lAPY, unrealizedAPY: uAPY, realizedAPY: rAPY)
+            return BacktestAPYEntry(
+                date: e.date,
+                parsedDate: e.parsedDate,
+                liquidAPY: lAPY,
+                unrealizedAPY: uAPY,
+                realizedAPY: rAPY
+            )
         }
         self.apyEntries = apy
         self.hasNegativeAPY = apy.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }

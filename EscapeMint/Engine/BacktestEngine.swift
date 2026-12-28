@@ -172,10 +172,10 @@ struct BacktestResult {
     var apy: Double { liquidAPY }
 
     struct BacktestEntry: Identifiable {
-        let id = UUID()
+        let id: UUID
         let date: String
-        let parsedDate: Date
-        var dateValue: Date { parsedDate }
+        var parsedDate: Date?
+        var dateValue: Date { parsedDate ?? parseISODate(date, fallback: .distantPast) }
         let equity: Double
         let cash: Double
         let fundSize: Double
@@ -191,6 +191,7 @@ struct BacktestResult {
         let sumDividends: Double
 
         init(
+            id: UUID = UUID(),
             date: String,
             parsedDate: Date? = nil,
             equity: Double,
@@ -207,8 +208,9 @@ struct BacktestResult {
             dividend: Double,
             sumDividends: Double
         ) {
+            self.id = id
             self.date = date
-            self.parsedDate = parsedDate ?? parseISODate(date, fallback: .distantPast)
+            self.parsedDate = parsedDate
             self.equity = equity
             self.cash = cash
             self.fundSize = fundSize
