@@ -318,5 +318,139 @@ final class FundFormSharedTests: XCTestCase {
         XCTAssertEqual(fields.fallbackTicker, "qqq")
         XCTAssertEqual(fields.fallbackDrawdownPct, "60")
         XCTAssertEqual(fields.fallbackMADays, "200")
+        XCTAssertEqual(fields.cashApy, "")
+    }
+
+    // MARK: - Cash APY & Non-Negative Decimal Validation
+
+    func testNonNegativeDecimalValidation() {
+        XCTAssertTrue(isValidNumericInput("", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("0", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("4.5", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("$1,250.50", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertNil(numericInputValidationError("4.5", kind: .nonNegativeDecimal, locale: usLocale))
+
+        XCTAssertFalse(isValidNumericInput("-0.01", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertEqual(numericInputValidationError("-100", kind: .nonNegativeDecimal, locale: usLocale), "Must be 0 or greater")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .nonNegativeDecimal, locale: usLocale), "Not a number")
+    }
+
+    func testCashApyDisplayFormatting() {
+        XCTAssertEqual(cashApyDisplay(stored: 0.04), "4")
+        XCTAssertEqual(cashApyDisplay(stored: 0.044), "4.4")
+        XCTAssertEqual(cashApyDisplay(stored: 0.05), "5")
+        XCTAssertEqual(cashApyDisplay(stored: 0.045), "4.5")
+        XCTAssertEqual(cashApyDisplay(stored: 0.0), "0")
+        XCTAssertEqual(cashApyDisplay(stored: -0.0), "0")
+        XCTAssertEqual(cashApyDisplay(stored: -0.005), "-0.5")
+        XCTAssertEqual(cashApyDisplay(stored: -0.01), "-1")
+        XCTAssertEqual(cashApyDisplay(stored: 0.041234567), "4.1234567")
+        XCTAssertEqual(cashApyDisplay(stored: nil), "")
+    }
+
+    func testApplyDefaultsPopulatesCashApyForEveryFundType() {
+        XCTAssertEqual(FundFormFields(defaultsFor: .cash).cashApy, "4")
+        XCTAssertEqual(FundFormFields(defaultsFor: .stock).cashApy, "4.4")
+        XCTAssertEqual(FundFormFields(defaultsFor: .crypto).cashApy, "5")
+        XCTAssertEqual(FundFormFields(defaultsFor: .derivatives).cashApy, "5")
+    }
+
+    func testInitFromFundAndValidationForCashApy() {
+        let fund = FundData(
+            platform: "broker",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, cash_apy: 0.045),
+            entries: []
+        )
+        var fields = FundFormFields(from: fund)
+        XCTAssertEqual(fields.cashApy, "4.5")
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        fields.cashApy = "-1.5"
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(fields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale), ["Cash APY"])
+
+        fields.cashApy = "bad"
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(fields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale), ["Cash APY"])
+
+        fields.cashApy = ""
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+    }
+
+    func testCashApyPreservesUnchangedLegacyNegativeHighPrecisionAndNil() {
+        // Legacy negative rate is displayed without clamping, allowed while unchanged, and preserved exactly.
+        let legacyFund = FundData(
+            platform: "broker",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, cash_apy: -0.005),
+            entries: []
+        )
+        var legacyFields = FundFormFields(from: legacyFund)
+        XCTAssertEqual(legacyFields.cashApy, "-0.5")
+        XCTAssertTrue(isValidNumericInput(legacyFields.cashApy, kind: legacyFields.cashApyValidationKind, locale: usLocale))
+        XCTAssertTrue(legacyFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(legacyFields.resolvedCashApy(original: -0.005, locale: usLocale), -0.005)
+
+        // Newly entered negative value is rejected per policy even when the fund had a legacy negative rate.
+        legacyFields.cashApy = "-0.6"
+        XCTAssertEqual(
+            numericInputValidationError(legacyFields.cashApy, kind: legacyFields.cashApyValidationKind, locale: usLocale),
+            "Must be 0 or greater"
+        )
+        XCTAssertFalse(legacyFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(legacyFields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale), ["Cash APY"])
+
+        // Explicit positive update and explicit blank clear work as expected.
+        legacyFields.cashApy = "3.25"
+        XCTAssertTrue(legacyFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(legacyFields.resolvedCashApy(original: -0.005, locale: usLocale) ?? 0, 0.0325, accuracy: 1e-12)
+
+        legacyFields.cashApy = ""
+        XCTAssertTrue(legacyFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(legacyFields.resolvedCashApy(original: -0.005, locale: usLocale), 0)
+
+        // High-precision rate (including > 8 fractional digits) is preserved bit-for-bit when unchanged.
+        let highPrecision = 0.041234567
+        let highPrecisionFund = FundData(
+            platform: "broker",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, cash_apy: highPrecision),
+            entries: []
+        )
+        var highPrecisionFields = FundFormFields(from: highPrecisionFund)
+        XCTAssertEqual(highPrecisionFields.cashApy, "4.1234567")
+        XCTAssertEqual(highPrecisionFields.resolvedCashApy(original: highPrecision, locale: usLocale), highPrecision)
+
+        let ultraPrecision = 0.041234567891234
+        let ultraFund = FundData(
+            platform: "broker",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, cash_apy: ultraPrecision),
+            entries: []
+        )
+        let ultraFields = FundFormFields(from: ultraFund)
+        XCTAssertEqual(ultraFields.resolvedCashApy(original: ultraPrecision, locale: usLocale), ultraPrecision)
+
+        highPrecisionFields.cashApy = "4.5"
+        XCTAssertEqual(highPrecisionFields.resolvedCashApy(original: highPrecision, locale: usLocale) ?? 0, 0.045, accuracy: 1e-12)
+
+        // Nil rate remains nil when unchanged, rejects newly entered negatives, and updates explicitly.
+        let nilFund = FundData(
+            platform: "broker",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, cash_apy: nil),
+            entries: []
+        )
+        var nilFields = FundFormFields(from: nilFund)
+        XCTAssertEqual(nilFields.cashApy, "")
+        XCTAssertNil(nilFields.resolvedCashApy(original: nil, locale: usLocale))
+
+        nilFields.cashApy = "-0.5"
+        XCTAssertFalse(nilFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        nilFields.cashApy = "4.25"
+        XCTAssertTrue(nilFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(nilFields.resolvedCashApy(original: nil, locale: usLocale) ?? 0, 0.0425, accuracy: 1e-12)
     }
 }

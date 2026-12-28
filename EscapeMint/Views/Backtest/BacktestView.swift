@@ -22,6 +22,7 @@ struct BacktestView: View, SizeClassAware {
     @State private var config: BacktestConfig
     @State private var selectedPreset: BacktestPreset?
     @State private var showIntroGuide = false
+    @State private var fundCreationPreset: FundCreationPreset?
     @State private var dateRange: BacktestDateRange?
     @State private var sortOrder: SortOrder
     @State private var metricsGridWidth: CGFloat = 900
@@ -35,7 +36,6 @@ struct BacktestView: View, SizeClassAware {
     private var result: BacktestResult? { cache.backtestResult }
     private var preparedData: BacktestPreparedData? { cache.backtestPreparedData }
     private var backtestError: BacktestError? { cache.backtestError }
-    private var historicalData: [String: HistoricalData] { cache.historicalData }
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
 
@@ -157,9 +157,55 @@ struct BacktestView: View, SizeClassAware {
         .sheet(isPresented: $showIntroGuide) {
             IntroGuideView(isPresented: $showIntroGuide)
         }
+        .sheet(item: $fundCreationPreset) { preset in
+            CreateFundView(preset: preset) { fundId in
+                notifyFundCreated(id: fundId)
+            }
+        }
     }
 
     // MARK: - Header
+
+    private var activeAllocations: [(ticker: String, pct: Double)] {
+        FundCreationPreset.orderedAllocations(for: config)
+    }
+
+    @ViewBuilder
+    private func createFundHeaderAction(compact: Bool) -> some View {
+        let allocations = activeAllocations
+        if allocations.count > 1 {
+            Menu {
+                Section("Each real fund tracks one ticker") {
+                    ForEach(allocations, id: \.ticker) { allocation in
+                        Button {
+                            fundCreationPreset = FundCreationPreset(from: config, ticker: allocation.ticker)
+                        } label: {
+                            Text("\(allocation.ticker) (\(Int((allocation.pct * 100).rounded()))%)")
+                        }
+                    }
+                }
+            } label: {
+                Label("Create Fund", systemImage: "plus.circle.fill")
+                    .font(compact ? .caption : .callout)
+            }
+            .prominentMintButton()
+            .controlSize(compact ? .small : .regular)
+            .accessibilityLabel("Create Fund from Backtest")
+            .accessibilityIdentifier("btn-backtest-create-fund")
+        } else {
+            Button {
+                fundCreationPreset = FundCreationPreset(from: config, ticker: allocations.first?.ticker)
+            } label: {
+                Label("Create Fund", systemImage: "plus.circle.fill")
+                    .font(compact ? .caption : .callout)
+            }
+            .prominentMintButton()
+            .controlSize(compact ? .small : .regular)
+            .disabled(config.allocations.isEmpty)
+            .accessibilityLabel("Create Fund from Backtest")
+            .accessibilityIdentifier("btn-backtest-create-fund")
+        }
+    }
 
     @ViewBuilder
     private var header: some View {
@@ -173,6 +219,7 @@ struct BacktestView: View, SizeClassAware {
             }
             Spacer()
             dateRangePicker
+            createFundHeaderAction(compact: false)
             Button {
                 showIntroGuide = true
             } label: {
@@ -183,19 +230,39 @@ struct BacktestView: View, SizeClassAware {
         }
         #else
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Bet long on the future to build a money tree")
-                    .font(.caption).foregroundStyle(.textSecondary)
-                    .lineLimit(1)
-                Spacer()
-                Button {
-                    showIntroGuide = true
-                } label: {
-                    Label("Guide", systemImage: "book.fill")
-                        .font(.caption)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Bet long on the future to build a money tree")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        createFundHeaderAction(compact: true)
+                        Button {
+                            showIntroGuide = true
+                        } label: {
+                            Label("Guide", systemImage: "book.fill")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered).tint(.mint)
+                        .controlSize(.small)
+                    }
                 }
-                .buttonStyle(.bordered).tint(.mint)
-                .controlSize(.small)
+            } else {
+                HStack(spacing: 6) {
+                    Text("Bet long on the future to build a money tree")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                        .lineLimit(1)
+                    Spacer()
+                    createFundHeaderAction(compact: true)
+                    Button {
+                        showIntroGuide = true
+                    } label: {
+                        Label("Guide", systemImage: "book.fill")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered).tint(.mint)
+                    .controlSize(.small)
+                }
             }
             if isWide && !typeSize.isAccessibilitySize {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -469,7 +536,7 @@ struct BacktestView: View, SizeClassAware {
                 introStep(1, "Choose a preset or customize your asset allocation below")
                 introStep(2, "Set your initial cash, weekly DCA amount, and target APY")
                 introStep(3, "Run the backtest to see simulated historical returns")
-                introStep(4, "When ready, go to Dashboard and create your first real fund")
+                introStep(4, "When ready, tap Create Fund above to launch a real fund with this strategy")
             }
 
             HStack {
@@ -526,40 +593,48 @@ struct BacktestView: View, SizeClassAware {
                            value: formatCurrency(result.finalValue),
                            sub: formatPercentSigned(result.liquidGain / max(1, config.initialCash)),
                            color: Color.gain(result.liquidGain),
+                           tooltip: "Ending portfolio value, including remaining asset equity and cash balance",
                            trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Liquid APY",
                            value: formatPercentSigned(result.liquidAPY),
                            sub: "annualized",
                            color: Color.gain(result.liquidAPY),
+                           tooltip: "Annualized return based on total liquid gain if liquidated at the end of the backtest",
                            trend: MetricTrend.forValue(result.liquidAPY))
                 MetricCard(label: "Realized APY",
                            value: formatPercentSigned(result.realizedAPY),
                            sub: "from extractions",
                            color: Color.gain(result.realizedAPY),
+                           tooltip: "Annualized return from profits actually extracted via sells, dividends, and cash interest",
                            trend: MetricTrend.forValue(result.realizedAPY))
                 MetricCard(label: "Unrealized Gain",
                            value: formatCurrencySigned(result.unrealizedGain),
                            sub: "paper gains",
                            color: Color.gain(result.unrealizedGain),
+                           tooltip: "Paper gains: ending position value minus cost basis (not yet realized)",
                            trend: MetricTrend.forValue(result.unrealizedGain))
                 MetricCard(label: "Realized Gain",
                            value: formatCurrencySigned(result.realizedGain),
                            sub: "extracted profits",
                            color: Color.gain(result.realizedGain),
+                           tooltip: "Profits already extracted from sells, dividends, and cash interest",
                            trend: MetricTrend.forValue(result.realizedGain))
                 MetricCard(label: "Liquid P&L",
                            value: formatCurrencySigned(result.liquidGain),
                            sub: "total gain/loss",
                            color: Color.gain(result.liquidGain),
+                           tooltip: "Total lifetime gain or loss: Unrealized + Realized (if liquidated at the end)",
                            trend: MetricTrend.forValue(result.liquidGain))
                 MetricCard(label: "Total Invested",
                            value: formatCurrency(result.totalInvested),
                            sub: "\(result.totalBuys) buys",
-                           color: .infoText)
+                           color: .infoText,
+                           tooltip: "Total dollar amount deployed into asset purchases across all simulated buys")
                 MetricCard(label: "Total Extracted",
                            value: formatCurrency(result.totalExtracted),
                            sub: "\(result.totalSells) sells",
                            color: .mint,
+                           tooltip: "Total dollar proceeds taken out of positions across all simulated sells",
                            trend: result.totalExtracted > 0 ? .inflow : .neutral)
             }
             .background(metricsGridWidthReader)

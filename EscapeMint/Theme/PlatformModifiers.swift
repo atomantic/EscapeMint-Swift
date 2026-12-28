@@ -349,12 +349,6 @@ final class BannerCoordinator {
         }
     }
 
-    /// Clears the active banner and all retained banners without invoking `onDismiss`.
-    func clearSilently() {
-        retainedBySource.removeAll()
-        activeBanner = nil
-    }
-
     /// Binding for `.banner(...)` hosts that respects lock-screen suppression and
     /// routes host dismissals through `finishHostDismissal()`.
     func binding(isSuppressed: Bool = false) -> Binding<BannerMessage?> {

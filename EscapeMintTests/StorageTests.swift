@@ -1055,6 +1055,103 @@ final class StorageTests: XCTestCase {
         }
     }
 
+    // MARK: - updateFundStatus
+
+    func testUpdateFundStatusPreservesNewerDiskFieldsAndHistoryCache() async throws {
+        let store = makeIsolatedFundStore()
+        let uniqueId = "storage-test-update-fund-status-\(UUID().uuidString.prefix(8).lowercased())"
+        var config = FundConfig(
+            fund_type: .stock, status: .closed,
+            target_apy: 0.12, interval_days: 7,
+            input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+            max_at_pct: -0.25, min_profit_usd: 50,
+            cash_apy: 0.05, manage_cash: true
+        )
+        config.dollar_decimals = 4
+        config.chart_bounds = ["value": ChartBounds(yMin: 0, yMax: 1000)]
+        let fund = FundData(platform: uniqueId, ticker: "test", config: config, entries: [])
+
+        try await store.writeFund(fund)
+        let fundId = fund.id
+        addTeardownBlock {
+            try? await store.deleteFund(id: fundId)
+        }
+
+        // Simulate a concurrent history_cache write landing on disk before status transition.
+        let metrics = ClosedFundMetrics(
+            totalInvestedUsd: 1000, totalReturnedUsd: 1200,
+            totalDividendsUsd: 0, totalCashInterestUsd: 0, totalExpensesUsd: 0,
+            netGainUsd: 200, returnPct: 0.2, apy: 0.4,
+            startDate: "2024-01-01", endDate: "2024-06-01", durationDays: 152
+        )
+        let cache = FundHistoryCache(entryFingerprint: "reopen-fp", closedMetrics: metrics)
+        let cacheWrote = try await store.updateHistoryCache(fundId: fund.id, cache: cache)
+        XCTAssertTrue(cacheWrote)
+
+        let result = try await store.updateFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        guard case .updated(let committed) = result else {
+            XCTFail("Expected .updated result, got \(result)")
+            return
+        }
+
+        XCTAssertEqual(committed.status, .active)
+        XCTAssertEqual(committed.history_cache, cache)
+        XCTAssertEqual(committed.dollar_decimals, 4)
+        XCTAssertEqual(committed.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
+        XCTAssertEqual(committed.target_apy, 0.12)
+
+        // The status RMW returns the persisted config, including disk identity metadata.
+        var expectedPersisted = config
+        expectedPersisted.fund_id = fund.id
+        expectedPersisted.platform = fund.platform
+        expectedPersisted.ticker = fund.ticker
+        expectedPersisted.status = .active
+        expectedPersisted.history_cache = cache
+        XCTAssertEqual(committed, expectedPersisted)
+        let configURL = store.fundsDirectory.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+        let persisted = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: configURL))
+        XCTAssertEqual(persisted, expectedPersisted)
+
+        // readFundConfig deliberately lifts platform/ticker out of the disk config
+        // into FundData; every other field must still equal the committed config.
+        let maybeReloaded = await store.readFundById(fund.id)
+        let reloaded = try XCTUnwrap(maybeReloaded)
+        XCTAssertEqual(reloaded.id, fund.id)
+        XCTAssertEqual(reloaded.platform, fund.platform)
+        XCTAssertEqual(reloaded.ticker, fund.ticker)
+        XCTAssertEqual(reloaded.entries, fund.entries)
+        expectedPersisted.platform = nil
+        expectedPersisted.ticker = nil
+        XCTAssertEqual(reloaded.config, expectedPersisted)
+    }
+
+    func testUpdateFundStatusReturnsMismatchAndMissingWithoutOverwriting() async throws {
+        let store = makeIsolatedFundStore()
+        let missingResult = try await store.updateFundStatus(
+            fundId: "storage-test-missing-status-\(UUID().uuidString)",
+            expected: .closed,
+            to: .active
+        )
+        XCTAssertEqual(missingResult, .missing)
+
+        let uniqueId = "storage-test-status-mismatch-\(UUID().uuidString.prefix(8).lowercased())"
+        let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.18)
+        let fund = FundData(platform: uniqueId, ticker: "test", config: config, entries: [])
+        try await store.writeFund(fund)
+        let fundId = fund.id
+        addTeardownBlock {
+            try? await store.deleteFund(id: fundId)
+        }
+
+        let mismatch = try await store.updateFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        guard case .statusMismatch(let current) = mismatch else {
+            XCTFail("Expected .statusMismatch, got \(mismatch)")
+            return
+        }
+        XCTAssertEqual(current.status, .active)
+        XCTAssertEqual(current.target_apy, 0.18)
+    }
+
     // MARK: - DataStats
 
     func testDataStatsFormattedSize() {

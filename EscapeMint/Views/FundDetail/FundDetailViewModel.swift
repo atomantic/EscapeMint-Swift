@@ -11,9 +11,75 @@ import Foundation
 @MainActor @Observable
 final class FundDetailViewModel {
     private let cache: ChartCache
+    private(set) var isReopening = false
+    private var reopenGeneration = 0
+    private var scopedFundId: String?
 
     init(cache: ChartCache = .shared) {
         self.cache = cache
+    }
+
+    /// Update the active fund scope for async view actions (such as reopen).
+    /// Any in-flight reopen for a previous fund or generation ignores its UI
+    /// completion once it finishes.
+    func updateScope(fundId: String) {
+        guard scopedFundId != fundId else { return }
+        scopedFundId = fundId
+        reopenGeneration += 1
+        isReopening = false
+    }
+
+    /// Pure check for whether an async reopen completion still belongs to the
+    /// currently selected fund and request generation.
+    nonisolated static func shouldApplyReopenCompletion(
+        requestGeneration: Int,
+        requestFundId: String,
+        currentGeneration: Int,
+        currentFundId: String?
+    ) -> Bool {
+        requestGeneration == currentGeneration && requestFundId == currentFundId
+    }
+
+    /// Durably reopen `fund` via `store.setFundStatus(fundId:expected:to:)`.
+    /// Keeps `isReopening` active while persistence is in flight and only updates
+    /// UI state / returns a banner if the request still matches the current fund
+    /// identity and generation upon completion.
+    func reopenFund(_ fund: FundData, in store: FundDataStore) async -> BannerMessage? {
+        guard !isReopening else { return nil }
+        if scopedFundId == nil {
+            scopedFundId = fund.id
+        }
+        guard scopedFundId == fund.id else { return nil }
+        reopenGeneration += 1
+        let requestGeneration = reopenGeneration
+        let targetFundId = fund.id
+        let ticker = fund.ticker.uppercased()
+        isReopening = true
+
+        let ok = await store.setFundStatus(fundId: targetFundId, expected: .closed, to: .active)
+
+        guard Self.shouldApplyReopenCompletion(
+            requestGeneration: requestGeneration,
+            requestFundId: targetFundId,
+            currentGeneration: reopenGeneration,
+            currentFundId: scopedFundId
+        ) else {
+            return nil
+        }
+
+        isReopening = false
+        if ok {
+            return BannerMessage(
+                message: "Reopened \(ticker).",
+                severity: .success
+            )
+        }
+        let errorMessage = store.lastDiskWriteError ?? "Couldn't reopen \(ticker). Please try again."
+        return BannerMessage(
+            message: errorMessage,
+            severity: .error,
+            copyText: errorMessage
+        )
     }
 
     /// Compute and cache the entry rows and (for derivatives funds) chart points
