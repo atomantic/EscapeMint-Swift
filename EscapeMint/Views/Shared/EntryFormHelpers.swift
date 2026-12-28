@@ -207,7 +207,7 @@ struct DerivativesEntryFormSection: View {
         Section {
             DatePicker("Date", selection: $model.date, displayedComponents: .date)
             Picker("Action", selection: $model.action) {
-                ForEach(EntryFormModel.derivativesActions, id: \.self) { action in
+                ForEach(model.derivativesPickerActions, id: \.self) { action in
                     Text(action.rawValue).tag(action)
                 }
             }
@@ -250,6 +250,7 @@ struct DerivativesEntryFormSection: View {
         case .WITHDRAW: "Withdrawal amount"
         case .FUNDING, .INTEREST, .REBATE: "+received or -paid"
         case .FEE: "Fee amount"
+        case .HOLD: "Optional"
         default: "Amount"
         }
     }

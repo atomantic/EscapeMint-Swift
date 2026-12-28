@@ -921,4 +921,148 @@ final class EntryFormModelTests: XCTestCase {
         // 1000 + 22.50 - 4.15 + 6.80 = 1025.15
         XCTAssertEqual(acc.marginBalance, 1025.15, accuracy: 0.001)
     }
+
+    func testDerivativesLegacyNilAndHoldSnapshotsAllowNoteOnlyEditsAndRequireFieldsOnActionChange() throws {
+        for originalAction: FundAction? in [nil, .HOLD] {
+            let snapshot = FundEntry(
+                date: "2026-02-15",
+                value: 0,
+                cash: 4250.50,
+                action: originalAction,
+                notes: "Daily mark",
+                liquidation_price: 29000,
+                unrealized_pnl: -85.25,
+                margin_locked: 1500
+            )
+            let model = EntryFormModel.forEdit(
+                entry: snapshot,
+                entryIndex: 0,
+                fundId: "coinbase-btc-perp",
+                fundType: .derivatives,
+                fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+            )
+
+            XCTAssertEqual(model.action, .HOLD, "Legacy nil/HOLD snapshots must not be remapped to BUY")
+            XCTAssertTrue(model.derivativesPickerActions.contains(.HOLD))
+            XCTAssertFalse(model.isDerivativesTradeAction)
+            XCTAssertTrue(model.canSave)
+            XCTAssertNil(model.derivativesValidationError)
+            XCTAssertFalse(model.isDirty)
+
+            // Note-only edit preserves original nil vs HOLD action and all snapshot fields.
+            model.notes = "Daily mark verified"
+            XCTAssertTrue(model.isDirty)
+            XCTAssertTrue(model.canSave)
+            let noteEdited = try XCTUnwrap(model.buildEditedEntry())
+            XCTAssertEqual(noteEdited.action, originalAction)
+            XCTAssertNil(noteEdited.amount)
+            XCTAssertNil(noteEdited.contracts)
+            XCTAssertNil(noteEdited.price)
+            XCTAssertEqual(noteEdited.cash ?? 0, 4250.50, accuracy: 0.001)
+            XCTAssertEqual(noteEdited.unrealized_pnl ?? 0, -85.25, accuracy: 0.001)
+            XCTAssertEqual(noteEdited.margin_locked ?? 0, 1500, accuracy: 0.001)
+            XCTAssertEqual(noteEdited.liquidation_price ?? 0, 29000, accuracy: 0.001)
+            XCTAssertEqual(noteEdited.notes, "Daily mark verified")
+
+            // Switching to BUY enforces required trade fields.
+            model.action = .BUY
+            XCTAssertTrue(model.isDerivativesTradeAction)
+            XCTAssertFalse(model.canSave)
+            XCTAssertNotNil(model.derivativesValidationError)
+            XCTAssertNil(model.buildEditedEntry())
+
+            model.contracts = "1"
+            model.price = "41000"
+            model.amount = "41000"
+            XCTAssertTrue(model.canSave)
+            let promoted = try XCTUnwrap(model.buildEditedEntry())
+            XCTAssertEqual(promoted.action, .BUY)
+            XCTAssertEqual(promoted.contracts, 1)
+            XCTAssertEqual(promoted.price, 41000)
+            XCTAssertEqual(promoted.amount, 41000)
+        }
+    }
+
+    func testDerivativesLegacyBuyWithoutPriceAllowsNoteOnlyEditWithoutInventingPrice() throws {
+        let legacyBuy = FundEntry(
+            date: "2026-02-12",
+            value: 0,
+            action: .BUY,
+            amount: 20000,
+            price: nil,
+            notes: "Imported fill",
+            contracts: 0.5,
+            fee: 5.0
+        )
+        let model = EntryFormModel.forEdit(
+            entry: legacyBuy,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertEqual(model.contracts, "0.5")
+        XCTAssertEqual(model.price, "")
+        XCTAssertEqual(model.amount, "20000")
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.derivativesValidationError)
+
+        // Note-only edit succeeds and keeps price nil (allowing engine lastTradePrice fallback).
+        model.notes = "Imported fill checked"
+        XCTAssertTrue(model.canSave)
+        let edited = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(edited.action, .BUY)
+        XCTAssertEqual(edited.contracts ?? 0, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(edited.amount ?? 0, 20000, accuracy: 0.001)
+        XCTAssertNil(edited.price)
+        XCTAssertEqual(edited.fee ?? 0, 5.0, accuracy: 0.001)
+        XCTAssertEqual(edited.notes, "Imported fill checked")
+
+        // Changing action to SELL enforces required price on the changed trade action.
+        model.action = .SELL
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildEditedEntry())
+        model.price = "40000"
+        XCTAssertTrue(model.canSave)
+        let switched = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(switched.action, .SELL)
+        XCTAssertEqual(switched.price ?? 0, 40000, accuracy: 0.001)
+    }
+
+    func testDerivativesDollarDecimalsZeroPreservesCentsOnSignedAndCashNoteOnlyEdits() throws {
+        let dd0Config = FundConfig(fund_type: .derivatives, margin_enabled: true, dollar_decimals: 0)
+        let original = FundEntry(
+            date: "2026-02-18",
+            value: 0,
+            cash: 0.49,
+            action: .FUNDING,
+            amount: -0.49,
+            notes: "Small funding"
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: dd0Config
+        )
+
+        XCTAssertEqual(model.amount, "-0.49")
+        XCTAssertEqual(model.cashOverride, "0.49")
+        XCTAssertFalse(model.isDirty)
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.derivativesValidationError)
+
+        // Note-only edit must save and preserve exact persisted cents without rounding to 0.
+        model.notes = "Small funding verified"
+        XCTAssertTrue(model.isDirty)
+        XCTAssertTrue(model.canSave)
+        let edited = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(edited.action, .FUNDING)
+        XCTAssertEqual(edited.amount ?? 0, -0.49, accuracy: 0.0001)
+        XCTAssertEqual(edited.cash ?? 0, 0.49, accuracy: 0.0001)
+        XCTAssertEqual(edited.notes, "Small funding verified")
+    }
 }
