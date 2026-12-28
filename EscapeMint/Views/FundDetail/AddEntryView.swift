@@ -77,7 +77,7 @@ struct NumericFieldRow: View {
 
     @ViewBuilder
     private func inputField(multilineAlignment: TextAlignment) -> some View {
-        TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+        TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.placeholderText))
             .formulaKeyboard()
             .multilineTextAlignment(multilineAlignment)
             .focused($isFocused)

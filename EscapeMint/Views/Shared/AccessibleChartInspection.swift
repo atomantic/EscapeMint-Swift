@@ -383,7 +383,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                                         let xPos = min(max(rawX, frame.minX), frame.maxX)
                                         ChartHoverLine(xPos: xPos, yStart: frame.minY, yEnd: frame.maxY)
                                             .stroke(
-                                                Color.textMuted.opacity(0.6),
+                                                Color.chartReferenceLine,
                                                 style: StrokeStyle(lineWidth: 1, dash: [3, 3])
                                             )
                                     }
@@ -420,7 +420,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                                     let xPos = CGFloat(frac) * geo.size.width
                                     ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
                                         .stroke(
-                                            Color.textMuted.opacity(0.6),
+                                            Color.chartReferenceLine,
                                             style: StrokeStyle(lineWidth: 1, dash: [3, 3])
                                         )
                                 }

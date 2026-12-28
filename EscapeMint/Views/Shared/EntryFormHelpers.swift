@@ -473,11 +473,11 @@ struct LabeledTextFieldRow: View {
     @ViewBuilder
     private var textField: some View {
         if disableAutoCapitalization {
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.placeholderText))
                 .autocorrectionDisabled(disableAutocorrection)
                 .noAutoCapitalization()
         } else {
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.5)))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.placeholderText))
                 .autocorrectionDisabled(disableAutocorrection)
         }
     }

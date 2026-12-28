@@ -268,19 +268,17 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
         Text(draftConfig.accumulate ? "Accumulate" : "Harvest")
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(.mint)
             .lineLimit(isAccessibility ? nil : 1)
             .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
-            .tagBadge(background: Color.mint.opacity(0.14))
+            .tagBadge(tone: .mint)
             .accessibilityLabel("Fund mode \(draftConfig.accumulate ? "Accumulate" : "Harvest")")
 
         if !isCompactExpanded {
             Text("\(totalAllocationPercent)%")
                 .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(allocationTotalColor)
                 .lineLimit(isAccessibility ? nil : 1)
                 .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
-                .tagBadge(background: allocationTotalColor.opacity(0.16))
+                .tagBadge(tone: allocationTotalTone)
                 .accessibilityLabel(allocationTotalAccessibilityLabel)
                 .accessibilityIdentifier("allocation-total-badge")
         }
@@ -333,13 +331,13 @@ struct BacktestConfigPanel: View, SizeClassAware {
         Int((draftConfig.totalAllocation * 100).rounded())
     }
 
-    private var allocationTotalColor: Color {
+    private var allocationTotalTone: BadgeTone {
         if totalAllocationPercent == 100 {
-            return .green
+            return .mint
         } else if totalAllocationPercent == 0 {
-            return .red
+            return .destructive
         } else {
-            return .orange
+            return .warning
         }
     }
 
@@ -383,10 +381,9 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
                 Text("\(totalAllocationPercent)%")
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(allocationTotalColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .tagBadge(background: allocationTotalColor.opacity(0.16))
+                    .tagBadge(tone: allocationTotalTone)
                     .accessibilityLabel(allocationTotalAccessibilityLabel)
                     .accessibilityIdentifier("allocation-total-badge")
 
@@ -400,10 +397,9 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     } label: {
                         Text("Normalize to 100%")
                             .font(.caption2.weight(.medium))
-                            .foregroundStyle(.warningText)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .tagBadge(background: Color.orange.opacity(0.16))
+                            .tagBadge(tone: .warning)
                     }
                     .buttonStyle(.accessiblePlain)
                     .accessibilityLabel("Normalize allocation to 100 percent")
@@ -447,8 +443,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                         } label: {
                             Label("Add Asset", systemImage: "plus.circle")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.mint)
-                                .actionBadge(background: Color.mint.opacity(0.14), interactive: true)
+                                .actionBadge(tone: .mint, interactive: true)
                         }
                         #if os(macOS)
                         .menuStyle(.borderlessButton)
@@ -924,6 +919,9 @@ private struct CompactSlider: View {
                     .frame(width: max(0, geo.size.width * frac), height: trackH)
                 // Thumb
                 Circle().fill(.white)
+                    .overlay {
+                        Circle().strokeBorder(Color.controlBorder, lineWidth: 1)
+                    }
                     .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
                     .frame(width: thumbD, height: thumbD)
                     .offset(x: max(0, min(geo.size.width - thumbD, geo.size.width * frac - thumbD / 2)))

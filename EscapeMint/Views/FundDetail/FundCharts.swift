@@ -173,7 +173,7 @@ struct ValueChartView: View {
                 let d = config.dollarDec
                 LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
                 LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
-                LegendLine(color: .green, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
+                LegendLine(color: .chartGreen, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
             }
         } chart: {
             if let points {
@@ -203,7 +203,7 @@ struct ValueChartView: View {
                                 .interpolationMethod(.monotone)
                         }
                     }
-                    .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.purple, "Target": Color.green])
+                    .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.purple, "Target": Color.chartGreen])
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
@@ -213,7 +213,7 @@ struct ValueChartView: View {
                         return [
                             ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint),
                             ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple),
-                            ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .green),
+                            ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .chartGreen),
                         ]
                     }
                 } else {
@@ -657,6 +657,6 @@ func emLeverageAxis() -> some AxisContent {
 @ChartContentBuilder
 func emZeroLine() -> some ChartContent {
     RuleMark(y: .value("Zero", 0))
-        .foregroundStyle(Color.textMuted.opacity(0.4))
+        .foregroundStyle(Color.chartReferenceLine)
         .lineStyle(StrokeStyle(dash: [4, 4]))
 }

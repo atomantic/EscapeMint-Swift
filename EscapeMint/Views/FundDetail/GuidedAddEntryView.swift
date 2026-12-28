@@ -180,10 +180,11 @@ struct GuidedStepIndicator: View {
     var body: some View {
         HStack(spacing: 6) {
             ForEach(1...total, id: \.self) { i in
-                Capsule()
-                    .fill(i <= step ? Color.mint : Color.textMuted.opacity(0.25))
-                    .frame(width: i == step ? 22 : 7, height: 6)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: step)
+                StepProgressIndicator(
+                    state: IntroStepState.state(for: i, currentStep: step),
+                    currentWidth: 22
+                )
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: step)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -225,7 +226,7 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
                     .foregroundStyle(.mint)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
-                    .background(Color.mint.opacity(0.12))
+                    .background(Color.mintBadgeFill)
                     .clipShape(.rect(cornerRadius: 8))
                 Text(question)
                     .font(.title2).fontWeight(.semibold)
@@ -285,7 +286,7 @@ private struct BigDollarInput: View {
                 Text(prefix)
                     .font(.system(size: prefixSize, weight: .regular, design: .rounded))
                     .foregroundStyle(.textMuted)
-                TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.textMuted.opacity(0.4)))
+                TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.placeholderText))
                     .font(.system(size: fieldSize, weight: .semibold, design: .rounded))
                     .foregroundStyle(.textPrimary)
                     .multilineTextAlignment(.leading)
@@ -308,7 +309,7 @@ private struct BigDollarInput: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(showsErrorBorder ? Color.red.opacity(0.7) : Color.clear, lineWidth: 1)
+                    .strokeBorder(showsErrorBorder ? Color.errorBorder : Color.clear, lineWidth: 1)
             }
 
             if let displayError {
@@ -601,7 +602,7 @@ private struct GuidedStep2: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(withdrawalIsTooLarge ? Color.red.opacity(0.7) : Color.clear, lineWidth: 1)
+                .strokeBorder(withdrawalIsTooLarge ? Color.errorBorder : Color.clear, lineWidth: 1)
         }
     }
 
@@ -912,7 +913,7 @@ private struct GuidedStep3: View {
             Text("Notes (optional)")
                 .font(.caption).foregroundStyle(.textMuted)
                 .accessibilityHidden(true)
-            TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundStyle(.textMuted.opacity(0.5)))
+            TextField("", text: $notes, prompt: Text("Anything to remember about this entry?").foregroundStyle(.placeholderText))
                 .accessibilityLabel("Notes")
                 .padding(12)
                 .background {

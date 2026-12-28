@@ -482,7 +482,7 @@ private struct DashboardPerformanceChart: View {
             if let last = data.last {
                 LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
                 if let unrealized {
-                    LegendLine(color: .orange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
+                    LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
                 }
                 LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
             }
@@ -514,7 +514,7 @@ private struct DashboardPerformanceChart: View {
                 .chartForegroundStyleScale(
                     unrealized == nil
                         ? ["Realized": Color.mint, "Liquid": Color.blue]
-                        : ["Realized": Color.mint, "Unrealized": Color.orange, "Liquid": Color.blue]
+                        : ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.blue]
                 )
                 .chartXAxis { emDateAxisTemporal() }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
@@ -523,7 +523,7 @@ private struct DashboardPerformanceChart: View {
                 .accessibleChartInspection(title: inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
                     var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint)]
                     if let unrealized {
-                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .orange))
+                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .chartOrange))
                     }
                     lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue))
                     return lines
@@ -600,7 +600,7 @@ struct DashboardValueChart: View {
 
         EMChartCard(title: "Value & Allocation") {
             if let last = data.last {
-                LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
+                LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
                 LegendLine(color: .purple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
             }
         } chart: {
@@ -620,7 +620,7 @@ struct DashboardValueChart: View {
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", d), y: .value("Value", pt.totalValue), series: .value("Series", "Value"))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(Color.chartOrange)
                         .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
@@ -629,7 +629,7 @@ struct DashboardValueChart: View {
                 .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
-                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .orange),
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .chartOrange),
                         ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple),
                     ]
                 }

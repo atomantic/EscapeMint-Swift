@@ -756,50 +756,7 @@ struct BacktestView: View, SizeClassAware {
     }
 }
 
-// MARK: - Asset Colors
-
-extension Color {
-    static let assetSPXL = Color(
-        light: Color(red: 59/255, green: 130/255, blue: 246/255),    // blue
-        dark: Color(red: 96/255, green: 165/255, blue: 250/255)      // blue-400
-    )
-    static let assetVTI = Color(
-        light: Color(red: 139/255, green: 92/255, blue: 246/255),    // purple
-        dark: Color(red: 167/255, green: 139/255, blue: 250/255)     // purple-400
-    )
-    static let assetBRGNX = Color(
-        light: Color(red: 6/255, green: 182/255, blue: 212/255),     // cyan
-        dark: Color(red: 34/255, green: 211/255, blue: 238/255)      // cyan-400
-    )
-    static let assetTQQQ = Color(
-        light: Color(red: 34/255, green: 197/255, blue: 94/255),     // green
-        dark: Color(red: 74/255, green: 222/255, blue: 128/255)      // green-400
-    )
-    static let assetBTC = Color(
-        light: Color(red: 249/255, green: 115/255, blue: 22/255),    // orange
-        dark: Color(red: 251/255, green: 146/255, blue: 60/255)      // orange-400
-    )
-    static let assetGLD = Color(
-        light: Color(red: 234/255, green: 179/255, blue: 8/255),     // yellow
-        dark: Color(red: 250/255, green: 204/255, blue: 21/255)      // yellow-400
-    )
-    static let assetSLV = Color(
-        light: Color(red: 148/255, green: 163/255, blue: 184/255),   // gray
-        dark: Color(red: 203/255, green: 213/255, blue: 225/255)     // slate-300
-    )
-    static let assetQQQ = Color(
-        light: Color(red: 14/255, green: 116/255, blue: 144/255),    // teal
-        dark: Color(red: 56/255, green: 189/255, blue: 248/255)      // sky
-    )
-    static let assetSOXX = Color(
-        light: Color(red: 190/255, green: 24/255, blue: 93/255),     // pink
-        dark: Color(red: 244/255, green: 114/255, blue: 182/255)
-    )
-    static let assetSOXL = Color(
-        light: Color(red: 185/255, green: 28/255, blue: 28/255),     // red
-        dark: Color(red: 248/255, green: 113/255, blue: 113/255)
-    )
-}
+// Asset colors (`assetSPXL`..`assetSOXL`) live in `EscapeMint/Theme/Theme.swift`.
 
 #if DEBUG
 #Preview("Backtest") {

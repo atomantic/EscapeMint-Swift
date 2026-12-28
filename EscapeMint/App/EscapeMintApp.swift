@@ -1093,8 +1093,7 @@ struct MacContentView: View {
                             if isTestPlatform(fund.platform) {
                                 Text("Demo")
                                     .font(.caption2).fontWeight(.semibold)
-                                    .tagBadge(background: Color.mint.opacity(0.18))
-                                    .foregroundStyle(.mint)
+                                    .tagBadge(tone: .mint)
                             }
                             if !closed {
                                 Spacer()

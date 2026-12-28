@@ -174,10 +174,10 @@ struct BacktestTransactions: View {
             cell(formatCurrency(entry.fundSize), width: columns[1].width, color: .textSecondary)
             cell(formatCurrency(entry.equity), width: columns[2].width, color: .mint)
             cell(formatCurrency(entry.cash), width: columns[3].width, color: .mint)
-            cell(entry.cashInterest > 0.01 ? formatCurrency(entry.cashInterest) : "-", width: columns[4].width, color: .cyan)
-            cell(formatCurrency(entry.sumCashInterest), width: columns[5].width, color: .cyan.opacity(0.7))
+            cell(entry.cashInterest > 0.01 ? formatCurrency(entry.cashInterest) : "-", width: columns[4].width, color: .chartCyan)
+            cell(formatCurrency(entry.sumCashInterest), width: columns[5].width, color: .chartCyan)
             cell(entry.dividend > 0.01 ? formatCurrency(entry.dividend) : "-", width: columns[6].width, color: .mint)
-            cell(formatCurrency(entry.sumDividends), width: columns[7].width, color: .mint.opacity(0.7))
+            cell(formatCurrency(entry.sumDividends), width: columns[7].width, color: .mint)
             cell(entry.action?.rawValue ?? "HOLD", width: columns[8].width, color: Color.forAction(entry.action ?? .HOLD))
             cell(
                 BacktestTransactionsAccessibility.signedActionAmount(entry),
@@ -188,7 +188,7 @@ struct BacktestTransactions: View {
             cell(formatCurrencySigned(entry.unrealized), width: columns[11].width, color: Color.gain(entry.unrealized))
             cell(formatCurrencySigned(entry.realized), width: columns[12].width, color: Color.gain(entry.realized))
             cell(formatCurrencySigned(entry.liquidPnL), width: columns[13].width, color: Color.gain(entry.liquidPnL))
-            cell(formatCurrency(entry.expectedTarget), width: columns[14].width, color: .cyan)
+            cell(formatCurrency(entry.expectedTarget), width: columns[14].width, color: .chartCyan)
         }
         .font(.caption2.monospaced())
         .padding(.horizontal, 6)

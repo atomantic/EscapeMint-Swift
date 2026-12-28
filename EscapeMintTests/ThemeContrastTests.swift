@@ -491,6 +491,168 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    // MARK: - New Semantic Tokens, Badges, Borders, and Asset Colors
+
+    func testBadgeTonesPassWCAGAAAcrossAllModes() {
+        for mode in AppearanceMode.allCases {
+            for tone in BadgeTone.allCases {
+                let ratio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(mode): BadgeTone.\(tone) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+                )
+            }
+        }
+
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+        for (standard, highContrast) in pairs {
+            for tone in BadgeTone.allCases {
+                let standardRatio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: standard)
+                let highRatio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): BadgeTone.\(tone) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
+            }
+        }
+    }
+
+    func testPlaceholderTextPassesWCAGAAAcrossAllModes() {
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard),
+            ("bgInput", .bgInput)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (bgName, bg) in backgrounds {
+                let ratio = contrastRatio(foreground: .placeholderText, background: bg, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(mode): placeholderText on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+                )
+            }
+        }
+
+        for (standard, highContrast) in [(AppearanceMode.light, AppearanceMode.lightHighContrast), (.dark, .darkHighContrast)] {
+            for (bgName, bg) in backgrounds {
+                let standardRatio = contrastRatio(foreground: .placeholderText, background: bg, mode: standard)
+                let highRatio = contrastRatio(foreground: .placeholderText, background: bg, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): placeholderText on \(bgName) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
+            }
+        }
+    }
+
+    func testChartReferenceUrgencyBordersAndSliderThumbPassWCAGSC1411() {
+        let adaptiveNonTextTokens: [(String, Color)] = [
+            ("chartReferenceLine", .chartReferenceLine),
+            ("errorBorder", .errorBorder),
+            ("warningBorder", .warningBorder),
+            ("cautionBorder", .cautionBorder)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (name, token) in adaptiveNonTextTokens {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: token, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        3.0,
+                        "\(mode): \(name) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+
+            // CompactSlider white thumb stroked with 1pt controlBorder against bgCard and white thumb fill (G209)
+            let strokeOnCard = contrastRatio(foreground: .controlBorder, background: .bgCard, mode: mode)
+            XCTAssertGreaterThanOrEqual(
+                strokeOnCard,
+                3.0,
+                "\(mode): CompactSlider thumb stroke (controlBorder) on bgCard contrast \(String(format: "%.2f", strokeOnCard)):1 failed WCAG SC 1.4.11 (3.0:1)"
+            )
+            let strokeOnThumb = contrastRatio(foreground: .controlBorder, background: .onAccentFill, mode: mode)
+            XCTAssertGreaterThanOrEqual(
+                strokeOnThumb,
+                3.0,
+                "\(mode): CompactSlider thumb stroke (controlBorder) on white thumb fill contrast \(String(format: "%.2f", strokeOnThumb)):1 failed WCAG SC 1.4.11 (3.0:1)"
+            )
+        }
+
+        for (standard, highContrast) in [(AppearanceMode.light, AppearanceMode.lightHighContrast), (.dark, .darkHighContrast)] {
+            for (name, token) in adaptiveNonTextTokens {
+                for (bgName, bg) in backgrounds {
+                    let standardRatio = contrastRatio(foreground: token, background: bg, mode: standard)
+                    let highRatio = contrastRatio(foreground: token, background: bg, mode: highContrast)
+                    XCTAssertGreaterThan(
+                        highRatio,
+                        standardRatio,
+                        "\(highContrast): \(name) on \(bgName) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testBacktestAssetColorsPassWCAGSC1411() {
+        let assetColors: [(String, Color)] = [
+            ("assetSPXL", .assetSPXL),
+            ("assetVTI", .assetVTI),
+            ("assetBRGNX", .assetBRGNX),
+            ("assetTQQQ", .assetTQQQ),
+            ("assetBTC", .assetBTC),
+            ("assetGLD", .assetGLD),
+            ("assetSLV", .assetSLV),
+            ("assetQQQ", .assetQQQ),
+            ("assetSOXX", .assetSOXX),
+            ("assetSOXL", .assetSOXL)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (name, color) in assetColors {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: color, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        3.0,
+                        "\(mode): \(name) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+        }
+
+        for (standard, highContrast) in [(AppearanceMode.light, AppearanceMode.lightHighContrast), (.dark, .darkHighContrast)] {
+            for (name, color) in assetColors {
+                for (bgName, bg) in backgrounds {
+                    let standardRatio = contrastRatio(foreground: color, background: bg, mode: standard)
+                    let highRatio = contrastRatio(foreground: color, background: bg, mode: highContrast)
+                    XCTAssertGreaterThan(
+                        highRatio,
+                        standardRatio,
+                        "\(highContrast): \(name) on \(bgName) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                    )
+                }
+            }
+        }
+    }
+
     // MARK: - Color Equality (StatBox / MetricCard VoiceOver Guard)
 
     func testColorEqualityPreservedForVoiceOverAnnouncements() {
