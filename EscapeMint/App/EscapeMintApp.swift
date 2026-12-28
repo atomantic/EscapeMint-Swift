@@ -823,28 +823,55 @@ struct MacContentView: View {
         activePlatforms.contains(platform) ? .active : .closed
     }
 
-    // Read from the store's pre-computed summaries rather than recomputing per
-    // render. `FundSummary` already carries the fund alongside its computed
-    // state/metrics, so the sidebar reuses that work instead of re-deriving it.
-    var activeFunds: [FundData] {
-        store.summaries.filter { $0.fund.config.status != .closed }
-            .map { $0.fund }
+    struct SidebarGroupingSnapshot {
+        let groupedActive: [(String, [FundData])]
+        let groupedClosed: [(String, [FundData])]
+        let activePlatforms: Set<String>
     }
 
-    var closedFunds: [FundData] {
-        store.summaries.filter { $0.fund.config.status == .closed }
-            .map { $0.fund }
-    }
+    nonisolated static func buildSidebarGrouping(from summaries: [FundSummary]) -> SidebarGroupingSnapshot {
+        var activeByPlatform: [String: [(lowerTicker: String, fund: FundData)]] = [:]
+        var closedByPlatform: [String: [(lowerTicker: String, fund: FundData)]] = [:]
 
-    var groupedActive: [(String, [FundData])] { groupByPlatform(activeFunds) }
-    var groupedClosed: [(String, [FundData])] { groupByPlatform(closedFunds) }
-
-    private func groupByPlatform(_ funds: [FundData]) -> [(String, [FundData])] {
-        let grouped = Dictionary(grouping: funds, by: { $0.platform })
-        return grouped.keys.sorted().compactMap { key in
-            guard let funds = grouped[key] else { return nil }
-            return (key, funds.sorted { $0.ticker.lowercased() < $1.ticker.lowercased() })
+        for summary in summaries {
+            let fund = summary.fund
+            let item = (lowerTicker: fund.ticker.lowercased(), fund: fund)
+            if fund.config.status == .closed {
+                closedByPlatform[fund.platform, default: []].append(item)
+            } else {
+                activeByPlatform[fund.platform, default: []].append(item)
+            }
         }
+
+        func sortGroups(_ buckets: [String: [(lowerTicker: String, fund: FundData)]]) -> [(String, [FundData])] {
+            buckets.keys.sorted().compactMap { platform in
+                guard let items = buckets[platform] else { return nil }
+                let sortedFunds = items
+                    .sorted { $0.lowerTicker < $1.lowerTicker }
+                    .map(\.fund)
+                return (platform, sortedFunds)
+            }
+        }
+
+        return SidebarGroupingSnapshot(
+            groupedActive: sortGroups(activeByPlatform),
+            groupedClosed: sortGroups(closedByPlatform),
+            activePlatforms: Set(activeByPlatform.keys)
+        )
+    }
+
+    @State private var cachedSidebarGrouping = SidebarGroupingSnapshot(
+        groupedActive: [],
+        groupedClosed: [],
+        activePlatforms: []
+    )
+    @State private var cachedGroupingRevision: Int? = nil
+
+    private var currentSidebarGrouping: SidebarGroupingSnapshot {
+        if cachedGroupingRevision == store.revision {
+            return cachedSidebarGrouping
+        }
+        return Self.buildSidebarGrouping(from: store.summaries)
     }
 
     @State private var collapsedPlatforms: Set<String> = []
@@ -907,7 +934,7 @@ struct MacContentView: View {
         guard !didLoadCollapsedState else { return }
         let result = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: AppStorageKeys.sidebarCollapsed,
-            closedPlatforms: groupedClosed.map(\.0),
+            closedPlatforms: currentSidebarGrouping.groupedClosed.map(\.0),
             isCompleteSnapshot: hasCompleteCollapsedSnapshot,
             pendingOverrides: pendingCollapseOverrides
         )
@@ -926,6 +953,10 @@ struct MacContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: store.revision, initial: true) { _, revision in
+            cachedSidebarGrouping = Self.buildSidebarGrouping(from: store.summaries)
+            cachedGroupingRevision = revision
+        }
         .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
         .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         .onReceive(NotificationCenter.default.showAddEntryPublisher()) { id in
@@ -943,7 +974,7 @@ struct MacContentView: View {
         .onReceive(NotificationCenter.default.selectPlatformPublisher()) { name in
             let section = Self.defaultPlatformSection(
                 for: name,
-                activePlatforms: Set(activeFunds.map(\.platform))
+                activePlatforms: currentSidebarGrouping.activePlatforms
             )
             selectedNav = .platform(name, section: section)
         }
@@ -957,6 +988,7 @@ struct MacContentView: View {
 
     @ViewBuilder
     private var sidebar: some View {
+        let grouping = currentSidebarGrouping
         List(selection: $selectedNav) {
             // Logo + name + sync
             HStack(spacing: 8) {
@@ -1042,10 +1074,10 @@ struct MacContentView: View {
             }
 
             // Active funds grouped by platform
-            sidebarFundSection("Active Funds", grouped: groupedActive, closed: false)
+            sidebarFundSection("Active Funds", grouped: grouping.groupedActive, closed: false)
 
-            if !closedFunds.isEmpty {
-                sidebarFundSection("Closed Funds", grouped: groupedClosed, closed: true)
+            if !grouping.groupedClosed.isEmpty {
+                sidebarFundSection("Closed Funds", grouped: grouping.groupedClosed, closed: true)
             }
 
             // Bottom section

@@ -275,6 +275,67 @@ final class PlatformViewSnapshotTests: XCTestCase {
             .closed
         )
     }
+
+    func testMacSidebarGroupingEmptyInput() {
+        let snapshot = MacContentView.buildSidebarGrouping(from: [])
+
+        XCTAssertTrue(snapshot.groupedActive.isEmpty)
+        XCTAssertTrue(snapshot.groupedClosed.isEmpty)
+        XCTAssertTrue(snapshot.activePlatforms.isEmpty)
+    }
+
+    func testMacSidebarGroupingPartitionsAndSortsPlatformsAndTickers() {
+        let summaries = [
+            makeSummary(platform: "robinhood", ticker: "tqqq", status: .active),
+            makeSummary(platform: "robinhood", ticker: "AAPL", status: nil), // nil status defaults to active
+            makeSummary(platform: "robinhood", ticker: "spxl", status: .active),
+            makeSummary(platform: "coinbase", ticker: "eth", status: .active),
+            makeSummary(platform: "coinbase", ticker: "BTC", status: .active),
+            makeSummary(platform: "robinhood", ticker: "soxl", status: .closed),
+            makeSummary(platform: "robinhood", ticker: "ARKK", status: .closed),
+            makeSummary(platform: "archive", ticker: "oldB", status: .closed),
+            makeSummary(platform: "archive", ticker: "olda", status: .closed)
+        ]
+
+        let snapshot = MacContentView.buildSidebarGrouping(from: summaries)
+
+        XCTAssertEqual(snapshot.groupedActive.map(\.0), ["coinbase", "robinhood"])
+        XCTAssertEqual(snapshot.groupedActive[0].1.map(\.ticker), ["BTC", "eth"])
+        XCTAssertEqual(snapshot.groupedActive[1].1.map(\.ticker), ["AAPL", "spxl", "tqqq"])
+
+        XCTAssertEqual(snapshot.groupedClosed.map(\.0), ["archive", "robinhood"])
+        XCTAssertEqual(snapshot.groupedClosed[0].1.map(\.ticker), ["olda", "oldB"])
+        XCTAssertEqual(snapshot.groupedClosed[1].1.map(\.ticker), ["ARKK", "soxl"])
+
+        XCTAssertEqual(snapshot.activePlatforms, Set(["coinbase", "robinhood"]))
+    }
+
+    func testMacSidebarGroupingMixedStatusPlatforms() {
+        let summaries = [
+            makeSummary(platform: "fidelity", ticker: "vti", status: .active),
+            makeSummary(platform: "fidelity", ticker: "vxus", status: .closed),
+            makeSummary(platform: "legacy", ticker: "qqq", status: .closed)
+        ]
+
+        let snapshot = MacContentView.buildSidebarGrouping(from: summaries)
+
+        XCTAssertEqual(snapshot.groupedActive.map(\.0), ["fidelity"])
+        XCTAssertEqual(snapshot.groupedActive[0].1.map(\.ticker), ["vti"])
+
+        XCTAssertEqual(snapshot.groupedClosed.map(\.0), ["fidelity", "legacy"])
+        XCTAssertEqual(snapshot.groupedClosed[0].1.map(\.ticker), ["vxus"])
+        XCTAssertEqual(snapshot.groupedClosed[1].1.map(\.ticker), ["qqq"])
+
+        XCTAssertEqual(snapshot.activePlatforms, Set(["fidelity"]))
+        XCTAssertEqual(
+            MacContentView.defaultPlatformSection(for: "fidelity", activePlatforms: snapshot.activePlatforms),
+            .active
+        )
+        XCTAssertEqual(
+            MacContentView.defaultPlatformSection(for: "legacy", activePlatforms: snapshot.activePlatforms),
+            .closed
+        )
+    }
     #endif
 
     // MARK: - Benchmarks
@@ -424,6 +485,78 @@ final class PlatformViewSnapshotTests: XCTestCase {
             "Single-pass buildPlatformInfos (\(singlePassElapsed)) should be faster than multi-pass grouping (\(legacyElapsed))"
         )
     }
+
+    #if os(macOS)
+    func testMacSidebarGroupingCacheFasterThanRepeatedUncachedPasses() {
+        let summaries = makeSyntheticPortfolio(platformCount: 10, fundsPerPlatform: 50)
+        let iterations = 100
+        let clock = ContinuousClock()
+
+        func legacyGroupByPlatform(_ funds: [FundData]) -> [(String, [FundData])] {
+            let grouped = Dictionary(grouping: funds, by: { $0.platform })
+            return grouped.keys.sorted().compactMap { key in
+                guard let funds = grouped[key] else { return nil }
+                return (key, funds.sorted { $0.ticker.lowercased() < $1.ticker.lowercased() })
+            }
+        }
+
+        var legacyActiveGroups: [(String, [FundData])] = []
+        var legacyClosedGroups: [(String, [FundData])] = []
+        var legacyHasClosed = false
+        let uncachedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                // Baseline sidebar render pass: evaluates groupedActive, !closedFunds.isEmpty, and groupedClosed
+                let activeFunds = summaries.filter { $0.fund.config.status != .closed }.map(\.fund)
+                legacyActiveGroups = legacyGroupByPlatform(activeFunds)
+
+                let closedCheck = summaries.filter { $0.fund.config.status == .closed }.map(\.fund)
+                legacyHasClosed = !closedCheck.isEmpty
+
+                if legacyHasClosed {
+                    let closedFunds = summaries.filter { $0.fund.config.status == .closed }.map(\.fund)
+                    legacyClosedGroups = legacyGroupByPlatform(closedFunds)
+                }
+            }
+        }
+
+        var cachedSnapshot = MacContentView.SidebarGroupingSnapshot(
+            groupedActive: [],
+            groupedClosed: [],
+            activePlatforms: []
+        )
+        var cachedActivePlatformCount = 0
+        var cachedClosedPlatformCount = 0
+        var cachedHasClosed = false
+        let cachedElapsed = clock.measure {
+            // One cache build on revision change, followed by O(1) reads across renders
+            cachedSnapshot = MacContentView.buildSidebarGrouping(from: summaries)
+            for _ in 0..<iterations {
+                cachedActivePlatformCount = cachedSnapshot.groupedActive.count
+                cachedHasClosed = !cachedSnapshot.groupedClosed.isEmpty
+                if cachedHasClosed {
+                    cachedClosedPlatformCount = cachedSnapshot.groupedClosed.count
+                }
+            }
+        }
+
+        XCTAssertEqual(cachedActivePlatformCount, legacyActiveGroups.count)
+        XCTAssertEqual(cachedHasClosed, legacyHasClosed)
+        XCTAssertEqual(cachedClosedPlatformCount, legacyClosedGroups.count)
+        XCTAssertEqual(cachedSnapshot.groupedActive.map(\.0), legacyActiveGroups.map(\.0))
+        XCTAssertEqual(cachedSnapshot.groupedClosed.map(\.0), legacyClosedGroups.map(\.0))
+        for (cached, legacy) in zip(cachedSnapshot.groupedActive, legacyActiveGroups) {
+            XCTAssertEqual(cached.1.map(\.id), legacy.1.map(\.id))
+        }
+        for (cached, legacy) in zip(cachedSnapshot.groupedClosed, legacyClosedGroups) {
+            XCTAssertEqual(cached.1.map(\.id), legacy.1.map(\.id))
+        }
+        XCTAssertLessThan(
+            cachedElapsed,
+            uncachedElapsed,
+            "Cached SidebarGroupingSnapshot (\(cachedElapsed)) should be faster than repeated uncached passes (\(uncachedElapsed))"
+        )
+    }
+    #endif
 
     // MARK: - Helpers
 
