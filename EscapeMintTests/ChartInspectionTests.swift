@@ -242,11 +242,11 @@ final class ChartInspectionTests: XCTestCase {
         let zeroSubSeries = ProfitPoint(
             id: "1",
             date: "2026-03-01",
-            cumExtracted: 0,
             cumDividend: 0,
             cumInterest: 0,
-            total: 0
+            cumExtracted: 0
         )
+        XCTAssertEqual(zeroSubSeries.total, 0)
         let totalOnly = CapturedProfitChartView.readoutLines(
             for: zeroSubSeries,
             dollarDecimals: 2,
@@ -273,11 +273,11 @@ final class ChartInspectionTests: XCTestCase {
         let fullPoint = ProfitPoint(
             id: "2",
             date: "2026-03-15",
-            cumExtracted: 500,
             cumDividend: 120,
             cumInterest: 30,
-            total: 650
+            cumExtracted: 500
         )
+        XCTAssertEqual(fullPoint.total, 650)
         let allLines = CapturedProfitChartView.readoutLines(
             for: fullPoint,
             dollarDecimals: 0,

@@ -309,7 +309,7 @@ struct DerivativesPLChart: View {
             fundId: fundId,
             bounds: bounds,
             points: points,
-            primary: DualSeriesSpec(label: "Liquid", color: .orange, style: .solid, value: \.liquidPL),
+            primary: DualSeriesSpec(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidPL),
             secondary: DualSeriesSpec(label: "Realized", color: .mint, style: .dashed, value: \.capturedProfit),
             formatValue: { formatCurrency($0, decimals: dd) }
         )
@@ -333,7 +333,7 @@ struct DerivativesAPYChart: View {
             fundId: fundId,
             bounds: bounds,
             points: points,
-            primary: DualSeriesSpec(label: "Liquid", color: .orange, style: .solid, value: \.liquidAPY),
+            primary: DualSeriesSpec(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidAPY),
             secondary: DualSeriesSpec(label: "Realized", color: .mint, style: .dashed, value: \.realizedAPY),
             formatValue: { formatPercent($0) }
         )
@@ -484,7 +484,7 @@ struct DerivativesPriceChart: View {
 
     var body: some View {
         EMChartCard(title: "Price & Liquidation") {
-            LegendLine(color: .orange, style: .solid, label: "Avg Entry")
+            LegendLine(color: .chartOrange, style: .solid, label: "Avg Entry")
             LegendLine(color: .mint, style: .dashed, label: "Liq Price")
             if !fundId.isEmpty { ChartBoundsButton(fundId: fundId, boundsKey: "derivativesPrice", isPercent: false, bounds: bounds) }
         } chart: {
@@ -502,7 +502,7 @@ struct DerivativesPriceChart: View {
                                 .interpolationMethod(.monotone)
                         }
                     }
-                    .chartForegroundStyleScale(["Avg Entry": Color.orange, "Liq Price": Color.mint])
+                    .chartForegroundStyleScale(["Avg Entry": Color.chartOrange, "Liq Price": Color.mint])
                     .chartXAxis { emDateAxisTemporal(spanDays: prepared.spanDays) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartYScale(domain: prepared.domain)
@@ -516,7 +516,7 @@ struct DerivativesPriceChart: View {
                     ) { pt in
                         let dd = dollarDecimals
                         return [
-                            ChartReadoutLine(label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .orange, style: .solid),
+                            ChartReadoutLine(label: "Avg Entry", value: formatCurrency(pt.avgEntry, decimals: dd), color: .chartOrange, style: .solid),
                             ChartReadoutLine(label: "Liq Price", value: formatCurrency(max(0, pt.liqPrice), decimals: dd), color: .mint, style: .dashed),
                         ]
                     }
@@ -687,10 +687,10 @@ struct DerivativesCapturedProfitChart: View {
 
     var body: some View {
         EMChartCard(title: "Captured Profit") {
-            LegendLine(color: .green, style: ChartSeriesStyle.style(for: 0), label: "Realized")
+            LegendLine(color: .chartGreen, style: ChartSeriesStyle.style(for: 0), label: "Realized")
             LegendLine(color: .blue, style: ChartSeriesStyle.style(for: 1), label: "Funding")
             LegendLine(color: .purple, style: ChartSeriesStyle.style(for: 2), label: "Interest")
-            LegendLine(color: .cyan, style: ChartSeriesStyle.style(for: 3), label: "Rebates")
+            LegendLine(color: .chartCyan, style: ChartSeriesStyle.style(for: 3), label: "Rebates")
             LegendLine(color: .red, style: ChartSeriesStyle.style(for: 4), label: "Fees")
         } chart: {
             if !points.isEmpty {
@@ -722,8 +722,8 @@ struct DerivativesCapturedProfitChart: View {
                     if hasNeg { emZeroLine() }
                 }
                 .chartForegroundStyleScale([
-                    "Realized": Color.green, "Funding": Color.blue,
-                    "Interest": Color.purple, "Rebates": Color.cyan, "Fees": Color.red
+                    "Realized": Color.chartGreen, "Funding": Color.blue,
+                    "Interest": Color.purple, "Rebates": Color.chartCyan, "Fees": Color.red
                 ])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
@@ -732,10 +732,10 @@ struct DerivativesCapturedProfitChart: View {
                 .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
-                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .green, style: ChartSeriesStyle.style(for: 0)),
+                        ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .chartGreen, style: ChartSeriesStyle.style(for: 0)),
                         ChartReadoutLine(label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue, style: ChartSeriesStyle.style(for: 1)),
                         ChartReadoutLine(label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple, style: ChartSeriesStyle.style(for: 2)),
-                        ChartReadoutLine(label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .cyan, style: ChartSeriesStyle.style(for: 3)),
+                        ChartReadoutLine(label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .chartCyan, style: ChartSeriesStyle.style(for: 3)),
                         ChartReadoutLine(label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red, style: ChartSeriesStyle.style(for: 4)),
                     ]
                 }
