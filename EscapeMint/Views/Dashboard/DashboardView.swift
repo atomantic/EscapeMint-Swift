@@ -400,7 +400,9 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         #endif
         }
@@ -834,7 +836,9 @@ struct DashboardView: View, SizeClassAware {
                 headerControls(compact: true)
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
         }
     }

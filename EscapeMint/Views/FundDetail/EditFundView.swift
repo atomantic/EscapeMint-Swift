@@ -237,6 +237,12 @@ struct EditFundView: View {
             dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .dollarDecimals)
         }
 
+        if !isTradingFund {
+            Section("Cash Yield") {
+                dcaTipField("Cash APY (%)", tip: DCAHelp.cashApy, text: $fields.cashApy, placeholder: "0", kind: .nonNegativeDecimal)
+            }
+        }
+
         if !isCashFund(fund.config.fund_type) {
             Section {
                 Picker("Equity input", selection: $equityInput) {
@@ -290,7 +296,14 @@ struct EditFundView: View {
     private func invalidNumericFieldNames(in tab: Int) -> [String] {
         switch tab {
         case 0:
-            return isValidNumericInput(dollarDecimals, kind: .dollarDecimals) ? [] : ["Dollar decimals"]
+            var invalid: [String] = []
+            if !isValidNumericInput(dollarDecimals, kind: .dollarDecimals) {
+                invalid.append("Dollar decimals")
+            }
+            if !isTradingFund && !isValidNumericInput(fields.cashApy, kind: .nonNegativeDecimal) {
+                invalid.append("Cash APY")
+            }
+            return invalid
         case 1:
             return fields.invalidDCAFieldNames()
         case 2:
@@ -344,8 +357,14 @@ struct EditFundView: View {
     }
 
     private var tabValidation: FormTabValidation {
+        var generalChecks: [(String, NumericFieldKind)] = [
+            (dollarDecimals, .dollarDecimals),
+        ]
+        if !isTradingFund {
+            generalChecks.append((fields.cashApy, .nonNegativeDecimal))
+        }
         var tabs: [Int: [(String, NumericFieldKind)]] = [
-            0: [(dollarDecimals, .dollarDecimals)],
+            0: generalChecks,
         ]
         if isTradingFund {
             tabs[1] = fields.dcaValidationChecks
@@ -371,6 +390,11 @@ struct EditFundView: View {
         config.interval_days = max(0, parseIntegerInput(fields.intervalDays) ?? 7)
         config.max_at_pct = maxThresholdStored(entered: fields.maxAtPct)
         config.min_profit_usd = parseDecimalInput(fields.minProfit) ?? 0
+        if let parsedCashApy = parseDecimalInput(fields.cashApy) {
+            config.cash_apy = parsedCashApy / 100
+        } else if fund.config.cash_apy != nil {
+            config.cash_apy = 0
+        }
         config.category = category
         config.status = status
         config.accumulate = fields.accumulate

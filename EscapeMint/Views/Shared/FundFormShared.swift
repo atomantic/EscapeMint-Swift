@@ -21,6 +21,7 @@ struct FundFormFields: Equatable, Sendable {
     var intervalDays: String = "7"
     var minProfit: String = "100"
     var maxAtPct: String = "25"
+    var cashApy: String = "4.4"
     var accumulate: Bool = true
     var manageCash: Bool = false
     var marginEnabled: Bool = false
@@ -39,6 +40,7 @@ extension FundFormFields {
         intervalDays = String(fund.config.interval_days ?? 7)
         minProfit = cleanNum(fund.config.min_profit_usd)
         maxAtPct = maxThresholdDisplay(stored: fund.config.max_at_pct)
+        cashApy = cashApyDisplay(stored: fund.config.cash_apy)
         // Start from what the engine assumes for a missing flag, so saving can't change it.
         accumulate = fund.config.accumulates
         manageCash = fund.config.managesOwnCash
@@ -62,6 +64,7 @@ extension FundFormFields {
         intervalDays = String(defaults.interval_days ?? 7)
         minProfit = String(Int(defaults.min_profit_usd ?? 0))
         maxAtPct = maxThresholdDisplay(stored: defaults.max_at_pct)
+        cashApy = cashApyDisplay(stored: defaults.cash_apy)
         accumulate = defaults.accumulate ?? true
         manageCash = defaults.manage_cash ?? true
         marginEnabled = defaults.margin_enabled ?? false
@@ -92,6 +95,7 @@ extension FundFormFields {
     ) -> [NumericCheck] {
         var checks: [NumericCheck] = [
             NumericCheck(label: "Min profit", value: minProfit, kind: .decimal),
+            NumericCheck(label: "Cash APY", value: cashApy, kind: .nonNegativeDecimal),
         ]
         checks.append(contentsOf: extraChecks)
         if isTradingFund && fallbackEnabled {
@@ -290,6 +294,7 @@ struct FundSellCashFormSection: View {
     @Binding var fields: FundFormFields
     let supportsMargin: Bool
     var minProfitPlaceholder: String = "0"
+    var cashApyPlaceholder: String = "0"
     var style: FundFormStyle = .grouped
 
     var body: some View {
@@ -302,6 +307,8 @@ struct FundSellCashFormSection: View {
     @ViewBuilder
     private var rows: some View {
         fundFormTipField("Min profit ($) to sell", tip: DCAHelp.minProfit, text: $fields.minProfit, placeholder: minProfitPlaceholder, style: style)
+        if style == .macCard { fundFormDivider }
+        fundFormTipField("Cash APY (%)", tip: DCAHelp.cashApy, text: $fields.cashApy, placeholder: cashApyPlaceholder, kind: .nonNegativeDecimal, style: style)
         if style == .macCard { fundFormDivider }
         fundFormTipToggle("Accumulate mode", tip: DCAHelp.accumulate, isOn: $fields.accumulate, style: style)
         if style == .macCard { fundFormDivider }

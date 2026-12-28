@@ -185,7 +185,9 @@ struct PlatformsView: View {
             Text(renameErrorMessage)
         }
         .sheet(isPresented: $showCreateFund) {
-            CreateFundView {}
+            CreateFundView { fundId in
+                notifyFundCreated(id: fundId)
+            }
         }
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)

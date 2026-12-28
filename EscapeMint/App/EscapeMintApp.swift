@@ -370,7 +370,16 @@ struct ContentView: View {
             IntroGuideView(isPresented: $showStrategyGuide)
         }
         .sheet(isPresented: $showNewFund) {
-            CreateFundView {}
+            CreateFundView { fundId in
+                notifyFundCreated(id: fundId)
+            }
+        }
+        .onReceive(NotificationCenter.default.fundCreatedPublisher()) { fundId in
+            Self.presentFundCreatedBanner(
+                coordinator: bannerCoordinator,
+                fundId: fundId,
+                fund: store.fund(byId: fundId)
+            )
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
         .onChange(
@@ -478,6 +487,27 @@ struct ContentView: View {
         case manualSync
         case portfolioImport
         case sampleData
+        case fundCreated
+    }
+
+    @MainActor
+    @discardableResult
+    static func presentFundCreatedBanner(
+        coordinator: BannerCoordinator,
+        fundId: String,
+        fund: FundData?
+    ) -> Bool {
+        let message: String
+        if let fund {
+            message = "Created \(fund.ticker.uppercased()) on \(fund.platform.capitalized)"
+        } else {
+            message = "Created fund \(fundId)"
+        }
+        return coordinator.present(
+            message,
+            severity: .success,
+            sourceID: RootBannerSource.fundCreated.rawValue
+        )
     }
 
     private struct DiskWriteBannerState: Equatable {

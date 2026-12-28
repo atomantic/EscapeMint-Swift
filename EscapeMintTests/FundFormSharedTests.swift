@@ -318,5 +318,59 @@ final class FundFormSharedTests: XCTestCase {
         XCTAssertEqual(fields.fallbackTicker, "qqq")
         XCTAssertEqual(fields.fallbackDrawdownPct, "60")
         XCTAssertEqual(fields.fallbackMADays, "200")
+        XCTAssertEqual(fields.cashApy, "")
+    }
+
+    // MARK: - Cash APY & Non-Negative Decimal Validation
+
+    func testNonNegativeDecimalValidation() {
+        XCTAssertTrue(isValidNumericInput("", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("0", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("4.5", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertTrue(isValidNumericInput("$1,250.50", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertNil(numericInputValidationError("4.5", kind: .nonNegativeDecimal, locale: usLocale))
+
+        XCTAssertFalse(isValidNumericInput("-0.01", kind: .nonNegativeDecimal, locale: usLocale))
+        XCTAssertEqual(numericInputValidationError("-100", kind: .nonNegativeDecimal, locale: usLocale), "Must be 0 or greater")
+        XCTAssertEqual(numericInputValidationError("abc", kind: .nonNegativeDecimal, locale: usLocale), "Not a number")
+    }
+
+    func testCashApyDisplayFormatting() {
+        XCTAssertEqual(cashApyDisplay(stored: 0.04), "4")
+        XCTAssertEqual(cashApyDisplay(stored: 0.044), "4.4")
+        XCTAssertEqual(cashApyDisplay(stored: 0.05), "5")
+        XCTAssertEqual(cashApyDisplay(stored: 0.045), "4.5")
+        XCTAssertEqual(cashApyDisplay(stored: 0.0), "0")
+        XCTAssertEqual(cashApyDisplay(stored: nil), "")
+    }
+
+    func testApplyDefaultsPopulatesCashApyForEveryFundType() {
+        XCTAssertEqual(FundFormFields(defaultsFor: .cash).cashApy, "4")
+        XCTAssertEqual(FundFormFields(defaultsFor: .stock).cashApy, "4.4")
+        XCTAssertEqual(FundFormFields(defaultsFor: .crypto).cashApy, "5")
+        XCTAssertEqual(FundFormFields(defaultsFor: .derivatives).cashApy, "5")
+    }
+
+    func testInitFromFundAndValidationForCashApy() {
+        let fund = FundData(
+            platform: "broker",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, cash_apy: 0.045),
+            entries: []
+        )
+        var fields = FundFormFields(from: fund)
+        XCTAssertEqual(fields.cashApy, "4.5")
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+
+        fields.cashApy = "-1.5"
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(fields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale), ["Cash APY"])
+
+        fields.cashApy = "bad"
+        XCTAssertFalse(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
+        XCTAssertEqual(fields.invalidOptionsFieldNames(isTradingFund: true, locale: usLocale), ["Cash APY"])
+
+        fields.cashApy = ""
+        XCTAssertTrue(fields.numericFieldsValid(isTradingFund: true, locale: usLocale))
     }
 }
