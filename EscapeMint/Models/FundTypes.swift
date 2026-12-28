@@ -204,6 +204,8 @@ struct FundEntry: Identifiable, Codable, Equatable {
     var margin_locked: Double?
     var fee: Double?
     var margin: Double?
+    /// Original calculations keyed by entry field. Numeric columns remain authoritative.
+    var formulas: [String: String]?
 
     init(date: String, value: Double, cash: Double? = nil, action: FundAction? = nil,
          amount: Double? = nil, shares: Double? = nil, price: Double? = nil,

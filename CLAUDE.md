@@ -96,7 +96,7 @@ pre-commit run --all-files
 
 Funds stored as paired files in `Documents/funds/`:
 - `{platform}-{ticker}.json` — fund config (platform, ticker, DCA params, margins, etc.)
-- `{platform}-{ticker}.tsv` — entries (22 columns: date, value, cash, action, shares, dividends, margins, etc.)
+- `{platform}-{ticker}.tsv` — entries with 22 standard columns (date, value, cash, action, shares, dividends, margins, etc.) and an optional trailing `formulas` column. Its JSON maps field names to input expressions. Numeric columns remain authoritative.
 
 Backup JSON format: `{ "version", "backup_date", "exported", "funds", "platforms", "totals_snapshot", "scrape_archives" }` — single-file export of all funds. Decoding tolerates the older `{ version, exported }` shape; the importer ignores test platforms (names starting or ending with `test`, or starting with `demo`).
 

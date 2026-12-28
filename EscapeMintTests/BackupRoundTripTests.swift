@@ -548,3 +548,17 @@ private final class BackupICloudDocumentsFileManager: FileManager, @unchecked Se
         directory == .documentDirectory ? [localDocuments] : super.urls(for: directory, in: domainMask)
     }
 }
+
+extension BackupRoundTripTests {
+    func testFormulaBackupRestoresExpressionAndNumericTotal() async throws {
+        var entry = FundEntry(date: "2026-01-05", value: 1000, dividend: 4.71, notes: "Two dividends")
+        entry.formulas = ["dividend": "=1.26+3.45"]
+        let fund = FundData(platform: platform, ticker: "spy", config: FundConfig(fund_type: .stock), entries: [entry])
+        try await store.writeFund(fund)
+        let backup = try await store.exportToBackupJSON()
+        try await store.deleteFund(id: fund.id)
+        _ = try await store.importFromBackupJSON(backup)
+        let restored = await store.readFundById(fund.id)
+        XCTAssertEqual(restored?.entries, [entry])
+    }
+}

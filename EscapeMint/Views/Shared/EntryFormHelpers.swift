@@ -267,8 +267,8 @@ struct DerivativesEntryFormSection: View {
     @ViewBuilder
     private var actionRows: some View {
         if model.isDerivativesTradeAction {
-            NumericFieldRow(label: "Contracts", placeholder: "Number of contracts", text: $model.contracts)
-            NumericFieldRow(label: "Price ($)", placeholder: "Per contract", text: $model.price)
+            NumericFieldRow(label: "Contracts", placeholder: "Number of contracts", text: $model.contracts, quantity: true)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per contract", text: $model.price, quantity: true)
             NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
             NumericFieldRow(label: "Fee ($)", placeholder: "Broker fee", text: $model.fee, sign: "-")
         } else {
@@ -296,7 +296,7 @@ struct DerivativesEntryFormSection: View {
         NumericFieldRow(label: "Margin Balance Override ($)", placeholder: "Optional", text: $model.cashOverride)
         NumericFieldRow(label: "Unrealized P&L ($)", placeholder: "Optional", text: $model.unrealizedPnl)
         NumericFieldRow(label: "Margin Locked ($)", placeholder: "Optional", text: $model.marginLocked)
-        NumericFieldRow(label: "Liquidation Price ($)", placeholder: "Optional", text: $model.liquidationPrice)
+        NumericFieldRow(label: "Liquidation Price ($)", placeholder: "Optional", text: $model.liquidationPrice, quantity: true)
         if model.features.supportsMargin {
             NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
             NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
@@ -331,8 +331,8 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
     Section(isExpanded: showOptional) {
         if features.supportsShares {
             let canCalc = canCalcPriceAndEquity(action: action.wrappedValue, amount: amount.wrappedValue, shares: shares.wrappedValue)
-            NumericFieldRow(label: "Shares/Units", text: shares)
-            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price)
+            NumericFieldRow(label: "Shares/Units", text: shares, quantity: true)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price, quantity: true)
             Button("Calc Price/Equity") {
                 guard canCalc,
                       let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }

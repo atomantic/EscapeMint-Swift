@@ -110,6 +110,7 @@ struct EditEntryView: View {
                 }
             }
             .formStyle(.grouped)
+            .environment(\.entryDollarDecimals, model.dd)
             .confirmationDialog("Delete this entry?", isPresented: $showDeleteConfirm) {
                 Button("Delete", role: .destructive) { deleteEntry() }
                 Button("Cancel", role: .cancel) {}
@@ -133,6 +134,17 @@ struct EditEntryView: View {
             afterDividend: { NumericFieldRow(label: "Fee ($)", text: $model.fee, sign: "-") },
             afterMargin: { NumericFieldRow(label: "Fund Size ($)", text: $model.fundSizeText) }
         )
+        if !model.deposit.isEmpty || !model.withdrawal.isEmpty {
+            Section("Cash movements in notes") {
+                if !model.deposit.isEmpty {
+                    LabeledContent("Deposit", value: model.deposit)
+                }
+                if !model.withdrawal.isEmpty {
+                    LabeledContent("Withdrawal", value: model.withdrawal)
+                }
+            }
+            .monospacedDigit()
+        }
     }
 
     private func save() {

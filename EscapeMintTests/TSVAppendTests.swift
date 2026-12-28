@@ -182,3 +182,32 @@ final class TSVAppendTests: XCTestCase {
         XCTAssertNotNil(facade.lastDiskWriteError)
     }
 }
+
+extension TSVAppendTests {
+    func testFirstFormulaUpgradesOlderHistoryAndAppendsStayAligned() async throws {
+        let old = FundEntry(date: "2025-01-01", value: 1000, notes: "Original")
+        try write("sums", buildTSV([old]))
+        var sum = FundEntry(date: "2025-01-08", value: 1000, dividend: 4.71, expense: 1)
+        sum.formulas = ["dividend": "=1.26+3.45", "expense": "0.25+0.75"]
+        try await store.appendEntry(fundId: "sums", entry: sum)
+        let first = try String(contentsOf: tsvURL("sums"), encoding: .utf8)
+        XCTAssertTrue(first.hasPrefix(canonicalHeader + "\tformulas\n"))
+        let plain = FundEntry(date: "2025-01-15", value: 901)
+        try await store.appendEntry(fundId: "sums", entry: plain)
+        var next = sum
+        next.date = "2025-01-20"
+        try await store.appendEntry(fundId: "sums", entry: next)
+        let after = try String(contentsOf: tsvURL("sums"), encoding: .utf8)
+        XCTAssertTrue(after.hasPrefix(first))
+        XCTAssertEqual(after, buildTSV([old, sum, plain, next]))
+        XCTAssertEqual(readableTSV(after), [old, sum, plain, next])
+        for line in after.split(separator: "\n") {
+            XCTAssertEqual(line.split(separator: "\t", omittingEmptySubsequences: false).count, 23)
+        }
+        var different = sum
+        different.formulas = ["expense": "0.25+0.75", "dividend": "=1.26+3.45"]
+        XCTAssertEqual(serializeEntry(sum), serializeEntry(different))
+        different.formulas?["dividend"] = "1+3.71"
+        XCTAssertNotEqual(serializeEntry(sum), serializeEntry(different))
+    }
+}

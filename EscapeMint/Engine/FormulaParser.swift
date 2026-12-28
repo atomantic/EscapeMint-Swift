@@ -100,3 +100,63 @@ private func evaluateFormula(_ input: String, locale: Locale) -> (value: Double,
     guard result.isFinite else { return (0, false) }
     return (result, isValid && pos == expr.endIndex)
 }
+
+/// Store a numeric expression that will parse the same way on another device.
+/// Keep the typed operators and precision, including repeated amounts and trailing zeros.
+func portableFormula(_ input: String, locale: Locale = .current) -> String? {
+    let text = input.trimmingCharacters(in: .whitespaces)
+    guard isFormula(text), isValidFormulaInput(text, locale: locale) else { return nil }
+    guard text.contains(",") else { return text }
+    let decimalComma = locale.decimalSeparator == ","
+    var result = ""
+    var token = ""
+    for char in text {
+        if char.isNumber || char == "." || char == "," {
+            token.append(char)
+        } else {
+            result += normalizedNumber(token[...], decimalComma: decimalComma)
+            token = ""
+            result.append(char)
+        }
+    }
+    result += normalizedNumber(token[...], decimalComma: decimalComma)
+    guard isValidFormulaInput(result), parseFormulaValue(result) == parseFormulaValue(text, locale: locale) else { return nil }
+    return result
+}
+
+/// Guided cash amounts have a separate direction. Quick and Edit use signed
+/// amounts, so negate each additive term, leaving products and quotients intact.
+func signedCashFormula(_ text: String, negative: Bool) -> String? {
+    guard let formula = portableFormula(text) else { return nil }
+    let value = parseFormulaValue(formula)
+    guard (value < 0) != negative, value != 0 else { return formula }
+    var expression = formula.filter { $0 != "=" && $0 != "$" && $0 != " " }
+    // Quick accepts "0 - amount" as shorthand for a single withdrawal. Let
+    // Guided seed that one amount with the fund's normal currency rounding.
+    if !negative, expression.hasPrefix("0-"), Double(expression.dropFirst(2)) != nil { return nil }
+    if expression.first == "+" { expression.removeFirst() }
+    var result = "="
+    if expression.first == "-" { expression.removeFirst() } else { result += "-" }
+    var afterNumber = false
+    for char in expression {
+        if afterNumber && (char == "+" || char == "-") {
+            result.append(char == "+" ? "-" : "+")
+        } else {
+            result.append(char)
+        }
+        afterNumber = !formulaOperators.contains(char)
+    }
+    guard isValidFormulaInput(result), parseFormulaValue(result) == -value else { return nil }
+    return result
+}
+
+/// Only pure sums get an itemized breakdown. Mixed operations still show the expression and total.
+func additiveComponents(_ input: String) -> [String] {
+    guard let formula = portableFormula(input) else { return [] }
+    let body = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
+    let parts = body.split(separator: "+", omittingEmptySubsequences: false).map {
+        $0.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces)
+    }
+    guard parts.count > 1, parts.allSatisfy({ Double($0)?.isFinite == true }) else { return [] }
+    return parts
+}

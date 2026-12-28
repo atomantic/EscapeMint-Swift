@@ -3,6 +3,10 @@ import os
 
 private let addEntryLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "AddEntry")
 
+extension EnvironmentValues {
+    @Entry var entryDollarDecimals = 2
+}
+
 struct NumericFieldRow: View {
     let label: String
     var placeholder: String = ""
@@ -12,6 +16,8 @@ struct NumericFieldRow: View {
     var allowNegative: Bool = true
     var externalError: String? = nil
 
+    var quantity = false
+    @Environment(\.entryDollarDecimals) private var dollarDecimals
     @FocusState private var isFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -20,19 +26,16 @@ struct NumericFieldRow: View {
         return formulaInputValidationError(text, allowNegative: allowNegative)
     }
 
-    private var formulaHint: String? {
-        guard isFormula(text) else { return nil }
+    private var formulaTotal: String? {
+        guard isFormula(text), validationError == nil else { return nil }
         let result = parseFormulaValue(text)
-        if result == 0 && !text.contains("0") { return nil }
-        let formatted = result.truncatingRemainder(dividingBy: 1) == 0
-            ? String(format: "%.0f", result)
-            : String(format: "%.2f", result)
-        return "= \(formatted)"
+        if quantity { return formatTrimmedDecimal(result) }
+        return formatCurrency(roundedCurrency(result, decimals: dollarDecimals), decimals: dollarDecimals)
     }
 
     var body: some View {
         let isAccessibility = dynamicTypeSize.isAccessibilitySize
-        Group {
+        VStack(alignment: .leading, spacing: 4) {
             if isAccessibility {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(label)
@@ -67,11 +70,14 @@ struct NumericFieldRow: View {
                     statusTrailingText(isStacked: false)
                 }
             }
+            if let formulaTotal {
+                FormulaSummary(expression: text, total: formulaTotal)
+            }
         }
         .debouncedErrorAnnouncement(validationError.map { "\(label): \($0)" })
         #if os(iOS)
         .onChange(of: isFocused) { _, focused in
-            if focused {
+            if focused && !isFormula(text) {
                 UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
             }
         }
@@ -87,7 +93,7 @@ struct NumericFieldRow: View {
             .accessibilityLabel(label)
             .accessibilityHint(validationError ?? hint ?? "")
             #if os(macOS)
-            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 200)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize || isFormula(text) ? .infinity : 200)
             .textFieldStyle(.roundedBorder)
             #endif
             .onChange(of: text) { _, newValue in
@@ -105,17 +111,47 @@ struct NumericFieldRow: View {
                 .font(.caption)
                 .foregroundStyle(.destructiveText)
                 .fixedSize(horizontal: false, vertical: isStacked)
-        } else if let formulaHint {
-            Text(formulaHint)
-                .font(.caption)
-                .foregroundStyle(.mint)
-                .frame(minWidth: isStacked ? nil : 60, alignment: isStacked ? .leading : .trailing)
-        } else if let hint {
+        } else if let hint, !isFormula(text) {
             Text(hint)
                 .font(.caption)
                 .foregroundStyle(.textMuted)
                 .frame(minWidth: isStacked ? nil : 50, alignment: isStacked ? .leading : .trailing)
         }
+    }
+}
+
+/// Keep the editable calculation in the field. Repeated amounts intentionally
+/// get separate rows so they can be checked against individual payments.
+private struct FormulaSummary: View {
+    let expression: String
+    let total: String
+    @State private var expanded = false
+
+    var body: some View {
+        let amounts = additiveComponents(expression)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                if amounts.count > 1 {
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        Label("\(amounts.count) amounts", systemImage: expanded ? "chevron.down" : "chevron.right")
+                    }
+                    .buttonStyle(.accessiblePlain)
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                }
+                Spacer()
+                Text("Total \(total)").fontWeight(.semibold)
+            }
+            .foregroundStyle(.mint)
+            if expanded && amounts.count > 1 {
+                ForEach(amounts.indices, id: \.self) { index in
+                    LabeledContent("Amount \(index + 1)", value: amounts[index])
+                }
+                .foregroundStyle(.textSecondary)
+            }
+        }
+        .font(.callout.monospacedDigit())
     }
 }
 
@@ -264,8 +300,8 @@ struct QuickEntryFormContent: View {
 
         Section(isExpanded: $showOptional) {
             if model.features.supportsShares {
-                NumericFieldRow(label: "Shares/Units", text: $model.shares)
-                NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price)
+                NumericFieldRow(label: "Shares/Units", text: $model.shares, quantity: true)
+                NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price, quantity: true)
                 Button("Calc Price/Equity") { model.calcPriceEquity() }
                     .font(.callout)
                     .foregroundStyle(model.canCalcPriceEquity ? .mint : .textMuted)

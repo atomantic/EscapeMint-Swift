@@ -213,7 +213,7 @@ func cashMovementNote(_ label: String, amount: Double) -> String {
 
 /// Parse explicit `Deposit: $X` / `Withdrawal: $Y` amounts embedded in an entry's
 /// notes. Returns zeros when the marker is absent or unparseable.
-private func parseDepositWithdrawal(from notes: String?) -> (deposit: Double, withdrawal: Double) {
+func parseDepositWithdrawal(from notes: String?) -> (deposit: Double, withdrawal: Double) {
     guard let notes else { return (0, 0) }
     func amount(after label: String) -> Double {
         guard let match = notes.range(of: "\(label):\\s*\\$?([\\d.,]+)", options: .regularExpression) else { return 0 }

@@ -2259,7 +2259,9 @@ actor FundStore {
         // append is only valid when that header is the canonical one. Legacy headers
         // (older web exports, bundled fixtures) are normalized by a full rewrite.
         // A backdated entry also takes the rewrite so the file stays in date order (#161).
-        guard try Self.firstLine(of: tsvURL) == entryHeaders.joined(separator: "\t"),
+        let header = try Self.firstLine(of: tsvURL)
+        let includesFormulas = header == formulaHeader
+        guard includesFormulas || (header == standardHeader && entry.formulas == nil),
               try Self.canAppendInPlace(to: tsvURL, date: entry.date) else {
             guard var entries = readFundEntries(id: fundId) else { throw Self.incompletePortfolio }
             insertChronologically(entry, into: &entries)
@@ -2267,7 +2269,7 @@ actor FundStore {
             applyCompleteProtection(to: tsvURL)
             return
         }
-        let line = serializeEntry(entry) + "\n"
+        let line = serializeRow(entry, includesFormulas: includesFormulas) + "\n"
         guard let lineData = line.data(using: .utf8) else {
             throw NSError(domain: "FundStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode entry as UTF-8"])
         }
@@ -3055,6 +3057,10 @@ private let tsvLogger = Logger(subsystem: "net.shadowpuppet.EscapeMint", categor
 
 private let entryHeaders = ["date", "value", "cash", "action", "amount", "shares", "price", "dividend", "expense", "cash_interest", "fund_size", "margin_available", "margin_borrowed", "margin_expense", "notes", "contracts", "entry_price", "liquidation_price", "unrealized_pnl", "margin_locked", "fee", "margin"]
 
+// Keep the existing 22 columns byte-compatible until a fund first records a formula.
+private let standardHeader = entryHeaders.joined(separator: "\t")
+private let formulaHeader = standardHeader + "\tformulas"
+
 /// A valid empty history has a header. Never treat an empty download, a
 /// damaged header, or a skipped data row as permission to rewrite the history.
 func readableTSV(_ content: String) -> [FundEntry]? {
@@ -3127,33 +3133,39 @@ func parseEntry(_ line: String, headers: [String], missingValue: Double = 0) -> 
     let values = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
     var entry = FundEntry(date: "", value: missingValue)
 
+    // Formula totals have already been rounded to the fund's configured precision.
+    // Preserve up to eight decimals for these rows, including after a backup restore.
+    let hasFormulas = headers.firstIndex(of: "formulas").map { $0 < values.count && !values[$0].isEmpty } ?? false
+    func currency(_ value: Double?) -> Double? { hasFormulas ? roundQuantity(value) : roundCurrency(value) }
     for (i, header) in headers.enumerated() {
         let val = i < values.count ? values[i] : ""
         if val.isEmpty { continue }
 
         switch header {
         case "date": entry.date = val
-        case "value": entry.value = roundCurrency(Double(val) ?? missingValue)
-        case "cash": entry.cash = roundCurrency(Double(val))
+        case "value": entry.value = currency(Double(val)) ?? missingValue
+        case "cash": entry.cash = currency(Double(val))
         case "action": entry.action = FundAction(rawValue: val)
-        case "amount": entry.amount = roundCurrency(Double(val))
+        case "amount": entry.amount = currency(Double(val))
         case "shares": entry.shares = roundQuantity(Double(val))
         case "price": entry.price = roundPrice(Double(val))
-        case "dividend": entry.dividend = roundCurrency(Double(val))
-        case "expense": entry.expense = roundCurrency(Double(val))
-        case "cash_interest": entry.cash_interest = roundCurrency(Double(val))
-        case "fund_size": entry.fund_size = roundCurrency(Double(val))
-        case "margin_available": entry.margin_available = roundCurrency(Double(val))
-        case "margin_borrowed": entry.margin_borrowed = roundCurrency(Double(val))
-        case "margin_expense": entry.margin_expense = roundCurrency(Double(val))
+        case "dividend": entry.dividend = currency(Double(val))
+        case "expense": entry.expense = currency(Double(val))
+        case "cash_interest": entry.cash_interest = currency(Double(val))
+        case "fund_size": entry.fund_size = currency(Double(val))
+        case "margin_available": entry.margin_available = currency(Double(val))
+        case "margin_borrowed": entry.margin_borrowed = currency(Double(val))
+        case "margin_expense": entry.margin_expense = currency(Double(val))
         case "notes": entry.notes = val.replacingOccurrences(of: "\\t", with: "\t").replacingOccurrences(of: "\\n", with: "\n")
         case "contracts": entry.contracts = roundQuantity(Double(val))
         case "entry_price": entry.entry_price = roundPrice(Double(val))
         case "liquidation_price": entry.liquidation_price = roundPrice(Double(val))
-        case "unrealized_pnl": entry.unrealized_pnl = roundCurrency(Double(val))
-        case "margin_locked": entry.margin_locked = roundCurrency(Double(val))
-        case "fee": entry.fee = roundCurrency(Double(val))
-        case "margin": entry.margin = roundCurrency(Double(val))
+        case "unrealized_pnl": entry.unrealized_pnl = currency(Double(val))
+        case "margin_locked": entry.margin_locked = currency(Double(val))
+        case "fee": entry.fee = currency(Double(val))
+        case "margin": entry.margin = currency(Double(val))
+        case "formulas":
+            entry.formulas = try? JSONDecoder().decode([String: String].self, from: Data(val.utf8))
         default: break
         }
     }
@@ -3174,37 +3186,55 @@ private func fmtQuantity(_ val: Double?) -> String {
 }
 
 func serializeEntry(_ entry: FundEntry) -> String {
+    serializeRow(entry, includesFormulas: entry.formulas != nil)
+}
+
+private func serializeRow(_ entry: FundEntry, includesFormulas: Bool) -> String {
+    func currency(_ value: Double?) -> String { entry.formulas == nil ? fmtCurrency(value) : fmtQuantity(value) }
     var parts: [String] = []
     parts.append(entry.date)
-    parts.append(fmtCurrency(entry.value))
-    parts.append(fmtCurrency(entry.cash))
+    parts.append(currency(entry.value))
+    parts.append(currency(entry.cash))
     parts.append(entry.action?.rawValue ?? "")
-    parts.append(fmtCurrency(entry.amount))
+    parts.append(currency(entry.amount))
     parts.append(fmtQuantity(entry.shares))
     parts.append(fmtPrice(entry.price))
-    parts.append(fmtCurrency(entry.dividend))
-    parts.append(fmtCurrency(entry.expense))
-    parts.append(fmtCurrency(entry.cash_interest))
-    parts.append(fmtCurrency(entry.fund_size))
-    parts.append(fmtCurrency(entry.margin_available))
-    parts.append(fmtCurrency(entry.margin_borrowed))
-    parts.append(fmtCurrency(entry.margin_expense))
+    parts.append(currency(entry.dividend))
+    parts.append(currency(entry.expense))
+    parts.append(currency(entry.cash_interest))
+    parts.append(currency(entry.fund_size))
+    parts.append(currency(entry.margin_available))
+    parts.append(currency(entry.margin_borrowed))
+    parts.append(currency(entry.margin_expense))
     let notes = (entry.notes ?? "").replacingOccurrences(of: "\t", with: "\\t").replacingOccurrences(of: "\n", with: "\\n")
     parts.append(notes)
     parts.append(fmtQuantity(entry.contracts))
     parts.append(fmtPrice(entry.entry_price))
     parts.append(fmtPrice(entry.liquidation_price))
-    parts.append(fmtCurrency(entry.unrealized_pnl))
-    parts.append(fmtCurrency(entry.margin_locked))
-    parts.append(fmtCurrency(entry.fee))
-    parts.append(fmtCurrency(entry.margin))
+    parts.append(currency(entry.unrealized_pnl))
+    parts.append(currency(entry.margin_locked))
+    parts.append(currency(entry.fee))
+    parts.append(currency(entry.margin))
+    if includesFormulas {
+        // The sync merge compares serialized rows. JSON must be deterministic and
+        // must escape tabs/newlines so a calculation always occupies a single cell.
+        if let formulas = entry.formulas {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = try? encoder.encode(formulas)
+            parts.append(data.map { String(decoding: $0, as: UTF8.self) } ?? "")
+        } else {
+            parts.append("")
+        }
+    }
     return parts.joined(separator: "\t")
 }
 
 func buildTSV(_ entries: [FundEntry]) -> String {
-    var lines = [entryHeaders.joined(separator: "\t")]
+    let includesFormulas = entries.contains { $0.formulas != nil }
+    var lines = [includesFormulas ? formulaHeader : standardHeader]
     for entry in entries {
-        lines.append(serializeEntry(entry))
+        lines.append(serializeRow(entry, includesFormulas: includesFormulas))
     }
     return lines.joined(separator: "\n") + "\n"
 }

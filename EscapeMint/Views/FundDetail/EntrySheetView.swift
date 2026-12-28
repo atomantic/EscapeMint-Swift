@@ -85,6 +85,7 @@ struct EntrySheetView: View {
                     )
                 }
             }
+            .environment(\.entryDollarDecimals, model.dd)
             .navigationTitle(navigationTitleText)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

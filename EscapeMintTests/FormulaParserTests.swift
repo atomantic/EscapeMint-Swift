@@ -221,3 +221,17 @@ final class FormulaParserTests: XCTestCase {
         XCTAssertNotNil(fundIdentityValidationError(platform: "robinhood", ticker: "tq\\qq"))
     }
 }
+
+extension FormulaParserTests {
+    func testPortableSumsPreserveDuplicateAmountsAndDecimalPrecision() {
+        XCTAssertEqual(additiveComponents("=1.26+3.45+1.26"), ["1.26", "3.45", "1.26"])
+        XCTAssertEqual(additiveComponents("$1.20 + $2.00"), ["1.20", "2.00"])
+        XCTAssertEqual(portableFormula("=1.000,50+2,40", locale: Locale(identifier: "de_DE")), "=1000.50+2.40")
+        XCTAssertEqual(portableFormula("1,500+2.40", locale: Locale(identifier: "en_US")), "1500+2.40")
+        XCTAssertTrue(additiveComponents("=1+2*3").isEmpty)
+        XCTAssertTrue(additiveComponents("1+").isEmpty)
+        XCTAssertNil(portableFormula("5.52"))
+        XCTAssertNil(portableFormula("=1/0"))
+        XCTAssertEqual(signedCashFormula("=1.5*2+9/3-1", negative: true), "=-1.5*2-9/3+1")
+    }
+}

@@ -1200,7 +1200,6 @@ private struct EntryRowView: View, Equatable {
     }
 
     var body: some View {
-        #if os(iOS)
         Button {
             onEdit(entry, entryIndex)
         } label: {
@@ -1217,37 +1216,16 @@ private struct EntryRowView: View, Equatable {
             .font(.caption)
             .foregroundStyle(.textPrimary)
             .padding(.vertical, 3).padding(.horizontal, EntryTableLayout.rowInset)
+            .frame(maxWidth: .infinity, minHeight: Layout.minAccessibleTargetSize)
             .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
             .clipShape(.rect(cornerRadius: 4))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.accessiblePlain(alignment: .leading))
         .accessibleTableRow(columns: accessibleColumns, isButton: true)
-        #else
-        HStack(spacing: EntryTableLayout.columnSpacing) {
-            ForEach(columns) { col in
-                entryCell(columnId: col.id)
-                    .entryColumn(col, scale: columnScale)
-            }
-            Button {
-                onEdit(entry, entryIndex)
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .minAccessibleTarget()
-            }
-            .buttonStyle(.plain) // .minAccessibleTarget() applied
-            .accessibilityLabel("Edit Entry for \(entry.date)")
-            .frame(width: EntryTableLayout.editColumnWidth)
-        }
-        .font(.caption)
-        .foregroundStyle(.textPrimary)
-        .padding(.vertical, 3).padding(.horizontal, EntryTableLayout.rowInset)
-        .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
-        .clipShape(.rect(cornerRadius: 4))
-        .accessibleTableRow(columns: accessibleColumns, isButton: false)
-        .accessibilityAction(named: "Edit Entry for \(entry.date)") {
-            onEdit(entry, entryIndex)
-        }
+        .accessibilityHint("Edit this entry")
+        #if os(macOS)
+        .help("Edit Entry for \(entry.date)")
         #endif
     }
 

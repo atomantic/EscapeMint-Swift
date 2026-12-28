@@ -197,6 +197,7 @@ final class EntryFormModel {
             seedForCreate()
         case .edit(let original, _):
             seedForEdit(original)
+            restoreFormulas(from: original)
         }
         baselineSnapshot = currentSnapshot
     }
@@ -794,6 +795,8 @@ final class EntryFormModel {
                 let trimmed = amount.trimmingCharacters(in: .whitespaces)
                 if action == .HOLD {
                     amount = ""
+                } else if let expression = signedCashFormula(trimmed, negative: action == .WITHDRAW) {
+                    amount = expression
                 } else if !trimmed.isEmpty {
                     let unsigned = trimmed.hasPrefix("-") || trimmed.hasPrefix("+")
                         ? String(trimmed.dropFirst())
@@ -811,7 +814,8 @@ final class EntryFormModel {
                     let val = parseFormulaValue(trimmed)
                     if val < 0 {
                         action = .WITHDRAW
-                        amount = trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : cleanNum(abs(val), decimals: dd)
+                        amount = signedCashFormula(trimmed, negative: false)
+                            ?? (trimmed.hasPrefix("-") ? String(trimmed.dropFirst()) : cleanNum(abs(val), decimals: dd))
                     } else if val > 0 {
                         action = .DEPOSIT
                         amount = trimmed.hasPrefix("+") ? String(trimmed.dropFirst()) : trimmed
@@ -1043,7 +1047,7 @@ final class EntryFormModel {
             }
             if !notes.isEmpty { entry.notes = notes }
             entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
-            return entry
+            return recordingFormulas(in: entry)
         }
 
         if isDerivatives {
@@ -1067,7 +1071,7 @@ final class EntryFormModel {
                 entry.margin_borrowed = parseOptionalDerivativeValue(marginBorrowed, roundToCurrency: true)
             }
             if !notes.isEmpty { entry.notes = notes }
-            return entry
+            return recordingFormulas(in: entry)
         }
 
         let amt = isAmountActive ? roundCurrency(parseFormulaValue(amount)) : 0
@@ -1135,7 +1139,7 @@ final class EntryFormModel {
         if !finalNotes.isEmpty { entry.notes = finalNotes }
 
         entry.fund_size = computeFundSizeForEntry(entry, existingEntries: existingEntries, config: fundConfig)
-        return entry
+        return recordingFormulas(in: entry)
     }
 
     /// Builds an updated `FundEntry` for edit mode. Returns `nil` when inputs are invalid or a cash withdrawal overdraws the balance.
@@ -1201,7 +1205,7 @@ final class EntryFormModel {
                 }
             }
             updated.notes = noteText.isEmpty ? nil : noteText
-            return updated
+            return recordingFormulas(in: updated, amountOverride: amountOverride)
         }
 
         if isCash {
@@ -1216,7 +1220,11 @@ final class EntryFormModel {
             } else {
                 updated.action = nil
             }
-            updated.fund_size = cashEntry.value > 0 ? cashEntry.value : nil
+            // A receipt or notes-only edit must not replace the stored fund size
+            // (which can include reinvested interest) with the current balance.
+            if original.fund_size == nil || cashEntry.cashFundBalance != original.cashFundBalance {
+                updated.fund_size = cashEntry.value > 0 ? cashEntry.value : nil
+            }
             if isCashInterestActive {
                 let ci = roundCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
             }
@@ -1257,7 +1265,7 @@ final class EntryFormModel {
             let mbr = roundCurrency(parseFormulaValue(marginBorrowed)); updated.margin_borrowed = mbr != 0 ? mbr : nil
         }
         updated.notes = noteText.isEmpty ? nil : noteText
-        return updated
+        return recordingFormulas(in: updated, amountOverride: amountOverride)
     }
 
     // MARK: - Formatting Helpers
@@ -1301,5 +1309,95 @@ final class EntryFormModel {
 
     func formatDecimal(_ value: Double) -> String {
         String(format: "%.\(dd)f", value)
+    }
+}
+
+// MARK: - Recorded calculations
+
+extension EntryFormModel {
+    /// Match only the inputs actually saved on this kind of entry. Derived prices,
+    /// recommendations and fields cleared on HOLD must not inherit stale drafts.
+    private struct FormulaField {
+        let key: String
+        let input: ReferenceWritableKeyPath<EntryFormModel, String>
+        let total: Double?
+        let decimals: Int
+
+        func matching(_ text: String) -> String? {
+            guard let expression = portableFormula(text) else { return nil }
+            let result = roundedCurrency(parseFormulaValue(expression), decimals: decimals)
+            guard result.isFinite, result == roundedCurrency(total ?? 0, decimals: decimals) else { return nil }
+            return expression
+        }
+    }
+
+    private func formulaFields(for entry: FundEntry) -> [FormulaField] {
+        var fields: [FormulaField] = []
+        func field(_ name: String, _ path: ReferenceWritableKeyPath<EntryFormModel, String>,
+                   _ total: Double?, decimals: Int? = nil) {
+            fields.append(FormulaField(key: name, input: path, total: total, decimals: decimals ?? dd))
+        }
+        if isAmountActive {
+            let signed = isCash && entry.action == .WITHDRAW ? entry.amount.map { -abs($0) } : entry.amount
+            field("amount", \.amount, signed)
+        }
+        if isMarginActive {
+            field("margin_available", \.marginAvailable, entry.margin_available)
+            field("margin_borrowed", \.marginBorrowed, entry.margin_borrowed)
+        }
+        if isPriceActive { field("price", \.price, entry.price, decimals: 8) }
+        if isDerivatives {
+            if isContractsActive { field("contracts", \.contracts, entry.contracts, decimals: 8) }
+            if isFeeActive { field("fee", \.fee, entry.fee) }
+            field("cash", \.cashOverride, entry.cash)
+            field("margin_locked", \.marginLocked, entry.margin_locked)
+            field("unrealized_pnl", \.unrealizedPnl, entry.unrealized_pnl)
+            field("liquidation_price", \.liquidationPrice, entry.liquidation_price, decimals: 8)
+        } else {
+            field("expense", \.fee, entry.expense)
+            if isCash {
+                let change = entry.action == .WITHDRAW ? -abs(entry.amount ?? 0)
+                    : entry.action == .DEPOSIT ? abs(entry.amount ?? 0) : 0
+                field("balance_before", \.equity, entry.cashFundBalance - change)
+                field("cash_interest", \.cashInterest, entry.cash_interest)
+            } else {
+                field("value", \.equity, entry.value)
+                if isActualSharesActive { field("shares", \.shares, entry.shares, decimals: 8) }
+                if isDividendActive { field("dividend", \.dividend, entry.dividend) }
+                if isFundSizeActive { field("fund_size", \.fundSizeText, entry.fund_size) }
+                if !deposit.isEmpty || !withdrawal.isEmpty || entry.formulas?["deposit"] != nil || entry.formulas?["withdrawal"] != nil {
+                    let movement = parseDepositWithdrawal(from: entry.notes)
+                    field("deposit", \.deposit, movement.deposit, decimals: 2)
+                    field("withdrawal", \.withdrawal, movement.withdrawal, decimals: 2)
+                }
+            }
+        }
+        return fields
+    }
+
+    private func restoreFormulas(from entry: FundEntry) {
+        guard let formulas = entry.formulas else { return }
+        for field in formulaFields(for: entry) {
+            if let text = formulas[field.key], let matching = field.matching(text) {
+                self[keyPath: field.input] = matching
+            }
+        }
+    }
+
+    private func recordingFormulas(in entry: FundEntry, amountOverride: String? = nil) -> FundEntry {
+        var result = entry
+        var formulas: [String: String] = [:]
+        for field in formulaFields(for: entry) {
+            var text = self[keyPath: field.input]
+            if field.key == "amount" {
+                text = amountOverride ?? text
+                if isCash && layout == .guided {
+                    text = signedCashFormula(text, negative: action == .WITHDRAW) ?? text
+                }
+            }
+            formulas[field.key] = field.matching(text)
+        }
+        result.formulas = formulas.isEmpty ? nil : formulas
+        return result
     }
 }

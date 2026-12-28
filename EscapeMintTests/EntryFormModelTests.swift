@@ -1818,3 +1818,128 @@ final class EntryFormModelTests: XCTestCase {
         }
     }
 }
+
+extension EntryFormModelTests {
+    private func editing(_ entry: FundEntry, fund: FundData) -> EntryFormModel {
+        EntryFormModel.forEdit(entry: entry, entryIndex: 0, fundId: fund.id,
+                               fundType: fund.config.fund_type ?? .stock, fundConfig: fund.config)
+    }
+
+    func testSavedSumsReopenAsEnteredAndCanBeAmendedOrRemoved() throws {
+        let fund = stockFund()
+        for quick in [true, false] {
+            let add = EntryFormModel.forCreate(fund: fund, startInQuickLayout: quick)
+            add.action = .BUY
+            add.amount = "100 + 25"
+            add.equity = "900+100"
+            add.dividend = "=1.26+3.45"
+            add.fee = "0.05+0.05"
+            add.marginAvailable = "200+120"
+            add.deposit = "=30+50"
+            add.notes = "Settlement"
+            let entry = try XCTUnwrap(add.buildNewEntry())
+            XCTAssertEqual(entry.dividend, 4.71)
+            XCTAssertEqual(entry.expense, 0.10)
+            XCTAssertEqual(entry.notes, "Settlement | Deposit: $80.00")
+            let saved = try XCTUnwrap(readableTSV(buildTSV([entry]))?.first)
+            let edit = editing(saved, fund: fund)
+            XCTAssertFalse(edit.isDirty)
+            XCTAssertEqual(edit.dividend, "=1.26+3.45")
+            XCTAssertEqual(edit.amount, "100 + 25")
+            XCTAssertEqual(edit.equity, "900+100")
+            XCTAssertEqual(edit.marginAvailable, "200+120")
+            XCTAssertEqual(edit.fee, "0.05+0.05")
+            XCTAssertEqual(edit.deposit, "=30+50")
+            edit.notes += " checked"
+            XCTAssertEqual(edit.buildEditedEntry()?.formulas, entry.formulas)
+            edit.dividend += "+1.26"
+            let amended = try XCTUnwrap(edit.buildEditedEntry())
+            XCTAssertEqual(amended.dividend, 5.97)
+            XCTAssertEqual(amended.formulas?["dividend"], "=1.26+3.45+1.26")
+            edit.dividend = "5.97"
+            edit.fee = ""
+            edit.notes = ""
+            let simplified = try XCTUnwrap(edit.buildEditedEntry())
+            XCTAssertNil(simplified.formulas?["dividend"])
+            XCTAssertNil(simplified.formulas?["expense"])
+            XCTAssertNil(simplified.formulas?["deposit"])
+            XCTAssertEqual(simplified.formulas?["amount"], "100 + 25")
+            XCTAssertNil(simplified.expense)
+        }
+    }
+
+    func testSubcentDividendReopensAtFundPrecision() throws {
+        var fund = stockFund()
+        fund.config.dollar_decimals = 6
+        let original = FundEntry(date: "2026-01-02", value: 500, action: .HOLD)
+        let edit = editing(original, fund: fund)
+        edit.dividend = "=0.007500+0.001234"
+        let saved = try XCTUnwrap(edit.buildEditedEntry())
+        let reopened = try XCTUnwrap(readableTSV(buildTSV([saved]))?.first)
+        XCTAssertEqual(reopened.dividend, 0.008734)
+        XCTAssertEqual(editing(reopened, fund: fund).dividend, edit.dividend)
+    }
+
+    func testLegacyEntryAndStaleFormulasUseRecordedNumbers() throws {
+        let fund = stockFund()
+        var original = FundEntry(date: "2026-01-01", value: 42, action: .BUY, amount: 5, dividend: 3)
+        let edit = editing(original, fund: fund)
+        XCTAssertEqual(edit.dividend, "3")
+        XCTAssertNil(edit.buildEditedEntry()?.formulas)
+        original.formulas = ["dividend": "=3+7", "amount": "1/0", "value": "bad"]
+        let stale = editing(original, fund: fund)
+        XCTAssertEqual(stale.dividend, "3")
+        XCTAssertEqual(stale.equity, "42")
+        XCTAssertEqual(stale.amount, "5")
+        XCTAssertNil(stale.buildEditedEntry()?.formulas)
+        stale.dividend = "=1.26+"
+        XCTAssertFalse(stale.canSave)
+        stale.dividend = "=1+2"
+        let changed = try XCTUnwrap(stale.buildEditedEntry())
+        XCTAssertEqual(changed.dividend, 3)
+        XCTAssertEqual(changed.formulas, ["dividend": "=1+2"])
+        XCTAssertNotEqual(changed, original)
+        XCTAssertEqual(changed.id, original.id)
+    }
+
+    func testCashFormulaReopensWithCorrectWithdrawalDirection() throws {
+        let fund = cashFund()
+        let add = EntryFormModel.forCreate(fund: fund)
+        add.action = .WITHDRAW
+        add.amount = "=2.25+4.75"
+        add.equity = "200+300"
+        add.cashInterest = "=1.26+3.45"
+        let saved = try XCTUnwrap(add.buildNewEntry())
+        XCTAssertEqual(saved.cash, 493)
+        let edit = editing(saved, fund: fund)
+        XCTAssertEqual(edit.cashInterest, "=1.26+3.45")
+        XCTAssertEqual(edit.equity, "200+300")
+        XCTAssertEqual(edit.cashChange, -7)
+        XCTAssertEqual(edit.amount, "=-2.25-4.75")
+        XCTAssertEqual(edit.buildEditedEntry(), saved)
+        add.switchLayout(toQuick: true)
+        XCTAssertEqual(add.cashChange, -7)
+        add.switchLayout(toQuick: false)
+        XCTAssertEqual(add.amount, "=2.25+4.75")
+    }
+
+    func testDerivativesFormulaAndInactiveTradeFields() throws {
+        let fund = derivativesFund()
+        let add = EntryFormModel.forCreate(fund: fund)
+        add.action = .BUY
+        add.contracts = "1+2"
+        add.price = "1.125+2.25"
+        add.amount = "10+20"
+        add.fee = "=0.05+0.01"
+        add.dividend = "=99+1"
+        let saved = try XCTUnwrap(add.buildNewEntry())
+        XCTAssertNil(saved.formulas?["dividend"])
+        let edit = editing(saved, fund: fund)
+        XCTAssertEqual(edit.price, add.price)
+        XCTAssertEqual(edit.contracts, add.contracts)
+        XCTAssertEqual(edit.fee, add.fee)
+        edit.action = .DEPOSIT
+        let deposit = try XCTUnwrap(edit.buildEditedEntry())
+        XCTAssertEqual(deposit.formulas, ["amount": "10+20"])
+    }
+}

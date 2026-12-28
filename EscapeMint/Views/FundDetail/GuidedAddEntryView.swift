@@ -920,7 +920,8 @@ private struct GuidedStep3: View {
                     label: row.label,
                     placeholder: row.placeholder,
                     text: row.text,
-                    sign: row.sign
+                    sign: row.sign,
+                    quantity: row.id == "shares"
                 )
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)

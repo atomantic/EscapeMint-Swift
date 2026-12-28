@@ -46,7 +46,7 @@ struct FundEditorOverlay: ViewModifier {
                         editor.panel
                             .frame(width: FundEditor.width(in: proxy.size.width), height: proxy.size.height)
                             .background(.regularMaterial)
-                            .overlay(alignment: .leading) { Divider() }
+                            .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
                             .shadow(color: .black.opacity(0.16), radius: 16, x: -4)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .accessibilityAddTraits(.isModal)
