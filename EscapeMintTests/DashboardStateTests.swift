@@ -379,6 +379,52 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertTrue(loaded.didResolve)
     }
 
+    // MARK: - Allocation Chart Empty States & Table Columns
+
+    func testAllocationChartsProduceEmptySlicesForZeroValueActiveFunds() {
+        let zeroValueEntries = [FundEntry(date: "2026-01-01", value: 0, action: .SELL, amount: 1000)]
+        let zeroFund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility),
+            entries: zeroValueEntries
+        )
+        let summaries = [FundSummary(zeroFund, asOfDate: "2026-01-15")]
+
+        XCTAssertTrue(FundAllocationChart.makeSlices(from: summaries).isEmpty)
+        XCTAssertTrue(PlatformAllocationChart.makeSlices(from: summaries).isEmpty)
+        XCTAssertTrue(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 0,
+            marginAvailable: 0,
+            marginBorrowed: 0
+        ))
+        XCTAssertFalse(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 0,
+            marginAvailable: 500,
+            marginBorrowed: 0
+        ))
+        XCTAssertFalse(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 1,
+            marginAvailable: 0,
+            marginBorrowed: 0
+        ))
+
+        XCTAssertFalse(AllocationChartEmptyState.message.isEmpty)
+        XCTAssertEqual(
+            AllocationChartEmptyState.accessibilityLabel(for: "Fund Allocation"),
+            "Fund Allocation. \(AllocationChartEmptyState.message)"
+        )
+    }
+
+    @MainActor
+    func testDashboardTableColumnsSpellOutRealizedAndLiquidAPY() {
+        let labels = DashboardView.fundTableColumnSpecs.map(\.label)
+        XCTAssertTrue(labels.contains("Realized APY"))
+        XCTAssertTrue(labels.contains("Liquid APY"))
+        XCTAssertFalse(labels.contains("R.APY"))
+        XCTAssertFalse(labels.contains("L.APY"))
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
