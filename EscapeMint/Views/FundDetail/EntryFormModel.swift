@@ -864,9 +864,11 @@ final class EntryFormModel {
         return entry
     }
 
-    /// Builds an updated `FundEntry` for edit mode. Returns `nil` when a cash withdrawal overdraws the balance.
+    /// Builds an updated `FundEntry` for edit mode. Returns `nil` when inputs are invalid or a cash withdrawal overdraws the balance.
     func buildEditedEntry(amountOverride: String? = nil, notesOverride: String? = nil) -> FundEntry? {
         guard case .edit(let original, _) = mode else { return nil }
+        guard canSave else { return nil }
+        if let amountOverride, !isValidFormulaInput(amountOverride) { return nil }
         let amtText = amountOverride ?? amount
         let noteText = notesOverride ?? notes
         var updated = original
@@ -892,7 +894,17 @@ final class EntryFormModel {
             updated.value = roundCurrency(parseFormulaValue(equity))
             // The picker shows an entry without an action as HOLD; don't turn it into one.
             updated.action = original.action == nil && action == .HOLD ? nil : action
-            let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt != 0 ? amt : nil
+            if action == .HOLD {
+                if let amountOverride {
+                    let amt = roundCurrency(parseFormulaValue(amountOverride))
+                    updated.amount = amt != 0 ? amt : nil
+                } else {
+                    updated.amount = original.amount
+                }
+            } else {
+                let amt = roundCurrency(parseFormulaValue(amtText))
+                updated.amount = amt != 0 ? amt : nil
+            }
             if isSharesActive {
                 let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
             }

@@ -562,6 +562,77 @@ final class FormValidationTests: XCTestCase {
     }
 
     @MainActor
+    func testEditHoldToggleToBuyAndBackPreservesExactOriginalAmount() throws {
+        let cases: [(Double, String)] = [
+            (-25, "signed negative"),
+            (250, "positive"),
+            (-25.125, "signed negative with extra precision"),
+            (250.3456, "positive with extra precision"),
+        ]
+
+        for (originalAmount, label) in cases {
+            let entry = FundEntry(
+                date: "2026-01-01",
+                value: 1000,
+                action: .HOLD,
+                amount: originalAmount,
+                notes: "Original"
+            )
+            let model = EntryFormModel.forEdit(
+                entry: entry,
+                entryIndex: 0,
+                fundId: "robinhood-tqqq",
+                fundType: .stock,
+                fundConfig: FundConfig(fund_type: .stock, dollar_decimals: 2)
+            )
+
+            // Toggle HOLD -> BUY, type invalid text, return to HOLD: exact original.amount is preserved.
+            model.action = .BUY
+            model.amount = "bad-amt"
+            XCTAssertFalse(model.canSave, "Invalid BUY amount must block Save (\(label))")
+            XCTAssertNil(model.buildEditedEntry(), "Invalid BUY edit must not build (\(label))")
+
+            model.action = .HOLD
+            model.notes = "Updated after invalid"
+            XCTAssertEqual(model.amount, "bad-amt", "Stale text stays preserved for toggle-back (\(label))")
+            XCTAssertTrue(model.canSave, "Disabled HOLD amount must not block Save (\(label))")
+            let afterInvalid = try XCTUnwrap(model.buildEditedEntry())
+            XCTAssertEqual(afterInvalid.action, .HOLD)
+            XCTAssertEqual(afterInvalid.amount, originalAmount, "Exact original.amount must survive invalid stale text (\(label))")
+            XCTAssertEqual(afterInvalid.notes, "Updated after invalid")
+
+            // Toggle HOLD -> BUY, type valid stale number "999", return to HOLD: exact original.amount is preserved.
+            model.action = .BUY
+            model.amount = "999"
+            XCTAssertTrue(model.canSave)
+
+            model.action = .HOLD
+            model.notes = "Updated after 999"
+            XCTAssertEqual(model.amount, "999")
+            XCTAssertTrue(model.canSave)
+            let afterStaleValid = try XCTUnwrap(model.buildEditedEntry())
+            XCTAssertEqual(afterStaleValid.action, .HOLD)
+            XCTAssertEqual(afterStaleValid.amount, originalAmount, "Exact original.amount must survive stale 999 (\(label))")
+            XCTAssertEqual(afterStaleValid.notes, "Updated after 999")
+        }
+
+        // Explicit amountOverride on HOLD still applies valid overrides and rejects invalid overrides.
+        let overrideEntry = FundEntry(date: "2026-01-01", value: 1000, action: .HOLD, amount: -25)
+        let overrideModel = EntryFormModel.forEdit(
+            entry: overrideEntry,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        XCTAssertNil(overrideModel.buildEditedEntry(amountOverride: "bad-amt"))
+        let savedOverride = try XCTUnwrap(overrideModel.buildEditedEntry(amountOverride: "-25", notesOverride: "Override"))
+        XCTAssertEqual(savedOverride.action, .HOLD)
+        XCTAssertEqual(savedOverride.amount, -25)
+        XCTAssertEqual(savedOverride.notes, "Override")
+    }
+
+    @MainActor
     func testFormValidationBannerAnnouncementMessageFormatsItems() {
         let emptyBanner = FormValidationBanner(message: nil, actionTitle: "Expand Optional") {}
         XCTAssertNil(emptyBanner.announcementMessage)
