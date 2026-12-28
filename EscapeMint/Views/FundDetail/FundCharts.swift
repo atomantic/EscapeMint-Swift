@@ -101,42 +101,6 @@ struct DualSeriesChartMetadata: Equatable {
     }
 }
 
-struct PLChartMetadata: Equatable {
-    let hasNegative: Bool
-    let domain: ClosedRange<Double>
-
-    init(points: [PLPoint], bounds: ChartBounds?) {
-        let meta = DualSeriesChartMetadata(
-            points: points,
-            bounds: bounds,
-            isPercent: false,
-            primary: \.realized,
-            secondary: \.liquid
-        )
-        self.hasNegative = meta.hasNegative
-        self.domain = meta.domain
-    }
-}
-
-struct APYChartMetadata: Equatable {
-    let hasNegative: Bool
-    let effectiveBounds: ChartBounds?
-    let domain: ClosedRange<Double>
-
-    init(points: [APYPoint], bounds: ChartBounds?) {
-        let meta = DualSeriesChartMetadata(
-            points: points,
-            bounds: bounds,
-            isPercent: true,
-            primary: \.realizedAPY,
-            secondary: \.liquidAPY
-        )
-        self.hasNegative = meta.hasNegative
-        self.effectiveBounds = meta.effectiveBounds
-        self.domain = meta.domain
-    }
-}
-
 // MARK: - Chart Views
 
 struct ValueChartView: View {

@@ -461,14 +461,34 @@ func cashEntriesAfterTradeEdit(
 
 // MARK: - Live Recommendation
 
-/// `fund`'s state with a user-supplied current equity in place of the last recorded value,
-/// so guided entry can recommend an action before the user records it. Cross-fund cash
-/// (for `manage_cash=false` funds) is resolved by the caller.
-func fundStateForLiveEquity(fund: FundData, currentEquity: Double, externalCashAvailable: Double?) -> FundState {
-    var state = computeFundMetricsForFund(fund, asOfDate: todayString()).state
-    state.setActualValue(currentEquity)
+/// Compute `fund`'s base state as of `asOfDate` for live-equity recommendations,
+/// applying `externalCashAvailable` when the fund does not manage its own cash.
+func baseFundStateForLiveEquity(
+    fund: FundData,
+    externalCashAvailable: Double?,
+    asOfDate: String = todayString()
+) -> FundState {
+    var state = computeFundMetricsForFund(fund, asOfDate: asOfDate).state
     if !fund.config.managesOwnCash {
         state.cashAvailableUsd = externalCashAvailable ?? 0
     }
     return state
+}
+
+/// Apply a user-supplied `currentEquity` to a precomputed base `FundState` in O(1) time.
+func fundStateForLiveEquity(baseState: FundState, currentEquity: Double) -> FundState {
+    var state = baseState
+    state.setActualValue(currentEquity)
+    return state
+}
+
+/// `fund`'s state with a user-supplied current equity in place of the last recorded value,
+/// so guided entry can recommend an action before the user records it. Cross-fund cash
+/// (for `manage_cash=false` funds) is resolved by the caller.
+func fundStateForLiveEquity(fund: FundData, currentEquity: Double, externalCashAvailable: Double?) -> FundState {
+    let baseState = baseFundStateForLiveEquity(
+        fund: fund,
+        externalCashAvailable: externalCashAvailable
+    )
+    return fundStateForLiveEquity(baseState: baseState, currentEquity: currentEquity)
 }

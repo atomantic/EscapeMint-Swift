@@ -46,10 +46,9 @@ struct BacktestPreparedData: Sendable {
             let daysElapsed = daysBetween(firstDate, e.date)
             let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
 
-            let unrealized = e.equity - max(0, e.invested)
-            let soldCostBasis = e.totalInvested - e.invested
-            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
-            let liquid = e.fundSize - initialCash
+            let unrealized = e.unrealized
+            let realized = e.realized
+            let liquid = (e.equity + e.cash) - initialCash
 
             let lAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
             let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0

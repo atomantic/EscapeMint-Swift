@@ -19,6 +19,9 @@ struct WidgetSnapshot: Codable, Sendable {
     let totalFunds: Int?
     let actionableCount: Int
     let topFunds: [WidgetFundSnapshot]
+    /// Optional for backward compatibility with App Group snapshots written before
+    /// the portfolio-wide top performer was stored separately from `topFunds`.
+    let topPerformer: WidgetFundSnapshot?
     let updatedAt: Date
 
     init(
@@ -29,6 +32,7 @@ struct WidgetSnapshot: Codable, Sendable {
         totalFunds: Int? = nil,
         actionableCount: Int,
         topFunds: [WidgetFundSnapshot],
+        topPerformer: WidgetFundSnapshot? = nil,
         updatedAt: Date
     ) {
         self.totalValue = totalValue
@@ -38,6 +42,7 @@ struct WidgetSnapshot: Codable, Sendable {
         self.totalFunds = totalFunds
         self.actionableCount = actionableCount
         self.topFunds = topFunds
+        self.topPerformer = topPerformer
         self.updatedAt = updatedAt
     }
 
@@ -63,6 +68,7 @@ struct WidgetSnapshot: Codable, Sendable {
             && totalFunds == other.totalFunds
             && actionableCount == other.actionableCount
             && topFunds == other.topFunds
+            && topPerformer == other.topPerformer
     }
 }
 
