@@ -270,7 +270,7 @@ struct PlatformsView: View {
                 .buttonStyle(.plain)
                 .focused($focusedPlatformCard, equals: info.name)
                 #else
-                NavigationLink(destination: PlatformDetailView(platform: info.name)) {
+                NavigationLink(value: PlatformDestination(platform: info.name)) {
                     platformCardContent(info)
                 }
                 .buttonStyle(.plain)
@@ -578,12 +578,34 @@ struct PlatformsView: View {
 #if DEBUG
 #Preview("Platforms") {
     PreviewData.seedStore()
-    return NavigationStack { PlatformsView() }
+    return NavigationStack {
+        PlatformsView()
+            .navigationDestination(for: PlatformDestination.self) { destination in
+                PlatformDetailView(platform: destination.platform)
+            }
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
 }
 
 #Preview("Platforms — Dark") {
     PreviewData.seedStore()
-    return NavigationStack { PlatformsView() }
-        .preferredColorScheme(.dark)
+    return NavigationStack {
+        PlatformsView()
+            .navigationDestination(for: PlatformDestination.self) { destination in
+                PlatformDetailView(platform: destination.platform)
+            }
+            .navigationDestination(for: FundDestination.self) { destination in
+                FundDetailView(
+                    fundId: destination.fundId,
+                    autoShowAddEntry: destination.autoShowAddEntry
+                )
+            }
+    }
+    .preferredColorScheme(.dark)
 }
 #endif
