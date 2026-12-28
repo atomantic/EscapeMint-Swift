@@ -161,8 +161,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let resolveGate: BatchPersistenceGate?
         let cloudEnabled: Bool
         let failRenames: Bool
+        let failConfigUpdates: Bool
         /// Holds a failing rename, and makes every later directory read fail.
         let renameGate: BatchPersistenceGate?
+        let configUpdateGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
         let entryReadDelay: TimeInterval
@@ -173,10 +175,14 @@ final class FundDataStoreInjectionTests: XCTestCase {
              cloudEnabled: Bool = false, readGate: DispatchSemaphore? = nil,
              downloadRequested: XCTestExpectation? = nil, failRenames: Bool = false,
              renameGate: BatchPersistenceGate? = nil,
+             failConfigUpdates: Bool = false,
+             configUpdateGate: BatchPersistenceGate? = nil,
              entryReadDelay: TimeInterval = 0,
              unreadableEntryIds: Set<String> = []) {
             self.failRenames = failRenames
+            self.failConfigUpdates = failConfigUpdates
             self.renameGate = renameGate
+            self.configUpdateGate = configUpdateGate
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
             self.resolveGate = resolveGate
@@ -393,7 +399,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         @discardableResult
         func updateConfig(fundId: String, config: FundConfig) async throws -> Bool {
-            lock.withLock { state in
+            if let configUpdateGate { await configUpdateGate.hold() }
+            if failConfigUpdates { throw CocoaError(.fileWriteOutOfSpace) }
+            return lock.withLock { state in
                 state.events.append("updateConfig")
                 guard state.funds[fundId] != nil else { return false }
                 state.funds[fundId]?.config = config
@@ -1264,5 +1272,124 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 XCTAssertEqual(loaded.entries, seeded.entries)
             }
         }
+    }
+
+    // MARK: - Durable Fund Status Reopen
+
+    func testSetFundStatusFailedWriteKeepsClosedFundClosedAndActionsDisabled() async throws {
+        var closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        closedConfig.target_apy = 0.25
+        let fund = FundData(platform: "fakestore", ticker: "closed", config: closedConfig, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failConfigUpdates: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let revisionBefore = store.revision
+        let versionBefore = store.contentVersion(for: fund.id)
+        XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+
+        let ok = await store.setFundStatus(fundId: fund.id, status: .active)
+
+        XCTAssertFalse(ok)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .closed)
+        XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.revision, revisionBefore)
+        XCTAssertEqual(store.contentVersion(for: fund.id), versionBefore)
+        XCTAssertTrue(store.hasSyncedSummaries)
+    }
+
+    func testSetFundStatusKeepsControlsClosedUntilPersistenceConfirmedThenEnablesActions() async throws {
+        let closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        let fund = FundData(platform: "fakestore", ticker: "reopen", config: closedConfig, entries: sampleEntries())
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], configUpdateGate: gate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let reopenTask = Task { await store.setFundStatus(fundId: fund.id, status: .active) }
+        await gate.waitUntilHeld()
+
+        // While persistence is still in flight, memory and summaries must stay closed.
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.config.status, .closed)
+        XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+
+        await gate.release()
+        let ok = await reopenTask.value
+
+        XCTAssertTrue(ok)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+        XCTAssertEqual(store.summary(byId: fund.id)?.fund.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+        XCTAssertTrue(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+    }
+
+    func testViewModelReopenFailingWriteKeepsFundClosedAndReturnsErrorBanner() async throws {
+        let closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        let fund = FundData(platform: "fakestore", ticker: "failvm", config: closedConfig, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failConfigUpdates: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let viewModel = FundDetailViewModel()
+        viewModel.updateScope(fundId: fund.id)
+
+        let banner = await viewModel.reopenFund(fund, in: store)
+
+        XCTAssertFalse(viewModel.isReopening)
+        XCTAssertEqual(banner?.severity, .error)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertFalse(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+    }
+
+    func testViewModelReopenSuccessPersistsAndEnablesActions() async throws {
+        let closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        let fund = FundData(platform: "fakestore", ticker: "okvm", config: closedConfig, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let viewModel = FundDetailViewModel()
+        viewModel.updateScope(fundId: fund.id)
+
+        let banner = await viewModel.reopenFund(fund, in: store)
+
+        XCTAssertFalse(viewModel.isReopening)
+        XCTAssertEqual(banner?.severity, .success)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+        XCTAssertTrue(FundDetailView.canTakeAction(status: store.fund(byId: fund.id)?.config.status))
+    }
+
+    func testViewModelReopenScopesAsyncCompletionWhenSelectionChanges() async throws {
+        let closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        let fundA = FundData(platform: "fakestore", ticker: "alpha", config: closedConfig, entries: sampleEntries())
+        let fundB = FundData(platform: "fakestore", ticker: "beta", config: closedConfig, entries: sampleEntries())
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fundA, fundB], configUpdateGate: gate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let viewModel = FundDetailViewModel()
+        viewModel.updateScope(fundId: fundA.id)
+
+        let reopenA = Task { await viewModel.reopenFund(fundA, in: store)?.message }
+        await gate.waitUntilHeld()
+        XCTAssertTrue(viewModel.isReopening)
+
+        // Selection changes away from fundA while its disk write is still in flight.
+        viewModel.updateScope(fundId: fundB.id)
+        XCTAssertFalse(viewModel.isReopening)
+
+        await gate.release()
+        let bannerMessageA = await reopenA.value
+
+        XCTAssertNil(bannerMessageA, "Stale reopen completion from previous fund must not emit a banner on the new selection")
+        XCTAssertFalse(viewModel.isReopening)
+        XCTAssertEqual(store.fund(byId: fundA.id)?.config.status, .active)
+        XCTAssertEqual(store.fund(byId: fundB.id)?.config.status, .closed)
     }
 }

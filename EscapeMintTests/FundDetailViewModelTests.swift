@@ -370,6 +370,33 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertEqual(reopened.dollar_decimals, 4)
     }
 
+    func testShouldApplyReopenCompletionChecksGenerationAndFundIdentity() {
+        XCTAssertTrue(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: "broker-a"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 3,
+            currentFundId: "broker-a"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: "broker-b"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: nil
+        ))
+    }
+
     // MARK: - Helpers
 
     private func derivativesUnrealizedEntries() -> [FundEntry] {

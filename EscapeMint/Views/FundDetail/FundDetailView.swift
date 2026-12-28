@@ -24,7 +24,6 @@ struct FundDetailView: View {
     @State private var showStats = true
     @State private var isRecalculating = false
     @State private var showReopenConfirm = false
-    @State private var isReopening = false
     @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @State private var viewModel = FundDetailViewModel()
@@ -102,7 +101,11 @@ struct FundDetailView: View {
             // A still-pending auto-open belonged to the previous fund.
             pendingAutoShowAddEntry = false
             showReopenConfirm = false
-            isReopening = false
+            viewModel.updateScope(fundId: newId)
+        }
+        .onChange(of: activeFundId, initial: true) { _, newId in
+            showReopenConfirm = false
+            viewModel.updateScope(fundId: newId)
         }
         // Waits for the fund to load so the sheet is never blank.
         .onChange(of: fund != nil, initial: true) { _, hasFund in
@@ -186,14 +189,14 @@ struct FundDetailView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.accessiblePlain)
-                    if fund.config.status == .closed {
+                    if !Self.canTakeAction(status: fund.config.status) {
                         Button { showReopenConfirm = true } label: {
                             Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
                                 .font(.callout).fontWeight(.medium)
                                 .foregroundStyle(.mint)
                         }
                         .buttonStyle(.accessiblePlain)
-                        .disabled(isReopening)
+                        .disabled(viewModel.isReopening)
                     } else {
                         Button { showAddEntry = true } label: {
                             Label("Take Action", systemImage: "plus.circle.fill")
@@ -246,7 +249,7 @@ struct FundDetailView: View {
         .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .overlay(alignment: .bottom) {
-            if fund.config.status == .closed {
+            if !Self.canTakeAction(status: fund.config.status) {
                 Button { showReopenConfirm = true } label: {
                     Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
                         .font(.callout).fontWeight(.semibold)
@@ -255,7 +258,7 @@ struct FundDetailView: View {
                         .background(Color.accentFill)
                         .clipShape(.rect(cornerRadius: 20))
                 }
-                .disabled(isReopening)
+                .disabled(viewModel.isReopening)
                 .padding(.bottom, 16)
             } else {
                 Button { showAddEntry = true } label: {
@@ -693,26 +696,9 @@ struct FundDetailView: View {
     }
 
     private func reopenFund(_ fund: FundData) {
-        guard !isReopening else { return }
-        isReopening = true
-        let updatedConfig = Self.reopenedConfig(from: fund.config)
-        let ticker = fund.ticker.uppercased()
-        let targetFundId = fund.id
         Task {
-            let ok = await store.updateConfig(fundId: targetFundId, config: updatedConfig)
-            isReopening = false
-            if ok {
-                presentBanner(BannerMessage(
-                    message: "Reopened \(ticker).",
-                    severity: .success
-                ))
-            } else {
-                let errorMessage = store.lastDiskWriteError ?? "Couldn't reopen \(ticker). Please try again."
-                presentBanner(BannerMessage(
-                    message: errorMessage,
-                    severity: .error,
-                    copyText: errorMessage
-                ))
+            if let banner = await viewModel.reopenFund(fund, in: store) {
+                presentBanner(banner)
             }
         }
     }

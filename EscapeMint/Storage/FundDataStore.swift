@@ -98,8 +98,12 @@ final class FundDataStore {
     private var pendingPersistenceCount = 0
     private var persistenceWaiters: [CheckedContinuation<Void, Never>] = []
 
-    private func beginPersistedMutation() -> Int {
+    private func beginPersistenceBarrier() {
         pendingPersistenceCount += 1
+    }
+
+    private func beginPersistedMutation() -> Int {
+        beginPersistenceBarrier()
         return beginMutation()
     }
 
@@ -1345,6 +1349,44 @@ final class FundDataStore {
         }
         await recomputeCommittedState(generation: generation)
         return wroteSuccessfully
+    }
+
+    /// Durably updates a fund's status (`active` / `closed`). Unlike optimistic
+    /// mutations, in-memory `funds` and derived `summaries` are only updated after
+    /// disk persistence succeeds, so a failed write never leaves a closed fund
+    /// looking active in memory. Returns `true` when the status change persisted.
+    @discardableResult
+    func setFundStatus(fundId: String, status: FundStatus) async -> Bool {
+        guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
+        var updatedConfig = currentFund.config
+        updatedConfig.status = status
+
+        beginPersistenceBarrier()
+        defer { finishPersistedMutation() }
+
+        do {
+            let wrote = try await store.updateConfig(fundId: fundId, config: updatedConfig)
+            if !wrote {
+                // Re-read after the suspension: a concurrent delete must not be
+                // recreated, while a not-yet-written fund should be materialized whole.
+                guard var committedFund = funds.first(where: { $0.id == fundId }) else {
+                    return false
+                }
+                committedFund.config.status = status
+                try await store.writeFund(committedFund)
+            }
+        } catch {
+            recordDiskError("updating fund status", error)
+            return false
+        }
+
+        ICloudSyncMonitor.shared.markLocalWrite()
+        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
+        let generation = beginMutation()
+        funds[idx].config.status = status
+        bumpFundVersion(fundId)
+        await recomputeCommittedState(generation: generation)
+        return true
     }
 
     // MARK: - Advanced Tools (Recalculate / Interpolate)
