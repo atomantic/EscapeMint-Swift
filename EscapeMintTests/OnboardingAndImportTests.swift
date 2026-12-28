@@ -261,23 +261,136 @@ final class OnboardingAndImportTests: XCTestCase {
 
     func testValidateInvalidBackupJSONShowsFailureAndDisablesRestore() async {
         let backupURL = URL(filePath: "/tmp/escapemint-backup-corrupt.json", directoryHint: .notDirectory)
+        var retriedModes: [PortfolioImportPickerMode] = []
         let coordinator = PortfolioImportCoordinator(
             operations: .init(
                 backupJSONFundCount: { _ in throw MockImportError.unreadableBackup },
                 importFromBackupJSON: { _, _ in 0 },
                 importFromDirectory: { _ in 0 },
                 currentFundCount: { 1 }
-            )
+            ),
+            activity: DataActivityTracker(),
+            presentPicker: { mode in
+                retriedModes.append(mode)
+            }
         )
 
+        coordinator.pickerMode = .backupOrFolder
         coordinator.pendingBackupImportURL = backupURL
         await coordinator.validateBackupImport(from: backupURL)
 
-        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
         XCTAssertFalse(coordinator.canConfirmRestore)
-        XCTAssertTrue(coordinator.pendingBackupCountFailed)
+        XCTAssertFalse(coordinator.pendingBackupCountFailed)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
         XCTAssertNil(coordinator.pendingBackupFundCount)
-        XCTAssertTrue(coordinator.restoreBackupMessage.contains("can't be read"))
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.bannerMessage?.copyText, coordinator.bannerMessage?.message)
+        XCTAssertEqual(coordinator.bannerMessage?.retryLabel, "Retry")
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Invalid backup JSON") == true)
+        XCTAssertNotNil(coordinator.bannerMessage?.onRetry)
+
+        coordinator.bannerMessage?.onRetry?()
+        XCTAssertEqual(retriedModes, [.backupOrFolder])
+    }
+
+    func testFileImporterNonCancellationFailureSurfacesPersistentErrorBannerWithRetry() {
+        var retriedModes: [PortfolioImportPickerMode] = []
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 0 },
+                importFromBackupJSON: { _, _ in 0 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            ),
+            activity: DataActivityTracker(),
+            presentPicker: { mode in
+                retriedModes.append(mode)
+            }
+        )
+
+        coordinator.pickerMode = .backupOrFolder
+        coordinator.beginFileImporterPresentation()
+        let permissionError = NSError(
+            domain: NSCocoaErrorDomain,
+            code: NSFileReadNoPermissionError,
+            userInfo: [NSLocalizedDescriptionKey: "You don’t have permission to view this file."]
+        )
+        coordinator.handleFileImporterResult(.failure(permissionError))
+
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .error)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertEqual(coordinator.bannerMessage?.copyLabel, "Copy Error")
+        XCTAssertEqual(coordinator.bannerMessage?.copyText, coordinator.bannerMessage?.message)
+        XCTAssertEqual(coordinator.bannerMessage?.retryLabel, "Retry")
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("permission") == true)
+        XCTAssertNotNil(coordinator.bannerMessage?.onRetry)
+
+        let bannerCoordinator = BannerCoordinator()
+        ContentView.reconcileImportBanner(coordinator: bannerCoordinator, importCoordinator: coordinator)
+        XCTAssertEqual(bannerCoordinator.activeBanner?.severity, .error)
+        XCTAssertEqual(bannerCoordinator.activeBanner?.isPersistent, true)
+        XCTAssertEqual(bannerCoordinator.activeBanner?.copyLabel, "Copy Error")
+        XCTAssertEqual(bannerCoordinator.activeBanner?.copyText, coordinator.bannerMessage?.copyText)
+        XCTAssertNotNil(bannerCoordinator.activeBanner?.onRetry)
+
+        bannerCoordinator.activeBanner?.onRetry?()
+        XCTAssertEqual(retriedModes, [.backupOrFolder])
+    }
+
+    func testFileImporterCancellationErrorsAreIgnored() {
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in 0 },
+                importFromBackupJSON: { _, _ in 0 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        coordinator.beginFileImporterPresentation()
+        coordinator.handleFileImporterResult(.failure(CancellationError()))
+        XCTAssertNil(coordinator.bannerMessage)
+
+        coordinator.beginFileImporterPresentation()
+        let cocoaCancel = NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+        coordinator.handleFileImporterResult(.failure(cocoaCancel))
+        XCTAssertNil(coordinator.bannerMessage)
+    }
+
+    func testStaleFileImporterAndValidationFailuresAreIgnored() async {
+        let backupURL = URL(filePath: "/tmp/escapemint-backup-stale-error.json", directoryHint: .notDirectory)
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                backupJSONFundCount: { _ in throw MockImportError.unreadableBackup },
+                importFromBackupJSON: { _, _ in 0 },
+                importFromDirectory: { _ in 0 },
+                currentFundCount: { 0 }
+            )
+        )
+
+        // Stale fileImporter failure after lock/unlock must be ignored.
+        coordinator.beginFileImporterPresentation()
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        coordinator.handleFileImporterResult(.failure(MockImportError.unreadableBackup))
+        XCTAssertNil(coordinator.bannerMessage)
+
+        // Stale validation failure after cancel/lock must be ignored.
+        let staleToken = coordinator.beginBackupValidation(for: backupURL)
+        coordinator.cancelPendingBackupImport()
+        await coordinator.validateBackupImport(from: backupURL, token: staleToken)
+        XCTAssertNil(coordinator.bannerMessage)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+    }
+
+    func testSettingsDataImportUsesUnifiedBackupOrFolderMode() {
+        XCTAssertEqual(SettingsView.dataImportPickerMode, .backupOrFolder)
+        XCTAssertEqual(SettingsView.dataImportPickerMode.allowedContentTypes, [.json, .folder])
+        XCTAssertTrue(SettingsView.dataImportButtonTitle.localizedCaseInsensitiveContains("folder"))
+        XCTAssertTrue(SettingsView.dataImportButtonTitle.localizedCaseInsensitiveContains("backup"))
     }
 
     func testValidateEmptyBackupJSONDisablesRestore() async {
@@ -1046,5 +1159,69 @@ final class OnboardingAndImportTests: XCTestCase {
         let cancelOutcome = try await cancelCoordinator.exportBackup()
         XCTAssertEqual(cancelOutcome, .cancelled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path(percentEncoded: false)))
+    }
+
+    func testSettingsLockDismissesBackupShareItemAndDeletesTemporaryFile() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-share-lock-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-share.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+
+        var shareItem: BackupShareItem? = BackupShareItem(url: tempBackupURL)
+
+        // Unlocked state leaves share item and file untouched.
+        SettingsView.clearShareItemOnLock(isLocked: false, shareItem: &shareItem)
+        XCTAssertNotNil(shareItem)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+
+        // Locking clears share item immediately and deletes the temporary export file.
+        SettingsView.clearShareItemOnLock(isLocked: true, shareItem: &shareItem)
+        XCTAssertNil(shareItem)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testPrepareShareBackupBlockedByLockDeletesTemporaryFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-share-io-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-inflight.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+
+        let ioStarted = ImportGate()
+        let ioRelease = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: {
+                    await ioStarted.open()
+                    await ioRelease.wait()
+                    return tempBackupURL
+                },
+                writeBackupAtomically: { _, _ in },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked }
+        )
+
+        let exportTask = Task {
+            try await coordinator.prepareShareBackup()
+        }
+
+        await ioStarted.wait()
+        state.isUnlocked = false
+        coordinator.setPresentationSuppressed(true)
+        await ioRelease.open()
+
+        let item = try await exportTask.value
+        XCTAssertNil(item)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 }
