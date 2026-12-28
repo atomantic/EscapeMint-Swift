@@ -126,7 +126,7 @@ final class PortfolioImportCoordinator {
                 try await FundDataStore.shared.importFromDirectory(url)
             },
             currentFundCount: {
-                await FundDataStore.shared.dataStats().fundCount
+                await FundDataStore.shared.currentFundCount()
             }
         )
     }

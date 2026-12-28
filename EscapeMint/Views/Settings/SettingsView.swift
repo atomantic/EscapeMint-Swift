@@ -46,6 +46,32 @@ struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
     #endif
 
+    private struct StatsRefreshKey: Equatable {
+        let revision: Int
+        let isICloud: Bool
+        #if os(iOS)
+        let selectedTab: SettingsTab
+        #endif
+    }
+
+    @State private var lastStatsRevision: Int?
+
+    private var statsRefreshKey: StatsRefreshKey {
+        #if os(iOS)
+        StatsRefreshKey(revision: store.revision, isICloud: store.isICloud, selectedTab: selectedTab)
+        #else
+        StatsRefreshKey(revision: store.revision, isICloud: store.isICloud)
+        #endif
+    }
+
+    private var shouldRefreshDataStats: Bool {
+        #if os(iOS)
+        selectedTab == .data
+        #else
+        true
+        #endif
+    }
+
     private var isAppLocked: Bool {
         auth.isEnabled && !auth.isUnlocked
     }
@@ -53,9 +79,16 @@ struct SettingsView: View {
     var body: some View {
         tabContainer
             .task { await notifications.checkAuthorization() }
-            .task(id: store.revision) { await refreshStats() }
+            .task(id: statsRefreshKey) {
+                guard store.hasSyncedSummaries else { return }
+                await refreshStats()
+            }
             .onAppear {
-                importCoordinator.onImportCompleted = { await refreshStats() }
+                importCoordinator.onImportCompleted = {
+                    if store.revision == lastStatsRevision {
+                        await refreshStats()
+                    }
+                }
             }
             .onChange(of: isAppLocked, initial: true) { _, locked in
                 exportCoordinator.setPresentationSuppressed(locked)
@@ -63,7 +96,6 @@ struct SettingsView: View {
             .onDisappear {
                 exportCoordinator.invalidateActiveExport()
             }
-            .onChange(of: store.isICloud) { Task { await refreshStats() } }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
                     Task { await notifications.checkAuthorization() }
@@ -543,8 +575,11 @@ struct SettingsView: View {
 
     private func syncWithICloud() {
         Task {
+            let revisionBefore = store.revision
             await ICloudSyncMonitor.shared.syncNow()
-            await refreshStats()
+            if store.revision == revisionBefore {
+                await refreshStats()
+            }
             let message = ICloudSyncMonitor.manualSyncStatusMessage(
                 readError: store.readError,
                 unreadableFundCount: store.unreadableFundIds.count,
@@ -575,10 +610,15 @@ struct SettingsView: View {
     }
 
     private func refreshStats() async {
+        guard shouldRefreshDataStats else { return }
+        let revisionAtStart = store.revision
         let stats = await FundDataStore.shared.dataStats()
+        let testCount = await FundDataStore.shared.testFundCount()
+        guard !Task.isCancelled else { return }
         fundCount = stats.fundCount
         dataSize = stats.formattedSize
-        testFundCount = await FundDataStore.shared.testFundCount()
+        testFundCount = testCount
+        lastStatsRevision = revisionAtStart
     }
 
     private func handleWelcomeDismiss() {
@@ -671,9 +711,12 @@ struct SettingsView: View {
 
     private func executeLoadTestData() async {
         do {
+            let revisionBefore = store.revision
             let count = try await FundDataStore.shared.loadTestData()
             UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-            await refreshStats()
+            if store.revision == revisionBefore {
+                await refreshStats()
+            }
             presentBanner("Created \(count) test \(count == 1 ? "fund" : "funds") with simulated DCA history", severity: .success)
         } catch {
             presentBanner(
@@ -690,8 +733,11 @@ struct SettingsView: View {
     private func removeTestData() {
         runDataOperation(.removeTestData) {
             do {
+                let revisionBefore = store.revision
                 let count = try await FundDataStore.shared.deleteTestFunds()
-                await refreshStats()
+                if store.revision == revisionBefore {
+                    await refreshStats()
+                }
                 presentBanner("Removed \(count) test \(count == 1 ? "fund" : "funds")", severity: .success)
             } catch {
                 presentBanner(
@@ -717,8 +763,11 @@ struct SettingsView: View {
     private func clearDataWithBackup() {
         runDataOperation(.clearAllData) {
             do {
+                let revisionBefore = store.revision
                 let result = try await FundDataStore.shared.clearAllDataWithBackup()
-                await refreshStats()
+                if store.revision == revisionBefore {
+                    await refreshStats()
+                }
                 if let backupURL = result.backupURL {
                     #if os(macOS)
                     NSWorkspace.shared.activateFileViewerSelecting([backupURL])

@@ -719,9 +719,31 @@ final class FundDataStore {
         await store.dataStats()
     }
 
-    /// Number of test/demo funds currently on disk (platforms prefixed with "test").
+    /// Current fund count for backup preflight prompts.
+    /// Uses in-memory state when fully loaded with no pending funds, falling back
+    /// to off-actor `dataStats().fundCount` otherwise.
+    func currentFundCount() async -> Int {
+        if isLoaded && pendingFundCount == 0 {
+            return funds.count
+        }
+        return await store.dataStats().fundCount
+    }
+
+    /// Number of test/demo funds currently present (platforms matching `isTestPlatform`).
+    /// Uses in-memory `funds` and `pendingFunds` once configs are loaded, falling back
+    /// to off-actor `store.testFundCount()` before config load completes.
     func testFundCount() async -> Int {
-        await store.testFundCount()
+        guard isConfigLoaded else {
+            return await store.testFundCount()
+        }
+        var testIds = Set<String>()
+        for fund in funds where isTestPlatform(fund.platform) {
+            testIds.insert(fund.id)
+        }
+        for fund in pendingFunds.values where isTestPlatform(fund.platform) {
+            testIds.insert(fund.id)
+        }
+        return testIds.count
     }
 
     /// Import funds from a TSV+JSON directory, reloading in-memory state when anything was imported.

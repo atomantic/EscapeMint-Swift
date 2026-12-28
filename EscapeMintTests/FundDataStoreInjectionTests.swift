@@ -150,6 +150,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var activeEntryReads = 0
             var peakEntryReads = 0
             var entryReadCount = 0
+            var dataStatsCallCount = 0
+            var testFundCountCallCount = 0
             var unreadableEntryIds: Set<String> = []
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
@@ -207,6 +209,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
         var activeEntryReads: Int { lock.withLock { $0.activeEntryReads } }
         var peakEntryReads: Int { lock.withLock { $0.peakEntryReads } }
         var entryReadCount: Int { lock.withLock { $0.entryReadCount } }
+        var dataStatsCallCount: Int { lock.withLock { $0.dataStatsCallCount } }
+        var testFundCountCallCount: Int { lock.withLock { $0.testFundCountCallCount } }
         var events: [String] { lock.withLock { $0.events } }
         func storedFund(_ id: String) -> FundData? { lock.withLock { $0.funds[id] } }
         /// Simulate an edit made elsewhere (another device) by overwriting a stored fund.
@@ -431,10 +435,18 @@ final class FundDataStoreInjectionTests: XCTestCase {
         // exercise these paths, so they return inert in-memory results derived from the
         // seeded map — enough to satisfy the protocol without touching the filesystem.
         func dataStats() async -> FundStore.DataStats {
-            lock.withLock { FundStore.DataStats(fundCount: $0.funds.count, totalBytes: 0) }
+            lock.withLock { state in
+                state.dataStatsCallCount += 1
+                state.events.append("dataStats")
+                return FundStore.DataStats(fundCount: state.funds.count, totalBytes: 0)
+            }
         }
         func testFundCount() async -> Int {
-            lock.withLock { state in state.funds.values.filter { $0.platform.hasPrefix("test") }.count }
+            lock.withLock { state in
+                state.testFundCountCallCount += 1
+                state.events.append("testFundCount")
+                return state.funds.values.filter { isTestPlatform($0.platform) }.count
+            }
         }
         func importFromDirectory(_ sourceDir: URL) async throws -> Int { 0 }
         func backupJSONFundCount(_ jsonURL: URL) async throws -> Int { 0 }
@@ -1264,5 +1276,132 @@ final class FundDataStoreInjectionTests: XCTestCase {
                 XCTAssertEqual(loaded.entries, seeded.entries)
             }
         }
+    }
+
+    // MARK: - In-Memory Fund Counts & Stats Coalescing
+
+    func testTestFundCountUsesInMemoryLoadedAndPendingFundsAfterConfigLoad() async {
+        let realFund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let loadedTestFund = makeFund(platform: "coinbasetest", ticker: "btc", entries: sampleEntries())
+        let pendingTestFund = makeFund(platform: "robinhoodtest", ticker: "tqqq", entries: sampleEntries())
+        let fake = FakeFundStore(
+            seed: [realFund, loadedTestFund, pendingTestFund],
+            unreadableEntryIds: [pendingTestFund.id]
+        )
+        let store = FundDataStore(store: fake)
+
+        // Before config load, falls back to FundStoreProtocol.testFundCount().
+        XCTAssertFalse(store.isConfigLoaded)
+        let preLoadCount = await store.testFundCount()
+        XCTAssertEqual(preLoadCount, 2)
+        XCTAssertEqual(fake.testFundCountCallCount, 1)
+
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.isConfigLoaded)
+        XCTAssertEqual(store.funds.count, 2)
+        XCTAssertEqual(store.pendingFunds.count, 1)
+
+        // After config load, counts both loaded and pending test funds in memory without touching disk.
+        let inMemoryCount = await store.testFundCount()
+        XCTAssertEqual(inMemoryCount, 2)
+        XCTAssertEqual(fake.testFundCountCallCount, 1,
+                       "testFundCount() must not call store.testFundCount() once isConfigLoaded is true")
+    }
+
+    func testCurrentFundCountUsesInMemoryStateWhenLoadedWithNoPendingFunds() async {
+        let fundA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fundB = makeFund(platform: "robinhood", ticker: "tqqq", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fundA, fundB])
+        let store = FundDataStore(store: fake)
+
+        // Before load completes, falls back to store.dataStats().fundCount.
+        XCTAssertFalse(store.isLoaded)
+        let preLoadCount = await store.currentFundCount()
+        XCTAssertEqual(preLoadCount, 2)
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertEqual(store.pendingFundCount, 0)
+
+        // Once loaded with no pending funds, returns funds.count without calling store.dataStats().
+        let inMemoryCount = await store.currentFundCount()
+        XCTAssertEqual(inMemoryCount, 2)
+        XCTAssertEqual(fake.dataStatsCallCount, 1,
+                       "currentFundCount() must not call store.dataStats() when loaded with no pending funds")
+    }
+
+    func testCurrentFundCountFallsBackToDataStatsWhenPendingFundsExist() async {
+        let loadedFund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let pendingFund = makeFund(platform: "robinhood", ticker: "tqqq", entries: sampleEntries())
+        let fake = FakeFundStore(
+            seed: [loadedFund, pendingFund],
+            unreadableEntryIds: [pendingFund.id]
+        )
+        let store = FundDataStore(store: fake)
+
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertEqual(store.pendingFundCount, 1)
+
+        let count = await store.currentFundCount()
+        XCTAssertEqual(count, 2, "must fall back to store.dataStats().fundCount when pending funds exist")
+        XCTAssertEqual(fake.dataStatsCallCount, 1)
+    }
+
+    func testEntryWriteAndBackupPreflightStatsCallCountsOver100Funds() async {
+        let seededFunds = (0..<100).map { index in
+            let platform = index < 5 ? "coinbasetest" : "broker"
+            return makeFund(platform: platform, ticker: "f\(index)", entries: sampleEntries())
+        }
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: seededFunds, batchPersistenceGate: gate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.hasSyncedSummaries)
+        XCTAssertEqual(fake.dataStatsCallCount, 0)
+        XCTAssertEqual(fake.testFundCountCallCount, 0)
+
+        let revisionBeforeWrite = store.revision
+        let writeTask = Task {
+            await store.appendEntries(writes: [
+                (fundId: seededFunds[0].id, entry: FundEntry(date: "2025-02-01", value: 1200, action: .BUY, amount: 100))
+            ])
+        }
+
+        // Wait until optimistic revision bump has fired and persistence is in flight.
+        await gate.waitUntilHeld()
+        XCTAssertEqual(store.revision, revisionBeforeWrite + 1)
+        XCTAssertFalse(store.hasSyncedSummaries,
+                       "optimistic revision bump must leave hasSyncedSummaries false so SettingsView skips premature scan")
+
+        // Simulate SettingsView's gated refresh on the optimistic revision bump: skipped.
+        if store.hasSyncedSummaries {
+            _ = await store.dataStats()
+            _ = await store.testFundCount()
+        }
+        XCTAssertEqual(fake.dataStatsCallCount, 0)
+        XCTAssertEqual(fake.testFundCountCallCount, 0)
+
+        await gate.release()
+        let wrote = await writeTask.value
+        XCTAssertTrue(wrote)
+        XCTAssertEqual(store.revision, revisionBeforeWrite + 2)
+        XCTAssertTrue(store.hasSyncedSummaries)
+
+        // Simulate SettingsView's gated refresh on the settled revision bump: 1 dataStats, 0 store.testFundCount.
+        if store.hasSyncedSummaries {
+            let stats = await store.dataStats()
+            let testCount = await store.testFundCount()
+            XCTAssertEqual(stats.fundCount, 100)
+            XCTAssertEqual(testCount, 5)
+        }
+        XCTAssertEqual(fake.dataStatsCallCount, 1, "settled write should trigger 1 dataStats() scan")
+        XCTAssertEqual(fake.testFundCountCallCount, 0, "testFundCount() must be served from memory")
+
+        // Backup preflight currentFundCount() must not trigger any additional dataStats() scan.
+        let preflightCount = await store.currentFundCount()
+        XCTAssertEqual(preflightCount, 100)
+        XCTAssertEqual(fake.dataStatsCallCount, 1, "backup preflight must not scan disk when loaded")
     }
 }

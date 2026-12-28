@@ -909,6 +909,40 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(large.formattedSize, "2.5 MB")
     }
 
+    func testOffActorDataStatsAndTestFundCountMatchDiskAndAllowConcurrentActorCalls() async throws {
+        let store = makeIsolatedFundStore()
+        let fundCount = 12
+        var funds: [FundData] = []
+        funds.reserveCapacity(fundCount)
+        for index in 0..<fundCount {
+            let platform = index < 3 ? "coinbasetest" : "broker"
+            var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10, interval_days: 7)
+            config.fund_id = "\(platform)-f\(index)"
+            let entries = [FundEntry(date: "2025-01-01", value: Double(1000 + index), action: .BUY, amount: 500)]
+            funds.append(FundData(platform: platform, ticker: "f\(index)", config: config, entries: entries))
+        }
+        try await store.writeFunds(funds)
+
+        let dir = store.fundsDirectory
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])
+        XCTAssertEqual(files.count, fundCount * 2, "each fund should produce one .json and one .tsv file")
+        let expectedBytes = files.compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
+
+        async let statsTask = store.dataStats()
+        async let testCountTask = store.testFundCount()
+        async let actorReadTask = store.readFundById(funds[0].id)
+
+        let stats = await statsTask
+        let testCount = await testCountTask
+        let readFund = await actorReadTask
+
+        XCTAssertEqual(stats.fundCount, fundCount)
+        XCTAssertEqual(stats.totalBytes, expectedBytes)
+        XCTAssertGreaterThan(stats.totalBytes, 0)
+        XCTAssertEqual(testCount, 3)
+        XCTAssertEqual(readFund?.id, funds[0].id)
+    }
+
     func testFailedBatchRenameRestoresAlreadyMovedFunds() async throws {
         let store = makeIsolatedFundStore()
         var config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10, interval_days: 7)

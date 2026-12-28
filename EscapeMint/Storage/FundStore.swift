@@ -2391,11 +2391,14 @@ actor FundStore {
         return deleted
     }
 
-    /// Count how many test funds currently exist
-    func testFundCount() -> Int {
-        resolveStorageLocation()
-        guard let listing = try? readAllFundConfigs() else { return 0 }
-        return listing.configs.filter { isTestPlatform($0.platform) }.count
+    /// Count how many test funds currently exist.
+    /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
+    nonisolated func testFundCount() async -> Int {
+        await resolveStorageLocation()
+        return await Task.detached(priority: .utility) {
+            guard let listing = try? self.readAllFundConfigs() else { return 0 }
+            return listing.configs.filter { isTestPlatform($0.platform) }.count
+        }.value
     }
 
     /// Load bundled test data (5 funds matching the web app's test dataset)
@@ -2787,15 +2790,19 @@ actor FundStore {
         }
     }
 
-    func dataStats() -> DataStats {
-        resolveStorageLocation()
+    /// On-disk fund count and total byte size.
+    /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
+    nonisolated func dataStats() async -> DataStats {
+        await resolveStorageLocation()
         let dir = fundsDirectory
-        guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return DataStats(fundCount: 0, totalBytes: 0)
-        }
-        let tsvCount = files.filter { $0.pathExtension == "tsv" }.count
-        let totalBytes = files.compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
-        return DataStats(fundCount: tsvCount, totalBytes: totalBytes)
+        return await Task.detached(priority: .utility) {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+                return DataStats(fundCount: 0, totalBytes: 0)
+            }
+            let tsvCount = files.filter { $0.pathExtension == "tsv" }.count
+            let totalBytes = files.compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
+            return DataStats(fundCount: tsvCount, totalBytes: totalBytes)
+        }.value
     }
 }
 
