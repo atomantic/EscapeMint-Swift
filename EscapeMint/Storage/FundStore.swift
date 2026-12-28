@@ -2034,10 +2034,15 @@ actor FundStore {
     /// Persist a renamed pair without an actor re-entrancy gap between creating
     /// the new identity and removing the old one.
     func renameFund(from oldId: String, to newFund: FundData) async throws {
-        try renameFund(from: oldId, to: newFund, removeSyncedCopy: true)
+        try renameFund(from: oldId, to: newFund, removeLocalCopy: true, removeSyncedCopy: true)
     }
 
-    private func renameFund(from oldId: String, to newFund: FundData, removeSyncedCopy shouldRemoveSyncedCopy: Bool) throws {
+    private func renameFund(
+        from oldId: String,
+        to newFund: FundData,
+        removeLocalCopy shouldRemoveLocalCopy: Bool,
+        removeSyncedCopy shouldRemoveSyncedCopy: Bool
+    ) throws {
         resolveStorageLocation()
         try requireSafeFundID(oldId)
         if oldId != newFund.id {
@@ -2047,7 +2052,11 @@ actor FundStore {
         // refuses to replace a non-empty or unreadable TSV with a header-only file.
         try writeFund(newFund, allowClearingEntries: false)
         if oldId != newFund.id {
-            try deleteFund(id: oldId, removeSyncedCopy: shouldRemoveSyncedCopy)
+            try deleteFund(
+                id: oldId,
+                removeLocalCopy: shouldRemoveLocalCopy,
+                removeSyncedCopy: shouldRemoveSyncedCopy
+            )
         }
     }
 
@@ -2060,11 +2069,6 @@ actor FundStore {
         // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
         var originals: [URL: Data?] = [:]
         var removedIds: [String] = []
-        defer {
-            if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-                removeSyncedCopies(ids: removedIds)
-            }
-        }
         do {
             for edit in edits {
                 for id in [edit.oldId, edit.newFund.id] {
@@ -2076,14 +2080,28 @@ actor FundStore {
                         originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
                     }
                 }
-                try renameFund(from: edit.oldId, to: edit.newFund, removeSyncedCopy: false)
+                try renameFund(from: edit.oldId, to: edit.newFund, removeLocalCopy: false, removeSyncedCopy: false)
                 if edit.oldId != edit.newFund.id {
                     removedIds.append(edit.oldId)
+                }
+            }
+            if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+                for id in removedIds {
+                    for ext in ["json", "tsv"] {
+                        let url = localFunds.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                        guard originals[url] == nil else { continue }
+                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                    }
+                    try deleteFundFiles(id: id, in: localFunds)
                 }
             }
         } catch {
             restoreFiles(originals)
             throw error
+        }
+        if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+            removeSyncedCopies(ids: removedIds)
         }
     }
 
@@ -2313,15 +2331,21 @@ actor FundStore {
     }
 
     func deleteFund(id: String) throws {
-        try deleteFund(id: id, removeSyncedCopy: true)
+        try deleteFund(id: id, removeLocalCopy: true, removeSyncedCopy: true)
     }
 
-    private func deleteFund(id: String, removeSyncedCopy shouldRemoveSyncedCopy: Bool) throws {
+    private func deleteFund(
+        id: String,
+        removeLocalCopy shouldRemoveLocalCopy: Bool = true,
+        removeSyncedCopy shouldRemoveSyncedCopy: Bool
+    ) throws {
         resolveStorageLocation()
         try requireSafeFundID(id)
         try deleteFundFiles(id: id, in: fundsDirectory)
         if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-            try deleteFundFiles(id: id, in: localFunds)
+            if shouldRemoveLocalCopy {
+                try deleteFundFiles(id: id, in: localFunds)
+            }
             if shouldRemoveSyncedCopy {
                 removeSyncedCopy(id: id)
             }

@@ -1420,6 +1420,105 @@ extension StorageFallbackTests {
         assertSyncedFiles(in: synced, presentIds: remainingManifestKeys, absentIds: removedFromManifest)
     }
 
+    func testRenameFundsRollbackPreservesCloudLocalSyncedCopiesAndManifestThenRetries() async throws {
+        let cloud = tempDir.appending(path: "CloudRename/funds", directoryHint: .isDirectory)
+        let localDocuments = tempDir.appending(path: "LocalRename", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let fm = FailingRemoveFileManager(localDocuments: localDocuments, failingDirectory: cloud)
+        for directory in [cloud, local] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let store = FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm)
+        let localStore = FundStore(fundsDirectory: local)
+
+        let fundOne = syncedFund(platform: "oldbroker", ticker: "btc", value: 100)
+        let fundTwo = syncedFund(platform: "oldbroker", ticker: "eth", value: 200)
+        let keepFund = syncedFund(platform: "keepbroker", ticker: "sol", value: 300)
+        for fund in [fundOne, fundTwo, keepFund] {
+            try await localStore.writeFund(fund)
+        }
+        try await store.migrateToICloudIfNeeded()
+
+        // Add a distinct offline edit to the first fund's local fallback copy so we verify
+        // exact local bytes (not just file presence) survive a rolled-back batch rename.
+        try await localStore.appendEntry(fundId: fundOne.id, entry: FundEntry(date: "2025-02-01", value: 150))
+
+        let allIds = [fundOne.id, fundTwo.id, keepFund.id]
+        let manifestURL = synced.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        func snapshotBytes(in directory: URL) throws -> [String: Data] {
+            var snapshot: [String: Data] = [:]
+            for id in allIds {
+                for ext in ["json", "tsv"] {
+                    let filename = "\(id).\(ext)"
+                    let url = directory.appending(path: filename, directoryHint: .notDirectory)
+                    snapshot[filename] = try Data(contentsOf: url)
+                }
+            }
+            return snapshot
+        }
+
+        let cloudBefore = try snapshotBytes(in: cloud)
+        let localBefore = try snapshotBytes(in: local)
+        let syncedBefore = try snapshotBytes(in: synced)
+        let manifestBefore = try Data(contentsOf: manifestURL)
+
+        let renamedOne = syncedFund(platform: "newbroker", ticker: "btc", value: 100)
+        let renamedTwo = syncedFund(platform: "newbroker", ticker: "eth", value: 200)
+        let edits: [(oldId: String, newFund: FundData)] = [
+            (oldId: fundOne.id, newFund: renamedOne),
+            (oldId: fundTwo.id, newFund: renamedTwo)
+        ]
+
+        // Inject a failure on the 2nd fund's cloud TSV removal (after the 1st rename has already completed).
+        fm.armFailure(afterSuccessfulCloudTSVRemovals: 1)
+        let beforeFailedWrites = await store.syncManifestWriteCount
+        do {
+            try await store.renameFunds(edits)
+            XCTFail("Expected renameFunds to throw on simulated 2nd-fund failure")
+        } catch {
+            // Expected failure
+        }
+        let failedManifestWrites = await store.syncManifestWriteCount - beforeFailedWrites
+        XCTAssertEqual(failedManifestWrites, 0, "Rolled-back renameFunds must not rewrite sync-manifest")
+
+        // Verify cloud, local fallback, synced recovery copies, and manifest bytes are all unchanged.
+        XCTAssertEqual(try snapshotBytes(in: cloud), cloudBefore)
+        XCTAssertEqual(try snapshotBytes(in: local), localBefore)
+        XCTAssertEqual(try snapshotBytes(in: synced), syncedBefore)
+        XCTAssertEqual(try Data(contentsOf: manifestURL), manifestBefore)
+        for newId in [renamedOne.id, renamedTwo.id] {
+            for ext in ["json", "tsv"] {
+                let url = cloud.appending(path: "\(newId).\(ext)", directoryHint: .notDirectory)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
+                               "Rolled-back destination file \(newId).\(ext) must be removed")
+            }
+        }
+
+        // Retrying the same rename must now succeed and write sync-manifest exactly once.
+        let beforeRetryWrites = await store.syncManifestWriteCount
+        try await store.renameFunds(edits)
+        let retryManifestWrites = await store.syncManifestWriteCount - beforeRetryWrites
+        XCTAssertEqual(retryManifestWrites, 1, "Successful retry of renameFunds must write sync-manifest once")
+
+        for newId in [renamedOne.id, renamedTwo.id] {
+            for ext in ["json", "tsv"] {
+                let url = cloud.appending(path: "\(newId).\(ext)", directoryHint: .notDirectory)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+            }
+        }
+        for oldId in [fundOne.id, fundTwo.id] {
+            for directory in [cloud, local] {
+                for ext in ["json", "tsv"] {
+                    let url = directory.appending(path: "\(oldId).\(ext)", directoryHint: .notDirectory)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+                }
+            }
+        }
+        assertSyncedFiles(in: synced, presentIds: [keepFund.id], absentIds: [fundOne.id, fundTwo.id])
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), [keepFund.id])
+    }
+
     func testNonICloudAndSameDirectorySkipSyncedCopyCleanup() async throws {
         // 1. isICloud == false must skip synced-copy cleanup for deleteTestFunds() and renameFunds(_:).
         let localDocsA = tempDir.appending(path: "LocalOnly", directoryHint: .isDirectory)
