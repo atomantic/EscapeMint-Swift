@@ -1051,11 +1051,13 @@ struct DashboardView: View, SizeClassAware {
                                 }
                             }
                         } else {
-                            ForEach(platformFunds, id: \.fund.id) { summary in
-                                NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
-                                    FundCardView(summary: summary)
+                            LazyVStack(spacing: 12) {
+                                ForEach(platformFunds, id: \.fund.id) { summary in
+                                    NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
+                                        FundCardView(summary: summary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         #endif
@@ -1097,7 +1099,7 @@ struct DashboardView: View, SizeClassAware {
                     + 24
             )
             ScrollView(.horizontal, showsIndicators: true) {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     // Header
                     Grid(horizontalSpacing: 8) {
                         GridRow {
