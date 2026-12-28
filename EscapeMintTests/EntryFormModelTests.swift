@@ -407,6 +407,295 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(calcHigh?.price, "0.12500000")
     }
 
+    func testCleanNumRespectsDecimalsAndEdgeCases() {
+        // Zero, negative zero, and nil return empty string.
+        XCTAssertEqual(cleanNum(0.0), "")
+        XCTAssertEqual(cleanNum(-0.0), "")
+        XCTAssertEqual(cleanNum(nil), "")
+        XCTAssertEqual(cleanNum(nil, decimals: 5), "")
+        XCTAssertEqual(cleanNum(Optional(0.0), decimals: 5), "")
+
+        // decimals == 0 uses shared roundedCurrency (ties away from zero), preserving integer trailing zeros and normalizing 0 / -0 to "".
+        XCTAssertEqual(cleanNum(10.0, decimals: 0), "10")
+        XCTAssertEqual(cleanNum(10.4, decimals: 0), "10")
+        XCTAssertEqual(cleanNum(10.5, decimals: 0), "11")
+        XCTAssertEqual(cleanNum(10.6, decimals: 0), "11")
+        XCTAssertEqual(cleanNum(11.5, decimals: 0), "12")
+        XCTAssertEqual(cleanNum(-10.0, decimals: 0), "-10")
+        XCTAssertEqual(cleanNum(-10.5, decimals: 0), "-11")
+        XCTAssertEqual(cleanNum(-11.5, decimals: 0), "-12")
+        XCTAssertEqual(cleanNum(0.5, decimals: 0), "1")
+        XCTAssertEqual(cleanNum(-0.5, decimals: 0), "-1")
+        XCTAssertEqual(cleanNum(0.4, decimals: 0), "")
+        XCTAssertEqual(cleanNum(-0.4, decimals: 0), "")
+
+        // decimals == 2 (default) keeps %.2f for non-integers and %.0f for whole numbers.
+        XCTAssertEqual(cleanNum(1.5), "1.50")
+        XCTAssertEqual(cleanNum(1.5, decimals: 2), "1.50")
+        XCTAssertEqual(cleanNum(12.346, decimals: 2), "12.35")
+        XCTAssertEqual(cleanNum(0.005, decimals: 2), "0.01")
+        XCTAssertEqual(cleanNum(-0.005, decimals: 2), "-0.01")
+        XCTAssertEqual(cleanNum(10.0, decimals: 2), "10")
+        XCTAssertEqual(cleanNum(-10.0, decimals: 2), "-10")
+        XCTAssertEqual(cleanNum(-0.001, decimals: 2), "")
+
+        // decimals == 5 preserves up to 5 fractional digits and trims trailing zeros.
+        XCTAssertEqual(cleanNum(0.09424, decimals: 5), "0.09424")
+        XCTAssertEqual(cleanNum(0.09420, decimals: 5), "0.0942")
+        XCTAssertEqual(cleanNum(Optional(0.09424), decimals: 5), "0.09424")
+        XCTAssertEqual(cleanNum(10.0, decimals: 5), "10")
+        XCTAssertEqual(cleanNum(-0.000001, decimals: 5), "")
+
+        // decimals == 8 preserves up to 8 fractional digits and trims trailing zeros.
+        XCTAssertEqual(cleanNum(0.00000005, decimals: 8), "0.00000005")
+        XCTAssertEqual(cleanNum(0.12345678, decimals: 8), "0.12345678")
+        XCTAssertEqual(cleanNum(0.12340000, decimals: 8), "0.1234")
+
+        // Out-of-range decimals clamp to FundConfig.dollarDecimalsRange (0...8).
+        XCTAssertEqual(cleanNum(10.4, decimals: -3), "10")
+        XCTAssertEqual(cleanNum(0.123456789, decimals: 99), "0.12345679")
+    }
+
+    func testHighPrecisionTradingEditRoundTripPreservesDollarDecimals() throws {
+        let config = FundConfig(fund_type: .stock, dollar_decimals: 5)
+        let original = FundEntry(
+            date: "2026-01-15",
+            value: 12.34567,
+            action: .BUY,
+            amount: 0.09424,
+            shares: 100,
+            price: 0.0009424,
+            dividend: 0.01234,
+            expense: 0.00567,
+            fund_size: 25.12345,
+            margin_available: 100.00456,
+            margin_borrowed: 5.00789,
+            notes: "High precision edit"
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-doge",
+            fundType: .stock,
+            fundConfig: config
+        )
+
+        XCTAssertEqual(model.equity, "12.34567")
+        XCTAssertEqual(model.amount, "0.09424")
+        XCTAssertEqual(model.dividend, "0.01234")
+        XCTAssertEqual(model.fee, "0.00567")
+        XCTAssertEqual(model.fundSizeText, "25.12345")
+        XCTAssertEqual(model.marginAvailable, "100.00456")
+        XCTAssertEqual(model.marginBorrowed, "5.00789")
+
+        let roundTrip = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(roundTrip.value, 12.34567, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.amount ?? 0, 0.09424, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.dividend ?? 0, 0.01234, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.expense ?? 0, 0.00567, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.fund_size ?? 0, 25.12345, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.margin_available ?? 0, 100.00456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.margin_borrowed ?? 0, 5.00789, accuracy: 0.000001)
+    }
+
+    func testHighPrecisionCashEditAndLayoutSwitchPreserveDollarDecimals() throws {
+        let config = FundConfig(fund_type: .cash, dollar_decimals: 5)
+        // Post-action balance 1.23456 after withdrawing 0.09424 => pre-action balance 1.3288.
+        let original = FundEntry(
+            date: "2026-01-15",
+            value: 1.23456,
+            cash: 1.23456,
+            action: .WITHDRAW,
+            amount: 0.09424,
+            expense: 0.00125,
+            cash_interest: 0.00345
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: config
+        )
+
+        XCTAssertEqual(model.equity, "1.3288")
+        XCTAssertEqual(model.amount, "-0.09424")
+        XCTAssertEqual(model.fee, "0.00125")
+        XCTAssertEqual(model.cashInterest, "0.00345")
+
+        let roundTrip = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(roundTrip.value, 1.23456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.cash ?? -1, 1.23456, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.action, .WITHDRAW)
+        XCTAssertEqual(roundTrip.amount ?? 0, 0.09424, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.expense ?? 0, 0.00125, accuracy: 0.000001)
+        XCTAssertEqual(roundTrip.cash_interest ?? 0, 0.00345, accuracy: 0.000001)
+
+        // Switching Quick -> Guided on a negative cash formula preserves 5-decimal precision.
+        model.amount = "0 - 0.09424"
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.action, .WITHDRAW)
+        XCTAssertEqual(model.amount, "0.09424")
+    }
+
+    func testZeroDecimalImportedTieRoundTripPreservesRoundingPolicy() throws {
+        // Imported/legacy trading entry with fractional .5 ties edited under dollar_decimals == 0
+        // must match roundedCurrency (ties away from zero) rather than printf ties-to-even.
+        let tradingConfig = FundConfig(fund_type: .stock, dollar_decimals: 0)
+        let importedTrade = FundEntry(
+            date: "2026-01-15",
+            value: 10.5,
+            action: .BUY,
+            amount: 0.5,
+            dividend: 0.5,
+            expense: 10.5,
+            fund_size: 100.5,
+            margin_available: 20.5,
+            margin_borrowed: 0.5
+        )
+        let tradeModel = EntryFormModel.forEdit(
+            entry: importedTrade,
+            entryIndex: 0,
+            fundId: "robinhood-spy",
+            fundType: .stock,
+            fundConfig: tradingConfig
+        )
+        XCTAssertEqual(tradeModel.equity, "11")
+        XCTAssertEqual(tradeModel.amount, "1")
+        XCTAssertEqual(tradeModel.dividend, "1")
+        XCTAssertEqual(tradeModel.fee, "11")
+        XCTAssertEqual(tradeModel.fundSizeText, "101")
+        XCTAssertEqual(tradeModel.marginAvailable, "21")
+        XCTAssertEqual(tradeModel.marginBorrowed, "1")
+
+        let savedTrade = try XCTUnwrap(tradeModel.buildEditedEntry())
+        XCTAssertEqual(savedTrade.value, 11)
+        XCTAssertEqual(savedTrade.amount, 1)
+        XCTAssertEqual(savedTrade.dividend, 1)
+        XCTAssertEqual(savedTrade.expense, 11)
+        XCTAssertEqual(savedTrade.fund_size, 101)
+        XCTAssertEqual(savedTrade.margin_available, 21)
+        XCTAssertEqual(savedTrade.margin_borrowed, 1)
+
+        // Signed negative valid HOLD amounts (-0.5, -10.5) display rounded away from zero (-1, -11).
+        // Ordinary edits preserve the original deliberate amount; an explicit override rounds.
+        for (rawAmount, expectedSeed, expectedSaved) in [(-0.5, "-1", -1.0), (-10.5, "-11", -11.0)] {
+            let holdEntry = FundEntry(
+                date: "2026-01-16",
+                value: 10.5,
+                action: .HOLD,
+                amount: rawAmount
+            )
+            let holdModel = EntryFormModel.forEdit(
+                entry: holdEntry,
+                entryIndex: 1,
+                fundId: "robinhood-spy",
+                fundType: .stock,
+                fundConfig: tradingConfig
+            )
+            XCTAssertEqual(holdModel.equity, "11")
+            XCTAssertEqual(holdModel.amount, expectedSeed)
+
+            let savedHold = try XCTUnwrap(holdModel.buildEditedEntry())
+            XCTAssertEqual(savedHold.value, 11)
+            XCTAssertEqual(savedHold.action, .HOLD)
+            XCTAssertEqual(savedHold.amount, rawAmount)
+
+            let overriddenHold = try XCTUnwrap(holdModel.buildEditedEntry(amountOverride: expectedSeed))
+            XCTAssertEqual(overriddenHold.amount, expectedSaved)
+        }
+
+        // Imported/legacy cash fund entries at dollar_decimals == 0 with signed withdrawal ties (-0.5, -10.5)
+        // and deposit tie (10.5) round consistently with cashBalanceEntry.
+        let cashConfig = FundConfig(fund_type: .cash, dollar_decimals: 0)
+        let smallWithdraw = FundEntry(
+            date: "2026-01-17",
+            value: 10.0,
+            cash: 10.0,
+            action: .WITHDRAW,
+            amount: 0.5,
+            expense: 0.5,
+            cash_interest: 10.5
+        )
+        let smallWithdrawModel = EntryFormModel.forEdit(
+            entry: smallWithdraw,
+            entryIndex: 0,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: cashConfig
+        )
+        XCTAssertEqual(smallWithdrawModel.equity, "11")
+        XCTAssertEqual(smallWithdrawModel.amount, "-1")
+        XCTAssertEqual(smallWithdrawModel.fee, "1")
+        XCTAssertEqual(smallWithdrawModel.cashInterest, "11")
+
+        let savedSmallWithdraw = try XCTUnwrap(smallWithdrawModel.buildEditedEntry())
+        XCTAssertEqual(savedSmallWithdraw.value, 10)
+        XCTAssertEqual(savedSmallWithdraw.cash, 10)
+        XCTAssertEqual(savedSmallWithdraw.action, .WITHDRAW)
+        XCTAssertEqual(savedSmallWithdraw.amount, 1)
+        XCTAssertEqual(savedSmallWithdraw.expense, 1)
+        XCTAssertEqual(savedSmallWithdraw.cash_interest, 11)
+
+        let largerWithdraw = FundEntry(
+            date: "2026-01-18",
+            value: 20.0,
+            cash: 20.0,
+            action: .WITHDRAW,
+            amount: 10.5
+        )
+        let largerWithdrawModel = EntryFormModel.forEdit(
+            entry: largerWithdraw,
+            entryIndex: 1,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: cashConfig
+        )
+        XCTAssertEqual(largerWithdrawModel.equity, "31")
+        XCTAssertEqual(largerWithdrawModel.amount, "-11")
+
+        let savedLargerWithdraw = try XCTUnwrap(largerWithdrawModel.buildEditedEntry())
+        XCTAssertEqual(savedLargerWithdraw.value, 20)
+        XCTAssertEqual(savedLargerWithdraw.cash, 20)
+        XCTAssertEqual(savedLargerWithdraw.action, .WITHDRAW)
+        XCTAssertEqual(savedLargerWithdraw.amount, 11)
+
+        let depositEntry = FundEntry(
+            date: "2026-01-19",
+            value: 20.5,
+            cash: 20.5,
+            action: .DEPOSIT,
+            amount: 10.5
+        )
+        let depositModel = EntryFormModel.forEdit(
+            entry: depositEntry,
+            entryIndex: 2,
+            fundId: "robinhood-cash",
+            fundType: .cash,
+            fundConfig: cashConfig
+        )
+        XCTAssertEqual(depositModel.equity, "10")
+        XCTAssertEqual(depositModel.amount, "11")
+
+        let savedDeposit = try XCTUnwrap(depositModel.buildEditedEntry())
+        XCTAssertEqual(savedDeposit.value, 21)
+        XCTAssertEqual(savedDeposit.cash, 21)
+        XCTAssertEqual(savedDeposit.action, .DEPOSIT)
+        XCTAssertEqual(savedDeposit.amount, 11)
+
+        // Quick -> Guided layout switch on negative tie formulas at dollar_decimals == 0.
+        depositModel.amount = "0 - 0.5"
+        depositModel.switchLayout(toQuick: false)
+        XCTAssertEqual(depositModel.action, .WITHDRAW)
+        XCTAssertEqual(depositModel.amount, "1")
+
+        depositModel.switchLayout(toQuick: true)
+        depositModel.amount = "0 - 10.5"
+        depositModel.switchLayout(toQuick: false)
+        XCTAssertEqual(depositModel.action, .WITHDRAW)
+        XCTAssertEqual(depositModel.amount, "11")
+    }
+
     func testCanCalcPriceEquityOnModel() {
         let fund = stockFund()
         let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)

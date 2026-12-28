@@ -655,10 +655,22 @@ func cashApyDisplay(stored: Double?) -> String {
 
 /// Format a currency Double for display in text fields — clean, no precision artifacts.
 /// Returns "" for 0 (treats zero as empty).
-func cleanNum(_ val: Double) -> String {
-    val == 0 ? "" : (val == val.rounded(.down) ? String(format: "%.0f", val) : String(format: "%.2f", val))
+func cleanNum(_ val: Double, decimals: Int = 2) -> String {
+    guard val.isFinite, val != 0 else { return "" }
+    let d = FundConfig.clampedDollarDecimals(decimals)
+    let rounded = roundedCurrency(val, decimals: d)
+    guard rounded.isFinite, rounded != 0 else { return "" }
+    if d == 0 || rounded == rounded.rounded(.down) {
+        return String(format: "%.0f", rounded)
+    }
+    if d == 2 {
+        return String(format: "%.2f", rounded)
+    }
+    return formatTrimmedDecimal(rounded, maxDecimals: d)
 }
-func cleanNum(_ val: Double?) -> String { val.map { cleanNum($0) } ?? "" }
+func cleanNum(_ val: Double?, decimals: Int = 2) -> String {
+    val.map { cleanNum($0, decimals: decimals) } ?? ""
+}
 
 /// Format a quantity (shares/contracts) — up to 8 decimals, trailing zeros stripped.
 func cleanShares(_ val: Double?) -> String {
