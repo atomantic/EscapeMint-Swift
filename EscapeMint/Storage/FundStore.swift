@@ -1402,7 +1402,7 @@ actor FundStore {
         let cloudSettings = try Self.settings(from: cloudConfigData)
         let baseSettings = try hasBase ? Self.settings(at: base.config) : nil
         let baseEntries = try hasBase ? readableEntries(from: Data(contentsOf: base.tsv)) : []
-        let combined = try mergeOfflineEntries(
+        let combined = mergeOfflineEntries(
             base: baseEntries, local: localEntries, cloud: cloudEntries
         ).flatMap { merged in
             canPublish(merged, local: localEntries, cloud: cloudEntries, config: cloudSettings, hasBase: hasBase) ? merged : nil
