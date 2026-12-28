@@ -743,4 +743,97 @@ final class FormValidationTests: XCTestCase {
         XCTAssertFalse(dismissedDirty)
         XCTAssertFalse(showDiscardConfirmDirty)
     }
+
+    // MARK: - Backtest FundCreationPreset & Inline Help
+
+    func testFundCreationPresetMapsCryptoAndStockTickers() {
+        var config = BacktestConfig()
+        config.btcPct = 0.70
+        config.tqqqPct = 0.30
+        config.vtiPct = 0
+        config.gldPct = 0
+        config.slvPct = 0
+        config.initialCash = 25000
+        config.targetAPY = 0.35
+        config.minProfitUSD = 750
+        config.inputMin = 50
+        config.inputMid = 125
+        config.inputMax = 250
+        config.maxAtPct = -0.30
+        config.accumulate = false
+
+        let btcPreset = FundCreationPreset(from: config, ticker: "btc")
+        XCTAssertEqual(btcPreset.ticker, "BTC")
+        XCTAssertEqual(btcPreset.fundType, .crypto)
+        XCTAssertEqual(btcPreset.category, .sov)
+        XCTAssertEqual(btcPreset.fields.targetApy, "35")
+        XCTAssertEqual(btcPreset.fields.inputMin, "50")
+        XCTAssertEqual(btcPreset.fields.inputMid, "125")
+        XCTAssertEqual(btcPreset.fields.inputMax, "250")
+        XCTAssertEqual(btcPreset.fields.maxAtPct, "30")
+        XCTAssertEqual(btcPreset.fields.minProfit, "750")
+        XCTAssertFalse(btcPreset.fields.accumulate)
+        XCTAssertEqual(btcPreset.initialCashBalance, "25000")
+        XCTAssertTrue(btcPreset.isFromMultiAssetBlend)
+        XCTAssertEqual(btcPreset.sourceAllocations, ["BTC", "TQQQ"])
+
+        let tqqqPreset = FundCreationPreset(from: config, ticker: "TQQQ")
+        XCTAssertEqual(tqqqPreset.ticker, "TQQQ")
+        XCTAssertEqual(tqqqPreset.fundType, .stock)
+        XCTAssertEqual(tqqqPreset.category, .volatility)
+        XCTAssertEqual(tqqqPreset.fields.targetApy, "35")
+        XCTAssertEqual(tqqqPreset.fields.maxAtPct, "30")
+    }
+
+    func testFundCreationPresetPreservesZeroStrategyValuesAndOrdersAllocations() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0.20; config.brgnxPct = 0
+        config.tqqqPct = 0.50; config.btcPct = 0; config.gldPct = 0.30; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 0
+        config.targetAPY = 0
+        config.minProfitUSD = 0
+        config.inputMin = 0
+        config.inputMid = 100
+        config.inputMax = 200
+        config.maxAtPct = -0.25
+        config.accumulate = true
+
+        XCTAssertEqual(FundCreationPreset.defaultTicker(for: config), "TQQQ")
+        XCTAssertEqual(FundCreationPreset.orderedAllocations(for: config).map(\.ticker), ["TQQQ", "GLD", "VTI"])
+
+        let preset = FundCreationPreset(from: config)
+        XCTAssertEqual(preset.ticker, "TQQQ")
+        XCTAssertEqual(preset.fields.targetApy, "0")
+        XCTAssertEqual(preset.fields.inputMin, "0")
+        XCTAssertEqual(preset.fields.minProfit, "0")
+        XCTAssertEqual(preset.initialCashBalance, "")
+
+        var emptyConfig = config
+        emptyConfig.vtiPct = 0; emptyConfig.tqqqPct = 0; emptyConfig.gldPct = 0
+        XCTAssertNil(FundCreationPreset.defaultTicker(for: emptyConfig))
+        XCTAssertTrue(FundCreationPreset.orderedAllocations(for: emptyConfig).isEmpty)
+    }
+
+    @MainActor
+    func testCreateFundViewWithPresetStartsCleanNotDirty() {
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 1.0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 15000
+        config.targetAPY = 0.40
+        config.minProfitUSD = 500
+        config.accumulate = false
+
+        let preset = FundCreationPreset(from: config, ticker: "TQQQ")
+        let view = CreateFundView(preset: preset, onCreated: {})
+        XCTAssertFalse(view.isDirty, "Unmodified prefilled CreateFundView must not trigger discard confirmation")
+        XCTAssertFalse(preset.isFromMultiAssetBlend)
+    }
+
+    func testBacktestDCAHelpStringsAreNonEmpty() {
+        XCTAssertFalse(DCAHelp.initialCash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        XCTAssertFalse(DCAHelp.cashApy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 }
