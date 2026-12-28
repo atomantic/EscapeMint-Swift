@@ -16,7 +16,8 @@ final class AppIntentsTests: XCTestCase {
         totalGainPct: Double = 17.6,
         activeFunds: Int = 3,
         actionableCount: Int = 0,
-        topFunds: [WidgetFundSnapshot] = []
+        topFunds: [WidgetFundSnapshot] = [],
+        topPerformer: WidgetFundSnapshot? = nil
     ) -> WidgetSnapshot {
         WidgetSnapshot(
             totalValue: totalValue,
@@ -25,8 +26,20 @@ final class AppIntentsTests: XCTestCase {
             activeFunds: activeFunds,
             actionableCount: actionableCount,
             topFunds: topFunds,
+            topPerformer: topPerformer,
             updatedAt: Date()
         )
+    }
+
+    private func utcCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        return calendar
+    }
+
+    private func utcDate(hour: Int, minute: Int = 0) -> Date {
+        let components = DateComponents(year: 2026, month: 6, day: 15, hour: hour, minute: minute)
+        return utcCalendar().date(from: components) ?? Date(timeIntervalSince1970: 0)
     }
 
     private func fund(
@@ -118,6 +131,23 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertEqual(top?.ticker, "BBB")
     }
 
+    func testTopPerformerPrefersSnapshotTopPerformerOverTopFunds() {
+        let funds = [
+            fund("BTC", value: 5000, gainPct: 15.2),
+            fund("ETH", value: 8000, gainPct: 42.0),
+        ]
+        let portfolioBest = fund("NVDA", platform: "Fidelity", value: 3000, gainPct: 88.5)
+        let snap = snapshot(activeFunds: 9, topFunds: funds, topPerformer: portfolioBest)
+
+        let top = PortfolioVoiceSummary.topPerformingFund(snap)
+        XCTAssertEqual(top?.ticker, "NVDA")
+
+        let phrase = PortfolioVoiceSummary.topPerformer(snap)
+        XCTAssertTrue(phrase.contains("NVDA"))
+        XCTAssertTrue(phrase.contains("Fidelity"))
+        XCTAssertTrue(phrase.contains("+88.5%"))
+    }
+
     func testTopPerformerNoFunds() {
         XCTAssertEqual(
             PortfolioVoiceSummary.topPerformer(snapshot(topFunds: [])),
@@ -133,23 +163,96 @@ final class AppIntentsTests: XCTestCase {
             fund("BTC", value: 5000, gainPct: 22.0, due: true, action: "BUY", amount: 150),
         ]
         let phrase = PortfolioVoiceSummary.morningSummary(
-            snapshot(actionableCount: 2, topFunds: funds)
+            snapshot(actionableCount: 2, topFunds: funds),
+            now: utcDate(hour: 9),
+            calendar: utcCalendar()
         )
-        XCTAssertTrue(phrase.hasPrefix("Good morning"))
+        XCTAssertTrue(phrase.hasPrefix("Good morning."))
         XCTAssertTrue(phrase.contains("2 actions are due today"))
         XCTAssertTrue(phrase.contains("BUY BTC"))
+    }
+
+    func testMorningSummaryUsesFirstDueFundEvenWhenTopPerformerIsNotDue() {
+        let topPerformer = fund("NVDA", value: 9000, gainPct: 95.0, due: false)
+        let funds = [
+            fund("SKIP", value: 1000, gainPct: 5.0, due: true, action: "   "),
+            fund("ETH", value: 4000, gainPct: 12.0, due: true, action: "BUY", amount: 250),
+            fund("SOL", value: 2000, gainPct: 8.0, due: true, action: "SELL", amount: 100),
+            topPerformer,
+        ]
+        let phrase = PortfolioVoiceSummary.morningSummary(
+            snapshot(actionableCount: 3, topFunds: funds, topPerformer: topPerformer),
+            now: utcDate(hour: 8, minute: 30),
+            calendar: utcCalendar()
+        )
+        XCTAssertTrue(phrase.hasPrefix("Good morning."))
+        XCTAssertTrue(phrase.contains("3 actions are due today."))
+        XCTAssertTrue(phrase.contains("For example, BUY ETH"))
+        XCTAssertFalse(phrase.contains("NVDA"))
+        XCTAssertFalse(phrase.contains("SKIP"))
+    }
+
+    func testMorningSummaryOmitsExampleWhenNoDueFundHasRecommendedAction() {
+        let funds = [
+            fund("BTC", value: 5000, gainPct: 22.0, due: true, action: nil),
+            fund("ETH", value: 3000, gainPct: 10.0, due: true, action: "  "),
+            fund("SOL", value: 2000, gainPct: 15.0, due: false, action: "BUY", amount: 100),
+        ]
+        let phrase = PortfolioVoiceSummary.morningSummary(
+            snapshot(actionableCount: 2, topFunds: funds),
+            now: utcDate(hour: 10),
+            calendar: utcCalendar()
+        )
+        XCTAssertTrue(phrase.contains("2 actions are due today."))
+        XCTAssertFalse(phrase.contains("For example"))
+    }
+
+    func testMorningSummaryTimeOfDayGreetings() {
+        let calendar = utcCalendar()
+        let snap = snapshot(actionableCount: 0)
+
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 0), calendar: calendar)
+                .hasPrefix("Good morning.")
+        )
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 11, minute: 59), calendar: calendar)
+                .hasPrefix("Good morning.")
+        )
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 12), calendar: calendar)
+                .hasPrefix("Good afternoon.")
+        )
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 16, minute: 59), calendar: calendar)
+                .hasPrefix("Good afternoon.")
+        )
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 17), calendar: calendar)
+                .hasPrefix("Good evening.")
+        )
+        XCTAssertTrue(
+            PortfolioVoiceSummary.morningSummary(snap, now: utcDate(hour: 23, minute: 59), calendar: calendar)
+                .hasPrefix("Good evening.")
+        )
     }
 
     func testMorningSummarySingleActionGrammar() {
         let funds = [fund("BTC", value: 5000, gainPct: 5.0, due: true, action: "BUY")]
         let phrase = PortfolioVoiceSummary.morningSummary(
-            snapshot(actionableCount: 1, topFunds: funds)
+            snapshot(actionableCount: 1, topFunds: funds),
+            now: utcDate(hour: 9),
+            calendar: utcCalendar()
         )
         XCTAssertTrue(phrase.contains("1 action is due today"))
     }
 
     func testMorningSummaryNoActionsDue() {
-        let phrase = PortfolioVoiceSummary.morningSummary(snapshot(actionableCount: 0))
+        let phrase = PortfolioVoiceSummary.morningSummary(
+            snapshot(actionableCount: 0),
+            now: utcDate(hour: 9),
+            calendar: utcCalendar()
+        )
         XCTAssertTrue(phrase.contains("No DCA actions are due today"))
     }
 
