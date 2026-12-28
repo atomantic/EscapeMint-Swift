@@ -603,7 +603,7 @@ struct CreateFundView: View {
                             }
                             .minAccessibleTarget()
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain) // Pre-guarded with .minAccessibleTarget()
                         .accessibilityLabel(existingPlatform.capitalized)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityHint("Selects \(existingPlatform.capitalized) as the platform")
@@ -745,6 +745,7 @@ struct CreateFundView: View {
             HStack {
                 Text("Create Fund")
                     .font(.title3).fontWeight(.bold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 Button { handleCancel() } label: {
                     Image(systemName: "xmark.circle.fill")
@@ -796,6 +797,7 @@ struct CreateFundView: View {
         // while minHeight lets the user shrink the window without clipping fields.
         .frame(minWidth: 760, idealWidth: 840, minHeight: 420, idealHeight: 560, alignment: .top)
         .background(Color.bg)
+        .navigationTitle("Create Fund")
     }
 
     private func macPanel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -803,6 +805,7 @@ struct CreateFundView: View {
             Text(title)
                 .font(.headline)
                 .foregroundStyle(.textPrimary)
+                .sectionHeading()
             VStack(spacing: 0) {
                 content()
             }

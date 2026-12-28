@@ -310,7 +310,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             .clipShape(.rect(cornerRadius: 6))
             .minAccessibleTarget(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain) // .minAccessibleTarget() applied
         .accessibilityLabel(isCompactExpanded ? "Collapse configuration" : "Tune configuration")
         .accessibilityValue(isCompactExpanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("btn-toggle-config-panel")
@@ -380,6 +380,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     .font(.caption)
                     .fontWeight(.medium)
                     .foregroundStyle(.textMuted)
+                    .sectionHeading()
 
                 Text("\(totalAllocationPercent)%")
                     .font(.caption2.weight(.semibold).monospacedDigit())
@@ -468,7 +469,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .foregroundStyle(.textSecondary)
                             .actionBadge(background: Color.bgInput, interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // .actionBadge(interactive: true) applied
                     .accessibilityLabel(showAllAssets ? "Show active assets only" : "Show all \(Self.allAllocationAssets.count) assets")
                     .accessibilityIdentifier("btn-toggle-all-assets")
 
@@ -626,6 +627,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     private var strategyColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Strategy").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
+                .sectionHeading()
 
             styledSlider("Initial Cash", value: $draftConfig.initialCash,
                          range: 1000...100000, step: 1000,
@@ -653,6 +655,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     private var dcaTiersColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("DCA Tiers").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
+                .sectionHeading()
 
             styledSlider("Min (\u{2265} target)", value: $draftConfig.inputMin,
                          range: 0...1000, step: 10,
@@ -685,6 +688,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
     private var fundModeColumn: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Fund Mode").font(.caption).fontWeight(.medium).foregroundStyle(.textMuted)
+                .sectionHeading()
 
             // Accumulate / Harvest toggle
             HStack(spacing: 4) {
@@ -767,7 +771,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     }
                     .minAccessibleTarget(alignment: .leading)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
                 .accessibilityLabel("Re-invest proceeds")
                 .accessibilityValue(draftConfig.reinvest ? "On" : "Off")
                 .accessibilityAddTraits(draftConfig.reinvest ? [.isSelected] : [])
@@ -838,7 +842,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
             .minAccessibleTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain) // .minAccessibleTarget() applied
         .accessibilityLabel("Preset \(preset.rawValue)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("preset-\(preset.rawValue.lowercased())")

@@ -214,6 +214,7 @@ struct BacktestView: View, SizeClassAware {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Backtest")
                     .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Text("Bet long on the future to build a money tree")
                     .font(.subheadline).foregroundStyle(.textSecondary)
             }
@@ -473,7 +474,7 @@ struct BacktestView: View, SizeClassAware {
                 }
                 .minAccessibleTarget()
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.plain) // .minAccessibleTarget() applied
         .accessibilityLabel("\(preset.rawValue) date range")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)
@@ -516,8 +517,10 @@ struct BacktestView: View, SizeClassAware {
             HStack {
                 Image(systemName: "sparkles")
                     .font(.title2).foregroundStyle(.mint)
+                    .accessibilityHidden(true)
                 Text("Welcome to EscapeMint")
                     .font(.title2).fontWeight(.bold).foregroundStyle(.textPrimary)
+                    .sectionHeading()
             }
 
             Text("EscapeMint helps you build a Dollar Cost Averaging (DCA) strategy for long-term wealth building. Before you start tracking real funds, try backtesting a strategy against historical data to see how it would have performed.")
@@ -701,6 +704,7 @@ struct BacktestView: View, SizeClassAware {
                 .font(.headline)
                 .foregroundStyle(.textPrimary)
                 .multilineTextAlignment(.center)
+                .sectionHeading()
 
             Text(presentation.message)
                 .font(.subheadline)
