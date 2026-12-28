@@ -73,6 +73,7 @@ func formatPercentCompact(_ value: Double) -> String {
     let pct = value * 100
     let absPct = abs(pct)
     let sign = pct < 0 ? "-" : ""
+    if absPct >= 1_000_000 { return String(format: "%.2g%%", pct) }
     if absPct >= 10 {
         return "\(sign)\(String(format: "%.0f", absPct))%"
     }

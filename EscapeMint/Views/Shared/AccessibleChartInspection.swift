@@ -235,6 +235,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     let usesChartXSelection: Bool
     let readoutLines: (T) -> [ChartReadoutLine]
 
+    @Environment(\.chartCursor) private var cursor
+    @State private var source = UUID()
     @State private var hoverIndex: Int?
     @State private var selectedDate: Date?
     @State private var plotFrame: CGRect = .zero
@@ -275,6 +277,10 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     private var activeIndex: Int? {
         guard let idx = hoverIndex, idx >= 0, idx < entries.count else { return nil }
         return idx
+    }
+
+    private var ruleIndex: Int? {
+        activeIndex ?? cursor?.matchingIndex(in: entries)
     }
 
     func body(content: Content) -> some View {
@@ -323,6 +329,10 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
             }
         }
         .contentShape(Rectangle())
+        .onChange(of: activeIndex.map { entries[$0].date }) { _, date in
+            cursor?.update(date, from: source)
+        }
+        .onDisappear { cursor?.update(nil, from: source) }
         .onHover { hovering in
             isHoveringContainer = hovering
             if !hovering && !isSelectionPinned && !isFocused {
@@ -353,7 +363,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                             Color.clear
                                 .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
                                 .overlay {
-                                    if let idx = activeIndex {
+                                    if let idx = ruleIndex {
                                         let entry = entries[idx]
                                         let rawX: CGFloat = {
                                             if let pos = proxy.position(forX: entry.dateValue) {
@@ -397,7 +407,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                         Color.clear
                             .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
                             .overlay {
-                                if let idx = activeIndex {
+                                if let idx = ruleIndex {
                                     let frac = ChartScrubbing.xFraction(for: idx, in: entries)
                                     let xPos = CGFloat(frac) * geo.size.width
                                     ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)

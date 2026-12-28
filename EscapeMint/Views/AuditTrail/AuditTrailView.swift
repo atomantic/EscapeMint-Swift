@@ -28,6 +28,7 @@ struct AuditTrailView: View {
     @State private var dateTo: Date? = nil
     @State private var sortColumn: SortColumn = .date
     @State private var sortDirection: SortDirection = .descending
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     @State private var reportState = ReportState()
     @State private var recomputeNonce: Int = 0
     @State private var filterAnnouncementText: String? = nil
@@ -576,6 +577,11 @@ struct AuditTrailView: View {
                     statsCards(displayedReport)
                 }
                 #endif
+
+                if showInstruments, let report = displayedReport, report.buys > 0 || report.sells > 0 {
+                    ValueComparison(label: "Buys", amount: report.buys, referenceLabel: "Sells", reference: report.sells, showAmounts: false)
+                        .padding(.horizontal, 6)
+                }
 
                 // Filters
                 #if os(macOS)

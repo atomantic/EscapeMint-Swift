@@ -266,6 +266,9 @@ struct DashboardView: View, SizeClassAware {
     @State private var activeSummariesByPlatform: [String: [FundSummary]] = [:]
     @State private var closedSummariesByPlatform: [String: [FundSummary]] = [:]
     @State private var filteredAlerts: [ActionableFund] = []
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
+    @State private var chartCursor = ChartCursor()
+    @State private var mix = PortfolioMix(active: [])
     @State private var filteredPortfolio = PortfolioMetrics()
     @State private var cashFundCount: Int = 0
     @State private var metricsGridWidth: CGFloat = 900
@@ -320,6 +323,7 @@ struct DashboardView: View, SizeClassAware {
             if s.fund.config.status == .closed { closed.append(s) } else { active.append(s) }
         }
         activeSummaries = active
+        mix = PortfolioMix(active: active)
         closedSummaries = closed
         activeSummariesByPlatform = Dictionary(grouping: active, by: { $0.fund.platform })
         closedSummariesByPlatform = Dictionary(grouping: closed, by: { $0.fund.platform })
@@ -445,6 +449,7 @@ struct DashboardView: View, SizeClassAware {
             }
         #endif
         }
+        .environment(\.chartCursor, chartCursor)
         .onChange(of: dashboardScope, initial: true) { _, scope in
             refreshGroupings(for: scope)
         }
@@ -512,6 +517,7 @@ struct DashboardView: View, SizeClassAware {
                         ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                     }
                     if hasEntryData {
+                        if showInstruments { overview(compact: false) }
                         metricsGrid
                     }
                 }
@@ -566,12 +572,14 @@ struct DashboardView: View, SizeClassAware {
                                 .padding(.horizontal)
                         }
                         if hasEntryData {
+                            if showInstruments { overview(compact: true).padding(.horizontal) }
                             iosFundsSummaryGrid
                         }
                         fundList
                             .padding(.horizontal)
                     case .analytics:
                         if hasEntryData {
+                            if showInstruments { overview(compact: false).padding(.horizontal) }
                             iosMetricsGrid
                         }
                         if let chartScope {
@@ -679,10 +687,10 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private var iosFundsSummaryGrid: some View {
         let descriptors = dashboardFundsSummaryDescriptors(for: filteredPortfolio)
-        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
+        let colCount = typeSize.isAccessibilitySize ? 1 : (isWide && !showInstruments ? 4 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(descriptors) { metric in
+            ForEach(descriptors.dropFirst(showInstruments ? 2 : 0)) { metric in
                 MetricCard(
                     label: metric.label,
                     value: metric.value,
@@ -702,7 +710,7 @@ struct DashboardView: View, SizeClassAware {
         let colCount = typeSize.isAccessibilitySize ? 1 : (isWide ? 3 : 2)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: colCount)
         LazyVGrid(columns: columns, spacing: 8) {
-            ForEach(descriptors) { metric in
+            ForEach(descriptors.dropFirst(showInstruments ? 2 : 0)) { metric in
                 MetricCard(
                     label: metric.label,
                     value: metric.value,
@@ -856,15 +864,23 @@ struct DashboardView: View, SizeClassAware {
         }
     }
 
+    @ViewBuilder
+    private func overview(compact: Bool) -> some View {
+        let metrics = compact ? dashboardFundsSummaryDescriptors(for: filteredPortfolio)
+            : dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
+        let points = chartScope.flatMap { cache.dashboardTimeSeries[$0] } ?? []
+        PortfolioOverview(metrics: metrics, mix: mix, points: points)
+    }
+
     // MARK: - Metrics Grid (macOS)
 
     @ViewBuilder
     private var metricsGrid: some View {
         let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
-        let fullColCount = descriptors.count
+        let fullColCount = descriptors.count - (showInstruments ? 2 : 0)
         // Narrow detail panes (e.g. Stage Manager) squeeze ~62pt cards that truncate
         // every value; step the column count down so cards stay legible.
-        let colCount = metricsGridWidth >= 900 ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2)
+        let colCount = typeSize.isAccessibilitySize ? 1 : (metricsGridWidth >= CGFloat(fullColCount * 136) ? fullColCount : (metricsGridWidth >= 600 ? 4 : 2))
         metricsGridContent(descriptors: descriptors, colCount: colCount)
             .background {
                 GeometryReader { geo in
@@ -877,7 +893,7 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private func metricsGridContent(descriptors: [DashboardMetricDescriptor], colCount: Int) -> some View {
         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 10), count: colCount), spacing: 10) {
-            ForEach(descriptors) { metric in
+            ForEach(descriptors.dropFirst(showInstruments ? 2 : 0)) { metric in
                 MetricCard(
                     label: metric.label,
                     value: metric.value,

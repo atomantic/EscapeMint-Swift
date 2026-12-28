@@ -76,6 +76,7 @@ struct BacktestPreparedData: Sendable {
 // MARK: - Charts Grid
 
 struct BacktestChartsGrid: View, SizeClassAware {
+    @State private var chartCursor = ChartCursor()
     let prepared: BacktestPreparedData
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -98,6 +99,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
     }
 
     var body: some View {
+        chartGrid.environment(\.chartCursor, chartCursor)
+    }
+
+    @ViewBuilder private var chartGrid: some View {
         let sampled = prepared.sampledEntries
 
         if useTwoColumns {
@@ -123,29 +128,6 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 .accessibilityIdentifier("chart-gain-breakdown")
             apyBreakdownChart(prepared.apyEntries)
                 .accessibilityIdentifier("chart-apy-breakdown")
-        }
-    }
-
-    @ViewBuilder
-    private func chartHeader<Legend: View>(title: String, @ViewBuilder legend: () -> Legend) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack {
-                Text(title)
-                    .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 8)
-                HStack(spacing: 8) { legend() }
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)
-                FlowLayout(spacing: 8, lineSpacing: 4, alignment: .leading) {
-                    legend()
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -175,14 +157,12 @@ struct BacktestChartsGrid: View, SizeClassAware {
             )
         }()
 
-        VStack(alignment: .leading, spacing: 4) {
-            chartHeader(title: "Value & Allocation") {
-                LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
-                LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
-                LegendLine(color: .chartGreen, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
-                LegendLine(color: .chartCyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
-            }
-
+        EMChartCard(title: "Value & Allocation") {
+            LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
+            LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
+            LegendLine(color: .chartGreen, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
+            LegendLine(color: .chartCyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
+        } chart: {
             Chart {
                 ForEach(entries) { entry in
                     AreaMark(x: .value("Date", entry.dateValue), y: .value("Amount", entry.invested), stacking: .standard)
@@ -213,7 +193,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
-            .frame(minHeight: plotMinHeight)
+            .modifier(InstrumentPlotHeight(minimum: plotMinHeight))
             .accessibleChartInspection(
                 title: "Value & Allocation",
                 entries: entries,
@@ -227,7 +207,6 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 ]
             }
         }
-        .chartCard()
     }
 
     // MARK: - Captured Profit Chart
@@ -253,13 +232,11 @@ struct BacktestChartsGrid: View, SizeClassAware {
             )
         }()
 
-        VStack(alignment: .leading, spacing: 4) {
-            chartHeader(title: "Captured Profit") {
-                LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
-                LegendLine(color: .chartCyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
-                LegendLine(color: .mint, style: .dotted, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
-            }
-
+        EMChartCard(title: "Captured Profit") {
+            LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
+            LegendLine(color: .chartCyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
+            LegendLine(color: .mint, style: .dotted, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
+        } chart: {
             Chart(entries) { entry in
                 AreaMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted))
                     .foregroundStyle(Color.blue.opacity(0.15))
@@ -280,7 +257,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
-            .frame(minHeight: plotMinHeight)
+            .modifier(InstrumentPlotHeight(minimum: plotMinHeight))
             .accessibleChartInspection(
                 title: "Captured Profit",
                 entries: entries,
@@ -293,7 +270,6 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 ]
             }
         }
-        .chartCard()
     }
 
     // MARK: - Gain & APY Breakdown Charts
@@ -363,13 +339,11 @@ struct BacktestChartsGrid: View, SizeClassAware {
             )
         }()
 
-        VStack(alignment: .leading, spacing: 4) {
-            chartHeader(title: title) {
-                LegendLine(color: .purple, style: .solid, label: "Liquid")
-                LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized")
-                LegendLine(color: .mint, style: .dotted, label: "Realized")
-            }
-
+        EMChartCard(title: title) {
+            LegendLine(color: .purple, style: .solid, label: "Liquid")
+            LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized")
+            LegendLine(color: .mint, style: .dotted, label: "Realized")
+        } chart: {
             Chart {
                 ForEach(entries) { e in
                     LineMark(x: .value("Date", e.dateValue), y: .value("Value", liquid(e)))
@@ -391,7 +365,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
             .chartLegend(.hidden)
-            .frame(minHeight: plotMinHeight)
+            .modifier(InstrumentPlotHeight(minimum: plotMinHeight))
             .accessibleChartInspection(
                 title: title,
                 entries: entries,
@@ -404,7 +378,6 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 ]
             }
         }
-        .chartCard()
     }
 }
 

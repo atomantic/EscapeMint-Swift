@@ -49,6 +49,7 @@ struct MetricCard: View {
     var tooltip: String? = nil
     var trend: MetricTrend = .neutral
     var accessibilityDirection: String? = nil
+    var featured = false
     @State private var showTooltip = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -83,7 +84,7 @@ struct MetricCard: View {
         let isAccessibility = dynamicTypeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: isAccessibility ? 4 : 2) {
             HStack(alignment: .top, spacing: 4) {
-                Text(label).font(.caption2).foregroundStyle(.textSecondary)
+                Text(label).font(featured ? .subheadline.weight(.medium) : .caption).foregroundStyle(.textSecondary)
                     .lineLimit(isAccessibility ? nil : 1)
                     .minimumScaleFactor(isAccessibility ? 1.0 : 0.85)
                     .fixedSize(horizontal: false, vertical: isAccessibility)
@@ -102,7 +103,7 @@ struct MetricCard: View {
                         .foregroundStyle(color ?? .textPrimary)
                         .accessibilityHidden(true)
                 }
-                Text(value).font(.callout).fontWeight(.bold).foregroundStyle(color ?? .textPrimary)
+                Text(value).font(featured ? .title2 : .callout).fontWeight(.bold).foregroundStyle(color ?? .textPrimary)
                     .monospacedDigit()
                     .lineLimit(isAccessibility ? nil : 1)
                     .minimumScaleFactor(isAccessibility ? 1.0 : 0.65)
@@ -115,7 +116,8 @@ struct MetricCard: View {
                     .fixedSize(horizontal: false, vertical: isAccessibility)
             }
         }
-        .metricCardSurface(showCard: true, padding: 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .metricCardSurface(showCard: !featured, padding: 10)
     }
 
     var body: some View {

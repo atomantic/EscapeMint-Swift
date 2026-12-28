@@ -650,7 +650,7 @@ private struct DashboardPerformanceChart: View {
                         ? ["Realized": Color.mint, "Liquid": Color.blue]
                         : ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.blue]
                 )
-                .chartXAxis { emDateAxisTemporal() }
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
@@ -734,7 +734,7 @@ struct DashboardValueChart: View {
 
         EMChartCard(title: "Value & Allocation") {
             if let last = data.last {
-                LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
+                LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
                 LegendLine(color: .purple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
             }
         } chart: {
@@ -754,16 +754,16 @@ struct DashboardValueChart: View {
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", d), y: .value("Value", pt.totalValue), series: .value("Series", "Value"))
-                        .foregroundStyle(Color.chartOrange)
+                        .foregroundStyle(Color.mint)
                         .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
-                .chartXAxis { emDateAxisTemporal() }
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { emCurrencyAxis() }
                 .scaledChartHeight(Layout.dashboardChartHeight)
                 .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
-                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .chartOrange, style: .solid),
+                        ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .mint, style: .solid),
                         ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple, style: .dashed),
                     ]
                 }
@@ -905,7 +905,7 @@ struct DashboardFundSizeChart: View {
                     domain: tickers,
                     range: tickers.indices.map { fundColors[$0 % fundColors.count] }
                 )
-                .chartXAxis { emDateAxisTemporal() }
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
@@ -967,7 +967,7 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                         .interpolationMethod(.linear)
                 }
                 .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), assetSeriesName: Color.purple.opacity(0.6)])
-                .chartXAxis { emDateAxisTemporal() }
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
@@ -1091,7 +1091,7 @@ struct DashboardMarginChart: View {
                             .interpolationMethod(.monotone)
                     }
                     .chartForegroundStyleScale(["Avail": Color.chartGreen.opacity(0.22), "Borrow": Color.chartRed.opacity(0.22)])
-                    .chartXAxis { emDateAxisTemporal() }
+                    .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(marginData)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
                     .scaledChartHeight(Layout.dashboardChartHeight)
@@ -1194,26 +1194,27 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(title)
-                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 6) { legend() }
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
-                    FlowLayout(spacing: 6, lineSpacing: 4, alignment: .leading) {
-                        legend()
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.textPrimary)
+                    .sectionHeading()
+                Spacer(minLength: 2)
+                ChartFocusButton(title: title) { plotWithLegend }
             }
+            plotWithLegend
+        }
+        .padding(12)
+        .cardStyle()
+    }
+
+    private var plotWithLegend: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FlowLayout(spacing: 10, lineSpacing: 4, alignment: .leading) {
+                legend()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let lazyChartDescriptor {
                 chart()
                     .accessibleChart(label: accessibilityLabel, lazyDescriptor: lazyChartDescriptor)
@@ -1222,8 +1223,6 @@ struct EMChartCard<Legend: View, ChartContent: View>: View {
                     .accessibleChart(label: accessibilityLabel, descriptor: chartDescriptor)
             }
         }
-        .padding(8)
-        .cardStyle()
     }
 }
 

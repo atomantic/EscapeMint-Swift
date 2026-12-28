@@ -583,6 +583,7 @@ struct CapturedProfitChartView: View {
 func emDateAxisTemporal(spanDays: Int? = nil) -> some AxisContent {
     let formatter = (spanDays ?? Int.max) <= 180 ? monthDayFormatter : shortDateFormatter
     return AxisMarks(values: .automatic(desiredCount: 4)) { value in
+        AxisTick(length: 4).foregroundStyle(Color.controlBorder)
         AxisValueLabel {
             if let date = value.as(Date.self) {
                 Text(formatter.string(from: date))
@@ -602,6 +603,7 @@ func chartSpanDays<T: DateIdentifiable>(_ points: [T]) -> Int? {
 @AxisContentBuilder
 func emCurrencyAxis() -> some AxisContent {
     AxisMarks(position: .leading) { value in
+        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 4])).foregroundStyle(Color.controlBorder.opacity(0.45))
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatCurrencyCompact(v))
@@ -614,6 +616,7 @@ func emCurrencyAxis() -> some AxisContent {
 @AxisContentBuilder
 func emPercentAxis() -> some AxisContent {
     AxisMarks(position: .leading) { value in
+        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.6, dash: [3, 4])).foregroundStyle(Color.controlBorder.opacity(0.45))
         AxisValueLabel {
             if let v = value.as(Double.self) {
                 Text(formatPercentCompact(v))

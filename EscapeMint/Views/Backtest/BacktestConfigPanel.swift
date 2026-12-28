@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BacktestConfigPanel: View, SizeClassAware {
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     struct AllocationAsset: Identifiable {
         let label: String
         let keyPath: WritableKeyPath<BacktestConfig, Double>
@@ -512,6 +513,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             .frame(height: 12)
             .clipShape(.rect(cornerRadius: 4))
 
+            if showInstruments, !segments.isEmpty { AllocationScale(maximum: scale) }
             if !segments.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 3) {
                     ForEach(segments, id: \.label) { segment in

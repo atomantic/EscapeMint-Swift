@@ -8,6 +8,7 @@ struct FundCardView: View {
         var trend: MetricTrend = .neutral
     }
 
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     let summary: FundSummary
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -118,6 +119,20 @@ struct FundCardView: View {
                             trend: stat.trend
                         )
                     }
+                }
+            }
+
+            if showInstruments, fund.config.status != .closed {
+                if !summary.isCash, fund.config.fund_type != .derivatives, fund.entries.count >= 2 {
+                    HStack(spacing: 12) {
+                        Text("Value · last \(min(24, fund.entries.count)) entries")
+                            .font(.caption2).foregroundStyle(.textSecondary)
+                            .accessibilityHidden(true)
+                        EntryTrace(entries: fund.entries).frame(minWidth: 48)
+                    }
+                }
+                if let interval = ReviewInterval(fund: fund, today: todayString()) {
+                    ReviewMeter(interval: interval, due: summary.isDueForAction)
                 }
             }
 

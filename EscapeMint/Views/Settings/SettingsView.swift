@@ -17,6 +17,7 @@ private enum SettingsTab: String, CaseIterable, Hashable {
 
 struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     @State private var appearance = AppearanceManager.shared
     private var store: FundDataStore { .shared }
     @State private var statsRefresher = SettingsStatsRefresher()
@@ -248,6 +249,13 @@ struct SettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
+            Toggle(isOn: $showInstruments) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Portfolio instruments")
+                    Text("Show allocation scales, review intervals and recent values. Your existing charts stay available.")
+                        .font(.caption).foregroundStyle(.textSecondary)
+                }
+            }
         }
 
         Section {

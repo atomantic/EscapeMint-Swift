@@ -321,7 +321,7 @@ struct ScaledChartHeight: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.frame(minHeight: minHeight)
+        content.modifier(InstrumentPlotHeight(minimum: minHeight))
     }
 }
 

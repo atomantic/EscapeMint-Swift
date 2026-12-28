@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct EditEntryView: View {
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     private var dismiss = DismissFundEditor()
     private var store: FundDataStore { .shared }
     let entry: FundEntry
@@ -85,6 +86,17 @@ struct EditEntryView: View {
                     )
                 } else {
                     tradingForm
+                }
+
+                if showInstruments, model.isDirty, !model.isDerivatives, let draft = model.buildEditedEntry() {
+                    let before = model.isCash ? entry.cashFundBalance : entry.postActionValue
+                    let after = model.isCash ? draft.cashFundBalance : draft.postActionValue
+                    if before != after {
+                        Section(model.isCash ? "Balance after entry" : "Equity after entry") {
+                            ValueComparison(label: "Draft", amount: after, referenceLabel: "Saved",
+                                            reference: before, decimals: model.dd)
+                        }
+                    }
                 }
 
                 // MARK: - Delete

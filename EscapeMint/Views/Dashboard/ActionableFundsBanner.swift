@@ -272,6 +272,7 @@ struct ActionableFundsBanner: View {
 }
 
 struct ActionableFundCard: View {
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     let actionableFund: ActionableFund
     let isDismissed: Bool
     let onDismiss: () -> Void
@@ -331,7 +332,10 @@ struct ActionableFundCard: View {
                     .font(.caption).foregroundStyle(.textSecondary)
             }
             Text(statusText)
-                .font(.caption).foregroundStyle(actionableFund.needsCashDeposit ? .warningText : .textSecondary)
+                .font(.caption.weight(.semibold)).foregroundStyle(actionableFund.needsCashDeposit ? Color.warningText : (actionableFund.daysOverdue > 0 ? .destructiveText : .textSecondary))
+            if showInstruments, !actionableFund.needsCashDeposit, let last = actionableFund.fund.entries.last {
+                Text("Last · \(formatTooltipDate(last.date))").font(.caption2).foregroundStyle(.textSecondary)
+            }
             if !actionableFund.needsCashDeposit {
                 Text("\(actionableFund.intervalDays)d interval")
                     .font(.caption2).foregroundStyle(.textSecondary)

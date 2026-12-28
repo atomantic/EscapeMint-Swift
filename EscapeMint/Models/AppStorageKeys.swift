@@ -13,6 +13,7 @@ enum AppStorageKeys {
     static let sidebarCollapsed = "escapemint-sidebar-collapsed"
     static let dashboardCollapsed = "escapemint-dashboard-collapsed"
     static let dashboardSegment = "escapemint-dashboard-segment"
+    static let showInstruments = "escapemint-show-instruments"
     static let dashboardShowCharts = "escapemint-dashboard-show-charts"
     static let dashboardPlatformFilter = "escapemint-dashboard-platform-filter"
     static let dashboardViewMode = "escapemint-dashboard-view-mode"

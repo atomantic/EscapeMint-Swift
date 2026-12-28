@@ -11,6 +11,8 @@ struct FundDetailView: View {
     let fundId: String
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
+    @State private var chartCursor = ChartCursor()
     @State private var activeFundId: String
     @State private var showAddEntry = false
     /// One-shot: cleared once the entry sheet has been auto-presented.
@@ -220,6 +222,8 @@ struct FundDetailView: View {
                     recommendationCard(rec)
                 }
 
+                if showInstruments { FundInstruments(summary: summary) }
+
                 // Collapsible Stats section
                 DisclosureGroup(isExpanded: $showStats) {
                     VStack(spacing: 12) {
@@ -237,6 +241,7 @@ struct FundDetailView: View {
                         .font(.headline).foregroundStyle(.textPrimary)
                 }
                 .tint(.textSecondary)
+                .environment(\.chartCursor, chartCursor)
                 .task(id: "\(fund.id)-\(store.contentVersion(for: fund.id))") {
                     await viewModel.loadComputedData(fundId: fund.id, version: store.contentVersion(for: fund.id), entries: fund.entries, config: fund.config)
                 }
@@ -245,13 +250,10 @@ struct FundDetailView: View {
                 entriesTable(fund)
             }
             .padding()
-            #if os(iOS)
-            .padding(.bottom, 80)
-            #endif
         }
         .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
-        .overlay(alignment: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !Self.canTakeAction(status: fund.config.status) {
                 Button { showReopenConfirm = true } label: {
                     Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
@@ -262,7 +264,9 @@ struct FundDetailView: View {
                         .clipShape(.rect(cornerRadius: 20))
                 }
                 .disabled(viewModel.isReopening)
-                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(.bar)
             } else {
                 Button { showAddEntry = true } label: {
                     Label("Take Action", systemImage: "plus.circle.fill")
@@ -272,7 +276,9 @@ struct FundDetailView: View {
                         .background(Color.accentFill)
                         .clipShape(.rect(cornerRadius: 20))
                 }
-                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(.bar)
             }
         }
         #endif
@@ -452,8 +458,8 @@ struct FundDetailView: View {
     @ViewBuilder
     private func chartsGridMac(fund: FundData, summary: FundSummary) -> some View {
         if shouldShowCharts(fund: fund, summary: summary) {
-            // First row: 3 columns (Current State + P&L + APY)
-            LazyVGrid(columns: Array(repeating: .init(.flexible()), count: 3), spacing: 12) {
+            // Reflow the charts when the detail pane narrows.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 12)], spacing: 12) {
                 stateCard(summary: summary)
                 if fund.config.fund_type == .derivatives {
                     if let pts = derivPoints {
@@ -470,8 +476,7 @@ struct FundDetailView: View {
                     APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
                 }
             }
-            // Remaining rows: 2 columns
-            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 390), spacing: 12)], spacing: 12) {
                 if fund.config.fund_type == .derivatives {
                     if let pts = derivPoints {
                         let cb = fund.config.chart_bounds

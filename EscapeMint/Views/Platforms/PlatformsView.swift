@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct PlatformsView: View {
+    @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
+
     private var store: FundDataStore { .shared }
     #if os(iOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -326,6 +328,11 @@ struct PlatformsView: View {
                 Spacer()
             }
             .padding(.trailing, 64)
+
+            if showInstruments, info.activeFundCount > 0 {
+                ValueComparison(label: "Value", amount: info.totalValue, referenceLabel: "Fund size", reference: info.totalFundSize, showAmounts: false)
+                    .padding(.top, 12)
+            }
 
             Divider()
                 .background(Color.bgInput)
