@@ -415,6 +415,14 @@ struct FormValidationBanner: View {
         self.onAction = { _ in onAction() }
     }
 
+    var announcementMessage: String? {
+        let messages = items
+            .map { $0.message.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !messages.isEmpty else { return nil }
+        return messages.joined(separator: " ")
+    }
+
     var body: some View {
         if !items.isEmpty {
             Section {
@@ -436,6 +444,7 @@ struct FormValidationBanner: View {
                     }
                 }
                 .padding(.vertical, 2)
+                .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
             }
         }
     }
@@ -544,6 +553,7 @@ func guidedStepNumbersAreValid(
     marginBorrowed: String,
     cashInterest: String,
     fee: String,
+    action: FundAction = .BUY,
     locale: Locale = .current
 ) -> Bool {
     switch step {
@@ -555,17 +565,22 @@ func guidedStepNumbersAreValid(
             return isValidFormulaInput(sharesForDca, locale: locale)
         }
     case 2:
+        guard action != .HOLD else { return true }
         var fields = [actualAmount]
         if equityInput == .shares_price {
             fields.append(actualShares)
         }
         return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
     default:
-        return [
-            enteredEquity, sharesForDca, actualAmount, actualShares,
-            equityBeforeOverride, equityAfterOverride,
+        var fields = [
+            enteredEquity, sharesForDca,
+            equityBeforeOverride,
             dividend, marginAvailable, marginBorrowed, cashInterest, fee,
-        ].allSatisfy { isValidFormulaInput($0, locale: locale) }
+        ]
+        if action != .HOLD {
+            fields += [actualAmount, actualShares, equityAfterOverride]
+        }
+        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
     }
 }
 

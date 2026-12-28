@@ -325,6 +325,268 @@ final class FormValidationTests: XCTestCase {
         ))
     }
 
+    func testGuidedStepValidationSkipsTradeFieldsOnHold() {
+        let locale = Locale(identifier: "en_US")
+
+        // Step 2: HOLD ignores invalid actualAmount and actualShares (even in shares-price mode).
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .shares_price,
+            enteredEquity: "",
+            sharesForDca: "2.5",
+            actualAmount: "bad-amount",
+            actualShares: "bad-shares",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            action: .HOLD,
+            locale: locale
+        ))
+
+        // Step 2: Switching back to BUY re-enables validation of actualAmount and actualShares.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .shares_price,
+            enteredEquity: "",
+            sharesForDca: "2.5",
+            actualAmount: "bad-amount",
+            actualShares: "bad-shares",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            action: .BUY,
+            locale: locale
+        ))
+
+        // Step 3: HOLD ignores invalid actualAmount, actualShares, and equityAfterOverride.
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .shares_price,
+            enteredEquity: "1000",
+            sharesForDca: "2.5",
+            actualAmount: "bad-amount",
+            actualShares: "bad-shares",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "bad-after",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            action: .HOLD,
+            locale: locale
+        ))
+
+        // Step 3: HOLD still validates non-trade fields such as fee.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "bad-amount",
+            actualShares: "bad-shares",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "bad-after",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "bad-fee",
+            action: .HOLD,
+            locale: locale
+        ))
+
+        // Step 3: BUY rejects invalid equityAfterOverride.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "bad-after",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            action: .BUY,
+            locale: locale
+        ))
+    }
+
+    @MainActor
+    func testHoldGatingAllowsSaveAndStepNavigationAcrossTradingAndCashFlows() throws {
+        // 1. Guided trading fund (shares_price mode): HOLD ignores invalid amount, shares, equityAfter.
+        let cryptoConfig = FundConfig(
+            fund_type: .crypto,
+            status: .active,
+            target_apy: 0.25,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            equity_input: .shares_price
+        )
+        let cryptoFund = FundData(
+            platform: "coinbase",
+            ticker: "sol",
+            config: cryptoConfig,
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10, price: 100)]
+        )
+        let guidedTrading = EntryFormModel.forCreate(fund: cryptoFund, startInQuickLayout: false)
+        guidedTrading.sharesForDca = "2"
+        guidedTrading.advanceGuidedStep()
+        XCTAssertEqual(guidedTrading.step, 2)
+
+        guidedTrading.action = .BUY
+        guidedTrading.amount = "bad-amt"
+        guidedTrading.shares = "bad-shares"
+        XCTAssertFalse(guidedTrading.currentStepNumbersValid)
+        XCTAssertFalse(guidedTrading.canSave)
+
+        // Switch to HOLD: Next and Save become enabled while preserving typed text.
+        guidedTrading.action = .HOLD
+        XCTAssertEqual(guidedTrading.amount, "bad-amt")
+        XCTAssertEqual(guidedTrading.shares, "bad-shares")
+        XCTAssertTrue(guidedTrading.currentStepNumbersValid)
+        guidedTrading.advanceGuidedStep()
+        XCTAssertEqual(guidedTrading.step, 3)
+        guidedTrading.equityAfter = "bad-after"
+        XCTAssertTrue(guidedTrading.currentStepNumbersValid)
+        XCTAssertTrue(guidedTrading.canSave)
+        let holdGuidedEntry = try XCTUnwrap(guidedTrading.buildNewEntry())
+        XCTAssertEqual(holdGuidedEntry.action, .HOLD)
+        XCTAssertNil(holdGuidedEntry.amount)
+        XCTAssertNil(holdGuidedEntry.shares)
+        XCTAssertEqual(holdGuidedEntry.price ?? 0, guidedTrading.roundCurrency(guidedTrading.derivedPrice), accuracy: 0.001)
+
+        // Toggle back to BUY: preserved invalid text blocks Save again.
+        guidedTrading.action = .BUY
+        XCTAssertFalse(guidedTrading.currentStepNumbersValid)
+        XCTAssertFalse(guidedTrading.canSave)
+
+        // 2. Quick trading fund: HOLD ignores disabled Amount ($).
+        let stockFund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)]
+        )
+        let quickTrading = EntryFormModel.forCreate(fund: stockFund, startInQuickLayout: true)
+        quickTrading.equity = "1050"
+        quickTrading.action = .BUY
+        quickTrading.amount = "bad-amt"
+        XCTAssertFalse(quickTrading.canSave)
+
+        quickTrading.action = .HOLD
+        XCTAssertTrue(quickTrading.canSave)
+        let quickHoldEntry = try XCTUnwrap(quickTrading.buildNewEntry())
+        XCTAssertEqual(quickHoldEntry.action, .HOLD)
+        XCTAssertNil(quickHoldEntry.amount)
+
+        quickTrading.action = .BUY
+        XCTAssertEqual(quickTrading.amount, "bad-amt")
+        XCTAssertFalse(quickTrading.canSave)
+
+        // 3. Edit trading fund: HOLD ignores disabled Amount ($), and original HOLD keeps deliberate amount.
+        let buyEntry = FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)
+        let editFromBuy = EntryFormModel.forEdit(
+            entry: buyEntry,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        editFromBuy.amount = "bad-amt"
+        XCTAssertFalse(editFromBuy.canSave)
+        editFromBuy.action = .HOLD
+        XCTAssertTrue(editFromBuy.canSave)
+        let editedToHold = try XCTUnwrap(editFromBuy.buildEditedEntry())
+        XCTAssertEqual(editedToHold.action, .HOLD)
+        XCTAssertNil(editedToHold.amount)
+        editFromBuy.action = .BUY
+        XCTAssertFalse(editFromBuy.canSave)
+
+        let originalHoldEntry = FundEntry(date: "2026-01-01", value: 1000, action: .HOLD, amount: 250)
+        let editOriginalHold = EntryFormModel.forEdit(
+            entry: originalHoldEntry,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        XCTAssertTrue(editOriginalHold.canSave)
+        let preservedHold = try XCTUnwrap(editOriginalHold.buildEditedEntry())
+        XCTAssertEqual(preservedHold.action, .HOLD)
+        XCTAssertEqual(preservedHold.amount ?? 0, 250, accuracy: 0.001)
+
+        // 4. Guided cash fund: HOLD ignores disabled Amount ($) and hidden Equity after ($).
+        let cashFund = FundData(
+            platform: "robinhood",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active),
+            entries: [FundEntry(date: "2026-01-01", value: 500, cash: 500, action: .DEPOSIT, amount: 500)]
+        )
+        let guidedCash = EntryFormModel.forCreate(fund: cashFund, startInQuickLayout: false)
+        guidedCash.equity = "500"
+        guidedCash.advanceGuidedStep()
+        XCTAssertEqual(guidedCash.step, 2)
+        guidedCash.action = .DEPOSIT
+        guidedCash.amount = "bad-cash"
+        XCTAssertFalse(guidedCash.currentStepNumbersValid)
+        XCTAssertFalse(guidedCash.canSave)
+
+        guidedCash.action = .HOLD
+        XCTAssertTrue(guidedCash.currentStepNumbersValid)
+        guidedCash.advanceGuidedStep()
+        XCTAssertEqual(guidedCash.step, 3)
+        guidedCash.equityAfter = "bad-after"
+        XCTAssertTrue(guidedCash.currentStepNumbersValid)
+        XCTAssertTrue(guidedCash.canSave)
+
+        guidedCash.action = .DEPOSIT
+        XCTAssertFalse(guidedCash.currentStepNumbersValid)
+        XCTAssertFalse(guidedCash.canSave)
+    }
+
+    @MainActor
+    func testFormValidationBannerAnnouncementMessageFormatsItems() {
+        let emptyBanner = FormValidationBanner(message: nil, actionTitle: "Expand Optional") {}
+        XCTAssertNil(emptyBanner.announcementMessage)
+
+        let singleBanner = FormValidationBanner(
+            message: "Optional section has invalid values: Fee ($).",
+            actionTitle: "Expand Optional"
+        ) {}
+        XCTAssertEqual(
+            singleBanner.announcementMessage,
+            "Optional section has invalid values: Fee ($)."
+        )
+
+        let multiBanner = FormValidationBanner(
+            issues: [
+                TabValidationIssue(tabIndex: 0, tabName: "DCA", message: "DCA tab has invalid values: Min ($)."),
+                TabValidationIssue(tabIndex: 1, tabName: "Options", message: "Options tab has invalid values: Min profit ($)."),
+            ]
+        ) { _ in }
+        XCTAssertEqual(
+            multiBanner.announcementMessage,
+            "DCA tab has invalid values: Min ($). Options tab has invalid values: Min profit ($)."
+        )
+    }
+
     // MARK: - CreateFundView Stock Defaults
 
     @MainActor

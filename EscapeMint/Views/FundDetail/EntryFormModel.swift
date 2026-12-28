@@ -239,14 +239,27 @@ final class EntryFormModel {
     /// Shared field-activation rules used by both validation and entry builders so hidden
     /// or unsupported fields never silently block Save, override active inputs, or clobber
     /// existing values on edit.
+    private var isAmountActive: Bool {
+        if isCash {
+            return isEditing || layout == .quick || action != .HOLD
+        }
+        return action != .HOLD
+    }
     private var isMarginActive: Bool { features.supportsMargin }
     private var isSharesActive: Bool { !isCash && features.supportsShares }
+    private var isActualSharesActive: Bool {
+        guard isSharesActive else { return false }
+        if !isEditing && layout == .guided {
+            return equityInput == .shares_price && action != .HOLD
+        }
+        return true
+    }
     private var isPriceActive: Bool { isSharesActive && (isEditing || layout == .quick) }
     private var isDividendActive: Bool { !isCash && features.supportsDividends }
     private var isCashInterestActive: Bool { isCash }
     private var isFundSizeActive: Bool { !isCash && isEditing }
     private var isCashMovementActive: Bool { !isCash && !isEditing }
-    private var isEquityAfterActive: Bool { !isEditing && layout == .guided }
+    private var isEquityAfterActive: Bool { !isEditing && layout == .guided && action != .HOLD }
     private var isSharesForDcaActive: Bool { !isCash && !isEditing && layout == .guided && equityInput == .shares_price }
 
     /// Pre-action equity (or cash balance) derived from the active inputs.
@@ -305,17 +318,20 @@ final class EntryFormModel {
         activeNumericFields.allSatisfy { isValidFormulaInput($0) }
     }
 
-    /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
-    /// `equityInput`, and `features` so hidden fields never silently disable Save.
+    /// Only validates fields currently active for the form's `mode`, `layout`, `action`, `isCash`,
+    /// `equityInput`, and `features` so hidden or disabled fields never silently disable Save.
     private var activeNumericFields: [String] {
-        var fields = [equity, amount, fee]
+        var fields = [equity, fee]
+        if isAmountActive {
+            fields.append(amount)
+        }
         if isMarginActive {
             fields += [marginAvailable, marginBorrowed]
         }
         if isCashInterestActive {
             fields.append(cashInterest)
         }
-        if isSharesActive {
+        if isActualSharesActive {
             fields.append(shares)
         }
         if isPriceActive {
@@ -399,7 +415,8 @@ final class EntryFormModel {
             marginAvailable: marginAvailable,
             marginBorrowed: marginBorrowed,
             cashInterest: cashInterest,
-            fee: fee
+            fee: fee,
+            action: action
         )
     }
 
@@ -779,8 +796,8 @@ final class EntryFormModel {
             return entry
         }
 
-        let amt = roundCurrency(parseFormulaValue(amount))
-        var parsedShares = isSharesActive ? parseFormulaValue(shares) : 0
+        let amt = isAmountActive ? roundCurrency(parseFormulaValue(amount)) : 0
+        var parsedShares = isActualSharesActive ? parseFormulaValue(shares) : 0
         let fullExit = isFullExit && amt > 0
 
         // Execution price: prefer active explicit price field, else derive in shares-price mode.

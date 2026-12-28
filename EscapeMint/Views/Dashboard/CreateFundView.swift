@@ -209,17 +209,24 @@ struct CreateFundView: View {
     @ViewBuilder
     private func styledTextField(
         _ label: String,
-        iosPrompt: String,
+        iosPlaceholder: String,
         macPlaceholder: String,
         text: Binding<String>,
         accessibilityHint: String = "",
+        disableAutocorrection: Bool = false,
+        disableAutoCapitalization: Bool = false,
         style: FundFormStyle
     ) -> some View {
         switch style {
         case .grouped:
-            TextField(iosPrompt, text: text)
-                .accessibilityLabel(label)
-                .accessibilityHint(accessibilityHint)
+            LabeledTextFieldRow(
+                label: label,
+                placeholder: iosPlaceholder,
+                text: text,
+                accessibilityHint: accessibilityHint,
+                disableAutocorrection: disableAutocorrection,
+                disableAutoCapitalization: disableAutoCapitalization
+            )
         case .macCard:
             let isAccessibility = dynamicTypeSize.isAccessibilitySize
             AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
@@ -278,10 +285,12 @@ struct CreateFundView: View {
     private func fundIdentityFields(style: FundFormStyle) -> some View {
         styledTextField(
             "Platform",
-            iosPrompt: "Platform (e.g. robinhood)",
+            iosPlaceholder: "e.g. robinhood",
             macPlaceholder: "robinhood",
             text: $platform,
             accessibilityHint: platformAccessibilityHint,
+            disableAutocorrection: true,
+            disableAutoCapitalization: true,
             style: style
         )
         .noAutoCapitalization()
@@ -292,10 +301,11 @@ struct CreateFundView: View {
         if style == .macCard { fundFormDivider }
         styledTextField(
             "Ticker",
-            iosPrompt: "Ticker (e.g. TQQQ)",
+            iosPlaceholder: "e.g. TQQQ",
             macPlaceholder: "TQQQ",
             text: $ticker,
             accessibilityHint: tickerAccessibilityHint,
+            disableAutocorrection: true,
             style: style
         )
         .uppercaseCapitalization()
