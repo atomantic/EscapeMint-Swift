@@ -9,6 +9,7 @@ struct SampleDataBanner: View {
     var onError: (@MainActor (Error, @escaping @MainActor () -> Void) -> Void)? = nil
     @State private var activity = DataActivityTracker.shared
     @State private var isRemoving = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var isRemovingSampleData: Bool {
         isRemoving || activity.activeOperation == .removeTestData
@@ -20,57 +21,72 @@ struct SampleDataBanner: View {
 
     var body: some View {
         if sampleFundCount > 0 && !isDismissed {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: "flask.fill")
-                    .font(.title3)
-                    .foregroundStyle(.mint)
-                    .accessibilityHidden(true)
+            let isAccessibility = dynamicTypeSize.isAccessibilitySize
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: 12,
+                verticalSpacing: 10
+            ) {
+                HStack(alignment: isAccessibility ? .top : .center, spacing: 12) {
+                    Image(systemName: "flask.fill")
+                        .font(.title3)
+                        .foregroundStyle(.mint)
+                        .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sample data active")
-                        .font(.subheadline).fontWeight(.semibold)
-                        .foregroundStyle(.textPrimary)
-                    Text("Exploring \(sampleFundCount) demo \(sampleFundCount == 1 ? "fund" : "funds"). Remove anytime without affecting real funds.")
-                        .font(.caption)
-                        .foregroundStyle(.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-
-                Button(role: .destructive) {
-                    removeSampleData()
-                } label: {
-                    if isRemovingSampleData {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("Removing…")
-                                .font(.caption).fontWeight(.semibold)
-                        }
-                    } else {
-                        Text("Remove")
-                            .font(.caption).fontWeight(.semibold)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sample data active")
+                            .font(.subheadline).fontWeight(.semibold)
+                            .foregroundStyle(.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Exploring \(sampleFundCount) demo \(sampleFundCount == 1 ? "fund" : "funds"). Remove anytime without affecting real funds.")
+                            .font(.caption)
+                            .foregroundStyle(.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(.destructiveText)
-                .disabled(isBusy)
-                .accessibilityLabel(isRemovingSampleData ? "Removing sample data" : "Remove sample data")
 
-                Button {
-                    isDismissed = true
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.textSecondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                if !isAccessibility {
+                    Spacer(minLength: 8)
                 }
-                .buttonStyle(.plain)
-                .disabled(isRemovingSampleData)
-                .accessibilityLabel("Dismiss sample data banner")
+
+                HStack(spacing: 8) {
+                    Button(role: .destructive) {
+                        removeSampleData()
+                    } label: {
+                        if isRemovingSampleData {
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Removing…")
+                                    .font(.caption).fontWeight(.semibold)
+                            }
+                        } else {
+                            Text("Remove")
+                                .font(.caption).fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.destructiveText)
+                    .disabled(isBusy)
+                    .accessibilityLabel(isRemovingSampleData ? "Removing sample data" : "Remove sample data")
+
+                    if isAccessibility {
+                        Spacer(minLength: 8)
+                    }
+
+                    Button {
+                        isDismissed = true
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.textSecondary)
+                    }
+                    .buttonStyle(.accessiblePlain)
+                    .disabled(isRemovingSampleData)
+                    .accessibilityLabel("Dismiss sample data banner")
+                }
             }
             .padding(12)
             .cardStyle(borderColor: Color.mint.opacity(0.35))

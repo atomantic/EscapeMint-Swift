@@ -183,11 +183,14 @@ struct BacktestView: View, SizeClassAware {
         }
         #else
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                 Text("Bet long on the future to build a money tree")
                     .font(.caption).foregroundStyle(.textSecondary)
-                    .lineLimit(1)
-                Spacer()
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                if !typeSize.isAccessibilitySize {
+                    Spacer()
+                }
                 Button {
                     showIntroGuide = true
                 } label: {
@@ -472,7 +475,7 @@ struct BacktestView: View, SizeClassAware {
                 introStep(4, "When ready, go to Dashboard and create your first real fund")
             }
 
-            HStack {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                 Button {
                     showIntroGuide = true
                 } label: {
@@ -492,7 +495,6 @@ struct BacktestView: View, SizeClassAware {
                 .buttonStyle(.bordered).tint(.mint)
                 .accessibilityIdentifier("btn-get-started")
                 .accessibilityLabel("Get Started")
-
             }
         }
         .padding(16)
@@ -506,12 +508,17 @@ struct BacktestView: View, SizeClassAware {
 
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundStyle(.onAccentFill)
-                .frame(width: 20, height: 20)
-                .background(Color.accentFill, in: .rect(cornerRadius: 10))
+            ScaledRankBadge(
+                number,
+                baseDiameter: 20,
+                foregroundColor: .onAccentFill,
+                backgroundColor: .accentFill,
+                borderColor: nil,
+                fontWeight: .bold
+            )
             Text(text)
                 .font(.caption).foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
