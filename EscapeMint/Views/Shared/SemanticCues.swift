@@ -95,10 +95,17 @@ extension FundCategory {
 }
 
 /// Shared category indicator pairing `FundCategory` color with a distinct
-/// geometric shape and accessible category name.
+/// geometric shape and accessible category name, scaled with Dynamic Type.
 struct CategoryBadge: View {
     let category: FundCategory?
-    var size: CGFloat = 10
+    let size: CGFloat
+    @ScaledMetric private var scaledSize: CGFloat
+
+    init(category: FundCategory?, size: CGFloat = 10) {
+        self.category = category
+        self.size = size
+        self._scaledSize = ScaledMetric(wrappedValue: size, relativeTo: .caption2)
+    }
 
     var symbolName: String {
         category?.badgeSymbolName ?? "circle"
@@ -113,10 +120,75 @@ struct CategoryBadge: View {
 
     var body: some View {
         Image(systemName: symbolName)
-            .font(.system(size: size, weight: .semibold))
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.semibold)
             .foregroundStyle(Color.forCategory(category))
-            .frame(width: size + 2, height: size + 2)
+            .frame(width: scaledSize, height: scaledSize)
+            .padding(1)
             .accessibilityLabel(accessibilityText)
+    }
+}
+
+// MARK: - Scaled Rank & Step Badge
+
+/// Shared circular numbered badge using `.caption2` typography and `@ScaledMetric`
+/// dimensions so rank and onboarding step indicators scale with Dynamic Type
+/// (WCAG 2.2 SC 1.4.4). Pass `maxDiameter` for chart overlays so inline badges
+/// grow with text size without crowding adjacent pie sectors.
+struct ScaledRankBadge: View {
+    let number: Int
+    let baseDiameter: CGFloat
+    let maxDiameter: CGFloat?
+    let foregroundColor: Color
+    let backgroundColor: Color
+    let borderColor: Color?
+    let fontWeight: Font.Weight
+
+    @ScaledMetric private var scaledDiameter: CGFloat
+
+    init(
+        _ number: Int,
+        baseDiameter: CGFloat = 16,
+        maxDiameter: CGFloat? = nil,
+        foregroundColor: Color = .textPrimary,
+        backgroundColor: Color = .bgInput,
+        borderColor: Color? = .cardBorder,
+        fontWeight: Font.Weight = .semibold
+    ) {
+        self.number = number
+        self.baseDiameter = baseDiameter
+        self.maxDiameter = maxDiameter
+        self.foregroundColor = foregroundColor
+        self.backgroundColor = backgroundColor
+        self.borderColor = borderColor
+        self.fontWeight = fontWeight
+        self._scaledDiameter = ScaledMetric(wrappedValue: baseDiameter, relativeTo: .caption2)
+    }
+
+    nonisolated static func effectiveDiameter(scaled: CGFloat, maxDiameter: CGFloat?) -> CGFloat {
+        guard let maxDiameter else { return scaled }
+        return min(scaled, maxDiameter)
+    }
+
+    private var diameter: CGFloat {
+        Self.effectiveDiameter(scaled: scaledDiameter, maxDiameter: maxDiameter)
+    }
+
+    var body: some View {
+        Text("\(number)")
+            .font(.caption2.weight(fontWeight))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .foregroundStyle(foregroundColor)
+            .frame(width: diameter, height: diameter)
+            .background(backgroundColor, in: Circle())
+            .overlay {
+                if let borderColor {
+                    Circle().stroke(borderColor, lineWidth: 1)
+                }
+            }
     }
 }
 

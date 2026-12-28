@@ -230,29 +230,20 @@ struct BacktestView: View, SizeClassAware {
         }
         #else
         VStack(alignment: .leading, spacing: 6) {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Bet long on the future to build a money tree")
-                        .font(.caption).foregroundStyle(.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 8) {
-                        createFundHeaderAction(compact: true)
-                        Button {
-                            showIntroGuide = true
-                        } label: {
-                            Label("Guide", systemImage: "book.fill")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered).tint(.mint)
-                        .controlSize(.small)
-                    }
-                }
-            } else {
-                HStack(spacing: 6) {
-                    Text("Bet long on the future to build a money tree")
-                        .font(.caption).foregroundStyle(.textSecondary)
-                        .lineLimit(1)
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: 6,
+                verticalSpacing: 6
+            ) {
+                Text("Bet long on the future to build a money tree")
+                    .font(.caption).foregroundStyle(.textSecondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
+                if !typeSize.isAccessibilitySize {
                     Spacer()
+                }
+                HStack(spacing: typeSize.isAccessibilitySize ? 8 : 6) {
                     createFundHeaderAction(compact: true)
                     Button {
                         showIntroGuide = true
@@ -539,7 +530,7 @@ struct BacktestView: View, SizeClassAware {
                 introStep(4, "When ready, tap Create Fund above to launch a real fund with this strategy")
             }
 
-            HStack {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, spacing: 8) {
                 Button {
                     showIntroGuide = true
                 } label: {
@@ -559,7 +550,6 @@ struct BacktestView: View, SizeClassAware {
                 .buttonStyle(.bordered).tint(.mint)
                 .accessibilityIdentifier("btn-get-started")
                 .accessibilityLabel("Get Started")
-
             }
         }
         .padding(16)
@@ -573,12 +563,17 @@ struct BacktestView: View, SizeClassAware {
 
     private func introStep(_ number: Int, _ text: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Text("\(number)")
-                .font(.caption).fontWeight(.bold).foregroundStyle(.onAccentFill)
-                .frame(width: 20, height: 20)
-                .background(Color.accentFill, in: .rect(cornerRadius: 10))
+            ScaledRankBadge(
+                number,
+                baseDiameter: 20,
+                foregroundColor: .onAccentFill,
+                backgroundColor: .accentFill,
+                borderColor: nil,
+                fontWeight: .bold
+            )
             Text(text)
                 .font(.caption).foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

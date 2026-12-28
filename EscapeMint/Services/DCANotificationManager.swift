@@ -175,44 +175,96 @@ final class DCANotificationManager {
         self.isEnabled = isEnabled
     }
 
+    #if os(macOS)
+    nonisolated static let isMacOSPlatform = true
+    #else
+    nonisolated static let isMacOSPlatform = false
+    #endif
+
+    nonisolated static func settingsAppName(isMacOS: Bool = isMacOSPlatform) -> String {
+        isMacOS ? "System Settings" : "Settings"
+    }
+
+    nonisolated static func permissionFailureMessage(
+        status: UNAuthorizationStatus,
+        isMacOS: Bool = isMacOSPlatform
+    ) -> String {
+        if status == .denied {
+            return "Enable notifications in \(settingsAppName(isMacOS: isMacOS)) to use DCA reminders."
+        }
+        return "Couldn't enable DCA reminders right now. Please try again."
+    }
+
+    nonisolated static func permissionDeniedInlineMessage(isMacOS: Bool = isMacOSPlatform) -> String {
+        "Notifications are turned off in \(settingsAppName(isMacOS: isMacOS)). Enable them to receive DCA reminders."
+    }
+
+    nonisolated static func openSettingsButtonTitle(isMacOS: Bool = isMacOSPlatform) -> String {
+        "Open \(settingsAppName(isMacOS: isMacOS))"
+    }
+
+    private enum PermissionRequestOutcome {
+        case granted
+        case denied
+        case failed
+    }
+
+    private func performPermissionRequest() async -> PermissionRequestOutcome {
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
+            isAuthorized = granted
+            if granted {
+                authorizationStatus = .authorized
+                return .granted
+            }
+            return .denied
+        } catch {
+            Self.logger.error("Notification auth error: \(error.localizedDescription)")
+            isAuthorized = false
+            return .failed
+        }
+    }
+
     func setEnabled(_ enabled: Bool) async {
         if enabled {
-            let granted = await requestPermission()
-            if !granted {
-                Self.logger.info("Notification permission denied")
+            let outcome = await performPermissionRequest()
+            guard outcome == .granted else {
                 let status = await center.currentAuthorizationStatus()
-                authorizationStatus = status == .authorized ? .denied : status
+                let resolvedStatus: UNAuthorizationStatus
+                switch outcome {
+                case .denied:
+                    Self.logger.info("Notification permission denied")
+                    resolvedStatus = status == .authorized ? .denied : status
+                case .failed:
+                    Self.logger.error("Notification permission request failed")
+                    resolvedStatus = status == .denied ? .denied : (status == .authorized ? .notDetermined : status)
+                case .granted:
+                    resolvedStatus = .authorized
+                }
+                authorizationStatus = resolvedStatus
                 isAuthorized = false
                 isEnabled = false
                 scheduledReminderCount = 0
                 defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
-                permissionDeniedMessage = "Enable notifications in System Settings to use DCA reminders."
+                permissionDeniedMessage = Self.permissionFailureMessage(status: resolvedStatus)
                 return
             }
             authorizationStatus = .authorized
             isAuthorized = true
             isEnabled = true
+            permissionDeniedMessage = nil
             defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
             await rescheduleAll()
         } else {
             isEnabled = false
+            permissionDeniedMessage = nil
             defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
             cancelAll()
         }
     }
 
     func requestPermission() async -> Bool {
-        do {
-            let granted = try await center.requestAuthorization(options: [.alert, .badge, .sound])
-            isAuthorized = granted
-            if granted {
-                authorizationStatus = .authorized
-            }
-            return granted
-        } catch {
-            Self.logger.error("Notification auth error: \(error.localizedDescription)")
-            return false
-        }
+        await performPermissionRequest() == .granted
     }
 
     func checkAuthorization() async {

@@ -139,6 +139,109 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertFalse(manager.isAuthorized)
     }
 
+    func testPlatformSpecificNotificationSettingsCopy() {
+        XCTAssertEqual(DCANotificationManager.settingsAppName(isMacOS: true), "System Settings")
+        XCTAssertEqual(DCANotificationManager.settingsAppName(isMacOS: false), "Settings")
+
+        XCTAssertEqual(
+            DCANotificationManager.permissionFailureMessage(status: .denied, isMacOS: true),
+            "Enable notifications in System Settings to use DCA reminders."
+        )
+        XCTAssertEqual(
+            DCANotificationManager.permissionFailureMessage(status: .denied, isMacOS: false),
+            "Enable notifications in Settings to use DCA reminders."
+        )
+        XCTAssertEqual(
+            DCANotificationManager.permissionDeniedInlineMessage(isMacOS: true),
+            "Notifications are turned off in System Settings. Enable them to receive DCA reminders."
+        )
+        XCTAssertEqual(
+            DCANotificationManager.permissionDeniedInlineMessage(isMacOS: false),
+            "Notifications are turned off in Settings. Enable them to receive DCA reminders."
+        )
+        XCTAssertEqual(DCANotificationManager.openSettingsButtonTitle(isMacOS: true), "Open System Settings")
+        XCTAssertEqual(DCANotificationManager.openSettingsButtonTitle(isMacOS: false), "Open Settings")
+
+        let nonDeniedMac = DCANotificationManager.permissionFailureMessage(status: .notDetermined, isMacOS: true)
+        let nonDeniedIOS = DCANotificationManager.permissionFailureMessage(status: .notDetermined, isMacOS: false)
+        XCTAssertEqual(nonDeniedMac, nonDeniedIOS)
+        XCTAssertFalse(nonDeniedMac.contains("System Settings"))
+        XCTAssertFalse(nonDeniedMac.isEmpty)
+    }
+
+    func testSetEnabledThrowingPreservesNonDeniedErrorAndRoutesToBanner() async {
+        let center = FakeNotificationCenter()
+        center.authorizationGrant = nil // throws
+        center.authorizationStatusValue = .notDetermined
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(center: center, isEnabled: false, defaults: defaults)
+
+        await manager.setEnabled(true)
+
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertFalse(manager.isAuthorized)
+        XCTAssertEqual(manager.authorizationStatus, .notDetermined)
+        XCTAssertFalse(manager.isPermissionDenied)
+        XCTAssertEqual(
+            manager.permissionDeniedMessage,
+            DCANotificationManager.permissionFailureMessage(status: .notDetermined)
+        )
+        XCTAssertTrue(
+            SettingsView.shouldPresentNotificationFailureBanner(
+                message: manager.permissionDeniedMessage,
+                isPermissionDenied: manager.isPermissionDenied
+            )
+        )
+    }
+
+    func testSetEnabledReturningFalseWithNotDeterminedStatusRoutesToBanner() async {
+        let center = FakeNotificationCenter()
+        center.authorizationGrant = false
+        center.authorizationStatusValue = .notDetermined
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(center: center, isEnabled: false, defaults: defaults)
+
+        await manager.setEnabled(true)
+
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertEqual(manager.authorizationStatus, .notDetermined)
+        XCTAssertFalse(manager.isPermissionDenied)
+        XCTAssertEqual(
+            manager.permissionDeniedMessage,
+            DCANotificationManager.permissionFailureMessage(status: .notDetermined)
+        )
+        XCTAssertTrue(
+            SettingsView.shouldPresentNotificationFailureBanner(
+                message: manager.permissionDeniedMessage,
+                isPermissionDenied: manager.isPermissionDenied
+            )
+        )
+    }
+
+    func testSetEnabledDeniedUsesInlineWarningRatherThanToastBanner() async {
+        let center = FakeNotificationCenter()
+        center.authorizationGrant = false
+        center.authorizationStatusValue = .denied
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(center: center, isEnabled: false, defaults: defaults)
+
+        await manager.setEnabled(true)
+
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertEqual(manager.authorizationStatus, .denied)
+        XCTAssertTrue(manager.isPermissionDenied)
+        XCTAssertEqual(
+            manager.permissionDeniedMessage,
+            DCANotificationManager.permissionFailureMessage(status: .denied)
+        )
+        XCTAssertFalse(
+            SettingsView.shouldPresentNotificationFailureBanner(
+                message: manager.permissionDeniedMessage,
+                isPermissionDenied: manager.isPermissionDenied
+            )
+        )
+    }
+
     /// `checkAuthorization` mirrors the system status into `isAuthorized`.
     func testCheckAuthorizationReflectsSystemStatus() async {
         let center = FakeNotificationCenter()

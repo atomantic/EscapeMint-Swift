@@ -16,6 +16,20 @@ enum StoreDockBadge {
 
     @discardableResult
     static func update(
+        actionableFunds: [ActionableFund],
+        dismissedAlerts: DismissedAlertsStore = .shared,
+        locked: Bool = false,
+        applyBadge: ((String?) -> Void)? = nil
+    ) -> String? {
+        update(
+            actionableCount: dismissedAlerts.unsnoozedCount(for: actionableFunds),
+            locked: locked,
+            applyBadge: applyBadge
+        )
+    }
+
+    @discardableResult
+    static func update(
         actionableCount: Int,
         locked: Bool = false,
         applyBadge: ((String?) -> Void)? = nil

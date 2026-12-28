@@ -915,7 +915,7 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(updatedCrypto.margin_available ?? 0, 400, accuracy: 0.001)
         XCTAssertEqual(updatedCrypto.margin_borrowed ?? 0, 50, accuracy: 0.001)
 
-        // Editing a derivatives entry preserves pre-existing hidden shares/price/dividend values.
+        // Editing a derivatives entry preserves pre-existing hidden shares/dividend values while editing active price.
         let originalDeriv = FundEntry(
             date: "2026-01-01",
             value: 2000,
@@ -923,7 +923,8 @@ final class FormValidationTests: XCTestCase {
             amount: 200,
             shares: 5,
             price: 40,
-            dividend: 3.50
+            dividend: 3.50,
+            contracts: 5
         )
         let editDeriv = EntryFormModel.forEdit(
             entry: originalDeriv,
@@ -940,7 +941,7 @@ final class FormValidationTests: XCTestCase {
         let updatedDeriv = try XCTUnwrap(editDeriv.buildEditedEntry())
         XCTAssertEqual(updatedDeriv.notes, "Edited futures")
         XCTAssertEqual(updatedDeriv.shares ?? 0, 5, accuracy: 0.001)
-        XCTAssertEqual(updatedDeriv.price ?? 0, 40, accuracy: 0.001)
+        XCTAssertEqual(updatedDeriv.price ?? 0, 999, accuracy: 0.001)
         XCTAssertEqual(updatedDeriv.dividend ?? 0, 3.50, accuracy: 0.001)
     }
 
