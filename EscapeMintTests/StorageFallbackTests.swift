@@ -1386,7 +1386,10 @@ extension StorageFallbackTests {
         let localDocuments = tempDir.appending(path: "Local", directoryHint: .isDirectory)
         let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
         let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
-        let fm = FailingRemoveFileManager(localDocuments: localDocuments, failingDirectory: cloud)
+        let failure = RemovalFailureControl()
+        let fm = FailingRemoveFileManager(
+            localDocuments: localDocuments, failingDirectory: cloud, failure: failure
+        )
         for directory in [cloud, local] {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -1402,7 +1405,7 @@ extension StorageFallbackTests {
         try await store.migrateToICloudIfNeeded()
 
         // Fail on the 5th fund removal in `cloud` (after 4 funds have already been deleted).
-        fm.armFailure(afterSuccessfulCloudTSVRemovals: 4)
+        failure.armFailure(afterSuccessfulCloudTSVRemovals: 4)
         let beforeWrites = await store.syncManifestWriteCount
         do {
             _ = try await store.deletePlatform(named: "alpha")
@@ -1425,7 +1428,10 @@ extension StorageFallbackTests {
         let localDocuments = tempDir.appending(path: "LocalRename", directoryHint: .isDirectory)
         let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
         let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
-        let fm = FailingRemoveFileManager(localDocuments: localDocuments, failingDirectory: cloud)
+        let failure = RemovalFailureControl()
+        let fm = FailingRemoveFileManager(
+            localDocuments: localDocuments, failingDirectory: cloud, failure: failure
+        )
         for directory in [cloud, local] {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         }
@@ -1471,7 +1477,7 @@ extension StorageFallbackTests {
         ]
 
         // Inject a failure on the 2nd fund's cloud TSV removal (after the 1st rename has already completed).
-        fm.armFailure(afterSuccessfulCloudTSVRemovals: 1)
+        failure.armFailure(afterSuccessfulCloudTSVRemovals: 1)
         let beforeFailedWrites = await store.syncManifestWriteCount
         do {
             try await store.renameFunds(edits)
@@ -1579,39 +1585,47 @@ extension StorageFallbackTests {
     }
 }
 
-private final class FailingRemoveFileManager: LocalDocumentsFileManager {
+/// Shared, synchronized test control. Once the FileManager is passed to FundStore
+/// the test arms the failure through this Sendable object, not the actor-owned manager.
+private final class RemovalFailureControl: Sendable {
     private struct State {
         var remainingBeforeFail: Int?
     }
 
-    let failingDirectoryPath: String
     private let state = OSAllocatedUnfairLock(initialState: State())
-
-    init(localDocuments: URL, failingDirectory: URL) {
-        self.failingDirectoryPath = failingDirectory.standardizedFileURL.path(percentEncoded: false)
-        super.init(localDocuments: localDocuments)
-    }
 
     func armFailure(afterSuccessfulCloudTSVRemovals count: Int) {
         state.withLock { $0.remainingBeforeFail = count }
     }
 
+    func shouldFailRemoval() -> Bool {
+        state.withLock { state -> Bool in
+            guard let remaining = state.remainingBeforeFail else { return false }
+            if remaining == 0 {
+                state.remainingBeforeFail = nil
+                return true
+            }
+            state.remainingBeforeFail = remaining - 1
+            return false
+        }
+    }
+}
+
+private final class FailingRemoveFileManager: LocalDocumentsFileManager {
+    let failingDirectoryPath: String
+    private let failure: RemovalFailureControl
+
+    init(localDocuments: URL, failingDirectory: URL, failure: RemovalFailureControl) {
+        self.failingDirectoryPath = failingDirectory.standardizedFileURL.path(percentEncoded: false)
+        self.failure = failure
+        super.init(localDocuments: localDocuments)
+    }
+
     override func removeItem(at URL: URL) throws {
         let parentPath = URL.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
-        if parentPath == failingDirectoryPath, URL.pathExtension == "tsv" {
-            let shouldFail = state.withLock { state -> Bool in
-                guard let remaining = state.remainingBeforeFail else { return false }
-                if remaining == 0 {
-                    state.remainingBeforeFail = nil
-                    return true
-                }
-                state.remainingBeforeFail = remaining - 1
-                return false
-            }
-            if shouldFail {
-                throw NSError(domain: "BulkDeleteTest", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "simulated mid-loop remove failure"])
-            }
+        if parentPath == failingDirectoryPath, URL.pathExtension == "tsv", failure.shouldFailRemoval() {
+            throw NSError(domain: "BulkDeleteTest", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "simulated mid-loop remove failure"])
         }
         try super.removeItem(at: URL)
     }
