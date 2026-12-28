@@ -22,6 +22,21 @@ struct PortfolioTimeSeriesPoint: DateIdentifiable, Equatable {
     /// Equity of each active fund, keyed by its chart label (see `fundChartLabels`).
     let perFundValues: [String: Double]
     let sortedTickers: [String]
+    /// Precomputed cumulative stacked top values aligned with the series' final `sortedTickers` order.
+    var cumulativeFundTops: [Double] = []
+}
+
+/// Computes cumulative stacked top values for `point.perFundValues` in `tickers` order
+/// in a single O(F) pass, matching `tickers.prefix(i + 1).reduce(0.0)`.
+func computeCumulativeFundTops(for point: PortfolioTimeSeriesPoint, tickers: [String]) -> [Double] {
+    var tops: [Double] = []
+    tops.reserveCapacity(tickers.count)
+    var runningTotal = 0.0
+    for ticker in tickers {
+        runningTotal += point.perFundValues[ticker] ?? 0
+        tops.append(runningTotal)
+    }
+    return tops
 }
 
 /// Slice portfolio time-series points starting from the first point with non-zero margin
@@ -120,7 +135,7 @@ func computePortfolioTimeSeries(_ funds: [FundData]) -> [PortfolioTimeSeriesPoin
     var cursors = funds.map { FundMetricsCursor(fund: $0) }
     let labels = fundChartLabels(activeFunds)
 
-    return sampled.map { date in
+    var points = sampled.map { date in
         // Advance all cursors — each entry is visited at most once across all dates
         for i in cursors.indices { cursors[i].advance(to: date) }
 
@@ -190,4 +205,10 @@ func computePortfolioTimeSeries(_ funds: [FundData]) -> [PortfolioTimeSeriesPoin
             perFundValues: perFund, sortedTickers: tickers
         )
     }
+
+    let finalTickers = points.last?.sortedTickers ?? []
+    for i in points.indices {
+        points[i].cumulativeFundTops = computeCumulativeFundTops(for: points[i], tickers: finalTickers)
+    }
+    return points
 }

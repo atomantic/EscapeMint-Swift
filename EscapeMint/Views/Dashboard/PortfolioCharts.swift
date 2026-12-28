@@ -656,6 +656,15 @@ struct DashboardFundSizeChart: View {
         return overflow > 0 ? "+ \(overflow) more" : nil
     }
 
+    nonisolated static func cumulativeFundTops(
+        for point: PortfolioTimeSeriesPoint,
+        tickers: [String]
+    ) -> [Double] {
+        point.cumulativeFundTops.count == tickers.count
+            ? point.cumulativeFundTops
+            : computeCumulativeFundTops(for: point, tickers: tickers)
+    }
+
     nonisolated static func readoutLines(
         for point: PortfolioTimeSeriesPoint,
         tickers: [String],
@@ -734,9 +743,10 @@ struct DashboardFundSizeChart: View {
             if data.count >= 2 && !tickers.isEmpty {
                 Chart {
                     ForEach(data) { pt in
+                        let cumulativeTops = Self.cumulativeFundTops(for: pt, tickers: tickers)
                         ForEach(tickers.indices, id: \.self) { i in
                             let ticker = tickers[i]
-                            let cumulativeTop = tickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
+                            let cumulativeTop = cumulativeTops[i]
                             AreaMark(
                                 x: .value("Date", pt.parsedDate),
                                 y: .value("Value", pt.perFundValues[ticker] ?? 0),
