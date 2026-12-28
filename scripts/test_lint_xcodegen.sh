@@ -22,12 +22,22 @@ if [ "${1:-}" = "--version" ]; then
 fi
 
 if [ "${1:-}" = "generate" ]; then
-  mkdir -p EscapeMint.xcodeproj
+  mkdir -p EscapeMint.xcodeproj EscapeMint/App EscapeMintWidget
   {
     echo "// Generated from project.yml and Swift sources"
     cat project.yml
     find EscapeMint -name '*.swift' | LC_ALL=C sort
   } > EscapeMint.xcodeproj/project.pbxproj
+
+  {
+    echo "<!-- Generated Info.plist from project.yml -->"
+    cat project.yml
+  } > EscapeMint/App/Info.plist
+
+  {
+    echo "<!-- Generated EscapeMintWidget.entitlements from project.yml -->"
+    cat project.yml
+  } > EscapeMintWidget/EscapeMintWidget.entitlements
 
   if [ -n "${MOCK_XCODEGEN_EXTRA_FILE:-}" ]; then
     mkdir -p "$(dirname "$MOCK_XCODEGEN_EXTRA_FILE")"
@@ -116,7 +126,7 @@ assert_fail() {
 # 1. Clean repository passes.
 assert_pass "clean repo passes"
 
-# 2. Generated + staged project.pbxproj update alongside staged project.yml and Swift addition passes.
+# 2. Generated + staged project.pbxproj, Info.plist, and widget entitlements updates alongside staged project.yml and Swift addition pass.
 cat <<'EOF' > "${TEST_REPO}/project.yml"
 name: EscapeMint
 version: 2
@@ -128,8 +138,13 @@ EOF
   cd "$TEST_REPO"
   PATH="${MOCK_BIN}:${PATH}" xcodegen generate
 )
-git -C "$TEST_REPO" add project.yml EscapeMint/NewFeature.swift EscapeMint.xcodeproj/project.pbxproj
-assert_pass "generated and staged modified project.pbxproj passes"
+git -C "$TEST_REPO" add \
+  project.yml \
+  EscapeMint/NewFeature.swift \
+  EscapeMint.xcodeproj/project.pbxproj \
+  EscapeMint/App/Info.plist \
+  EscapeMintWidget/EscapeMintWidget.entitlements
+assert_pass "generated and staged modified project.pbxproj, Info.plist, and entitlements pass"
 
 # 3. Generated + staged newly added file under EscapeMint.xcodeproj passes.
 NEW_SCHEME="EscapeMint.xcodeproj/xcshareddata/xcschemes/NewScheme.xcscheme"
@@ -148,7 +163,7 @@ cat <<'EOF' > "${TEST_REPO}/EscapeMint/UnstagedDrift.swift"
 struct UnstagedDrift {}
 EOF
 git -C "$TEST_REPO" add EscapeMint/UnstagedDrift.swift
-assert_fail "unstaged drift in project.pbxproj fails" "EscapeMint.xcodeproj is out of sync"
+assert_fail "unstaged drift in project.pbxproj fails" "XcodeGen-generated files (EscapeMint.xcodeproj, EscapeMint/App/Info.plist, and EscapeMintWidget/EscapeMintWidget.entitlements) are out of sync"
 
 # Reset tracked drift before testing untracked generated file.
 git -C "$TEST_REPO" reset -q --hard HEAD
@@ -162,5 +177,31 @@ rm -f "${TEST_REPO}/${UNTRACKED_SCHEME}"
 mkdir -p "${TEST_REPO}/EscapeMint.xcodeproj/xcuserdata/dev.xcuserdatad"
 echo "state" > "${TEST_REPO}/EscapeMint.xcodeproj/xcuserdata/dev.xcuserdatad/UserInterfaceState.xcuserstate"
 assert_pass "ignored xcuserdata file under EscapeMint.xcodeproj passes"
+
+# 7. Unstaged drift in tracked EscapeMint/App/Info.plist fails.
+echo "<!-- manual plist edit -->" >> "${TEST_REPO}/EscapeMint/App/Info.plist"
+git -C "$TEST_REPO" add EscapeMint/App/Info.plist
+assert_fail "unstaged drift in EscapeMint/App/Info.plist fails" "diff --git a/EscapeMint/App/Info.plist b/EscapeMint/App/Info.plist"
+git -C "$TEST_REPO" reset -q --hard HEAD
+
+# 8. Untracked EscapeMint/App/Info.plist fails, and staging it passes.
+git -C "$TEST_REPO" rm -q EscapeMint/App/Info.plist
+assert_fail "untracked EscapeMint/App/Info.plist fails" "Untracked generated files"
+git -C "$TEST_REPO" add EscapeMint/App/Info.plist
+assert_pass "staged newly generated EscapeMint/App/Info.plist passes"
+git -C "$TEST_REPO" reset -q --hard HEAD
+
+# 9. Unstaged drift in tracked EscapeMintWidget/EscapeMintWidget.entitlements fails.
+echo "<!-- manual entitlements edit -->" >> "${TEST_REPO}/EscapeMintWidget/EscapeMintWidget.entitlements"
+git -C "$TEST_REPO" add EscapeMintWidget/EscapeMintWidget.entitlements
+assert_fail "unstaged drift in EscapeMintWidget/EscapeMintWidget.entitlements fails" "diff --git a/EscapeMintWidget/EscapeMintWidget.entitlements b/EscapeMintWidget/EscapeMintWidget.entitlements"
+git -C "$TEST_REPO" reset -q --hard HEAD
+
+# 10. Untracked EscapeMintWidget/EscapeMintWidget.entitlements fails, and staging it passes.
+git -C "$TEST_REPO" rm -q EscapeMintWidget/EscapeMintWidget.entitlements
+assert_fail "untracked EscapeMintWidget/EscapeMintWidget.entitlements fails" "Untracked generated files"
+git -C "$TEST_REPO" add EscapeMintWidget/EscapeMintWidget.entitlements
+assert_pass "staged newly generated EscapeMintWidget/EscapeMintWidget.entitlements passes"
+git -C "$TEST_REPO" reset -q --hard HEAD
 
 echo "All XcodeGen lint regression tests passed."

@@ -388,10 +388,8 @@ final class WidgetDataProvider {
         let portfolio = store.portfolio
         let actionable = store.actionableFunds
 
-        let topFunds: [WidgetFundSnapshot] = store.summaries
+        let activeFundSnapshots: [WidgetFundSnapshot] = store.summaries
             .filter { $0.fund.config.status != .closed }
-            .sorted { $0.isDueForAction && !$1.isDueForAction }
-            .prefix(7)
             .map { summary in
                 WidgetFundSnapshot(
                     fundId: summary.fund.id,
@@ -405,6 +403,17 @@ final class WidgetDataProvider {
                 )
             }
 
+        let topPerformer = activeFundSnapshots.max { lhs, rhs in
+            if lhs.gainPct == rhs.gainPct { return lhs.value < rhs.value }
+            return lhs.gainPct < rhs.gainPct
+        }
+
+        let topFunds = Array(
+            activeFundSnapshots
+                .sorted { $0.isDueForAction && !$1.isDueForAction }
+                .prefix(7)
+        )
+
         let snapshot = WidgetSnapshot(
             totalValue: portfolio.totalValue,
             totalGainUsd: portfolio.totalGainUsd,
@@ -413,6 +422,7 @@ final class WidgetDataProvider {
             totalFunds: portfolio.activeFunds + portfolio.closedFunds,
             actionableCount: actionable.count,
             topFunds: topFunds,
+            topPerformer: topPerformer,
             updatedAt: Date()
         )
 

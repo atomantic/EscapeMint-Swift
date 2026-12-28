@@ -370,7 +370,16 @@ struct ContentView: View {
             IntroGuideView(isPresented: $showStrategyGuide)
         }
         .sheet(isPresented: $showNewFund) {
-            CreateFundView {}
+            CreateFundView { fundId in
+                notifyFundCreated(id: fundId)
+            }
+        }
+        .onReceive(NotificationCenter.default.fundCreatedPublisher()) { fundId in
+            Self.presentFundCreatedBanner(
+                coordinator: bannerCoordinator,
+                fundId: fundId,
+                fund: store.fund(byId: fundId)
+            )
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
         .onChange(
@@ -478,6 +487,27 @@ struct ContentView: View {
         case manualSync
         case portfolioImport
         case sampleData
+        case fundCreated
+    }
+
+    @MainActor
+    @discardableResult
+    static func presentFundCreatedBanner(
+        coordinator: BannerCoordinator,
+        fundId: String,
+        fund: FundData?
+    ) -> Bool {
+        let message: String
+        if let fund {
+            message = "Created \(fund.ticker.uppercased()) on \(fund.platform.capitalized)"
+        } else {
+            message = "Created fund \(fundId)"
+        }
+        return coordinator.present(
+            message,
+            severity: .success,
+            sourceID: RootBannerSource.fundCreated.rawValue
+        )
     }
 
     private struct DiskWriteBannerState: Equatable {
@@ -580,30 +610,11 @@ struct ContentView: View {
     }
 
     private func loadSampleDataFromWelcome() async {
-        let activity = DataActivityTracker.shared
-        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
-        defer { activity.end() }
-        do {
-            let count = try await store.loadTestData()
-            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-            NotificationCenter.default.postSelectDashboard()
-            bannerCoordinator.present(
-                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                severity: .success,
-                sourceID: RootBannerSource.sampleData.rawValue
-            )
-        } catch {
-            let message = "Failed to load sample data. \(error.localizedDescription)"
-            bannerCoordinator.present(
-                message,
-                severity: .error,
-                sourceID: RootBannerSource.sampleData.rawValue,
-                copyText: message,
-                copyLabel: "Copy Error",
-                retryLabel: "Retry",
-                onRetry: { Task { await loadSampleDataFromWelcome() } }
-            )
-        }
+        await SampleDataBanner.performLoad(
+            sourceID: RootBannerSource.sampleData.rawValue,
+            beforePresentSuccess: { NotificationCenter.default.postSelectDashboard() },
+            onBanner: { bannerCoordinator.present($0) }
+        )
     }
 
     @ViewBuilder
@@ -693,10 +704,29 @@ struct ContentView: View {
                     NavigationStack { BacktestView() }
                 }
                 Tab("Audit Trail", systemImage: "list.clipboard.fill", value: 2) {
-                    NavigationStack { AuditTrailView() }
+                    NavigationStack {
+                        AuditTrailView()
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
+                            }
+                    }
                 }
                 Tab("Platforms", systemImage: "building.2.fill", value: 3) {
-                    NavigationStack { PlatformsView() }
+                    NavigationStack {
+                        PlatformsView()
+                            .navigationDestination(for: PlatformDestination.self) { destination in
+                                PlatformDetailView(platform: destination.platform)
+                            }
+                            .navigationDestination(for: FundDestination.self) { destination in
+                                FundDetailView(
+                                    fundId: destination.fundId,
+                                    autoShowAddEntry: destination.autoShowAddEntry
+                                )
+                            }
+                    }
                 }
                 Tab("Settings", systemImage: "gear", value: 4) {
                     NavigationStack { SettingsView() }
@@ -721,10 +751,29 @@ struct ContentView: View {
                 NavigationStack { BacktestView() }
                     .tabItem { Label("Backtest", systemImage: "waveform.path.ecg") }
                     .tag(1)
-                NavigationStack { AuditTrailView() }
+                NavigationStack {
+                    AuditTrailView()
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
+                        }
+                }
                     .tabItem { Label("Audit Trail", systemImage: "list.clipboard.fill") }
                     .tag(2)
-                NavigationStack { PlatformsView() }
+                NavigationStack {
+                    PlatformsView()
+                        .navigationDestination(for: PlatformDestination.self) { destination in
+                            PlatformDetailView(platform: destination.platform)
+                        }
+                        .navigationDestination(for: FundDestination.self) { destination in
+                            FundDetailView(
+                                fundId: destination.fundId,
+                                autoShowAddEntry: destination.autoShowAddEntry
+                            )
+                        }
+                }
                     .tabItem { Label("Platforms", systemImage: "building.2.fill") }
                     .tag(3)
                 NavigationStack { SettingsView() }
@@ -738,7 +787,6 @@ struct ContentView: View {
     #endif
 }
 
-#if os(iOS)
 struct FundDestination: Hashable {
     let fundId: String
     let autoShowAddEntry: Bool
@@ -749,6 +797,11 @@ struct FundDestination: Hashable {
     }
 }
 
+struct PlatformDestination: Hashable {
+    let platform: String
+}
+
+#if os(iOS)
 private extension View {
     /// Adopts the iOS 26 liquid-glass tab bar polish: the floating glass tab
     /// bar minimizes as the user scrolls down, giving content more room and a
@@ -823,28 +876,55 @@ struct MacContentView: View {
         activePlatforms.contains(platform) ? .active : .closed
     }
 
-    // Read from the store's pre-computed summaries rather than recomputing per
-    // render. `FundSummary` already carries the fund alongside its computed
-    // state/metrics, so the sidebar reuses that work instead of re-deriving it.
-    var activeFunds: [FundData] {
-        store.summaries.filter { $0.fund.config.status != .closed }
-            .map { $0.fund }
+    struct SidebarGroupingSnapshot {
+        let groupedActive: [(String, [FundData])]
+        let groupedClosed: [(String, [FundData])]
+        let activePlatforms: Set<String>
     }
 
-    var closedFunds: [FundData] {
-        store.summaries.filter { $0.fund.config.status == .closed }
-            .map { $0.fund }
-    }
+    nonisolated static func buildSidebarGrouping(from summaries: [FundSummary]) -> SidebarGroupingSnapshot {
+        var activeByPlatform: [String: [(lowerTicker: String, fund: FundData)]] = [:]
+        var closedByPlatform: [String: [(lowerTicker: String, fund: FundData)]] = [:]
 
-    var groupedActive: [(String, [FundData])] { groupByPlatform(activeFunds) }
-    var groupedClosed: [(String, [FundData])] { groupByPlatform(closedFunds) }
-
-    private func groupByPlatform(_ funds: [FundData]) -> [(String, [FundData])] {
-        let grouped = Dictionary(grouping: funds, by: { $0.platform })
-        return grouped.keys.sorted().compactMap { key in
-            guard let funds = grouped[key] else { return nil }
-            return (key, funds.sorted { $0.ticker.lowercased() < $1.ticker.lowercased() })
+        for summary in summaries {
+            let fund = summary.fund
+            let item = (lowerTicker: fund.ticker.lowercased(), fund: fund)
+            if fund.config.status == .closed {
+                closedByPlatform[fund.platform, default: []].append(item)
+            } else {
+                activeByPlatform[fund.platform, default: []].append(item)
+            }
         }
+
+        func sortGroups(_ buckets: [String: [(lowerTicker: String, fund: FundData)]]) -> [(String, [FundData])] {
+            buckets.keys.sorted().compactMap { platform in
+                guard let items = buckets[platform] else { return nil }
+                let sortedFunds = items
+                    .sorted { $0.lowerTicker < $1.lowerTicker }
+                    .map(\.fund)
+                return (platform, sortedFunds)
+            }
+        }
+
+        return SidebarGroupingSnapshot(
+            groupedActive: sortGroups(activeByPlatform),
+            groupedClosed: sortGroups(closedByPlatform),
+            activePlatforms: Set(activeByPlatform.keys)
+        )
+    }
+
+    @State private var cachedSidebarGrouping = SidebarGroupingSnapshot(
+        groupedActive: [],
+        groupedClosed: [],
+        activePlatforms: []
+    )
+    @State private var cachedGroupingRevision: Int? = nil
+
+    private var currentSidebarGrouping: SidebarGroupingSnapshot {
+        if cachedGroupingRevision == store.revision {
+            return cachedSidebarGrouping
+        }
+        return Self.buildSidebarGrouping(from: store.summaries)
     }
 
     @State private var collapsedPlatforms: Set<String> = []
@@ -907,7 +987,7 @@ struct MacContentView: View {
         guard !didLoadCollapsedState else { return }
         let result = CollapsedPlatformsStore.loadOrSeedDefault(
             forKey: AppStorageKeys.sidebarCollapsed,
-            closedPlatforms: groupedClosed.map(\.0),
+            closedPlatforms: currentSidebarGrouping.groupedClosed.map(\.0),
             isCompleteSnapshot: hasCompleteCollapsedSnapshot,
             pendingOverrides: pendingCollapseOverrides
         )
@@ -926,6 +1006,10 @@ struct MacContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: store.revision, initial: true) { _, revision in
+            cachedSidebarGrouping = Self.buildSidebarGrouping(from: store.summaries)
+            cachedGroupingRevision = revision
+        }
         .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
         .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         .onReceive(NotificationCenter.default.showAddEntryPublisher()) { id in
@@ -943,7 +1027,7 @@ struct MacContentView: View {
         .onReceive(NotificationCenter.default.selectPlatformPublisher()) { name in
             let section = Self.defaultPlatformSection(
                 for: name,
-                activePlatforms: Set(activeFunds.map(\.platform))
+                activePlatforms: currentSidebarGrouping.activePlatforms
             )
             selectedNav = .platform(name, section: section)
         }
@@ -957,6 +1041,7 @@ struct MacContentView: View {
 
     @ViewBuilder
     private var sidebar: some View {
+        let grouping = currentSidebarGrouping
         List(selection: $selectedNav) {
             // Logo + name + sync
             HStack(spacing: 8) {
@@ -1042,10 +1127,10 @@ struct MacContentView: View {
             }
 
             // Active funds grouped by platform
-            sidebarFundSection("Active Funds", grouped: groupedActive, closed: false)
+            sidebarFundSection("Active Funds", grouped: grouping.groupedActive, closed: false)
 
-            if !closedFunds.isEmpty {
-                sidebarFundSection("Closed Funds", grouped: groupedClosed, closed: true)
+            if !grouping.groupedClosed.isEmpty {
+                sidebarFundSection("Closed Funds", grouped: grouping.groupedClosed, closed: true)
             }
 
             // Bottom section

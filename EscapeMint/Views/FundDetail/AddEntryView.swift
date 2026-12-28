@@ -9,12 +9,15 @@ struct NumericFieldRow: View {
     @Binding var text: String
     var hint: String? = nil
     var sign: String? = nil
+    var allowNegative: Bool = true
+    var externalError: String? = nil
 
     @FocusState private var isFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var validationError: String? {
-        isValidFormulaInput(text) ? nil : "Check number"
+        if let externalError { return externalError }
+        return formulaInputValidationError(text, allowNegative: allowNegative)
     }
 
     private var formulaHint: String? {
@@ -233,11 +236,11 @@ struct QuickEntryFormContent: View {
         }
 
         Section {
-            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $model.equity)
+            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $model.equity, allowNegative: false)
                 .onChange(of: model.equity) { _, _ in
                     model.markEquityEdited()
                 }
-            NumericFieldRow(label: "Amount ($)", placeholder: model.action == .HOLD ? "N/A" : "Buy/sell amount", text: $model.amount)
+            NumericFieldRow(label: "Amount ($)", placeholder: model.action == .HOLD ? "N/A" : "Buy/sell amount", text: $model.amount, allowNegative: model.action == .HOLD)
                 .disabled(model.action == .HOLD)
                 .opacity(model.action == .HOLD ? 0.5 : 1)
             if model.action == .SELL {

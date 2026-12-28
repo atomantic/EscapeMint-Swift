@@ -115,24 +115,31 @@ run_xcodegen() {
 
   xcodegen generate
 
+  local xcodegen_paths=(
+    "EscapeMint.xcodeproj"
+    "EscapeMint/App/Info.plist"
+    "EscapeMintWidget/EscapeMintWidget.entitlements"
+  )
+  local generated_list="EscapeMint.xcodeproj, EscapeMint/App/Info.plist, and EscapeMintWidget/EscapeMintWidget.entitlements"
+
   local drift=0
-  if ! git diff --exit-code -- EscapeMint.xcodeproj; then
+  if ! git diff --exit-code -- "${xcodegen_paths[@]}"; then
     drift=1
   fi
 
   local untracked
-  untracked="$(git ls-files --others --exclude-standard -- EscapeMint.xcodeproj)"
+  untracked="$(git ls-files --others --exclude-standard -- "${xcodegen_paths[@]}")"
   if [ -n "$untracked" ]; then
-    echo "Untracked generated files in EscapeMint.xcodeproj:"
+    echo "Untracked generated files in ${generated_list}:"
     printf '%s\n' "$untracked"
     drift=1
   fi
 
   if [ "$drift" -ne 0 ]; then
     if [ -n "${GITHUB_ACTIONS:-}" ]; then
-      echo "::error::EscapeMint.xcodeproj is out of sync with project.yml. Run 'xcodegen generate' (using XcodeGen ${XCODEGEN_VERSION}) and commit the updated EscapeMint.xcodeproj files." >&2
+      echo "::error::XcodeGen-generated files (${generated_list}) are out of sync with project.yml. Run 'xcodegen generate' (using XcodeGen ${XCODEGEN_VERSION}) and commit the updated generated files." >&2
     else
-      echo "error: EscapeMint.xcodeproj is out of sync with project.yml. Review the diff above, then stage and commit the updated EscapeMint.xcodeproj files (generated with XcodeGen ${XCODEGEN_VERSION})." >&2
+      echo "error: XcodeGen-generated files (${generated_list}) are out of sync with project.yml. Review the diff above, then stage and commit the updated generated files (generated with XcodeGen ${XCODEGEN_VERSION})." >&2
     fi
     return 1
   fi

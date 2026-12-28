@@ -5,6 +5,7 @@ import SwiftUI
 struct SampleDataBanner: View {
     let sampleFundCount: Int
     @Binding var isDismissed: Bool
+    var horizontalPadding: Bool = false
     var onRemoved: (@MainActor (Int) -> Void)? = nil
     var onError: (@MainActor (Error, @escaping @MainActor () -> Void) -> Void)? = nil
     @State private var activity = DataActivityTracker.shared
@@ -74,6 +75,7 @@ struct SampleDataBanner: View {
             }
             .padding(12)
             .cardStyle(borderColor: Color.mint.opacity(0.35))
+            .padding(horizontalPadding ? .horizontal : [])
         }
     }
 
@@ -118,6 +120,88 @@ struct SampleDataBanner: View {
                 }
             }
         }
+    }
+
+    /// Executes sample fund loading through `DataActivityTracker`, resets the banner
+    /// dismissal flag on success, runs an optional pre-banner hook, and forwards the
+    /// resulting success or retryable error `BannerMessage` to `onBanner`.
+    @MainActor
+    static func performLoad(
+        activity: DataActivityTracker = .shared,
+        loadTestData: @escaping @Sendable () async throws -> Int = {
+            try await FundDataStore.shared.loadTestData()
+        },
+        sourceID: String? = nil,
+        beforePresentSuccess: (@MainActor () -> Void)? = nil,
+        onBanner: @escaping @MainActor (BannerMessage) -> Void
+    ) async {
+        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
+        defer { activity.end() }
+        do {
+            let count = try await loadTestData()
+            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
+            beforePresentSuccess?()
+            onBanner(BannerMessage(
+                sourceID: sourceID,
+                message: "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
+                severity: .success
+            ))
+        } catch {
+            let message = "Failed to load sample data. \(error.localizedDescription)"
+            onBanner(BannerMessage(
+                sourceID: sourceID,
+                message: message,
+                severity: .error,
+                copyText: message,
+                copyLabel: "Copy Error",
+                retryLabel: "Retry",
+                onRetry: {
+                    Task { @MainActor in
+                        await performLoad(
+                            activity: activity,
+                            loadTestData: loadTestData,
+                            sourceID: sourceID,
+                            beforePresentSuccess: beforePresentSuccess,
+                            onBanner: onBanner
+                        )
+                    }
+                }
+            ))
+        }
+    }
+}
+
+extension SampleDataBanner {
+    /// Convenience initializer that maps sample-data removal outcomes to standard
+    /// success and retryable error `BannerMessage` values.
+    init(
+        sampleFundCount: Int,
+        isDismissed: Binding<Bool>,
+        horizontalPadding: Bool = false,
+        onBanner: @escaping @MainActor (BannerMessage) -> Void
+    ) {
+        self.init(
+            sampleFundCount: sampleFundCount,
+            isDismissed: isDismissed,
+            horizontalPadding: horizontalPadding,
+            onRemoved: { deleted in
+                onBanner(BannerMessage(
+                    message: "Removed \(deleted) sample \(deleted == 1 ? "fund" : "funds")",
+                    severity: .success
+                ))
+            },
+            onError: { error, retry in
+                let message = "Failed to remove sample data. \(error.localizedDescription)"
+                onBanner(BannerMessage(
+                    message: message,
+                    severity: .error,
+                    copyText: message,
+                    copyLabel: "Copy Error",
+                    retryLabel: "Retry",
+                    onRetry: retry
+                ))
+            }
+        )
     }
 }
 
