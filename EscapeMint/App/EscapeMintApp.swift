@@ -580,30 +580,11 @@ struct ContentView: View {
     }
 
     private func loadSampleDataFromWelcome() async {
-        let activity = DataActivityTracker.shared
-        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
-        defer { activity.end() }
-        do {
-            let count = try await store.loadTestData()
-            UserDefaults.standard.set(false, forKey: AppStorageKeys.sampleDataBannerDismissed)
-            NotificationCenter.default.postSelectDashboard()
-            bannerCoordinator.present(
-                "Loaded \(count) sample \(count == 1 ? "fund" : "funds")",
-                severity: .success,
-                sourceID: RootBannerSource.sampleData.rawValue
-            )
-        } catch {
-            let message = "Failed to load sample data. \(error.localizedDescription)"
-            bannerCoordinator.present(
-                message,
-                severity: .error,
-                sourceID: RootBannerSource.sampleData.rawValue,
-                copyText: message,
-                copyLabel: "Copy Error",
-                retryLabel: "Retry",
-                onRetry: { Task { await loadSampleDataFromWelcome() } }
-            )
-        }
+        await SampleDataBanner.performLoad(
+            sourceID: RootBannerSource.sampleData.rawValue,
+            beforePresentSuccess: { NotificationCenter.default.postSelectDashboard() },
+            onBanner: { bannerCoordinator.present($0) }
+        )
     }
 
     @ViewBuilder
