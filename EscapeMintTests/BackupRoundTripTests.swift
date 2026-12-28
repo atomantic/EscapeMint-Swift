@@ -379,7 +379,7 @@ final class BackupRoundTripTests: XCTestCase {
         XCTAssertEqual(reloaded?.entries.first?.value, 250)
 
         // Force the second write (TSV) to fail after the first write (config) succeeds,
-        // verifying that `replaceFundPair(..., validateStaged: false)` rolls back the live config bytes.
+        // verifying that `replaceValidatedFundPair` rolls back the live config bytes.
         final class HideBlockedTSVFileManager: FileManager, @unchecked Sendable {
             let blockedSuffix: String
             init(blockedSuffix: String) {
