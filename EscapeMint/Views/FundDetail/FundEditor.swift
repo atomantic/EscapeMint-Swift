@@ -128,7 +128,7 @@ struct DismissFundEditor: DynamicProperty {
     @Environment(\.dismiss) private var dismiss
     #endif
 
-    func callAsFunction() {
+    @MainActor func callAsFunction() {
         #if os(macOS)
         editor.wrappedValue = nil
         #else
