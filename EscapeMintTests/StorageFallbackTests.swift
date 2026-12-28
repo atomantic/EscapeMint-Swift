@@ -1168,14 +1168,16 @@ extension StorageFallbackTests {
         blockedSuffix: String? = nil,
         hideFromListingSuffix: String? = nil,
         swapToDirectoryOnSecondFileExistsSuffix: String? = nil
-    ) throws -> (store: FundStore, cloud: URL, local: URL, synced: URL, fm: StageAndBlockICloudFileManager) {
+    ) throws -> (store: FundStore, cloud: URL, local: URL, synced: URL, observation: StageICloudTestControl) {
         let root = tempDir.appending(path: "stage-spy-\(UUID().uuidString)", directoryHint: .isDirectory)
         let cloud = root.appending(path: "Cloud/funds", directoryHint: .isDirectory)
         let localDocuments = root.appending(path: "Local", directoryHint: .isDirectory)
         let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
         let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let observation = StageICloudTestControl()
         let fm = StageAndBlockICloudFileManager(
             localDocuments: localDocuments,
+            observation: observation,
             blockedSuffix: blockedSuffix,
             hideFromListingSuffix: hideFromListingSuffix,
             swapToDirectoryOnSecondFileExistsSuffix: swapToDirectoryOnSecondFileExistsSuffix
@@ -1183,11 +1185,11 @@ extension StorageFallbackTests {
         for directory in [cloud, local] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        return (FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm), cloud, local, synced, fm)
+        return (FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm), cloud, local, synced, observation)
     }
 
     func testICloudSyncMigrationAndMergeSkipStageFilesAndReuseParsedMergeData() async throws {
-        let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+        let (store, cloud, local, _, observation) = try stageSpyICloudStore()
         let localStore = FundStore(fundsDirectory: local)
 
         // 1. syncFirstRunFund (upload new fund)
@@ -1200,7 +1202,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(stats.liveFileWrites, 2)
         XCTAssertEqual(stats.configJSONDecodes, 1)
         XCTAssertEqual(stats.tsvFullParses, 1)
-        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "syncFirstRunFund must not touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "syncFirstRunFund must not touch .stage paths")
 
         // 2. mergeOfflineChanges (offline edit on local + cloud -> zero commit JSON decodes & zero commit TSV parses)
         try await localStore.appendEntry(fundId: fund.id, entry: entry("2025-02-01", 150))
@@ -1212,7 +1214,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(stats.liveFileWrites, 2)
         XCTAssertEqual(stats.configJSONDecodes, 0, "mergeOfflineChanges must not re-decode FundConfig during commit")
         XCTAssertEqual(stats.tsvFullParses, 0, "mergeOfflineChanges must not re-parse TSV during commit")
-        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "mergeOfflineChanges must not touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "mergeOfflineChanges must not touch .stage paths")
         let merged = await store.readFundById(fund.id)
         XCTAssertEqual(merged?.entries.map(\.date), ["2025-01-01", "2025-02-01", "2025-02-02"])
 
@@ -1225,7 +1227,7 @@ extension StorageFallbackTests {
         XCTAssertEqual(stats.liveFileWrites, 2)
         XCTAssertEqual(stats.configJSONDecodes, 1)
         XCTAssertEqual(stats.tsvFullParses, 1)
-        XCTAssertTrue(fm.stagePathsTouched.isEmpty, "executeRevalidatedMigration must not touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "executeRevalidatedMigration must not touch .stage paths")
 
         let cloudFiles = try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false))
         XCTAssertTrue(cloudFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
@@ -1234,7 +1236,7 @@ extension StorageFallbackTests {
     func testICloudMigrationAndSyncRejectCorruptLocalFilesBeforeTouchingCloud() async throws {
         // 1. Corrupt local TSV during syncFirstRunFund
         do {
-            let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore()
             let id = "corrupt-first"
             let cfg = FundConfig(fund_id: id, fund_type: .stock, status: .active, target_apy: 0.10)
             try JSONEncoder.pretty.encode(cfg)
@@ -1254,12 +1256,12 @@ extension StorageFallbackTests {
             XCTAssertEqual(stats.livePairCommits, 0)
             XCTAssertEqual(stats.liveFileWrites, 0)
             XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false)).isEmpty)
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 2. Corrupt local JSON during executeRevalidatedMigration (repair branch)
         do {
-            let (store, cloud, local, _, fm) = try stageSpyICloudStore()
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore()
             let localStore = FundStore(fundsDirectory: local)
             let fund = recoveryFund("corrupt-repair", value: 50)
             try await localStore.writeFund(fund)
@@ -1286,7 +1288,7 @@ extension StorageFallbackTests {
                 try Data(contentsOf: cloud.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)),
                 cloudTSVBytes
             )
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
     }
 
@@ -1300,7 +1302,7 @@ extension StorageFallbackTests {
             ("json", Data("{ malformed json".utf8), true),
         ]
         for scenario in cases {
-            let (store, cloud, local, synced, fm) = try stageSpyICloudStore()
+            let (store, cloud, local, synced, observation) = try stageSpyICloudStore()
             let localStore = FundStore(fundsDirectory: local)
             let base = recoveryFund("broker-asset", value: 10)
             try await localStore.writeFund(base)
@@ -1321,7 +1323,7 @@ extension StorageFallbackTests {
             let source = cloud.appending(path: filename, directoryHint: .notDirectory)
             var expectedCloud = try directoryBytes(cloud)
             expectedCloud[filename] = scenario.bytes
-            fm.armConflictMutation(target: source, bytes: scenario.bytes)
+            observation.armConflictMutation(target: source, bytes: scenario.bytes)
             await store.resetPairCommitStats()
 
             do {
@@ -1331,14 +1333,14 @@ extension StorageFallbackTests {
                 XCTAssertEqual(error.domain, "FundStore")
                 XCTAssertEqual(error.code, 7)
             }
-            XCTAssertTrue(fm.didMutateConflictSource)
+            XCTAssertTrue(observation.didMutateConflictSource)
             let stats = await store.pairCommitStats
             XCTAssertEqual(stats.livePairCommits, 0)
             XCTAssertEqual(stats.liveFileWrites, 0)
             XCTAssertEqual(try directoryBytes(local), localBefore)
             XCTAssertEqual(try directoryBytes(cloud), expectedCloud)
             XCTAssertEqual(try directoryBytes(synced), syncedBefore)
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
     }
 
@@ -1346,7 +1348,7 @@ extension StorageFallbackTests {
         // 1. syncFirstRunFund rollback when TSV target is blocked
         do {
             let id = "rb-first-run"
-            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
                 blockedSuffix: "Cloud/funds/\(id).tsv",
                 hideFromListingSuffix: "Cloud/funds/\(id).tsv"
             )
@@ -1364,13 +1366,13 @@ extension StorageFallbackTests {
             XCTAssertFalse(FileManager.default.fileExists(
                 atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
             ))
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 2. executeRevalidatedMigration rollback when TSV target is blocked
         do {
             let id = "rb-revalidated"
-            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
                 blockedSuffix: "Cloud/funds/\(id).tsv",
                 hideFromListingSuffix: "Cloud/funds/\(id).tsv"
             )
@@ -1391,13 +1393,13 @@ extension StorageFallbackTests {
             XCTAssertFalse(FileManager.default.fileExists(
                 atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
             ))
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 3. mergeOfflineChanges rollback restores exact prior cloud config bytes
         do {
             let id = "rb-merge"
-            let (store, cloud, local, _, fm) = try stageSpyICloudStore(
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
                 swapToDirectoryOnSecondFileExistsSuffix: "Cloud/funds/\(id).tsv"
             )
             let localStore = FundStore(fundsDirectory: local)
@@ -1412,18 +1414,19 @@ extension StorageFallbackTests {
             fund.entries.append(entry("2025-02-01", 99))
             try await localStore.writeFund(fund)
 
-            fm.armSwapOnSecondFileExists()
+            observation.armSwapOnSecondFileExists()
             do {
                 try await store.migrateToICloudIfNeeded()
                 XCTFail("Expected mergeOfflineChanges to fail when TSV target is blocked")
             } catch {}
             XCTAssertEqual(try Data(contentsOf: cloudConfigURL), originalCloudConfigBytes)
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
     }
 }
 
-private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
+/// Lock-backed control shared by the test and the actor-owned FileManager.
+private final class StageICloudTestControl: Sendable {
     private struct State {
         var stagePaths: [String] = []
         var swapArmed = false
@@ -1432,22 +1435,7 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
         var didMutateConflictSource = false
     }
 
-    private let blockedSuffix: String?
-    private let hideFromListingSuffix: String?
-    private let swapToDirectoryOnSecondFileExistsSuffix: String?
     private let state = OSAllocatedUnfairLock(initialState: State())
-
-    init(
-        localDocuments: URL,
-        blockedSuffix: String? = nil,
-        hideFromListingSuffix: String? = nil,
-        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
-    ) {
-        self.blockedSuffix = blockedSuffix
-        self.hideFromListingSuffix = hideFromListingSuffix
-        self.swapToDirectoryOnSecondFileExistsSuffix = swapToDirectoryOnSecondFileExistsSuffix
-        super.init(localDocuments: localDocuments)
-    }
 
     var stagePathsTouched: [String] {
         state.withLock { $0.stagePaths }
@@ -1471,6 +1459,53 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
         state.withLock { $0.didMutateConflictSource }
     }
 
+    func takeConflictMutation() -> (target: URL, bytes: Data)? {
+        state.withLock { value in
+            let pending = value.conflictMutation
+            value.conflictMutation = nil
+            return pending
+        }
+    }
+
+    func recordConflictMutation() {
+        state.withLock { $0.didMutateConflictSource = true }
+    }
+
+    func recordFileExistsAndShouldSwap() -> Bool {
+        state.withLock { value in
+            guard value.swapArmed else { return false }
+            value.seenCount += 1
+            return value.seenCount == 2
+        }
+    }
+
+    func recordIfStage(_ path: String) {
+        if path.hasSuffix(".stage") {
+            state.withLock { $0.stagePaths.append(path) }
+        }
+    }
+}
+
+private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
+    private let blockedSuffix: String?
+    private let hideFromListingSuffix: String?
+    private let swapToDirectoryOnSecondFileExistsSuffix: String?
+    private let observation: StageICloudTestControl
+
+    init(
+        localDocuments: URL,
+        observation: StageICloudTestControl,
+        blockedSuffix: String? = nil,
+        hideFromListingSuffix: String? = nil,
+        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
+    ) {
+        self.observation = observation
+        self.blockedSuffix = blockedSuffix
+        self.hideFromListingSuffix = hideFromListingSuffix
+        self.swapToDirectoryOnSecondFileExistsSuffix = swapToDirectoryOnSecondFileExistsSuffix
+        super.init(localDocuments: localDocuments)
+    }
+
     override func createDirectory(
         at url: URL,
         withIntermediateDirectories createIntermediates: Bool,
@@ -1478,20 +1513,9 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
     ) throws {
         try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
         guard url.deletingLastPathComponent().lastPathComponent.hasPrefix("conflict-") else { return }
-        let mutation = state.withLock { value -> (target: URL, bytes: Data)? in
-            let pending = value.conflictMutation
-            value.conflictMutation = nil
-            return pending
-        }
-        if let mutation {
+        if let mutation = observation.takeConflictMutation() {
             try mutation.bytes.write(to: mutation.target, options: .atomic)
-            state.withLock { $0.didMutateConflictSource = true }
-        }
-    }
-
-    private func recordIfStage(_ path: String) {
-        if path.hasSuffix(".stage") {
-            state.withLock { $0.stagePaths.append(path) }
+            observation.recordConflictMutation()
         }
     }
 
@@ -1508,12 +1532,7 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
     override func fileExists(atPath path: String) -> Bool {
         if let blockedSuffix, path.hasSuffix(blockedSuffix) { return false }
         if let suffix = swapToDirectoryOnSecondFileExistsSuffix, path.hasSuffix(suffix) {
-            let shouldSwap = state.withLock { s -> Bool in
-                guard s.swapArmed else { return false }
-                s.seenCount += 1
-                return s.seenCount == 2
-            }
-            if shouldSwap {
+            if observation.recordFileExistsAndShouldSwap() {
                 let url = URL(fileURLWithPath: path)
                 try? super.removeItem(at: url)
                 try? super.createDirectory(at: url, withIntermediateDirectories: true)
@@ -1524,22 +1543,22 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
     }
 
     override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         try super.setAttributes(attributes, ofItemAtPath: path)
     }
 
     override func removeItem(at URL: URL) throws {
-        recordIfStage(URL.path(percentEncoded: false))
+        observation.recordIfStage(URL.path(percentEncoded: false))
         try super.removeItem(at: URL)
     }
 
     override func removeItem(atPath path: String) throws {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         try super.removeItem(atPath: path)
     }
 
     override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         return super.createFile(atPath: path, contents: data, attributes: attr)
     }
 }

@@ -951,8 +951,8 @@ final class StorageTests: XCTestCase {
     func testWriteFundWriteFundsAndRenameFundsSkipStageFilesAndReparsing() async throws {
         let fundsDir = tempDir.appending(path: "fast-path-funds", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
-        let spyFM = StageObservingFileManager()
-        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+        let observation = StagePathObservation()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: StageObservingFileManager(observation: observation))
 
         let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12, interval_days: 7)
         let entries = [FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000)]
@@ -965,7 +965,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(stats.liveFileWrites, 2)
         XCTAssertEqual(stats.configJSONDecodes, 0)
         XCTAssertEqual(stats.tsvFullParses, 0)
-        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "writeFund must never touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "writeFund must never touch .stage paths")
 
         // 2. Batch writeFunds
         await store.resetPairCommitStats()
@@ -978,7 +978,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(stats.liveFileWrites, 6)
         XCTAssertEqual(stats.configJSONDecodes, 0)
         XCTAssertEqual(stats.tsvFullParses, 0)
-        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "writeFunds must never touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "writeFunds must never touch .stage paths")
 
         // 3. Batch renameFunds
         await store.resetPairCommitStats()
@@ -994,7 +994,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(stats.liveFileWrites, 6)
         XCTAssertEqual(stats.configJSONDecodes, 0)
         XCTAssertEqual(stats.tsvFullParses, 0)
-        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "renameFunds must never touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "renameFunds must never touch .stage paths")
 
         let filesOnDisk = try FileManager.default.contentsOfDirectory(atPath: fundsDir.path(percentEncoded: false))
         XCTAssertTrue(filesOnDisk.filter { $0.hasSuffix(".stage") }.isEmpty)
@@ -1057,8 +1057,8 @@ final class StorageTests: XCTestCase {
         try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
 
-        let spyFM = StageObservingFileManager()
-        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+        let observation = StagePathObservation()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: StageObservingFileManager(observation: observation))
 
         let existing = FundData(
             platform: "broker",
@@ -1095,7 +1095,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(stats.liveFileWrites, 4)
         XCTAssertEqual(stats.configJSONDecodes, 5, "importFromDirectory must decode FundConfig once per fund")
         XCTAssertEqual(stats.tsvFullParses, 5)
-        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty, "importFromDirectory must not touch .stage paths")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "importFromDirectory must not touch .stage paths")
         XCTAssertEqual(try Data(contentsOf: existingConfigURL), originalConfigBytes)
         XCTAssertEqual(try Data(contentsOf: existingTSVURL), originalTSVBytes)
 
@@ -1122,15 +1122,18 @@ final class StorageTests: XCTestCase {
             try FileManager.default.removeItem(at: tsvURL)
             try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
 
-            let fm = StageObservingFileManager(blockedSuffix: "\(fund.id).tsv")
-            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            let observation = StagePathObservation()
+            let store = FundStore(
+                fundsDirectory: dir,
+                fileManager: StageObservingFileManager(observation: observation, blockedSuffix: "\(fund.id).tsv")
+            )
             let updated = FundData(platform: "broker", ticker: "one", config: updatedConfig, entries: updatedEntries)
             do {
                 try await store.writeFund(updated)
                 XCTFail("Expected writeFund to fail when TSV target is blocked")
             } catch {}
             XCTAssertEqual(try Data(contentsOf: configURL), originalConfig)
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 2. writeFunds rollback (removes newly created config when TSV write fails)
@@ -1142,14 +1145,17 @@ final class StorageTests: XCTestCase {
             let tsvURL = dir.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
             try FileManager.default.createDirectory(at: tsvURL, withIntermediateDirectories: true)
 
-            let fm = StageObservingFileManager(blockedSuffix: "\(fund.id).tsv")
-            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            let observation = StagePathObservation()
+            let store = FundStore(
+                fundsDirectory: dir,
+                fileManager: StageObservingFileManager(observation: observation, blockedSuffix: "\(fund.id).tsv")
+            )
             do {
                 try await store.writeFunds([fund])
                 XCTFail("Expected writeFunds to fail when TSV target is blocked")
             } catch {}
             XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path(percentEncoded: false)))
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 3. renameFunds rollback
@@ -1171,8 +1177,11 @@ final class StorageTests: XCTestCase {
             movedSecond.platform = "new"
             movedSecond.config.fund_id = "new-bbb"
 
-            let fm = StageObservingFileManager(blockedSuffix: "new-bbb.tsv")
-            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            let observation = StagePathObservation()
+            let store = FundStore(
+                fundsDirectory: dir,
+                fileManager: StageObservingFileManager(observation: observation, blockedSuffix: "new-bbb.tsv")
+            )
             do {
                 try await store.renameFunds([(first.id, movedFirst), (second.id, movedSecond)])
                 XCTFail("Expected renameFunds to fail when second TSV target is blocked")
@@ -1182,7 +1191,7 @@ final class StorageTests: XCTestCase {
             XCTAssertFalse(FileManager.default.fileExists(
                 atPath: dir.appending(path: "new-bbb.json", directoryHint: .notDirectory).path(percentEncoded: false)
             ))
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
 
         // 4. importFromDirectory rollback
@@ -1208,14 +1217,17 @@ final class StorageTests: XCTestCase {
             try Data(buildTSV(updatedEntries).utf8)
                 .write(to: sourceDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory))
 
-            let fm = StageObservingFileManager(blockedSuffix: "\(existing.id).tsv")
-            let store = FundStore(fundsDirectory: dir, fileManager: fm)
+            let observation = StagePathObservation()
+            let store = FundStore(
+                fundsDirectory: dir,
+                fileManager: StageObservingFileManager(observation: observation, blockedSuffix: "\(existing.id).tsv")
+            )
             do {
                 _ = try await store.importFromDirectory(sourceDir)
                 XCTFail("Expected importFromDirectory to fail when TSV target is blocked")
             } catch {}
             XCTAssertEqual(try Data(contentsOf: configURL), originalConfig)
-            XCTAssertTrue(fm.stagePathsTouched.isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         }
     }
 
@@ -1242,8 +1254,8 @@ final class StorageTests: XCTestCase {
         try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: importDir, withIntermediateDirectories: true)
 
-        let spyFM = StageObservingFileManager()
-        let store = FundStore(fundsDirectory: fundsDir, fileManager: spyFM)
+        let observation = StagePathObservation()
+        let store = FundStore(fundsDirectory: fundsDir, fileManager: StageObservingFileManager(observation: observation))
         let clock = ContinuousClock()
 
         // 1. Batch fund creation
@@ -1277,7 +1289,9 @@ final class StorageTests: XCTestCase {
         XCTAssertLessThan(renameElapsed, .seconds(10))
 
         // 3. Directory import
-        let importStore = FundStore(fundsDirectory: importDir, fileManager: spyFM)
+        let importStore = FundStore(
+            fundsDirectory: importDir, fileManager: StageObservingFileManager(observation: observation)
+        )
         await importStore.resetPairCommitStats()
         let importStart = clock.now
         let imported = try await importStore.importFromDirectory(fundsDir)
@@ -1290,7 +1304,7 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(importStats.tsvFullParses, fundCount)
         XCTAssertLessThan(importElapsed, .seconds(10))
 
-        XCTAssertTrue(spyFM.stagePathsTouched.isEmpty)
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty)
         let diskFiles = try FileManager.default.contentsOfDirectory(atPath: importDir.path(percentEncoded: false))
         XCTAssertEqual(diskFiles.count, fundCount * 2)
         XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
@@ -1299,23 +1313,30 @@ final class StorageTests: XCTestCase {
 
 // MARK: - Test Helpers
 
-private final class StageObservingFileManager: FileManager, @unchecked Sendable {
-    private let blockedSuffix: String?
+/// The test observes stage paths through a synchronized Sendable control, not the
+/// FileManager that has been transferred to a FundStore actor.
+private final class StagePathObservation: Sendable {
     private let touched = OSAllocatedUnfairLock(initialState: [String]())
-
-    init(blockedSuffix: String? = nil) {
-        self.blockedSuffix = blockedSuffix
-        super.init()
-    }
 
     var stagePathsTouched: [String] {
         touched.withLock { $0 }
     }
 
-    private func recordIfStage(_ path: String) {
+    func recordIfStage(_ path: String) {
         if path.hasSuffix(".stage") {
             touched.withLock { $0.append(path) }
         }
+    }
+}
+
+private final class StageObservingFileManager: FileManager {
+    private let blockedSuffix: String?
+    private let observation: StagePathObservation
+
+    init(observation: StagePathObservation, blockedSuffix: String? = nil) {
+        self.observation = observation
+        self.blockedSuffix = blockedSuffix
+        super.init()
     }
 
     override func fileExists(atPath path: String) -> Bool {
@@ -1324,22 +1345,22 @@ private final class StageObservingFileManager: FileManager, @unchecked Sendable 
     }
 
     override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         try super.setAttributes(attributes, ofItemAtPath: path)
     }
 
     override func removeItem(at URL: URL) throws {
-        recordIfStage(URL.path(percentEncoded: false))
+        observation.recordIfStage(URL.path(percentEncoded: false))
         try super.removeItem(at: URL)
     }
 
     override func removeItem(atPath path: String) throws {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         try super.removeItem(atPath: path)
     }
 
     override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
-        recordIfStage(path)
+        observation.recordIfStage(path)
         return super.createFile(atPath: path, contents: data, attributes: attr)
     }
 }
