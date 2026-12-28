@@ -88,8 +88,8 @@ final class ChartInspectionTests: XCTestCase {
 
         let selectedText = ChartScrubbing.accessibilityValue(entries: points, selectedIndex: 0) { pt in
             [
-                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint),
-                ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
+                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint, style: .solid),
+                ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue, style: .dashed),
             ]
         }
 
@@ -99,8 +99,8 @@ final class ChartInspectionTests: XCTestCase {
 
         let unselectedText = ChartScrubbing.accessibilityValue(entries: points, selectedIndex: nil) { pt in
             [
-                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint),
-                ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue),
+                ChartReadoutLine(label: "Realized", value: formatPercent(pt.realizedAPY), color: .brandMint, style: .solid),
+                ChartReadoutLine(label: "Liquid", value: formatPercent(pt.liquidAPY), color: .blue, style: .dashed),
             ]
         }
 
@@ -156,15 +156,15 @@ final class ChartInspectionTests: XCTestCase {
 
     // MARK: - Readout Line, Overflow Chip & Pie Slice Badge Helpers
 
-    func testChartReadoutLineEquatableAndOptionalStyle() {
+    func testChartReadoutLineEquatableAndStyle() {
         let a = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .solid)
         let b = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .solid)
         let c = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue, style: .dashed)
-        let d = ChartReadoutLine(label: "Cash", value: "$1,000", color: .chartBlue)
 
         XCTAssertEqual(a, b)
         XCTAssertNotEqual(a, c)
-        XCTAssertNil(d.style)
+        XCTAssertEqual(a.style, .solid)
+        XCTAssertEqual(c.style, .dashed)
     }
 
     func testDashboardFundSizeChartOverflowChipAndOtherReadout() {
@@ -215,12 +215,14 @@ final class ChartInspectionTests: XCTestCase {
         XCTAssertEqual(eightLines[1].style, .dashed)
         XCTAssertEqual(eightLines[5].label, "Other (3 funds)")
         XCTAssertEqual(eightLines[5].value, formatCurrency(4_820))
+        XCTAssertEqual(eightLines[5].style, DashboardFundSizeChart.otherReadoutStyle)
 
         let sixTickers = Array(tickersEight.prefix(6))
         XCTAssertEqual(DashboardFundSizeChart.overflowLegendLabel(for: sixTickers), "+ 1 more")
         let sixLines = DashboardFundSizeChart.readoutLines(for: point, tickers: sixTickers)
         XCTAssertEqual(sixLines.last?.label, "Other (1 fund)")
         XCTAssertEqual(sixLines.last?.value, formatCurrency(2_000))
+        XCTAssertEqual(sixLines.last?.style, DashboardFundSizeChart.otherReadoutStyle)
     }
 
     func testAllocationPieSliceInlineBadgeThreshold() {
@@ -232,5 +234,123 @@ final class ChartInspectionTests: XCTestCase {
         XCTAssertTrue(exact.showsInlineBadge(total: 100))
         XCTAssertFalse(small.showsInlineBadge(total: 100))
         XCTAssertFalse(large.showsInlineBadge(total: 0))
+    }
+
+    // MARK: - CapturedProfitChartView Readout Lines
+
+    func testCapturedProfitReadoutLinesAlwaysIncludeTotal() {
+        let zeroSubSeries = ProfitPoint(
+            id: "1",
+            date: "2026-03-01",
+            cumDividend: 0,
+            cumInterest: 0,
+            cumExtracted: 0
+        )
+        XCTAssertEqual(zeroSubSeries.total, 0)
+        let totalOnly = CapturedProfitChartView.readoutLines(
+            for: zeroSubSeries,
+            dollarDecimals: 2,
+            hasExtracted: false,
+            hasDividends: false,
+            hasInterest: false
+        )
+        XCTAssertEqual(totalOnly.count, 1)
+        XCTAssertEqual(totalOnly[0].label, "Total")
+        XCTAssertEqual(totalOnly[0].value, formatCurrency(0, decimals: 2))
+        XCTAssertEqual(totalOnly[0].style, .solid)
+
+        let voiceOverValue = ChartScrubbing.accessibilityValue(entries: [zeroSubSeries], selectedIndex: 0) { pt in
+            CapturedProfitChartView.readoutLines(
+                for: pt,
+                dollarDecimals: 2,
+                hasExtracted: false,
+                hasDividends: false,
+                hasInterest: false
+            )
+        }
+        XCTAssertTrue(voiceOverValue.contains("Total \(formatCurrency(0, decimals: 2))"))
+
+        let fullPoint = ProfitPoint(
+            id: "2",
+            date: "2026-03-15",
+            cumDividend: 120,
+            cumInterest: 30,
+            cumExtracted: 500
+        )
+        XCTAssertEqual(fullPoint.total, 650)
+        let allLines = CapturedProfitChartView.readoutLines(
+            for: fullPoint,
+            dollarDecimals: 0,
+            hasExtracted: true,
+            hasDividends: true,
+            hasInterest: true
+        )
+        XCTAssertEqual(allLines.map(\.label), ["Total", "Extracted", "Dividends", "Interest"])
+        XCTAssertEqual(allLines.map(\.style), [.solid, .solid, .dashed, .dotted])
+        XCTAssertEqual(allLines[0].value, formatCurrency(650, decimals: 0))
+    }
+
+    // MARK: - PortfolioAllocationChart & AllocationPieChart Accessibility
+
+    func testPortfolioAllocationChartDescriptorAndRowLabels() throws {
+        XCTAssertNil(PortfolioAllocationChart.makeChartDescriptor(categories: []))
+
+        let categories: [(label: String, value: Double)] = [
+            (label: "Liquidity", value: 25_000),
+            (label: "Yield", value: 75_000),
+        ]
+        let lazyDescriptor = try XCTUnwrap(PortfolioAllocationChart.makeChartDescriptor(categories: categories))
+        XCTAssertTrue(lazyDescriptor.accessibilityLabel.contains("Portfolio Allocation"))
+        XCTAssertTrue(lazyDescriptor.accessibilityLabel.contains("Liquidity"))
+        XCTAssertTrue(lazyDescriptor.accessibilityLabel.contains("Yield"))
+
+        let axDescriptor = lazyDescriptor.makeChartDescriptor()
+        XCTAssertEqual(axDescriptor.title, "Portfolio Allocation")
+        XCTAssertEqual(axDescriptor.series.count, 1)
+        XCTAssertEqual(axDescriptor.series[0].dataPoints.count, 2)
+
+        let categoryLabel = PortfolioAllocationChart.categoryRowAccessibilityLabel(
+            label: "Liquidity",
+            value: 25_000,
+            percentage: 0.25
+        )
+        XCTAssertEqual(categoryLabel, "Liquidity: \(formatCurrency(25_000)), \(formatPercent(0.25))")
+
+        let marginAvailableOnly = PortfolioAllocationChart.marginRowAccessibilityLabel(
+            available: 10_000,
+            borrowed: 0
+        )
+        XCTAssertEqual(
+            marginAvailableOnly,
+            "Margin Capacity: \(formatCurrency(10_000)) available, Borrowing capacity from holdings (not an allocation)"
+        )
+
+        let marginWithBorrowed = PortfolioAllocationChart.marginRowAccessibilityLabel(
+            available: 8_000,
+            borrowed: 2_000
+        )
+        XCTAssertEqual(
+            marginWithBorrowed,
+            "Margin Capacity: \(formatCurrency(8_000)) available, \(formatCurrency(2_000)) used, Borrowing capacity from holdings (not an allocation)"
+        )
+    }
+
+    func testAllocationPieChartLegendRowAccessibilityLabel() {
+        let categorized = AllocationPieSlice(rank: 1, label: "VTI", value: 4_000, color: .chartBlue, category: .liquidity)
+        XCTAssertEqual(
+            AllocationPieChart.legendRowAccessibilityLabel(for: categorized, total: 10_000),
+            "Rank 1, \(FundCategory.liquidity.displayName) category, VTI: \(formatCurrency(4_000)), \(formatPercent(0.4))"
+        )
+
+        let uncategorized = AllocationPieSlice(rank: 2, label: "Coinbase", value: 6_000, color: .chartGreen, category: nil)
+        XCTAssertEqual(
+            AllocationPieChart.legendRowAccessibilityLabel(for: uncategorized, total: 10_000),
+            "Rank 2, Coinbase: \(formatCurrency(6_000)), \(formatPercent(0.6))"
+        )
+
+        XCTAssertEqual(
+            AllocationPieChart.legendRowAccessibilityLabel(for: uncategorized, total: 0),
+            "Rank 2, Coinbase: \(formatCurrency(6_000)), \(formatPercent(0))"
+        )
     }
 }

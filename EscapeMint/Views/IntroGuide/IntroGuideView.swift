@@ -140,7 +140,7 @@ struct IntroGuideView: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // 44x44 hit target applied
                 .accessibilityLabel("Step \(step) of \(totalSteps)")
                 .accessibilityValue(state.accessibilityValue)
                 .accessibilityAddTraits(state == .current ? .isSelected : [])
@@ -281,7 +281,7 @@ struct IntroGuideView: View {
                             .font(.callout).foregroundStyle(.textSecondary)
                             .minAccessibleTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // .minAccessibleTarget() applied
                 }
 
                 Spacer()
@@ -295,7 +295,7 @@ struct IntroGuideView: View {
                         .font(.callout).foregroundStyle(.textMuted)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // .minAccessibleTarget() applied
                 .padding(.trailing, 12)
 
                 // Next / Launch

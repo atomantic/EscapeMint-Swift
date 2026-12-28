@@ -228,6 +228,7 @@ struct EscapeMintApp: App {
             if newPhase == .background { AuthManager.shared.lock() }
             if newPhase == .active {
                 AuthManager.shared.reconcileDeferredLockState()
+                DismissedAlertsStore.shared.refresh()
                 Task {
                     await FundDataStore.shared.refreshForNewDay()
                     await DCANotificationManager.shared.checkAuthorization()
@@ -1073,7 +1074,7 @@ struct MacContentView: View {
                         }
                         .minAccessibleTarget()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // .minAccessibleTarget() applied
                     .disabled(!store.isLoaded || ICloudSyncMonitor.shared.isSyncing)
                     .accessibilityLabel("Sync with iCloud")
                     .help(ICloudSyncMonitor.shared.monitoringError ?? "Sync with iCloud")
@@ -1103,11 +1104,12 @@ struct MacContentView: View {
 
             // Navigation
             Section("Navigation") {
+                let unsnoozedAlertCount = DismissedAlertsStore.shared.unsnoozedCount(for: store.actionableFunds)
                 HStack {
                     Label("Dashboard", systemImage: "chart.bar.fill")
-                    if store.actionableFunds.count > 0 {
+                    if unsnoozedAlertCount > 0 {
                         Spacer()
-                        Text("\(store.actionableFunds.count)")
+                        Text("\(unsnoozedAlertCount)")
                             .font(.caption2).fontWeight(.bold).foregroundStyle(.onAccentFill)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Color.destructiveFill, in: .rect(cornerRadius: 8))

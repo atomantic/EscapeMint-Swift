@@ -749,6 +749,79 @@ final class ServicesTests: XCTestCase {
         auth.reconcileDeferredLockState()
         XCTAssertEqual(appliedLabels, [nil, "2"], "Confirming disabled after Keychain recovery must restore the Dock badge")
     }
+
+    @MainActor
+    func testStoreDockBadgeReflectsSnoozedRestoredAndRolloverAlerts() {
+        let defaults = makeScratchDefaults()
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        var now = DateComponents(calendar: utc, timeZone: utc.timeZone, year: 2026, month: 5, day: 11, hour: 10).date!
+        let nextDay = DateComponents(calendar: utc, timeZone: utc.timeZone, year: 2026, month: 5, day: 12, hour: 1).date!
+        let dismissedAlerts = DismissedAlertsStore(
+            defaults: defaults,
+            now: { now },
+            calendar: { utc }
+        )
+        let alerts = [
+            ActionableFund(
+                id: "coinbase-btc",
+                fund: FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto, status: .active), entries: []),
+                daysOverdue: 2,
+                intervalDays: 7
+            ),
+            ActionableFund(
+                id: "robinhood-spxl",
+                fund: FundData(platform: "robinhood", ticker: "spxl", config: FundConfig(fund_type: .stock, status: .active), entries: []),
+                daysOverdue: 1,
+                intervalDays: 7
+            )
+        ]
+
+        var appliedLabels: [String?] = []
+        let refreshBadge: (Bool) -> Void = { locked in
+            StoreDockBadge.update(
+                actionableFunds: alerts,
+                dismissedAlerts: dismissedAlerts,
+                locked: locked
+            ) { appliedLabels.append($0) }
+        }
+        dismissedAlerts.onChange = { _ in refreshBadge(false) }
+
+        refreshBadge(false)
+        XCTAssertEqual(appliedLabels, ["2"])
+
+        // Snoozing one fund decrements the Dock badge immediately.
+        dismissedAlerts.dismiss("coinbase-btc")
+        XCTAssertEqual(appliedLabels, ["2", "1"])
+
+        // Snoozing the last due fund clears the Dock badge.
+        dismissedAlerts.dismiss("robinhood-spxl")
+        XCTAssertEqual(appliedLabels, ["2", "1", nil])
+
+        // Biometric lock keeps the badge suppressed even after restoring.
+        dismissedAlerts.onChange = nil
+        dismissedAlerts.restore("coinbase-btc")
+        refreshBadge(true)
+        XCTAssertEqual(appliedLabels, ["2", "1", nil, nil])
+
+        // Toggling biometric lock off restores the unsnoozed count (1), not raw count (2).
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: DeferredAuthenticationContextFactory(),
+            dockBadgeUpdate: { count, locked in
+                StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
+            },
+            actionableCount: { dismissedAlerts.unsnoozedCount(for: alerts) }
+        )
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertEqual(appliedLabels, ["2", "1", nil, nil, "1"])
+
+        // Advancing past midnight restores the full count on refresh.
+        dismissedAlerts.onChange = { _ in refreshBadge(false) }
+        now = nextDay
+        XCTAssertTrue(dismissedAlerts.refresh())
+        XCTAssertEqual(appliedLabels, ["2", "1", nil, nil, "1", "2"])
+    }
     #endif
 
     // MARK: - DCANotificationManager

@@ -1421,7 +1421,8 @@ final class FundDataStoreInjectionTests: XCTestCase {
                     result.failures.append(.init(fundId: update.fundId, error: error))
                 }
             }
-            lock.withLock { $0.batchWrittenCounts.append(result.writtenFundIds.count) }
+            let writtenCount = result.writtenFundIds.count
+            lock.withLock { $0.batchWrittenCounts.append(writtenCount) }
             if callIndex == 1, let firstBatchGate {
                 await firstBatchGate.noteReplacementAttempted()
             }

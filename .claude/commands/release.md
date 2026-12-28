@@ -5,14 +5,14 @@ Build, archive, and upload to TestFlight locally.
 ## Instructions
 
 1. **Pre-flight checks**:
-   - `deploy.sh` enforces a clean git working tree (pass `--allow-dirty` to override), validates required `.env` credentials (non-empty and non-placeholder), and verifies `xcodegen`, `xcodebuild`, `xcrun`, and `shasum` are on `PATH` before bumping `CURRENT_PROJECT_VERSION`
+   - `deploy.sh` enforces a clean git working tree (pass `--allow-dirty` to override), validates required `.env` credentials (non-empty and non-placeholder), verifies `xcodegen`, `xcodebuild`, `xcrun`, and `shasum` are on `PATH`, and requires pinned `xcodegen` `2.46.0` (pass `--allow-xcodegen-mismatch` to downgrade to a warning; note that the `.pre-commit-config.yaml` `xcodegen` hook may still fail `git commit`) before bumping `CURRENT_PROJECT_VERSION`
    - If there are uncommitted changes, ask the user to commit first (or explicitly confirm using `--allow-dirty`)
 
 2. **Run the deploy script**:
    - Execute `./deploy.sh` from the project root (run `./deploy.sh --help` for all supported flags)
    - By default this builds BOTH iOS and macOS so their build numbers stay in sync. Pass `--ios`, `--macos`, or `--all` to control target platforms
-   - Supported flags: `--ios`, `--macos`, `--all`, `--skip-tests`, `--no-bump`, `--allow-dirty`, `-h`/`--help` (unknown flags fail immediately)
-   - Per-platform tests run automatically before archiving: `EscapeMint_iOS` on an iPhone simulator when deploying iOS, and `EscapeMintTests_macOS` (with a `~/Documents/funds` isolation check) when deploying macOS
+   - Supported flags: `--ios`, `--macos`, `--all`, `--skip-tests`, `--no-bump`, `--allow-dirty`, `--allow-xcodegen-mismatch`, `-h`/`--help` (unknown flags fail immediately)
+   - Per-platform unit tests run automatically before archiving: `EscapeMintTests_iOS` (skipping `EscapeMintUITests`) on an iPhone simulator when deploying iOS, and `EscapeMintTests_macOS` (with a `~/Documents/funds` isolation check) when deploying macOS
    - If tests already passed in this session, the user may want `./deploy.sh --skip-tests`
 
 3. **Monitor the upload**:

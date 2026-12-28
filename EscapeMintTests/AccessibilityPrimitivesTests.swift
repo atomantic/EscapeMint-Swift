@@ -19,8 +19,23 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         let positive = AccessibleTableColumn.signed("Realized", formattedValue: "+$250", numericValue: 250)
         XCTAssertEqual(positive.value, "+$250, gain")
 
-        let zero = AccessibleTableColumn.signed("Realized APY", formattedValue: "0.0%", numericValue: 0)
-        XCTAssertEqual(zero.value, "0.0%, gain")
+        let zeroPercent = AccessibleTableColumn.signed("Realized APY", formattedValue: "0.0%", numericValue: 0)
+        XCTAssertEqual(zeroPercent.value, "0.0%")
+
+        let zeroDollars = AccessibleTableColumn.signed("Unrealized", formattedValue: "$0.00", numericValue: 0)
+        XCTAssertEqual(zeroDollars.value, "$0.00")
+
+        let negativeZero = AccessibleTableColumn.signed("Liquid", formattedValue: "$0.00", numericValue: -0.0)
+        XCTAssertEqual(negativeZero.value, "$0.00")
+
+        let nanValue = AccessibleTableColumn.signed("APY", formattedValue: "0.0%", numericValue: .nan)
+        XCTAssertEqual(nanValue.value, "0.0%")
+
+        let infValue = AccessibleTableColumn.signed("APY", formattedValue: "+∞", numericValue: .infinity)
+        XCTAssertEqual(infValue.value, "+∞")
+
+        let negInfValue = AccessibleTableColumn.signed("APY", formattedValue: "-∞", numericValue: -.infinity)
+        XCTAssertEqual(negInfValue.value, "-∞")
 
         let negative = AccessibleTableColumn.signed("Liquid", formattedValue: "-$42", numericValue: -42)
         XCTAssertEqual(negative.value, "-$42, loss")

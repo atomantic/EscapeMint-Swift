@@ -216,8 +216,10 @@ struct PlatformsView: View {
 
     @ViewBuilder
     private func platformList(_ infos: [PlatformInfo]) -> some View {
-        ForEach(infos) { info in
-            platformCard(info)
+        LazyVStack(spacing: 16) {
+            ForEach(infos) { info in
+                platformCard(info)
+            }
         }
     }
 
@@ -261,13 +263,13 @@ struct PlatformsView: View {
                 } label: {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // Full-surface platform card button
                 .focused($focusedPlatformCard, equals: info.name)
                 #else
                 NavigationLink(value: PlatformDestination(platform: info.name)) {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain) // Full-surface platform card link
                 .focused($focusedPlatformCard, equals: info.name)
                 #endif
             }

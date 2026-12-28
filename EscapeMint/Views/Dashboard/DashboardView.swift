@@ -253,7 +253,7 @@ struct DashboardView: View, SizeClassAware {
     @AppStorage(AppStorageKeys.dashboardPlatformFilter) private var storedPlatformFilter = ""
     @AppStorage(AppStorageKeys.dashboardViewMode) private var viewMode: ViewMode = .grid
     @State private var closedTableCollapsedOverride: Bool? = nil
-    @State private var dismissedAlertIds: Set<String> = DismissedAlertsStore.load()
+    private var dismissedAlerts: DismissedAlertsStore { .shared }
     @State private var alertStatusAnnouncement: String?
     @State private var alertStatusToken = 0
     @State private var collapsedDashPlatforms: Set<String> = []
@@ -379,12 +379,19 @@ struct DashboardView: View, SizeClassAware {
         closedTableCollapsedOverride ?? !activeSummaries.isEmpty
     }
 
+    private var dismissedAlertIdsBinding: Binding<Set<String>> {
+        Binding(
+            get: { dismissedAlerts.dismissedIds },
+            set: { dismissedAlerts.setDismissedIds($0) }
+        )
+    }
+
     private var dismissedAlertCount: Int {
-        filteredAlerts.filter { dismissedAlertIds.contains($0.id) }.count
+        filteredAlerts.filter { dismissedAlerts.dismissedIds.contains($0.id) }.count
     }
 
     private var visibleAlertCount: Int {
-        filteredAlerts.filter { !dismissedAlertIds.contains($0.id) }.count
+        dismissedAlerts.unsnoozedCount(for: filteredAlerts)
     }
 
     private var hasAllAlertsDismissed: Bool {
@@ -393,7 +400,7 @@ struct DashboardView: View, SizeClassAware {
 
     private func restoreDismissedAlerts() {
         let restoredCount = dismissedAlertCount
-        dismissedAlertIds.subtract(filteredAlerts.map(\.id))
+        dismissedAlerts.restore(ids: filteredAlerts.map(\.id))
         if restoredCount > 0 {
             alertStatusAnnouncement = StatusAnnouncementFormatter.alertsRestored(count: restoredCount)
             alertStatusToken += 1
@@ -445,26 +452,17 @@ struct DashboardView: View, SizeClassAware {
             guard let chartScope else { return }
             await cache.loadDashboardTimeSeries(funds: store.funds, for: chartScope)
         }
-        .onChange(of: dismissedAlertIds) { _, newValue in
-            DismissedAlertsStore.save(newValue)
-        }
         .statusAnnouncement(of: alertStatusToken) {
             alertStatusAnnouncement
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                let loaded = DismissedAlertsStore.load()
-                if loaded != dismissedAlertIds {
-                    dismissedAlertIds = loaded
-                }
+                dismissedAlerts.refresh()
             }
         }
         .onAppear {
             loadDashCollapsedState()
-            let loaded = DismissedAlertsStore.load()
-            if loaded != dismissedAlertIds {
-                dismissedAlertIds = loaded
-            }
+            dismissedAlerts.refresh()
         }
         .onChange(of: hasCompleteCollapsedSnapshot, initial: true) { _, complete in
             if complete {
@@ -511,7 +509,7 @@ struct DashboardView: View, SizeClassAware {
                         onBanner: { presentBanner($0) }
                     )
                     if !filteredAlerts.isEmpty {
-                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                        ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                     }
                     if hasEntryData {
                         metricsGrid
@@ -564,7 +562,7 @@ struct DashboardView: View, SizeClassAware {
                     switch selectedSegment {
                     case .funds:
                         if !filteredAlerts.isEmpty {
-                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: $dismissedAlertIds)
+                            ActionableFundsBanner(actionableFunds: filteredAlerts, dismissedIds: dismissedAlertIdsBinding)
                                 .padding(.horizontal)
                         }
                         if hasEntryData {
@@ -951,6 +949,7 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private var toolbarRow: some View {
+        let isAccessibility = typeSize.isAccessibilitySize
         HStack {
             Picker("View", selection: $viewMode) {
                 ForEach(ViewMode.allCases, id: \.self) { mode in
@@ -958,8 +957,14 @@ struct DashboardView: View, SizeClassAware {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 140)
-            Spacer()
+            .frame(
+                minWidth: isAccessibility ? nil : 140,
+                maxWidth: isAccessibility ? .infinity : nil
+            )
+            .fixedSize(horizontal: !isAccessibility, vertical: false)
+            if !isAccessibility {
+                Spacer()
+            }
         }
     }
 
@@ -1032,7 +1037,7 @@ struct DashboardView: View, SizeClassAware {
                                     FundCardView(summary: summary)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.plain) // Full-surface FundCardView button
                             }
                         }
                         #else
@@ -1042,15 +1047,17 @@ struct DashboardView: View, SizeClassAware {
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.plain) // Full-surface FundCardView link
                                 }
                             }
                         } else {
-                            ForEach(platformFunds, id: \.fund.id) { summary in
-                                NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
-                                    FundCardView(summary: summary)
+                            LazyVStack(spacing: 12) {
+                                ForEach(platformFunds, id: \.fund.id) { summary in
+                                    NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
+                                        FundCardView(summary: summary)
+                                    }
+                                    .buttonStyle(.plain) // Full-surface FundCardView link
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         #endif
@@ -1092,7 +1099,7 @@ struct DashboardView: View, SizeClassAware {
                     + 24
             )
             ScrollView(.horizontal, showsIndicators: true) {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     // Header
                     Grid(horizontalSpacing: 8) {
                         GridRow {
@@ -1179,7 +1186,7 @@ struct DashboardView: View, SizeClassAware {
                             .background(Color.bgCard)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain) // Full-row fund table button
                         .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                         Divider().background(Color.bgInput)

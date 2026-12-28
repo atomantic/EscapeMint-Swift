@@ -546,7 +546,7 @@ struct FundDetailView: View {
         }
         .disabled(isRecalculating)
         #if os(macOS)
-        .buttonStyle(.plain)
+        .buttonStyle(.plain) // .actionBadge(interactive: true) applied
         #endif
 
         Menu {
@@ -1201,9 +1201,8 @@ private struct EntryRowView: View, Equatable {
             .padding(.vertical, 3).padding(.horizontal, 4)
             .background(isEven ? Color.clear : Color.textPrimary.opacity(0.04))
             .clipShape(.rect(cornerRadius: 4))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.accessiblePlain(alignment: .leading))
         .accessibleTableRow(columns: accessibleColumns, isButton: true)
         #else
         HStack(spacing: EntryTableLayout.columnSpacing) {
@@ -1218,7 +1217,7 @@ private struct EntryRowView: View, Equatable {
                     .font(.caption).foregroundStyle(.secondary)
                     .minAccessibleTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // .minAccessibleTarget() applied
             .accessibilityLabel("Edit Entry for \(entry.date)")
             .frame(width: EntryTableLayout.editColumnWidth)
         }
