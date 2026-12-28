@@ -79,6 +79,74 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
     }
 
+    func testBacktestPreparedDataDefersAndReusesParsedDates() throws {
+        let initialCash: Double = 10_000
+        let entries: [BacktestResult.BacktestEntry] = (0..<250).map { i in
+            let month = (i / 28) % 12 + 1
+            let day = (i % 28) + 1
+            let year = 2022 + (i / 336)
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            return BacktestResult.BacktestEntry(
+                date: date,
+                equity: Double(i) * 50,
+                cash: initialCash,
+                fundSize: initialCash + Double(i) * 50,
+                invested: Double(i) * 40,
+                totalInvested: Double(i) * 40,
+                totalExtracted: 0,
+                expectedTarget: initialCash,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            )
+        }
+
+        XCTAssertTrue(entries.allSatisfy { $0.parsedDate == nil },
+                      "Raw BacktestEntry values should not eagerly parse dates")
+
+        let prepared = BacktestPreparedData(entries: entries, initialCash: initialCash)
+
+        // Unsampled table entries remain unparsed; only sampledEntries have parsedDate populated.
+        XCTAssertTrue(prepared.reversedEntries.allSatisfy { $0.parsedDate == nil },
+                      "reversedEntries for transaction table should remain unparsed")
+        XCTAssertEqual(prepared.sampledEntries.count, sampleArray(entries, maxPoints: 120).count)
+        for (sampled, apy) in zip(prepared.sampledEntries, prepared.apyEntries) {
+            let expected = parseISODate(sampled.date, fallback: .distantPast)
+            XCTAssertEqual(sampled.parsedDate, expected)
+            XCTAssertEqual(sampled.dateValue, expected)
+            XCTAssertEqual(apy.parsedDate, expected)
+            XCTAssertEqual(apy.dateValue, expected)
+        }
+
+        // Sentinel proof: BacktestAPYEntry must reuse sampledEntry.parsedDate without re-parsing date.
+        let sentinel = Date(timeIntervalSince1970: 1_700_000_000)
+        let sentinelEntry = BacktestResult.BacktestEntry(
+            date: "not-a-date",
+            parsedDate: sentinel,
+            equity: 1000,
+            cash: 9000,
+            fundSize: 10_000,
+            invested: 1000,
+            totalInvested: 1000,
+            totalExtracted: 0,
+            expectedTarget: 10_000,
+            action: nil,
+            amount: 0,
+            cashInterest: 0,
+            sumCashInterest: 0,
+            dividend: 0,
+            sumDividends: 0
+        )
+        let sentinelPrepared = BacktestPreparedData(entries: [sentinelEntry], initialCash: initialCash)
+        XCTAssertEqual(sentinelPrepared.sampledEntries.first?.id, sentinelEntry.id)
+        XCTAssertEqual(sentinelPrepared.sampledEntries.first?.parsedDate, sentinel)
+        XCTAssertEqual(sentinelPrepared.apyEntries.first?.parsedDate, sentinel)
+        XCTAssertEqual(sentinelPrepared.apyEntries.first?.dateValue, sentinel)
+    }
+
     func testBacktestPreparedDataEdgeCasesAndLossLiquidation() throws {
         // Full liquidation at a loss: invested drops to 0, totalExtracted < totalInvested
         let entries = [
@@ -327,6 +395,37 @@ final class ChartOptimizationTests: XCTestCase {
 
         // Domain matches clamped points
         XCTAssertEqual(prepared.domain, 0.0...600.0)
+    }
+
+    func testDerivativesPriceChartDataReusesParsedDate() throws {
+        let sentinel = Date(timeIntervalSince1970: 1_700_000_000)
+        let point = DerivativesChartPoint(
+            id: "sentinel",
+            date: "not-a-date",
+            parsedDate: sentinel,
+            costBasis: 1000,
+            positionValue: 1100,
+            avgEntry: 100,
+            liqPrice: 50,
+            position: 2,
+            marginBalance: 2000,
+            marginLocked: 500,
+            leverage: 2.0,
+            capturedProfit: 50,
+            liquidPL: 150,
+            realizedAPY: 0.1,
+            liquidAPY: 0.2,
+            sumRealized: 50,
+            sumFunding: 0,
+            sumInterest: 0,
+            sumRebates: 0,
+            sumFees: 0
+        )
+
+        let prepared = DerivativesPriceChartData(points: [point], bounds: nil)
+        let clamped = try XCTUnwrap(prepared.clampedPoints.first)
+        XCTAssertEqual(clamped.dateValue, sentinel,
+                       "DerivativesPriceChartData must reuse pt.parsedDate instead of re-parsing pt.date")
     }
 
     func testDerivativesMaxLeverageMatchesInlineLogic() {

@@ -439,7 +439,7 @@ struct DerivativesPriceChartData: Equatable {
             return DerivativesClampedPricePoint(
                 id: pt.id,
                 date: pt.date,
-                dateValue: parseISODate(pt.date),
+                dateValue: pt.parsedDate,
                 avgEntry: pt.avgEntry,
                 liqPrice: clamped
             )
