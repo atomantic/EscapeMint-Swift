@@ -19,7 +19,6 @@ final class AccessibleTargetTests: XCTestCase {
         "EscapeMint/Views/Settings/SettingsView.swift": 1,        // Loading preview close button (.title2 + 12pt padding)
         "EscapeMint/Views/Shared/MetricCard.swift": 1,            // Full MetricCard card surface
         "EscapeMint/Views/Shared/PortfolioEmptyStateView.swift": 2, // Full EmptyStateActionCard & Strategy Guide link
-        "EscapeMint/Views/Shared/SampleDataBanner.swift": 1,      // Dismiss button with explicit 28x28 frame
     ]
 
     func testMinimumAccessibleTargetSizeMeetsPlatformGuidelines() {

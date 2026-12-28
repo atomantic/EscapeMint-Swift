@@ -341,6 +341,62 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertEqual(resolvedWithoutComputed, 275.50, accuracy: 0.001)
     }
 
+    // MARK: - Closed Fund Reopen & Action Gating
+
+    func testClosedFundCannotTakeActionOrAutoOpenAddEntry() {
+        XCTAssertFalse(FundDetailView.canTakeAction(status: .closed))
+        XCTAssertTrue(FundDetailView.canTakeAction(status: .active))
+        XCTAssertTrue(FundDetailView.canTakeAction(status: nil))
+
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .closed))
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: false, status: .active))
+        XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .active))
+        XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: nil))
+    }
+
+    func testReopenedConfigSetsStatusToActiveWhilePreservingOtherFields() {
+        var config = FundConfig(fund_type: .stock, status: .closed, category: .volatility)
+        config.target_apy = 0.25
+        config.interval_days = 14
+        config.dollar_decimals = 4
+
+        let reopened = FundDetailView.reopenedConfig(from: config)
+
+        XCTAssertEqual(reopened.status, .active)
+        XCTAssertEqual(reopened.fund_type, .stock)
+        XCTAssertEqual(reopened.category, .volatility)
+        XCTAssertEqual(reopened.target_apy, 0.25)
+        XCTAssertEqual(reopened.interval_days, 14)
+        XCTAssertEqual(reopened.dollar_decimals, 4)
+    }
+
+    func testShouldApplyReopenCompletionChecksGenerationAndFundIdentity() {
+        XCTAssertTrue(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: "broker-a"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 3,
+            currentFundId: "broker-a"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: "broker-b"
+        ))
+        XCTAssertFalse(FundDetailViewModel.shouldApplyReopenCompletion(
+            requestGeneration: 2,
+            requestFundId: "broker-a",
+            currentGeneration: 2,
+            currentFundId: nil
+        ))
+    }
+
     // MARK: - Helpers
 
     private func derivativesUnrealizedEntries() -> [FundEntry] {

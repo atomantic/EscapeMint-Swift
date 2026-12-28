@@ -25,7 +25,7 @@ final class ChartOptimizationTests: XCTestCase {
                 date: date,
                 equity: equity,
                 cash: cash,
-                fundSize: equity + cash,
+                fundSize: cash + invested,
                 invested: invested,
                 totalInvested: invested + totalExtracted * 0.5,
                 totalExtracted: totalExtracted,
@@ -58,10 +58,9 @@ final class ChartOptimizationTests: XCTestCase {
         for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
             let daysElapsed = daysBetween(firstDate, e.date)
             let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
-            let unrealized = e.equity - max(0, e.invested)
-            let soldCostBasis = e.totalInvested - e.invested
-            let realized = (e.totalExtracted - soldCostBasis) + e.sumCashInterest + e.sumDividends
-            let liquid = e.fundSize - initialCash
+            let unrealized = e.unrealized
+            let realized = e.realized
+            let liquid = (e.equity + e.cash) - initialCash
 
             let expectedLiquidAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
             let expectedRealizedAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
@@ -78,6 +77,78 @@ final class ChartOptimizationTests: XCTestCase {
         let expectedHasNegativeAPY = prepared.apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
         XCTAssertEqual(prepared.hasNegativeGain, expectedHasNegativeGain)
         XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
+    }
+
+    func testBacktestPreparedDataEdgeCasesAndLossLiquidation() throws {
+        // Full liquidation at a loss: invested drops to 0, totalExtracted < totalInvested
+        let entries = [
+            BacktestResult.BacktestEntry(
+                date: "2024-01-01",
+                equity: 1_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: .BUY,
+                amount: 1_000,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2025-01-01",
+                equity: 0,
+                cash: 9_700,
+                fundSize: 9_700,
+                invested: 0,
+                totalInvested: 1_000,
+                totalExtracted: 700,
+                expectedTarget: 0,
+                action: .SELL,
+                amount: 700,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+        ]
+
+        let prepared = BacktestPreparedData(entries: entries, initialCash: 10_000)
+        XCTAssertEqual(prepared.apyEntries.count, 2)
+
+        // daysElapsed == 0 on first entry returns 0 for all APY series
+        let firstAPY = try XCTUnwrap(prepared.apyEntries.first)
+        XCTAssertEqual(firstAPY.liquidAPY, 0, accuracy: 1e-12)
+        XCTAssertEqual(firstAPY.realizedAPY, 0, accuracy: 1e-12)
+        XCTAssertEqual(firstAPY.unrealizedAPY, 0, accuracy: 1e-12)
+
+        // Full liquidation at a loss yields negative realized gain and negative APYs
+        let lastEntry = try XCTUnwrap(entries.last)
+        XCTAssertEqual(lastEntry.realized, -300, accuracy: 1e-12)
+        XCTAssertEqual(lastEntry.unrealized, 0, accuracy: 1e-12)
+        XCTAssertEqual(lastEntry.liquidPnL, -300, accuracy: 1e-12)
+
+        let lastAPY = try XCTUnwrap(prepared.apyEntries.last)
+        let yearsElapsed = Double(daysBetween("2024-01-01", "2025-01-01")) / FundMath.daysPerYear
+        let expectedLossAPY = -300.0 / 10_000.0 / yearsElapsed
+        XCTAssertEqual(lastAPY.realizedAPY, expectedLossAPY, accuracy: 1e-12)
+        XCTAssertEqual(lastAPY.liquidAPY, expectedLossAPY, accuracy: 1e-12)
+        XCTAssertEqual(lastAPY.unrealizedAPY, 0, accuracy: 1e-12)
+        XCTAssertTrue(prepared.hasNegativeGain)
+        XCTAssertTrue(prepared.hasNegativeAPY)
+
+        // initialCash <= 0 returns 0 for all APY series
+        for invalidCash in [0.0, -500.0] {
+            let zeroCashPrepared = BacktestPreparedData(entries: entries, initialCash: invalidCash)
+            for apy in zeroCashPrepared.apyEntries {
+                XCTAssertEqual(apy.liquidAPY, 0, accuracy: 1e-12)
+                XCTAssertEqual(apy.realizedAPY, 0, accuracy: 1e-12)
+                XCTAssertEqual(apy.unrealizedAPY, 0, accuracy: 1e-12)
+            }
+        }
     }
 
     // MARK: - APY Auto Bounds & Fund Chart Metadata
@@ -104,7 +175,13 @@ final class ChartOptimizationTests: XCTestCase {
         ]
 
         // Auto bounds when user bounds are nil
-        let autoMeta = APYChartMetadata(points: points, bounds: nil)
+        let autoMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: true,
+            primary: \.realizedAPY,
+            secondary: \.liquidAPY
+        )
         let allValues = points.flatMap { [$0.realizedAPY, $0.liquidAPY] }
         let expectedAuto = apyAutoBounds(allValues)
         XCTAssertTrue(autoMeta.hasNegative)
@@ -113,7 +190,13 @@ final class ChartOptimizationTests: XCTestCase {
 
         // Explicit user bounds override auto bounds
         let customBounds = ChartBounds(yMin: -0.5, yMax: 0.8)
-        let customMeta = APYChartMetadata(points: points, bounds: customBounds)
+        let customMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: customBounds,
+            isPercent: true,
+            primary: \.realizedAPY,
+            secondary: \.liquidAPY
+        )
         XCTAssertEqual(customMeta.effectiveBounds, customBounds)
         XCTAssertEqual(customMeta.domain, -0.5...0.8)
     }
@@ -124,11 +207,26 @@ final class ChartOptimizationTests: XCTestCase {
             PLPoint(id: "2024-02-01", date: "2024-02-01", realized: 200, liquid: 400),
         ]
 
-        let meta = PLChartMetadata(points: points, bounds: nil)
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: false,
+            primary: \.realized,
+            secondary: \.liquid
+        )
         XCTAssertTrue(meta.hasNegative)
+        XCTAssertNil(meta.effectiveBounds)
         XCTAssertEqual(meta.domain, -50.0...400.0)
 
-        let customMeta = PLChartMetadata(points: points, bounds: ChartBounds(yMin: -100, yMax: 500))
+        let customBounds = ChartBounds(yMin: -100, yMax: 500)
+        let customMeta = DualSeriesChartMetadata(
+            points: points,
+            bounds: customBounds,
+            isPercent: false,
+            primary: \.realized,
+            secondary: \.liquid
+        )
+        XCTAssertEqual(customMeta.effectiveBounds, customBounds)
         XCTAssertEqual(customMeta.domain, -100.0...500.0)
     }
 
@@ -260,6 +358,184 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(sliced.map(\.date), ["2025-01-02", "2025-01-03", "2025-01-04"])
     }
 
+    // MARK: - Dashboard Fund Size Cumulative Tops
+
+    func testDashboardFundSizeChartCumulativeFundTopsResolutionAndFallback() {
+        let tickers = ["VOO", "TQQQ", "CASH"]
+        let perFund: [String: Double] = ["VOO": 5000, "CASH": 1200] // TQQQ omitted (started later)
+        let expected = tickers.indices.map { i in
+            tickers.prefix(i + 1).reduce(0.0) { $0 + (perFund[$1] ?? 0) }
+        }
+
+        // 1. Default empty cumulativeFundTops falls back to O(F) computation.
+        let withoutPrecomputed = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: ["VOO", "CASH"]
+        )
+        XCTAssertTrue(withoutPrecomputed.cumulativeFundTops.isEmpty)
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: withoutPrecomputed, tickers: tickers), expected)
+
+        // 2. Mismatched count falls back cleanly without crashing or drifting.
+        let mismatched = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: ["VOO", "CASH"],
+            cumulativeFundTops: [5000]
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: mismatched, tickers: tickers), expected)
+
+        // 3. Same count with reordered tickers (e.g. sliced/reordered series) must recompute instead of reusing stale tops.
+        let reorderedTickers = ["CASH", "TQQQ", "VOO"]
+        let staleReorderedTops = computeCumulativeFundTops(for: withoutPrecomputed, tickers: reorderedTickers)
+        XCTAssertNotEqual(staleReorderedTops, expected)
+        let reordered = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: reorderedTickers,
+            cumulativeFundTops: staleReorderedTops,
+            cumulativeFundTopsTickers: reorderedTickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: reordered, tickers: tickers), expected)
+
+        // 4. Same count with different ticker set must also fall back cleanly.
+        let differentSet = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: tickers,
+            cumulativeFundTops: [1, 2, 3],
+            cumulativeFundTopsTickers: ["VOO", "SPY", "CASH"]
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: differentSet, tickers: tickers), expected)
+
+        // 5. Exact ticker-order match reuses precomputed cumulativeFundTops directly.
+        let sentinelTops = [111.0, 222.0, 333.0]
+        let exactMatch = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: tickers,
+            cumulativeFundTops: sentinelTops,
+            cumulativeFundTopsTickers: tickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: exactMatch, tickers: tickers), sentinelTops)
+
+        let precomputed = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund,
+            sortedTickers: tickers,
+            cumulativeFundTops: expected,
+            cumulativeFundTopsTickers: tickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.cumulativeFundTops(for: precomputed, tickers: tickers), expected)
+    }
+
+    func testCumulativeFundTopsPrecomputationOutperformsQuadraticPrefixReduction() {
+        let pointCount = 119
+        let fundCount = 50
+        let tickers = (0..<fundCount).map { String(format: "F%02d", $0) }
+
+        var rawPoints: [PortfolioTimeSeriesPoint] = []
+        rawPoints.reserveCapacity(pointCount)
+        for p in 0..<pointCount {
+            let month = (p / 28) % 12 + 1
+            let day = (p % 28) + 1
+            let year = 2024 + (p / 336)
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+
+            var perFund: [String: Double] = [:]
+            perFund.reserveCapacity(fundCount)
+            for f in 0..<fundCount {
+                // Mix of funds starting mid-series, liquidated funds, and active funds.
+                if p < f { continue }
+                let value = (f % 7 == 0 && p > 80) ? 0.0 : Double((f + 1) * 100 + p * 3)
+                perFund[tickers[f]] = value
+            }
+            rawPoints.append(
+                makePortfolioPoint(
+                    date: date,
+                    marginAccess: 0,
+                    marginBorrowed: 0,
+                    perFundValues: perFund,
+                    sortedTickers: tickers
+                )
+            )
+        }
+
+        // Precompute once in O(P * F) and verify bit-exact parity against baseline O(P * F^2).
+        var precomputedPoints = rawPoints
+        for idx in precomputedPoints.indices {
+            precomputedPoints[idx].cumulativeFundTops = computeCumulativeFundTops(
+                for: precomputedPoints[idx],
+                tickers: tickers
+            )
+            precomputedPoints[idx].cumulativeFundTopsTickers = tickers
+        }
+        for pt in precomputedPoints {
+            XCTAssertEqual(pt.cumulativeFundTops.count, fundCount)
+            for i in tickers.indices {
+                let baseline = tickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
+                XCTAssertEqual(pt.cumulativeFundTops[i], baseline, accuracy: 1e-12)
+            }
+        }
+
+        func measureSeconds(iterations: Int, _ body: () -> Double) -> (seconds: Double, checksum: Double) {
+            var checksum = 0.0
+            let start = DispatchTime.now().uptimeNanoseconds
+            for _ in 0..<iterations {
+                checksum += body()
+            }
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            return (Double(elapsed) / 1_000_000_000.0 / Double(iterations), checksum)
+        }
+
+        let iterations = 5
+        let baseline = measureSeconds(iterations: iterations) {
+            var total = 0.0
+            for pt in rawPoints {
+                for i in tickers.indices {
+                    total += tickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
+                }
+            }
+            return total
+        }
+
+        let optimized = measureSeconds(iterations: iterations) {
+            // Includes one O(P * F) precompute pass plus O(1) indexed reads across all P * F marks.
+            var points = rawPoints
+            for idx in points.indices {
+                points[idx].cumulativeFundTops = computeCumulativeFundTops(for: points[idx], tickers: tickers)
+                points[idx].cumulativeFundTopsTickers = tickers
+            }
+            var total = 0.0
+            for pt in points {
+                let tops = DashboardFundSizeChart.cumulativeFundTops(for: pt, tickers: tickers)
+                for i in tickers.indices {
+                    total += tops[i]
+                }
+            }
+            return total
+        }
+
+        XCTAssertEqual(optimized.checksum, baseline.checksum, accuracy: 1e-6)
+        XCTAssertLessThan(
+            optimized.seconds,
+            baseline.seconds,
+            "Expected O(P*F) precompute + O(1) lookup (\(optimized.seconds)s) to beat O(P*F^2) prefix reduction (\(baseline.seconds)s) for P=\(pointCount), F=\(fundCount)"
+        )
+    }
+
     // MARK: - Regression Tests: No Hoisted Hover State or Eager Config Writes
 
     @MainActor
@@ -384,7 +660,11 @@ final class ChartOptimizationTests: XCTestCase {
     private func makePortfolioPoint(
         date: String,
         marginAccess: Double,
-        marginBorrowed: Double
+        marginBorrowed: Double,
+        perFundValues: [String: Double] = [:],
+        sortedTickers: [String] = [],
+        cumulativeFundTops: [Double] = [],
+        cumulativeFundTopsTickers: [String] = []
     ) -> PortfolioTimeSeriesPoint {
         PortfolioTimeSeriesPoint(
             id: date,
@@ -402,8 +682,10 @@ final class ChartOptimizationTests: XCTestCase {
             assetValue: 10_000,
             marginAccess: marginAccess,
             marginBorrowed: marginBorrowed,
-            perFundValues: [:],
-            sortedTickers: []
+            perFundValues: perFundValues,
+            sortedTickers: sortedTickers,
+            cumulativeFundTops: cumulativeFundTops,
+            cumulativeFundTopsTickers: cumulativeFundTopsTickers
         )
     }
 }

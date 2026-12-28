@@ -12,6 +12,7 @@ struct StatBox: View {
     /// Optional explicit VoiceOver direction override. When omitted, spoken
     /// direction comes strictly from `trend` (never inferred from `color`).
     var accessibilityDirection: String? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var directionSuffix: String {
         if let accessibilityDirection { return ", \(accessibilityDirection)" }
@@ -24,12 +25,14 @@ struct StatBox: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: isAccessibility ? 4 : 2) {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+                .lineLimit(isAccessibility ? nil : 1)
+                .minimumScaleFactor(isAccessibility ? 1.0 : 0.85)
+                .fixedSize(horizontal: false, vertical: isAccessibility)
             HStack(spacing: 3) {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)
@@ -42,8 +45,9 @@ struct StatBox: View {
                     .fontWeight(.bold)
                     .foregroundStyle(color)
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
+                    .lineLimit(isAccessibility ? nil : 1)
+                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.65)
+                    .fixedSize(horizontal: false, vertical: isAccessibility)
             }
         }
         .metricCardSurface(showCard: showCard, padding: 8)
@@ -72,5 +76,12 @@ struct StatBox: View {
     .padding()
     .background(Color.bg)
     .preferredColorScheme(.dark)
+}
+
+#Preview("StatBox — XXL Type") {
+    StatBox(label: "Liquid P&L", value: "+$12,480.50", color: .mint, trend: .gain)
+        .padding()
+        .background(Color.bg)
+        .environment(\.dynamicTypeSize, .accessibility3)
 }
 #endif

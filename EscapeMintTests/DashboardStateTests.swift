@@ -75,6 +75,84 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: AppStorageKeys.dismissedAlerts))
     }
 
+    @MainActor
+    func testDismissedAlertsStoreTracksUnsnoozedCountAndNotifiesOnChange() {
+        let today = makeUTCDate(year: 2026, month: 5, day: 11, hour: 9)
+        let calendar = utcCalendar!
+        let store = DismissedAlertsStore(
+            defaults: defaults,
+            now: { today },
+            calendar: { calendar }
+        )
+        let alerts = [
+            makeActionableFund(id: "coinbase-btc", ticker: "btc"),
+            makeActionableFund(id: "robinhood-spxl", ticker: "spxl")
+        ]
+        var changeSnapshots: [Set<String>] = []
+        store.onChange = { changeSnapshots.append($0) }
+
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 2)
+
+        store.dismiss("coinbase-btc")
+        XCTAssertEqual(store.dismissedIds, ["coinbase-btc"])
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 1)
+        XCTAssertEqual(DismissedAlertsStore.load(from: defaults, now: today, calendar: calendar), ["coinbase-btc"])
+
+        // Snoozing the last due fund reduces unsnoozed count to 0.
+        store.dismiss("robinhood-spxl")
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 0)
+
+        // Restoring all alerts brings the full count back.
+        store.restore(ids: alerts.map(\.id))
+        XCTAssertTrue(store.dismissedIds.isEmpty)
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 2)
+        XCTAssertNil(defaults.object(forKey: AppStorageKeys.dismissedAlerts))
+        XCTAssertEqual(changeSnapshots, [
+            ["coinbase-btc"],
+            ["coinbase-btc", "robinhood-spxl"],
+            []
+        ])
+    }
+
+    @MainActor
+    func testDismissedAlertsStoreRefreshesOnDayRolloverAndCalendarNotification() async {
+        var currentDate = makeUTCDate(year: 2026, month: 5, day: 11, hour: 23)
+        let nextDay = makeUTCDate(year: 2026, month: 5, day: 12, hour: 0)
+        let calendar = utcCalendar!
+        let center = NotificationCenter()
+        let store = DismissedAlertsStore(
+            defaults: defaults,
+            now: { currentDate },
+            calendar: { calendar },
+            notificationCenter: center
+        )
+        let alerts = [
+            makeActionableFund(id: "coinbase-btc", ticker: "btc"),
+            makeActionableFund(id: "robinhood-spxl", ticker: "spxl")
+        ]
+        var changeCount = 0
+        store.onChange = { _ in changeCount += 1 }
+
+        store.dismiss("coinbase-btc")
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 1)
+        XCTAssertEqual(changeCount, 1)
+
+        // Same day refresh is a no-op.
+        XCTAssertFalse(store.refresh())
+        XCTAssertEqual(changeCount, 1)
+
+        // Advance past midnight and post .NSCalendarDayChanged.
+        currentDate = nextDay
+        center.post(name: .NSCalendarDayChanged, object: nil)
+        await Task.yield()
+        await Task.yield()
+
+        XCTAssertTrue(store.dismissedIds.isEmpty)
+        XCTAssertEqual(store.unsnoozedCount(for: alerts), 2)
+        XCTAssertEqual(changeCount, 2)
+        XCTAssertNil(defaults.object(forKey: AppStorageKeys.dismissedAlerts))
+    }
+
     // MARK: - ActionableFundsBanner counts & visibility
 
     func testBannerHeaderCountTracksVisibleFundsWhenDismissedAreHidden() {
@@ -377,6 +455,52 @@ final class DashboardStateTests: XCTestCase {
         )
         XCTAssertTrue(loaded.keys.isEmpty)
         XCTAssertTrue(loaded.didResolve)
+    }
+
+    // MARK: - Allocation Chart Empty States & Table Columns
+
+    func testAllocationChartsProduceEmptySlicesForZeroValueActiveFunds() {
+        let zeroValueEntries = [FundEntry(date: "2026-01-01", value: 0, action: .SELL, amount: 1000)]
+        let zeroFund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility),
+            entries: zeroValueEntries
+        )
+        let summaries = [FundSummary(zeroFund, asOfDate: "2026-01-15")]
+
+        XCTAssertTrue(FundAllocationChart.makeSlices(from: summaries).isEmpty)
+        XCTAssertTrue(PlatformAllocationChart.makeSlices(from: summaries).isEmpty)
+        XCTAssertTrue(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 0,
+            marginAvailable: 0,
+            marginBorrowed: 0
+        ))
+        XCTAssertFalse(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 0,
+            marginAvailable: 500,
+            marginBorrowed: 0
+        ))
+        XCTAssertFalse(PortfolioAllocationChart.shouldShowEmptyState(
+            categoryCount: 1,
+            marginAvailable: 0,
+            marginBorrowed: 0
+        ))
+
+        XCTAssertFalse(AllocationChartEmptyState.message.isEmpty)
+        XCTAssertEqual(
+            AllocationChartEmptyState.accessibilityLabel(for: "Fund Allocation"),
+            "Fund Allocation. \(AllocationChartEmptyState.message)"
+        )
+    }
+
+    @MainActor
+    func testDashboardTableColumnsSpellOutRealizedAndLiquidAPY() {
+        let labels = DashboardView.fundTableColumnSpecs.map(\.label)
+        XCTAssertTrue(labels.contains("Realized APY"))
+        XCTAssertTrue(labels.contains("Liquid APY"))
+        XCTAssertFalse(labels.contains("R.APY"))
+        XCTAssertFalse(labels.contains("L.APY"))
     }
 
     // MARK: - Helpers

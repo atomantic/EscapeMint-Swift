@@ -1161,6 +1161,874 @@ extension StorageFallbackTests {
         let backups = (try? FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)) ?? []
         XCTAssertFalse(backups.contains { $0.lastPathComponent.hasPrefix("deleted-elsewhere-") })
     }
+
+    // MARK: - In-Memory Validation & Fast-Path iCloud Sync Commits
+
+    private func stageSpyICloudStore(
+        blockedSuffix: String? = nil,
+        hideFromListingSuffix: String? = nil,
+        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
+    ) throws -> (store: FundStore, cloud: URL, local: URL, synced: URL, observation: StageICloudTestControl) {
+        let root = tempDir.appending(path: "stage-spy-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let cloud = root.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = root.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let observation = StageICloudTestControl()
+        let fm = StageAndBlockICloudFileManager(
+            localDocuments: localDocuments,
+            observation: observation,
+            blockedSuffix: blockedSuffix,
+            hideFromListingSuffix: hideFromListingSuffix,
+            swapToDirectoryOnSecondFileExistsSuffix: swapToDirectoryOnSecondFileExistsSuffix
+        )
+        for directory in [cloud, local] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        return (FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm), cloud, local, synced, observation)
+    }
+
+    func testICloudSyncMigrationAndMergeSkipStageFilesAndReuseParsedMergeData() async throws {
+        let (store, cloud, local, _, observation) = try stageSpyICloudStore()
+        let localStore = FundStore(fundsDirectory: local)
+
+        // 1. syncFirstRunFund (upload new fund)
+        let fund = recoveryFund("sync-asset", value: 100)
+        try await localStore.writeFund(fund)
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        var stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 1)
+        XCTAssertEqual(stats.tsvFullParses, 1)
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "syncFirstRunFund must not touch .stage paths")
+
+        // 2. mergeOfflineChanges (offline edit on local + cloud -> zero commit JSON decodes & zero commit TSV parses)
+        try await localStore.appendEntry(fundId: fund.id, entry: entry("2025-02-01", 150))
+        try await store.appendEntry(fundId: fund.id, entry: entry("2025-02-02", 175))
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 0, "mergeOfflineChanges must not re-decode FundConfig during commit")
+        XCTAssertEqual(stats.tsvFullParses, 0, "mergeOfflineChanges must not re-parse TSV during commit")
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "mergeOfflineChanges must not touch .stage paths")
+        let merged = await store.readFundById(fund.id)
+        XCTAssertEqual(merged?.entries.map(\.date), ["2025-01-01", "2025-02-01", "2025-02-02"])
+
+        // 3. executeRevalidatedMigration (repair missing member in cloud)
+        try FileManager.default.removeItem(at: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+        await store.resetPairCommitStats()
+        try await store.migrateToICloudIfNeeded()
+        stats = await store.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 1)
+        XCTAssertEqual(stats.liveFileWrites, 2)
+        XCTAssertEqual(stats.configJSONDecodes, 1)
+        XCTAssertEqual(stats.tsvFullParses, 1)
+        XCTAssertTrue(observation.stagePathsTouched.isEmpty, "executeRevalidatedMigration must not touch .stage paths")
+
+        let cloudFiles = try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false))
+        XCTAssertTrue(cloudFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
+    }
+
+    func testICloudMigrationAndSyncRejectCorruptLocalFilesBeforeTouchingCloud() async throws {
+        // 1. Corrupt local TSV during syncFirstRunFund
+        do {
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore()
+            let id = "corrupt-first"
+            let cfg = FundConfig(fund_id: id, fund_type: .stock, status: .active, target_apy: 0.10)
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: local.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try Data([0xFF, 0xFE, 0x80])
+                .write(to: local.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+
+            await store.resetPairCommitStats()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected syncFirstRunFund to reject invalid UTF-8 local TSV")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore")
+                XCTAssertEqual(error.code, 7)
+            }
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: cloud.path(percentEncoded: false)).isEmpty)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+
+        // 2. Corrupt local JSON during executeRevalidatedMigration (repair branch)
+        do {
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore()
+            let localStore = FundStore(fundsDirectory: local)
+            let fund = recoveryFund("corrupt-repair", value: 50)
+            try await localStore.writeFund(fund)
+            try await store.migrateToICloudIfNeeded()
+
+            // Remove cloud JSON so migration tries to repair from local JSON, then corrupt local JSON.
+            try FileManager.default.removeItem(at: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+            let cloudTSVBytes = try Data(contentsOf: cloud.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory))
+            try Data("{ not valid json".utf8)
+                .write(to: local.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+
+            await store.resetPairCommitStats()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected executeRevalidatedMigration to reject corrupt local JSON")
+            } catch {}
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(fund.id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertEqual(
+                try Data(contentsOf: cloud.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)),
+                cloudTSVBytes
+            )
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+    }
+
+    func testOfflineMergeRejectsChangedSourceAfterValidationBeforeLiveWrites() async throws {
+        // A conflict backup happens after the two source pairs have been parsed.
+        // Mutate the selected cloud payload during that backup, without touching
+        // the local copy or invoking any real iCloud service.
+        let cases: [(suffix: String, bytes: Data, addsLocalEntry: Bool)] = [
+            ("json", Data("{ malformed json".utf8), false),
+            ("tsv", Data([0xFF, 0xFE, 0x80]), false),
+            ("json", Data("{ malformed json".utf8), true),
+        ]
+        for scenario in cases {
+            let (store, cloud, local, synced, observation) = try stageSpyICloudStore()
+            let localStore = FundStore(fundsDirectory: local)
+            let base = recoveryFund("broker-asset", value: 10)
+            try await localStore.writeFund(base)
+            try await store.migrateToICloudIfNeeded()
+
+            var here = base, there = base
+            here.config.target_apy = 0.2
+            there.config.target_apy = 0.3
+            if scenario.addsLocalEntry {
+                here.entries.append(entry("2025-02-01", 150))
+            }
+            try await localStore.writeFund(here)
+            try await store.writeFund(there)
+
+            let localBefore = try directoryBytes(local)
+            let syncedBefore = try directoryBytes(synced)
+            let filename = "\(base.id).\(scenario.suffix)"
+            let source = cloud.appending(path: filename, directoryHint: .notDirectory)
+            var expectedCloud = try directoryBytes(cloud)
+            expectedCloud[filename] = scenario.bytes
+            observation.armConflictMutation(target: source, bytes: scenario.bytes)
+            await store.resetPairCommitStats()
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected a changed source to abort the offline merge")
+            } catch let error as NSError {
+                XCTAssertEqual(error.domain, "FundStore")
+                XCTAssertEqual(error.code, 7)
+            }
+            XCTAssertTrue(observation.didMutateConflictSource)
+            let stats = await store.pairCommitStats
+            XCTAssertEqual(stats.livePairCommits, 0)
+            XCTAssertEqual(stats.liveFileWrites, 0)
+            XCTAssertEqual(try directoryBytes(local), localBefore)
+            XCTAssertEqual(try directoryBytes(cloud), expectedCloud)
+            XCTAssertEqual(try directoryBytes(synced), syncedBefore)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+    }
+
+    func testICloudSyncMigrationAndMergeRollBackLiveConfigOnSecondWriteFailure() async throws {
+        // 1. syncFirstRunFund rollback when TSV target is blocked
+        do {
+            let id = "rb-first-run"
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
+                blockedSuffix: "Cloud/funds/\(id).tsv",
+                hideFromListingSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            try await localStore.writeFund(recoveryFund(id, value: 10))
+            try FileManager.default.createDirectory(
+                at: cloud.appending(path: "\(id).tsv", directoryHint: .notDirectory),
+                withIntermediateDirectories: true
+            )
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected syncFirstRunFund to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+
+        // 2. executeRevalidatedMigration rollback when TSV target is blocked
+        do {
+            let id = "rb-revalidated"
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
+                blockedSuffix: "Cloud/funds/\(id).tsv",
+                hideFromListingSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            try await localStore.writeFund(recoveryFund("anchor-fund", value: 10))
+            try await store.migrateToICloudIfNeeded()
+
+            try await localStore.writeFund(recoveryFund(id, value: 25))
+            try FileManager.default.createDirectory(
+                at: cloud.appending(path: "\(id).tsv", directoryHint: .notDirectory),
+                withIntermediateDirectories: true
+            )
+
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected executeRevalidatedMigration to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: cloud.appending(path: "\(id).json", directoryHint: .notDirectory).path(percentEncoded: false)
+            ))
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+
+        // 3. mergeOfflineChanges rollback restores exact prior cloud config bytes
+        do {
+            let id = "rb-merge"
+            let (store, cloud, local, _, observation) = try stageSpyICloudStore(
+                swapToDirectoryOnSecondFileExistsSuffix: "Cloud/funds/\(id).tsv"
+            )
+            let localStore = FundStore(fundsDirectory: local)
+            var fund = recoveryFund(id, value: 10)
+            try await localStore.writeFund(fund)
+            try await store.migrateToICloudIfNeeded()
+
+            // Edit local config & entries so mergeOfflineChanges writes both config and TSV.
+            let cloudConfigURL = cloud.appending(path: "\(id).json", directoryHint: .notDirectory)
+            let originalCloudConfigBytes = try Data(contentsOf: cloudConfigURL)
+            fund.config.target_apy = 0.45
+            fund.entries.append(entry("2025-02-01", 99))
+            try await localStore.writeFund(fund)
+
+            observation.armSwapOnSecondFileExists()
+            do {
+                try await store.migrateToICloudIfNeeded()
+                XCTFail("Expected mergeOfflineChanges to fail when TSV target is blocked")
+            } catch {}
+            XCTAssertEqual(try Data(contentsOf: cloudConfigURL), originalCloudConfigBytes)
+            XCTAssertTrue(observation.stagePathsTouched.isEmpty)
+        }
+    }
+
+    // MARK: - Batched sync manifest updates across bulk removals
+
+    private struct DecodedSyncManifest: Decodable {
+        struct Entry: Decodable {}
+        let version: Int
+        let entries: [String: Entry]
+    }
+
+    private func syncedFund(platform: String, ticker: String, value: Double) -> FundData {
+        let id = "\(platform)-\(ticker)"
+        return FundData(
+            platform: platform,
+            ticker: ticker,
+            config: FundConfig(fund_id: id, platform: platform, ticker: ticker, fund_type: .stock),
+            entries: [FundEntry(date: "2025-01-01", value: value)]
+        )
+    }
+
+    private func readSyncManifestKeys(in synced: URL) throws -> Set<String> {
+        let manifestURL = synced.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        let data = try Data(contentsOf: manifestURL)
+        let manifest = try JSONDecoder().decode(DecodedSyncManifest.self, from: data)
+        return Set(manifest.entries.keys)
+    }
+
+    private func assertSyncedFiles(in synced: URL, presentIds: Set<String>, absentIds: Set<String>,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        for id in presentIds {
+            for ext in ["json", "tsv"] {
+                let url = synced.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
+                              "Expected synced file \(id).\(ext) to remain intact", file: file, line: line)
+            }
+        }
+        for id in absentIds {
+            for ext in ["json", "tsv"] {
+                let url = synced.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
+                               "Expected synced file \(id).\(ext) to be removed", file: file, line: line)
+            }
+        }
+    }
+
+    func testDeletePlatformBatchesSyncManifestUpdateFor100Funds() async throws {
+        let (store, _, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var alphaIds = Set<String>()
+        var betaIds = Set<String>()
+        for index in 0..<80 {
+            let ticker = String(format: "asset-%03d", index)
+            let fund = syncedFund(platform: "alpha", ticker: ticker, value: Double(index + 1))
+            alphaIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+        for index in 0..<20 {
+            let ticker = String(format: "keep-%03d", index)
+            let fund = syncedFund(platform: "beta", ticker: ticker, value: Double(index + 1))
+            betaIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), alphaIds.union(betaIds))
+
+        let beforeWrites = await store.syncManifestWriteCount
+        let start = ContinuousClock().now
+        let deleted = try await store.deletePlatform(named: "alpha")
+        let elapsed = ContinuousClock().now - start
+        let manifestWrites = await store.syncManifestWriteCount - beforeWrites
+
+        XCTAssertEqual(deleted, 80)
+        XCTAssertEqual(manifestWrites, 1,
+                       "deletePlatform on 100-fund portfolio must write sync-manifest once (took \(elapsed))")
+        assertSyncedFiles(in: synced, presentIds: betaIds, absentIds: alphaIds)
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), betaIds)
+    }
+
+    func testBackupAndClearFundsBatchesSyncManifestUpdateFor100Funds() async throws {
+        let (store, _, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var allIds = Set<String>()
+        for index in 0..<100 {
+            let ticker = String(format: "asset-%03d", index)
+            let fund = syncedFund(platform: "broker", ticker: ticker, value: Double(index + 1))
+            allIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), allIds)
+
+        let beforeWrites = await store.syncManifestWriteCount
+        let start = ContinuousClock().now
+        let result = try await store.backupAndClearFunds()
+        let elapsed = ContinuousClock().now - start
+        let manifestWrites = await store.syncManifestWriteCount - beforeWrites
+
+        XCTAssertEqual(result.count, 100)
+        XCTAssertNotNil(result.backupURL)
+        XCTAssertEqual(manifestWrites, 1,
+                       "backupAndClearFunds on 100-fund portfolio must write sync-manifest once (took \(elapsed))")
+        assertSyncedFiles(in: synced, presentIds: [], absentIds: allIds)
+        XCTAssertTrue(try readSyncManifestKeys(in: synced).isEmpty)
+    }
+
+    func testDeleteTestFundsBatchesSyncManifestUpdateFor100Funds() async throws {
+        let (store, _, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var testIds = Set<String>()
+        var prodIds = Set<String>()
+        for index in 0..<80 {
+            let ticker = String(format: "asset-%03d", index)
+            let fund = syncedFund(platform: "coinbasetest", ticker: ticker, value: Double(index + 1))
+            testIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+        for index in 0..<20 {
+            let ticker = String(format: "keep-%03d", index)
+            let fund = syncedFund(platform: "broker", ticker: ticker, value: Double(index + 1))
+            prodIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), testIds.union(prodIds))
+
+        let beforeWrites = await store.syncManifestWriteCount
+        let start = ContinuousClock().now
+        let deleted = try await store.deleteTestFunds()
+        let elapsed = ContinuousClock().now - start
+        let manifestWrites = await store.syncManifestWriteCount - beforeWrites
+
+        XCTAssertEqual(deleted, 80)
+        XCTAssertEqual(manifestWrites, 1,
+                       "deleteTestFunds on 100-fund portfolio must write sync-manifest once (took \(elapsed))")
+        assertSyncedFiles(in: synced, presentIds: prodIds, absentIds: testIds)
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), prodIds)
+    }
+
+    func testRenameFundsBatchesSyncManifestUpdateFor100Funds() async throws {
+        let (store, cloud, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        var oldIds = Set<String>()
+        var keepIds = Set<String>()
+        var edits: [(oldId: String, newFund: FundData)] = []
+        for index in 0..<80 {
+            let ticker = String(format: "asset-%03d", index)
+            let oldFund = syncedFund(platform: "oldbroker", ticker: ticker, value: Double(index + 1))
+            let newFund = syncedFund(platform: "newbroker", ticker: ticker, value: Double(index + 1))
+            oldIds.insert(oldFund.id)
+            edits.append((oldId: oldFund.id, newFund: newFund))
+            try await localStore.writeFund(oldFund)
+        }
+        for index in 0..<20 {
+            let ticker = String(format: "keep-%03d", index)
+            let fund = syncedFund(platform: "keepbroker", ticker: ticker, value: Double(index + 1))
+            keepIds.insert(fund.id)
+            try await localStore.writeFund(fund)
+        }
+
+        try await store.migrateToICloudIfNeeded()
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), oldIds.union(keepIds))
+
+        let beforeWrites = await store.syncManifestWriteCount
+        let start = ContinuousClock().now
+        try await store.renameFunds(edits)
+        let elapsed = ContinuousClock().now - start
+        let manifestWrites = await store.syncManifestWriteCount - beforeWrites
+
+        XCTAssertEqual(manifestWrites, 1,
+                       "renameFunds on 100-fund portfolio must write sync-manifest once (took \(elapsed))")
+        assertSyncedFiles(in: synced, presentIds: keepIds, absentIds: oldIds)
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), keepIds)
+        for edit in edits {
+            let newJSON = cloud.appending(path: "\(edit.newFund.id).json", directoryHint: .notDirectory)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: newJSON.path(percentEncoded: false)))
+        }
+    }
+
+    func testBulkRemovalDoesNotCreateOrRewriteMissingCorruptOrUnmatchedManifest() async throws {
+        let (store, _, local, synced, _) = try countingRecoveryStore()
+        let localStore = FundStore(fundsDirectory: local)
+        try await localStore.writeFund(syncedFund(platform: "alpha", ticker: "one", value: 10))
+        try await localStore.writeFund(syncedFund(platform: "beta", ticker: "two", value: 20))
+        try await localStore.writeFund(syncedFund(platform: "gamma", ticker: "three", value: 30))
+        try await store.migrateToICloudIfNeeded()
+
+        // 1. Removing a fund whose ID is absent from sync-manifest must not rewrite the manifest.
+        try await store.writeFund(syncedFund(platform: "untracked", ticker: "only", value: 40))
+        let beforeUnmatched = await store.syncManifestWriteCount
+        let deletedUnmatched = try await store.deletePlatform(named: "untracked")
+        let unmatchedWrites = await store.syncManifestWriteCount - beforeUnmatched
+        XCTAssertEqual(deletedUnmatched, 1)
+        XCTAssertEqual(unmatchedWrites, 0)
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), ["alpha-one", "beta-two", "gamma-three"])
+
+        // 2. Corrupt sync-manifest must not be rewritten or overwritten.
+        let manifestURL = synced.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        let corruptBytes = Data("{not-valid-json".utf8)
+        try corruptBytes.write(to: manifestURL, options: .atomic)
+        let beforeCorrupt = await store.syncManifestWriteCount
+        let deletedCorrupt = try await store.deletePlatform(named: "alpha")
+        let corruptWrites = await store.syncManifestWriteCount - beforeCorrupt
+        XCTAssertEqual(deletedCorrupt, 1)
+        XCTAssertEqual(corruptWrites, 0)
+        XCTAssertEqual(try Data(contentsOf: manifestURL), corruptBytes)
+        assertSyncedFiles(in: synced, presentIds: ["beta-two", "gamma-three"], absentIds: ["alpha-one"])
+
+        // 3. Missing sync-manifest must not be created.
+        try FileManager.default.removeItem(at: manifestURL)
+        let beforeMissing = await store.syncManifestWriteCount
+        let deletedMissing = try await store.deletePlatform(named: "beta")
+        let missingWrites = await store.syncManifestWriteCount - beforeMissing
+        XCTAssertEqual(deletedMissing, 1)
+        XCTAssertEqual(missingWrites, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestURL.path(percentEncoded: false)))
+        assertSyncedFiles(in: synced, presentIds: ["gamma-three"], absentIds: ["beta-two"])
+    }
+
+    func testMidLoopDeleteFailureStillBatchesPartialSyncedCopyCleanup() async throws {
+        let cloud = tempDir.appending(path: "Cloud/funds", directoryHint: .isDirectory)
+        let localDocuments = tempDir.appending(path: "Local", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let failure = RemovalFailureControl()
+        let fm = FailingRemoveFileManager(
+            localDocuments: localDocuments, failingDirectory: cloud, failure: failure
+        )
+        for directory in [cloud, local] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let store = FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm)
+        let localStore = FundStore(fundsDirectory: local)
+
+        let fundIds = (0..<10).map { String(format: "alpha-asset-%02d", $0) }
+        for index in 0..<10 {
+            let ticker = String(format: "asset-%02d", index)
+            try await localStore.writeFund(syncedFund(platform: "alpha", ticker: ticker, value: Double(index + 1)))
+        }
+        try await localStore.writeFund(syncedFund(platform: "beta", ticker: "keep", value: 99))
+        try await store.migrateToICloudIfNeeded()
+
+        // Fail on the 5th fund removal in `cloud` (after 4 funds have already been deleted).
+        failure.armFailure(afterSuccessfulCloudTSVRemovals: 4)
+        let beforeWrites = await store.syncManifestWriteCount
+        do {
+            _ = try await store.deletePlatform(named: "alpha")
+            XCTFail("Expected deletePlatform to throw on simulated mid-loop failure")
+        } catch {
+            // Expected failure
+        }
+        let manifestWrites = await store.syncManifestWriteCount - beforeWrites
+        XCTAssertEqual(manifestWrites, 1, "Mid-loop failure should still write sync-manifest at most once via defer")
+
+        let remainingManifestKeys = try readSyncManifestKeys(in: synced)
+        XCTAssertTrue(remainingManifestKeys.contains("beta-keep"))
+        let removedFromManifest = Set(fundIds).subtracting(remainingManifestKeys)
+        XCTAssertEqual(removedFromManifest.count, 4, "Already-deleted funds must be cleaned up from manifest on partial failure")
+        assertSyncedFiles(in: synced, presentIds: remainingManifestKeys, absentIds: removedFromManifest)
+    }
+
+    func testRenameFundsRollbackPreservesCloudLocalSyncedCopiesAndManifestThenRetries() async throws {
+        let cloud = tempDir.appending(path: "CloudRename/funds", directoryHint: .isDirectory)
+        let localDocuments = tempDir.appending(path: "LocalRename", directoryHint: .isDirectory)
+        let local = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let synced = localDocuments.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let failure = RemovalFailureControl()
+        let fm = FailingRemoveFileManager(
+            localDocuments: localDocuments, failingDirectory: cloud, failure: failure
+        )
+        for directory in [cloud, local] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let store = FundStore(fundsDirectory: cloud, isICloud: true, fileManager: fm)
+        let localStore = FundStore(fundsDirectory: local)
+
+        let fundOne = syncedFund(platform: "oldbroker", ticker: "btc", value: 100)
+        let fundTwo = syncedFund(platform: "oldbroker", ticker: "eth", value: 200)
+        let keepFund = syncedFund(platform: "keepbroker", ticker: "sol", value: 300)
+        for fund in [fundOne, fundTwo, keepFund] {
+            try await localStore.writeFund(fund)
+        }
+        try await store.migrateToICloudIfNeeded()
+
+        // Add a distinct offline edit to the first fund's local fallback copy so we verify
+        // exact local bytes (not just file presence) survive a rolled-back batch rename.
+        try await localStore.appendEntry(fundId: fundOne.id, entry: FundEntry(date: "2025-02-01", value: 150))
+
+        let allIds = [fundOne.id, fundTwo.id, keepFund.id]
+        let manifestURL = synced.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        func snapshotBytes(in directory: URL) throws -> [String: Data] {
+            var snapshot: [String: Data] = [:]
+            for id in allIds {
+                for ext in ["json", "tsv"] {
+                    let filename = "\(id).\(ext)"
+                    let url = directory.appending(path: filename, directoryHint: .notDirectory)
+                    snapshot[filename] = try Data(contentsOf: url)
+                }
+            }
+            return snapshot
+        }
+
+        let cloudBefore = try snapshotBytes(in: cloud)
+        let localBefore = try snapshotBytes(in: local)
+        let syncedBefore = try snapshotBytes(in: synced)
+        let manifestBefore = try Data(contentsOf: manifestURL)
+
+        let renamedOne = syncedFund(platform: "newbroker", ticker: "btc", value: 100)
+        let renamedTwo = syncedFund(platform: "newbroker", ticker: "eth", value: 200)
+        let edits: [(oldId: String, newFund: FundData)] = [
+            (oldId: fundOne.id, newFund: renamedOne),
+            (oldId: fundTwo.id, newFund: renamedTwo)
+        ]
+
+        // Inject a failure on the 2nd fund's cloud TSV removal (after the 1st rename has already completed).
+        failure.armFailure(afterSuccessfulCloudTSVRemovals: 1)
+        let beforeFailedWrites = await store.syncManifestWriteCount
+        do {
+            try await store.renameFunds(edits)
+            XCTFail("Expected renameFunds to throw on simulated 2nd-fund failure")
+        } catch {
+            // Expected failure
+        }
+        let failedManifestWrites = await store.syncManifestWriteCount - beforeFailedWrites
+        XCTAssertEqual(failedManifestWrites, 0, "Rolled-back renameFunds must not rewrite sync-manifest")
+
+        // Verify cloud, local fallback, synced recovery copies, and manifest bytes are all unchanged.
+        XCTAssertEqual(try snapshotBytes(in: cloud), cloudBefore)
+        XCTAssertEqual(try snapshotBytes(in: local), localBefore)
+        XCTAssertEqual(try snapshotBytes(in: synced), syncedBefore)
+        XCTAssertEqual(try Data(contentsOf: manifestURL), manifestBefore)
+        for newId in [renamedOne.id, renamedTwo.id] {
+            for ext in ["json", "tsv"] {
+                let url = cloud.appending(path: "\(newId).\(ext)", directoryHint: .notDirectory)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
+                               "Rolled-back destination file \(newId).\(ext) must be removed")
+            }
+        }
+
+        // Retrying the same rename must now succeed and write sync-manifest exactly once.
+        let beforeRetryWrites = await store.syncManifestWriteCount
+        try await store.renameFunds(edits)
+        let retryManifestWrites = await store.syncManifestWriteCount - beforeRetryWrites
+        XCTAssertEqual(retryManifestWrites, 1, "Successful retry of renameFunds must write sync-manifest once")
+
+        for newId in [renamedOne.id, renamedTwo.id] {
+            for ext in ["json", "tsv"] {
+                let url = cloud.appending(path: "\(newId).\(ext)", directoryHint: .notDirectory)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+            }
+        }
+        for oldId in [fundOne.id, fundTwo.id] {
+            for directory in [cloud, local] {
+                for ext in ["json", "tsv"] {
+                    let url = directory.appending(path: "\(oldId).\(ext)", directoryHint: .notDirectory)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path(percentEncoded: false)))
+                }
+            }
+        }
+        assertSyncedFiles(in: synced, presentIds: [keepFund.id], absentIds: [fundOne.id, fundTwo.id])
+        XCTAssertEqual(try readSyncManifestKeys(in: synced), [keepFund.id])
+    }
+
+    func testNonICloudAndSameDirectorySkipSyncedCopyCleanup() async throws {
+        // 1. isICloud == false must skip synced-copy cleanup for deleteTestFunds() and renameFunds(_:).
+        let localDocsA = tempDir.appending(path: "LocalOnly", directoryHint: .isDirectory)
+        let localFundsA = localDocsA.appending(path: "funds", directoryHint: .isDirectory)
+        let syncedA = localDocsA.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let fmA = LocalDocumentsFileManager(localDocuments: localDocsA)
+        try fmA.createDirectory(at: localFundsA, withIntermediateDirectories: true)
+        try fmA.createDirectory(at: syncedA, withIntermediateDirectories: true)
+
+        let nonICloudStore = FundStore(fundsDirectory: localFundsA, isICloud: false, fileManager: fmA)
+        let testFundA = syncedFund(platform: "coinbasetest", ticker: "btc", value: 10)
+        let renameFundA = syncedFund(platform: "old", ticker: "eth", value: 20)
+        try await nonICloudStore.writeFund(testFundA)
+        try await nonICloudStore.writeFund(renameFundA)
+
+        // Seed pre-existing .synced-funds files and manifest to confirm they are untouched.
+        for fund in [testFundA, renameFundA] {
+            try Data("{}".utf8).write(to: syncedA.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+            try Data("date\tvalue\n".utf8).write(to: syncedA.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory))
+        }
+        let manifestURLA = syncedA.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        let rawManifest = Data(#"{"version":1,"entries":{"coinbasetest-btc":{"config":{"size":1,"modificationTimeSeconds":1,"modificationTimeNanoseconds":0,"fileSystemNumber":1},"tsv":{"size":1,"modificationTimeSeconds":1,"modificationTimeNanoseconds":0,"fileSystemNumber":2}},"old-eth":{"config":{"size":1,"modificationTimeSeconds":1,"modificationTimeNanoseconds":0,"fileSystemNumber":3},"tsv":{"size":1,"modificationTimeSeconds":1,"modificationTimeNanoseconds":0,"fileSystemNumber":4}}}}"#.utf8)
+        try rawManifest.write(to: manifestURLA)
+
+        let deletedNonICloud = try await nonICloudStore.deleteTestFunds()
+        try await nonICloudStore.renameFunds([(oldId: renameFundA.id, newFund: syncedFund(platform: "new", ticker: "eth", value: 20))])
+        let nonICloudWrites = await nonICloudStore.syncManifestWriteCount
+        XCTAssertEqual(deletedNonICloud, 1)
+        XCTAssertEqual(nonICloudWrites, 0)
+        XCTAssertEqual(try Data(contentsOf: manifestURLA), rawManifest)
+        assertSyncedFiles(in: syncedA, presentIds: [testFundA.id, renameFundA.id], absentIds: [])
+
+        // 2. isICloud == true with localFunds == fundsDirectory must also skip synced-copy cleanup.
+        let localDocsB = tempDir.appending(path: "SameDir", directoryHint: .isDirectory)
+        let localFundsB = localDocsB.appending(path: "funds", directoryHint: .isDirectory)
+        let syncedB = localDocsB.appending(path: ".synced-funds", directoryHint: .isDirectory)
+        let fmB = LocalDocumentsFileManager(localDocuments: localDocsB)
+        try fmB.createDirectory(at: localFundsB, withIntermediateDirectories: true)
+        try fmB.createDirectory(at: syncedB, withIntermediateDirectories: true)
+
+        let sameDirStore = FundStore(fundsDirectory: localFundsB, isICloud: true, fileManager: fmB)
+        try await sameDirStore.writeFund(testFundA)
+        try await sameDirStore.writeFund(renameFundA)
+        for fund in [testFundA, renameFundA] {
+            try Data("{}".utf8).write(to: syncedB.appending(path: "\(fund.id).json", directoryHint: .notDirectory))
+            try Data("date\tvalue\n".utf8).write(to: syncedB.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory))
+        }
+        let manifestURLB = syncedB.appending(path: "sync-manifest", directoryHint: .notDirectory)
+        try rawManifest.write(to: manifestURLB)
+
+        let deletedSameDir = try await sameDirStore.deleteTestFunds()
+        try await sameDirStore.renameFunds([(oldId: renameFundA.id, newFund: syncedFund(platform: "new", ticker: "eth", value: 20))])
+        let sameDirWrites = await sameDirStore.syncManifestWriteCount
+        XCTAssertEqual(deletedSameDir, 1)
+        XCTAssertEqual(sameDirWrites, 0)
+        XCTAssertEqual(try Data(contentsOf: manifestURLB), rawManifest)
+        assertSyncedFiles(in: syncedB, presentIds: [testFundA.id, renameFundA.id], absentIds: [])
+    }
+}
+
+/// Lock-backed control shared by the test and the actor-owned FileManager.
+private final class StageICloudTestControl: Sendable {
+    private struct State {
+        var stagePaths: [String] = []
+        var swapArmed = false
+        var seenCount = 0
+        var conflictMutation: (target: URL, bytes: Data)?
+        var didMutateConflictSource = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var stagePathsTouched: [String] {
+        state.withLock { $0.stagePaths }
+    }
+
+    func armSwapOnSecondFileExists() {
+        state.withLock {
+            $0.swapArmed = true
+            $0.seenCount = 0
+        }
+    }
+
+    func armConflictMutation(target: URL, bytes: Data) {
+        state.withLock { value in
+            value.conflictMutation = (target, bytes)
+            value.didMutateConflictSource = false
+        }
+    }
+
+    var didMutateConflictSource: Bool {
+        state.withLock { $0.didMutateConflictSource }
+    }
+
+    func takeConflictMutation() -> (target: URL, bytes: Data)? {
+        state.withLock { value in
+            let pending = value.conflictMutation
+            value.conflictMutation = nil
+            return pending
+        }
+    }
+
+    func recordConflictMutation() {
+        state.withLock { $0.didMutateConflictSource = true }
+    }
+
+    func recordFileExistsAndShouldSwap() -> Bool {
+        state.withLock { value in
+            guard value.swapArmed else { return false }
+            value.seenCount += 1
+            return value.seenCount == 2
+        }
+    }
+
+    func recordIfStage(_ path: String) {
+        if path.hasSuffix(".stage") {
+            state.withLock { $0.stagePaths.append(path) }
+        }
+    }
+}
+
+private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
+    private let blockedSuffix: String?
+    private let hideFromListingSuffix: String?
+    private let swapToDirectoryOnSecondFileExistsSuffix: String?
+    private let observation: StageICloudTestControl
+
+    init(
+        localDocuments: URL,
+        observation: StageICloudTestControl,
+        blockedSuffix: String? = nil,
+        hideFromListingSuffix: String? = nil,
+        swapToDirectoryOnSecondFileExistsSuffix: String? = nil
+    ) {
+        self.observation = observation
+        self.blockedSuffix = blockedSuffix
+        self.hideFromListingSuffix = hideFromListingSuffix
+        self.swapToDirectoryOnSecondFileExistsSuffix = swapToDirectoryOnSecondFileExistsSuffix
+        super.init(localDocuments: localDocuments)
+    }
+
+    override func createDirectory(
+        at url: URL,
+        withIntermediateDirectories createIntermediates: Bool,
+        attributes: [FileAttributeKey: Any]? = nil
+    ) throws {
+        try super.createDirectory(at: url, withIntermediateDirectories: createIntermediates, attributes: attributes)
+        guard url.deletingLastPathComponent().lastPathComponent.hasPrefix("conflict-") else { return }
+        if let mutation = observation.takeConflictMutation() {
+            try mutation.bytes.write(to: mutation.target, options: .atomic)
+            observation.recordConflictMutation()
+        }
+    }
+
+    override func contentsOfDirectory(
+        at url: URL,
+        includingPropertiesForKeys keys: [URLResourceKey]?,
+        options mask: FileManager.DirectoryEnumerationOptions = []
+    ) throws -> [URL] {
+        let items = try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+        guard let hideFromListingSuffix else { return items }
+        return items.filter { !$0.path(percentEncoded: false).hasSuffix(hideFromListingSuffix) }
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        if let blockedSuffix, path.hasSuffix(blockedSuffix) { return false }
+        if let suffix = swapToDirectoryOnSecondFileExistsSuffix, path.hasSuffix(suffix) {
+            if observation.recordFileExistsAndShouldSwap() {
+                let url = URL(fileURLWithPath: path)
+                try? super.removeItem(at: url)
+                try? super.createDirectory(at: url, withIntermediateDirectories: true)
+                return false
+            }
+        }
+        return super.fileExists(atPath: path)
+    }
+
+    override func setAttributes(_ attributes: [FileAttributeKey: Any], ofItemAtPath path: String) throws {
+        observation.recordIfStage(path)
+        try super.setAttributes(attributes, ofItemAtPath: path)
+    }
+
+    override func removeItem(at URL: URL) throws {
+        observation.recordIfStage(URL.path(percentEncoded: false))
+        try super.removeItem(at: URL)
+    }
+
+    override func removeItem(atPath path: String) throws {
+        observation.recordIfStage(path)
+        try super.removeItem(atPath: path)
+    }
+
+    override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
+        observation.recordIfStage(path)
+        return super.createFile(atPath: path, contents: data, attributes: attr)
+    }
+}
+
+/// Shared, synchronized test control. Once the FileManager is passed to FundStore
+/// the test arms the failure through this Sendable object, not the actor-owned manager.
+private final class RemovalFailureControl: Sendable {
+    private struct State {
+        var remainingBeforeFail: Int?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func armFailure(afterSuccessfulCloudTSVRemovals count: Int) {
+        state.withLock { $0.remainingBeforeFail = count }
+    }
+
+    func shouldFailRemoval() -> Bool {
+        state.withLock { state -> Bool in
+            guard let remaining = state.remainingBeforeFail else { return false }
+            if remaining == 0 {
+                state.remainingBeforeFail = nil
+                return true
+            }
+            state.remainingBeforeFail = remaining - 1
+            return false
+        }
+    }
+}
+
+private final class FailingRemoveFileManager: LocalDocumentsFileManager {
+    let failingDirectoryPath: String
+    private let failure: RemovalFailureControl
+
+    init(localDocuments: URL, failingDirectory: URL, failure: RemovalFailureControl) {
+        self.failingDirectoryPath = failingDirectory.standardizedFileURL.path(percentEncoded: false)
+        self.failure = failure
+        super.init(localDocuments: localDocuments)
+    }
+
+    override func removeItem(at URL: URL) throws {
+        let parentPath = URL.deletingLastPathComponent().standardizedFileURL.path(percentEncoded: false)
+        if parentPath == failingDirectoryPath, URL.pathExtension == "tsv", failure.shouldFailRemoval() {
+            throw NSError(domain: "BulkDeleteTest", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "simulated mid-loop remove failure"])
+        }
+        try super.removeItem(at: URL)
+    }
 }
 
 private final class MigrationFileCounts: Sendable {

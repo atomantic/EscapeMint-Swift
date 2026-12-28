@@ -121,6 +121,42 @@ final class SemanticCuesTests: XCTestCase {
         let uncategorized = CategoryBadge(category: nil)
         XCTAssertEqual(uncategorized.symbolName, "circle")
         XCTAssertEqual(uncategorized.accessibilityText, "Uncategorized")
+        XCTAssertEqual(uncategorized.size, 10)
+
+        let compact = CategoryBadge(category: .yield, size: 9)
+        XCTAssertEqual(compact.size, 9)
+    }
+
+    // MARK: - ScaledRankBadge
+
+    func testScaledRankBadgeEffectiveDiameterRespectsOptionalCap() {
+        XCTAssertEqual(ScaledRankBadge.effectiveDiameter(scaled: 16, maxDiameter: nil), 16)
+        XCTAssertEqual(ScaledRankBadge.effectiveDiameter(scaled: 36, maxDiameter: nil), 36)
+        XCTAssertEqual(ScaledRankBadge.effectiveDiameter(scaled: 15, maxDiameter: 24), 15)
+        XCTAssertEqual(ScaledRankBadge.effectiveDiameter(scaled: 24, maxDiameter: 24), 24)
+        XCTAssertEqual(ScaledRankBadge.effectiveDiameter(scaled: 38, maxDiameter: 24), 24)
+    }
+
+    @MainActor
+    func testScaledRankBadgeDefaultsAndOverlayConfiguration() {
+        let defaultBadge = ScaledRankBadge(3)
+        XCTAssertEqual(defaultBadge.number, 3)
+        XCTAssertEqual(defaultBadge.baseDiameter, 16)
+        XCTAssertNil(defaultBadge.maxDiameter)
+        XCTAssertNotNil(defaultBadge.borderColor)
+
+        let overlayBadge = ScaledRankBadge(
+            1,
+            baseDiameter: 15,
+            maxDiameter: 24,
+            backgroundColor: .bgCard,
+            borderColor: nil,
+            fontWeight: .bold
+        )
+        XCTAssertEqual(overlayBadge.number, 1)
+        XCTAssertEqual(overlayBadge.baseDiameter, 15)
+        XCTAssertEqual(overlayBadge.maxDiameter, 24)
+        XCTAssertNil(overlayBadge.borderColor)
     }
 
     // MARK: - ChartSeriesStyle
