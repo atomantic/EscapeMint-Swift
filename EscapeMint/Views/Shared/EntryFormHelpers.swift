@@ -258,6 +258,7 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
 enum NumericFieldKind: Equatable, Sendable {
     case decimal            // Double, comma or dot separator, optional leading "$"
     case nonNegativeDecimal // Non-negative Double (>= 0)
+    case nonNegativeDecimalOrLegacy(String) // Non-negative Double (>= 0), or exact unchanged legacy text
     case integer            // whole number
     case boundedInteger(min: Int? = nil, max: Int? = nil)
     case text               // free text, never invalid
@@ -312,6 +313,10 @@ func numericInputValidationError(_ text: String, kind: NumericFieldKind, locale:
     case .decimal:
         return parseDecimalInput(trimmed, locale: locale) != nil ? nil : "Not a number"
     case .nonNegativeDecimal:
+        guard let value = parseDecimalInput(trimmed, locale: locale) else { return "Not a number" }
+        return value >= 0 ? nil : "Must be 0 or greater"
+    case .nonNegativeDecimalOrLegacy(let legacyText):
+        if text == legacyText { return nil }
         guard let value = parseDecimalInput(trimmed, locale: locale) else { return "Not a number" }
         return value >= 0 ? nil : "Must be 0 or greater"
     case .integer:
@@ -583,10 +588,11 @@ func maxThresholdStored(entered: String) -> Double {
 }
 
 /// Format a stored decimal Cash APY rate (e.g. `0.044`) as a percentage string (`"4.4"`).
-/// Returns `""` when `stored` is `nil` so callers can show a default placeholder.
+/// Preserves negative legacy rates without clamping and returns `""` when `stored` is `nil`.
 func cashApyDisplay(stored: Double?) -> String {
     guard let stored else { return "" }
-    return formatTrimmedDecimal(max(0, stored) * 100, maxDecimals: 4)
+    let pct = stored == 0 ? 0 : stored * 100
+    return formatTrimmedDecimal(pct)
 }
 
 // MARK: - Number Formatting for Text Fields

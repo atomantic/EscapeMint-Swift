@@ -412,6 +412,85 @@ final class FormValidationTests: XCTestCase {
     }
 
     @MainActor
+    func testEditFundViewPreservesUnchangedCashApyAndEnforcesNegativePolicy() {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+
+        // 1. Legacy negative rate (-0.005) on both cash and trading funds:
+        //    unchanged allows unrelated edits and preserves exact -0.005; newly entered negative is rejected.
+        for (fundType, ticker) in [(FundType.cash, "cash"), (FundType.stock, "tqqq")] {
+            let legacyFund = FundData(
+                platform: "bank",
+                ticker: ticker,
+                config: FundConfig(fund_type: fundType, status: .active, category: .liquidity, cash_apy: -0.005),
+                entries: []
+            )
+            let view = EditFundView(fund: legacyFund, store: store, onSaved: { _ in })
+            XCTAssertTrue(view.canSave, "Unchanged legacy negative APY must allow unrelated edits for \(fundType)")
+
+            let unrelatedEdit = view.updatedConfig(category: .yield)
+            XCTAssertEqual(unrelatedEdit.category, .yield)
+            XCTAssertEqual(unrelatedEdit.cash_apy, -0.005)
+
+            var newlyNegativeFields = FundFormFields(from: legacyFund)
+            newlyNegativeFields.cashApy = "-0.6"
+            XCTAssertFalse(view.canSave(fields: newlyNegativeFields), "Newly entered negative APY must be rejected for \(fundType)")
+
+            var explicitPositiveFields = FundFormFields(from: legacyFund)
+            explicitPositiveFields.cashApy = "4.25"
+            XCTAssertTrue(view.canSave(fields: explicitPositiveFields))
+            let explicitUpdated = view.updatedConfig(fields: explicitPositiveFields)
+            XCTAssertEqual(explicitUpdated.cash_apy ?? 0, 0.0425, accuracy: 1e-12)
+        }
+
+        // 2. High-precision rate (0.041234567):
+        //    unchanged preserves exact Double without 4-digit rounding; explicit update applies new rate.
+        let highPrecisionFund = FundData(
+            platform: "bank",
+            ticker: "hysa",
+            config: FundConfig(fund_type: .cash, status: .active, category: .liquidity, cash_apy: 0.041234567),
+            entries: []
+        )
+        let highPrecisionView = EditFundView(fund: highPrecisionFund, store: store, onSaved: { _ in })
+        XCTAssertTrue(highPrecisionView.canSave)
+        let preservedHighPrecision = highPrecisionView.updatedConfig(category: .yield)
+        XCTAssertEqual(preservedHighPrecision.cash_apy, 0.041234567)
+
+        var updatedHighPrecisionFields = FundFormFields(from: highPrecisionFund)
+        updatedHighPrecisionFields.cashApy = "4.5"
+        XCTAssertTrue(highPrecisionView.canSave(fields: updatedHighPrecisionFields))
+        XCTAssertEqual(
+            highPrecisionView.updatedConfig(fields: updatedHighPrecisionFields).cash_apy ?? 0,
+            0.045,
+            accuracy: 1e-12
+        )
+
+        // 3. Nil rate:
+        //    unchanged remains nil; newly entered negative is rejected; explicit update sets decimal rate.
+        let nilFund = FundData(
+            platform: "broker",
+            ticker: "spy",
+            config: FundConfig(fund_type: .stock, status: .active, category: .volatility, cash_apy: nil),
+            entries: []
+        )
+        let nilView = EditFundView(fund: nilFund, store: store, onSaved: { _ in })
+        XCTAssertTrue(nilView.canSave)
+        XCTAssertNil(nilView.updatedConfig(category: .yield).cash_apy)
+
+        var negativeOnNilFields = FundFormFields(from: nilFund)
+        negativeOnNilFields.cashApy = "-0.5"
+        XCTAssertFalse(nilView.canSave(fields: negativeOnNilFields))
+
+        var positiveOnNilFields = FundFormFields(from: nilFund)
+        positiveOnNilFields.cashApy = "3.75"
+        XCTAssertTrue(nilView.canSave(fields: positiveOnNilFields))
+        XCTAssertEqual(
+            nilView.updatedConfig(fields: positiveOnNilFields).cash_apy ?? 0,
+            0.0375,
+            accuracy: 1e-12
+        )
+    }
+
+    @MainActor
     func testFundCreatedBannerPresentsSuccessWithoutClobberingError() {
         let coordinator = BannerCoordinator()
         let fund = FundData(
