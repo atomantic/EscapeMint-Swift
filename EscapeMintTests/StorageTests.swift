@@ -941,9 +941,29 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(committed.chart_bounds?["value"], ChartBounds(yMin: 0, yMax: 1000))
         XCTAssertEqual(committed.target_apy, 0.12)
 
+        // The status RMW returns the persisted config, including disk identity metadata.
+        var expectedPersisted = config
+        expectedPersisted.fund_id = fund.id
+        expectedPersisted.platform = fund.platform
+        expectedPersisted.ticker = fund.ticker
+        expectedPersisted.status = .active
+        expectedPersisted.history_cache = cache
+        XCTAssertEqual(committed, expectedPersisted)
+        let configURL = store.fundsDirectory.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+        let persisted = try JSONDecoder().decode(FundConfig.self, from: Data(contentsOf: configURL))
+        XCTAssertEqual(persisted, expectedPersisted)
+
+        // readFundConfig deliberately lifts platform/ticker out of the disk config
+        // into FundData; every other field must still equal the committed config.
         let maybeReloaded = await store.readFundById(fund.id)
         let reloaded = try XCTUnwrap(maybeReloaded)
-        XCTAssertEqual(reloaded.config, committed)
+        XCTAssertEqual(reloaded.id, fund.id)
+        XCTAssertEqual(reloaded.platform, fund.platform)
+        XCTAssertEqual(reloaded.ticker, fund.ticker)
+        XCTAssertEqual(reloaded.entries, fund.entries)
+        expectedPersisted.platform = nil
+        expectedPersisted.ticker = nil
+        XCTAssertEqual(reloaded.config, expectedPersisted)
     }
 
     func testUpdateFundStatusReturnsMismatchAndMissingWithoutOverwriting() async throws {
