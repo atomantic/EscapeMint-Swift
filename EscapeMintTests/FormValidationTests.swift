@@ -325,6 +325,169 @@ final class FormValidationTests: XCTestCase {
         ))
     }
 
+    func testFormulaInputValidationErrorEnforcesNonNegativeValuesAndFormulas() {
+        let enUS = Locale(identifier: "en_US")
+
+        // Blank, zero, and positive values are valid.
+        XCTAssertNil(formulaInputValidationError("", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("   ", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("0", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=50-50", allowNegative: false, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=100+25", allowNegative: false, locale: enUS))
+        XCTAssertTrue(isValidNonNegativeFormulaInput("125.50", locale: enUS))
+
+        // Negative numbers and negative formulas fail when allowNegative is false.
+        XCTAssertEqual(formulaInputValidationError("-50", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertEqual(formulaInputValidationError("=10-50", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertEqual(formulaInputValidationError("100-250", allowNegative: false, locale: enUS), "Cannot be negative")
+        XCTAssertFalse(isValidNonNegativeFormulaInput("-1", locale: enUS))
+        XCTAssertFalse(isValidNonNegativeFormulaInput("=10-50", locale: enUS))
+
+        // Signed fields still allow negative values and formulas.
+        XCTAssertNil(formulaInputValidationError("-50", allowNegative: true, locale: enUS))
+        XCTAssertNil(formulaInputValidationError("=10-50", allowNegative: true, locale: enUS))
+
+        // Invalid syntax reports syntax error regardless of allowNegative.
+        XCTAssertEqual(formulaInputValidationError("abc", allowNegative: false, locale: enUS), "Check number")
+        XCTAssertEqual(formulaInputValidationError("abc", allowNegative: true, locale: enUS), "Check number")
+    }
+
+    func testGuidedStepValidationRejectsNegativeTradeAmountsAndEquity() {
+        let enUS = Locale(identifier: "en_US")
+
+        // Step 1 rejects negative equity and negative formula equity.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 1,
+            equityInput: .direct,
+            enteredEquity: "-10",
+            sharesForDca: "",
+            actualAmount: "",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 1,
+            equityInput: .direct,
+            enteredEquity: "=10-50",
+            sharesForDca: "",
+            actualAmount: "",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+
+        // Step 2 rejects negative trading amounts on BUY/SELL, ignores disabled amount on HOLD, and allows signed cash amounts.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "=10-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .HOLD,
+            locale: enUS
+        ))
+        XCTAssertTrue(guidedStepNumbersAreValid(
+            step: 2,
+            equityInput: .direct,
+            enteredEquity: "500",
+            sharesForDca: "",
+            actualAmount: "-50",
+            actualShares: "",
+            equityBeforeOverride: "",
+            equityAfterOverride: "",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: true,
+            action: .WITHDRAW,
+            locale: enUS
+        ))
+
+        // Step 3 rejects negative trading amount, negative equityBefore, and negative equityAfter.
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "-150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "1150",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .BUY,
+            locale: enUS
+        ))
+        XCTAssertFalse(guidedStepNumbersAreValid(
+            step: 3,
+            equityInput: .direct,
+            enteredEquity: "1000",
+            sharesForDca: "",
+            actualAmount: "150",
+            actualShares: "",
+            equityBeforeOverride: "1000",
+            equityAfterOverride: "-20",
+            dividend: "",
+            marginAvailable: "",
+            marginBorrowed: "",
+            cashInterest: "",
+            fee: "",
+            isCash: false,
+            action: .SELL,
+            locale: enUS
+        ))
+    }
+
     // MARK: - CreateFundView Stock Defaults
 
     @MainActor

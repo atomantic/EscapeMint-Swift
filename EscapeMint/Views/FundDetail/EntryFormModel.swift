@@ -292,23 +292,62 @@ final class EntryFormModel {
         )
     }
 
-    /// Post-action cash balance if the current cash inputs are valid, or `nil` if overdrawn.
+    /// Post-action cash balance if the current cash inputs are valid, or `nil` if overdrawn or negative balance.
     var projectedCashBalanceAfter: Double? {
-        validatedCashEntry?.cashFundBalance
+        guard equityValidationError == nil else { return nil }
+        return validatedCashEntry?.cashFundBalance
     }
 
     var withdrawalIsTooLarge: Bool {
         isCash && validatedCashEntry == nil
     }
 
+    /// Inline validation error for pre-action equity (trading) or starting balance (cash).
+    var equityValidationError: String? {
+        formulaInputValidationError(equity, allowNegative: false)
+    }
+
+    /// Inline validation error for trading `amount` when `action != .HOLD`.
+    /// Cash funds keep signed amounts; trading `HOLD` disables `Amount ($)` so stale text never blocks Save.
+    var tradeAmountValidationError: String? {
+        guard !isCash, action != .HOLD else { return nil }
+        return formulaInputValidationError(amount, allowNegative: false)
+    }
+
+    /// Inline validation error for Guided Step 3 `equityAfter` when `action != .HOLD`.
+    var equityAfterValidationError: String? {
+        guard isEquityAfterActive, action != .HOLD else { return nil }
+        return formulaInputValidationError(equityAfter, allowNegative: false)
+    }
+
+    /// Step 2 inline error message for `BigDollarInput` in Guided mode.
+    var step2AmountValidationError: String? {
+        guard !isCash, action != .HOLD else { return nil }
+        let trimmed = amount.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return nil }
+        if !isValidFormulaInput(trimmed) {
+            return "Enter a valid amount to continue."
+        }
+        if parseFormulaValue(trimmed) < 0 {
+            return "Trade amount cannot be negative."
+        }
+        return nil
+    }
+
     var numbersAreValid: Bool {
         activeNumericFields.allSatisfy { isValidFormulaInput($0) }
+            && equityValidationError == nil
+            && tradeAmountValidationError == nil
+            && equityAfterValidationError == nil
     }
 
     /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
     /// `equityInput`, and `features` so hidden fields never silently disable Save.
     private var activeNumericFields: [String] {
-        var fields = [equity, amount, fee]
+        var fields = [equity, fee]
+        if isCash || action != .HOLD {
+            fields.append(amount)
+        }
         if isMarginActive {
             fields += [marginAvailable, marginBorrowed]
         }
@@ -399,7 +438,9 @@ final class EntryFormModel {
             marginAvailable: marginAvailable,
             marginBorrowed: marginBorrowed,
             cashInterest: cashInterest,
-            fee: fee
+            fee: fee,
+            isCash: isCash,
+            action: action
         )
     }
 
@@ -445,7 +486,7 @@ final class EntryFormModel {
     }
 
     var canAdvanceFromStep2: Bool {
-        !withdrawalIsTooLarge
+        !withdrawalIsTooLarge && tradeAmountValidationError == nil
     }
 
     var stepTitle: String {
@@ -713,8 +754,30 @@ final class EntryFormModel {
             }
             return
         }
-        let before = max(0, parseFormulaValue(equity))
-        let amt = abs(parseFormulaValue(amount))
+        guard isValidFormulaInput(equity) else {
+            equityAfter = ""
+            return
+        }
+        let before = parseFormulaValue(equity)
+        guard before >= 0 else {
+            equityAfter = ""
+            return
+        }
+        let amt: Double
+        if action == .HOLD {
+            amt = 0
+        } else {
+            guard isValidFormulaInput(amount) else {
+                equityAfter = ""
+                return
+            }
+            let parsedAmt = parseFormulaValue(amount)
+            guard parsedAmt >= 0 else {
+                equityAfter = ""
+                return
+            }
+            amt = parsedAmt
+        }
         let after: Double
         switch action {
         case .BUY, .DEPOSIT: after = before + amt
@@ -726,8 +789,10 @@ final class EntryFormModel {
 
     /// Back-calculates `amount` when the user edits `equityAfter` directly in Guided Step 3.
     func syncAmountFromEquityAfter() {
-        let before = max(0, parseFormulaValue(equity))
-        let after = max(0, parseFormulaValue(equityAfter))
+        guard isValidNonNegativeFormulaInput(equity),
+              isValidNonNegativeFormulaInput(equityAfter) else { return }
+        let before = parseFormulaValue(equity)
+        let after = parseFormulaValue(equityAfter)
         let amt: Double
         switch action {
         case .BUY, .DEPOSIT: amt = max(0, after - before)
@@ -809,7 +874,7 @@ final class EntryFormModel {
             value: roundCurrency(max(0, equityForEntry)),
             action: action
         )
-        if amt != 0 { entry.amount = amt }
+        if amt > 0 { entry.amount = amt }
         if isSharesActive && parsedShares != 0 { entry.shares = parsedShares }
         if isPriceActive && typedPrice != 0 { entry.price = typedPrice }
         else if isSharesActive && execPrice > 0 { entry.price = roundCurrency(execPrice) }
@@ -847,10 +912,15 @@ final class EntryFormModel {
         return entry
     }
 
-    /// Builds an updated `FundEntry` for edit mode. Returns `nil` when a cash withdrawal overdraws the balance.
+    /// Builds an updated `FundEntry` for edit mode. Returns `nil` when inputs are invalid or a cash withdrawal overdraws the balance.
     func buildEditedEntry(amountOverride: String? = nil, notesOverride: String? = nil) -> FundEntry? {
         guard case .edit(let original, _) = mode else { return nil }
+        guard canSave else { return nil }
         let amtText = amountOverride ?? amount
+        if amountOverride != nil {
+            guard isValidFormulaInput(amtText) else { return nil }
+            if !isCash && action != .HOLD && parseFormulaValue(amtText) < 0 { return nil }
+        }
         let noteText = notesOverride ?? notes
         var updated = original
         updated.date = isoDateFormatter.string(from: date)
@@ -872,10 +942,10 @@ final class EntryFormModel {
                 let ci = roundCurrency(parseFormulaValue(cashInterest)); updated.cash_interest = ci != 0 ? ci : nil
             }
         } else {
-            updated.value = roundCurrency(parseFormulaValue(equity))
+            updated.value = roundCurrency(max(0, parseFormulaValue(equity)))
             // The picker shows an entry without an action as HOLD; don't turn it into one.
             updated.action = original.action == nil && action == .HOLD ? nil : action
-            let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt != 0 ? amt : nil
+            let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt > 0 ? amt : nil
             if isSharesActive {
                 let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
             }
