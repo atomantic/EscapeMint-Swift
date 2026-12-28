@@ -23,6 +23,8 @@ struct FundDetailView: View {
     @State private var showColumnConfig = false
     @State private var showStats = true
     @State private var isRecalculating = false
+    @State private var showReopenConfirm = false
+    @State private var isReopening = false
     @State private var activeBanner: BannerMessage?
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @State private var viewModel = FundDetailViewModel()
@@ -31,6 +33,20 @@ struct FundDetailView: View {
         self.fundId = fundId
         _activeFundId = State(initialValue: fundId)
         _pendingAutoShowAddEntry = State(initialValue: autoShowAddEntry)
+    }
+
+    nonisolated static func canTakeAction(status: FundStatus?) -> Bool {
+        status != .closed
+    }
+
+    nonisolated static func shouldAutoShowAddEntry(pending: Bool, status: FundStatus?) -> Bool {
+        pending && canTakeAction(status: status)
+    }
+
+    nonisolated static func reopenedConfig(from config: FundConfig) -> FundConfig {
+        var updated = config
+        updated.status = .active
+        return updated
     }
 
     private var fund: FundData? { store.fund(byId: activeFundId) }
@@ -85,13 +101,30 @@ struct FundDetailView: View {
             activeFundId = newId
             // A still-pending auto-open belonged to the previous fund.
             pendingAutoShowAddEntry = false
+            showReopenConfirm = false
+            isReopening = false
         }
         // Waits for the fund to load so the sheet is never blank.
         .onChange(of: fund != nil, initial: true) { _, hasFund in
-            if hasFund && pendingAutoShowAddEntry {
+            if hasFund, let currentFund = fund, pendingAutoShowAddEntry {
                 pendingAutoShowAddEntry = false
-                showAddEntry = true
+                if Self.shouldAutoShowAddEntry(pending: true, status: currentFund.config.status) {
+                    showAddEntry = true
+                }
             }
+        }
+        .confirmationDialog(
+            "Reopen \(fund?.ticker.uppercased() ?? "Fund")?",
+            isPresented: $showReopenConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Reopen Fund") {
+                if let fund {
+                    reopenFund(fund)
+                }
+            }
+        } message: {
+            Text("This marks the fund active again so you can resume tracking and take actions.")
         }
         .sheet(isPresented: $showAddEntry) {
             if let fund {
@@ -153,12 +186,22 @@ struct FundDetailView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.accessiblePlain)
-                    Button { showAddEntry = true } label: {
-                        Label("Take Action", systemImage: "plus.circle.fill")
-                            .font(.callout).fontWeight(.medium)
-                            .foregroundStyle(.mint)
+                    if fund.config.status == .closed {
+                        Button { showReopenConfirm = true } label: {
+                            Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
+                                .font(.callout).fontWeight(.medium)
+                                .foregroundStyle(.mint)
+                        }
+                        .buttonStyle(.accessiblePlain)
+                        .disabled(isReopening)
+                    } else {
+                        Button { showAddEntry = true } label: {
+                            Label("Take Action", systemImage: "plus.circle.fill")
+                                .font(.callout).fontWeight(.medium)
+                                .foregroundStyle(.mint)
+                        }
+                        .buttonStyle(.accessiblePlain)
                     }
-                    .buttonStyle(.accessiblePlain)
                 }
                 .padding(.bottom, 4)
                 #endif
@@ -203,15 +246,28 @@ struct FundDetailView: View {
         .background(Color.bg, ignoresSafeAreaEdges: .all)
         #if os(iOS)
         .overlay(alignment: .bottom) {
-            Button { showAddEntry = true } label: {
-                Label("Take Action", systemImage: "plus.circle.fill")
-                    .font(.callout).fontWeight(.semibold)
-                    .foregroundStyle(.onAccentFill)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
-                    .background(Color.accentFill)
-                    .clipShape(.rect(cornerRadius: 20))
+            if fund.config.status == .closed {
+                Button { showReopenConfirm = true } label: {
+                    Label("Reopen Fund", systemImage: "arrow.uturn.backward.circle.fill")
+                        .font(.callout).fontWeight(.semibold)
+                        .foregroundStyle(.onAccentFill)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .background(Color.accentFill)
+                        .clipShape(.rect(cornerRadius: 20))
+                }
+                .disabled(isReopening)
+                .padding(.bottom, 16)
+            } else {
+                Button { showAddEntry = true } label: {
+                    Label("Take Action", systemImage: "plus.circle.fill")
+                        .font(.callout).fontWeight(.semibold)
+                        .foregroundStyle(.onAccentFill)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .background(Color.accentFill)
+                        .clipShape(.rect(cornerRadius: 20))
+                }
+                .padding(.bottom, 16)
             }
-            .padding(.bottom, 16)
         }
         #endif
     }
@@ -636,15 +692,44 @@ struct FundDetailView: View {
         .onChange(of: fund.id, initial: true) { loadColumnPrefs(for: fund) }
     }
 
+    private func reopenFund(_ fund: FundData) {
+        guard !isReopening else { return }
+        isReopening = true
+        let updatedConfig = Self.reopenedConfig(from: fund.config)
+        let ticker = fund.ticker.uppercased()
+        let targetFundId = fund.id
+        Task {
+            let ok = await store.updateConfig(fundId: targetFundId, config: updatedConfig)
+            isReopening = false
+            if ok {
+                presentBanner(BannerMessage(
+                    message: "Reopened \(ticker).",
+                    severity: .success
+                ))
+            } else {
+                let errorMessage = store.lastDiskWriteError ?? "Couldn't reopen \(ticker). Please try again."
+                presentBanner(BannerMessage(
+                    message: errorMessage,
+                    severity: .error,
+                    copyText: errorMessage
+                ))
+            }
+        }
+    }
+
+    private func presentBanner(_ incoming: BannerMessage) {
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
     private func presentAdvancedBanner(success: Bool, message: String) {
         let incoming = BannerMessage(
             message: message,
             severity: success ? .success : .error,
             copyText: success ? nil : message
         )
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
-        }
+        presentBanner(incoming)
     }
 
     /// All available columns in user-defined order (for the config UI)
