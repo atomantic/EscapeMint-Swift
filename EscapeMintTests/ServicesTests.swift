@@ -817,7 +817,6 @@ final class ServicesTests: XCTestCase {
         wait(for: [exp], timeout: 1.0)
     }
 
-    #if os(iOS)
     func testFundDestinationRouteEqualityAndDefaults() {
         let defaultRoute = FundDestination(fundId: "coinbase-btc")
         XCTAssertEqual(defaultRoute.fundId, "coinbase-btc")
@@ -827,7 +826,17 @@ final class ServicesTests: XCTestCase {
         XCTAssertNotEqual(defaultRoute, autoShowRoute)
         XCTAssertEqual(Set([defaultRoute, autoShowRoute]).count, 2)
     }
-    #endif
+
+    func testPlatformDestinationRouteEqualityAndHashing() {
+        let first = PlatformDestination(platform: "coinbase")
+        let duplicate = PlatformDestination(platform: "coinbase")
+        let other = PlatformDestination(platform: "robinhood")
+
+        XCTAssertEqual(first.platform, "coinbase")
+        XCTAssertEqual(first, duplicate)
+        XCTAssertNotEqual(first, other)
+        XCTAssertEqual(Set([first, duplicate, other]).count, 2)
+    }
 
     /// No entries → schedule tomorrow at 09:00. Pinned relative to `now` as a fixed
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).
