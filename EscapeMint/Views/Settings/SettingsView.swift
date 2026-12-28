@@ -100,7 +100,9 @@ struct SettingsView: View {
                 IntroGuideView(isPresented: $showStrategyGuide)
             }
             .sheet(isPresented: $showCreateFund) {
-                CreateFundView {}
+                CreateFundView { fundId in
+                    notifyFundCreated(id: fundId)
+                }
             }
             #if DEBUG
             .sheet(isPresented: $showLoadingPreview) {

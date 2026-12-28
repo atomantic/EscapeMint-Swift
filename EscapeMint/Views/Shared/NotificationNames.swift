@@ -8,6 +8,7 @@ extension Notification.Name {
     static let selectPlatforms = Notification.Name("selectPlatforms")
     static let selectPlatform = Notification.Name("selectPlatform")
     static let showAddEntry = Notification.Name("showAddEntry")
+    static let fundCreated = Notification.Name("fundCreated")
 }
 
 enum NotificationUserInfoKey {
@@ -56,6 +57,12 @@ extension NotificationCenter {
         post(name: .showAddEntry, object: id)
     }
 
+    /// Post `.fundCreated` carrying the newly created fund id so the root banner
+    /// coordinator can display a confirmation notice without clobbering active errors.
+    func postFundCreated(id: String) {
+        post(name: .fundCreated, object: id)
+    }
+
     /// Post `.selectDashboard` (no payload).
     func postSelectDashboard() {
         post(name: .selectDashboard, object: nil)
@@ -100,4 +107,18 @@ extension NotificationCenter {
             .compactMap { $0.object as? String }
             .eraseToAnyPublisher()
     }
+
+    /// Publisher emitting the fund id for each `.fundCreated` post.
+    func fundCreatedPublisher() -> AnyPublisher<String, Never> {
+        publisher(for: .fundCreated)
+            .compactMap { $0.object as? String }
+            .eraseToAnyPublisher()
+    }
+}
+
+/// Announces fund creation to the root banner host and navigates to the new fund detail view.
+@MainActor
+func notifyFundCreated(id fundId: String, center: NotificationCenter = .default) {
+    center.postFundCreated(id: fundId)
+    center.postSelectFund(id: fundId)
 }
