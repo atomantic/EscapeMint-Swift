@@ -693,6 +693,14 @@ actor FundStore {
         onMigrationChangeCheckSuspend = hook
     }
 
+    /// Test-only hook invoked during off-actor `dataStats()` / `testFundCount()` scans so
+    /// regression tests can deterministically switch `fundsDirectory` mid-scan.
+    private nonisolated let statsScanSuspendHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnStatsScanSuspend(_ hook: (@Sendable () async -> Void)?) {
+        statsScanSuspendHookLock.withLock { $0 = hook }
+    }
+
     private static let syncManifestFilename = "sync-manifest"
 
     private struct FileMetadataStamp: Codable, Equatable {
@@ -1824,7 +1832,11 @@ actor FundStore {
     /// Like the other nonisolated readers it cannot resolve storage itself; callers
     /// (`FundDataStore.loadIfNeeded`) await `resolveStorageLocation()` first.
     nonisolated func readAllFundConfigs() throws -> FundConfigListing {
-        let files = try FileManager.default.contentsOfDirectory(at: fundsDirectory, includingPropertiesForKeys: nil)
+        try readAllFundConfigs(in: fundsDirectory)
+    }
+
+    private nonisolated func readAllFundConfigs(in dir: URL) throws -> FundConfigListing {
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         var configs: [FundData] = []
         var ids = Set<String>()
         for file in files {
@@ -2602,11 +2614,24 @@ actor FundStore {
         return deletedIds.count
     }
 
-    /// Count how many test funds currently exist
-    func testFundCount() -> Int {
-        resolveStorageLocation()
-        guard let listing = try? readAllFundConfigs() else { return 0 }
-        return listing.configs.filter { isTestPlatform($0.platform) }.count
+    /// Count how many test funds currently exist.
+    /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
+    /// Re-scans if storage switches directories mid-scan (e.g. deferred iCloud recovery).
+    nonisolated func testFundCount() async -> Int {
+        await resolveStorageLocation()
+        while true {
+            let dir = fundsDirectory
+            let count = await Task.detached(priority: .utility) {
+                guard let listing = try? self.readAllFundConfigs(in: dir) else { return 0 }
+                return listing.configs.filter { isTestPlatform($0.platform) }.count
+            }.value
+            if let hook = statsScanSuspendHookLock.withLock({ $0 }) {
+                await hook()
+            }
+            if fundsDirectory == dir || Task.isCancelled {
+                return count
+            }
+        }
     }
 
     /// Load bundled test data (5 funds matching the web app's test dataset)
@@ -2999,15 +3024,28 @@ actor FundStore {
         }
     }
 
-    func dataStats() -> DataStats {
-        resolveStorageLocation()
-        let dir = fundsDirectory
-        guard let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return DataStats(fundCount: 0, totalBytes: 0)
+    /// On-disk fund count and total byte size.
+    /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
+    /// Re-scans if storage switches directories mid-scan (e.g. deferred iCloud recovery).
+    nonisolated func dataStats() async -> DataStats {
+        await resolveStorageLocation()
+        while true {
+            let dir = fundsDirectory
+            let stats = await Task.detached(priority: .utility) {
+                guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else {
+                    return DataStats(fundCount: 0, totalBytes: 0)
+                }
+                let tsvCount = files.filter { $0.pathExtension == "tsv" }.count
+                let totalBytes = files.compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
+                return DataStats(fundCount: tsvCount, totalBytes: totalBytes)
+            }.value
+            if let hook = statsScanSuspendHookLock.withLock({ $0 }) {
+                await hook()
+            }
+            if fundsDirectory == dir || Task.isCancelled {
+                return stats
+            }
         }
-        let tsvCount = files.filter { $0.pathExtension == "tsv" }.count
-        let totalBytes = files.compactMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }.reduce(0, +)
-        return DataStats(fundCount: tsvCount, totalBytes: totalBytes)
     }
 }
 
