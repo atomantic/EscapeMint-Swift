@@ -164,6 +164,15 @@ protocol FundStoreProtocol: Sendable {
     func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) async throws -> Bool
+    /// Actor-owned, status-only read-modify-write against the latest on-disk config JSON.
+    /// Preserves all other on-disk fields (including concurrently persisted `history_cache`
+    /// or `chart_bounds`) and only writes when the on-disk status matches `expected`
+    /// (when specified). Returns the committed config on `.updated`.
+    func updateFundStatus(
+        fundId: String,
+        expected: FundStatus?,
+        to status: FundStatus
+    ) async throws -> FundStatusUpdateResult
     @discardableResult
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool
     func deleteFund(id: String) async throws
@@ -284,6 +293,18 @@ extension FundStoreProtocol {
 }
 
 extension FundStore: FundStoreProtocol {}
+
+/// Outcome of an actor-owned, status-only read-modify-write on a fund's config JSON.
+enum FundStatusUpdateResult: Sendable, Equatable {
+    /// The on-disk config matched `expected` (when specified), was updated with the
+    /// requested status while preserving all other on-disk fields, and was written
+    /// atomically. Carries the exact committed config.
+    case updated(FundConfig)
+    /// The on-disk status did not match `expected`; no write occurred.
+    case statusMismatch(current: FundConfig)
+    /// Neither `{fundId}.json` nor `{fundId}.tsv` (nor iCloud placeholders) exist yet.
+    case missing
+}
 
 /// Result of reading a single fund pair (`{id}.json` + `{id}.tsv`) from storage.
 /// Mirrors the four states `FundDirectorySnapshot` distinguishes on a full scan.
@@ -2269,6 +2290,44 @@ actor FundStore {
         // on older iOS can strip the protection attribute.
         applyCompleteProtection(to: configURL)
         return true
+    }
+
+    /// Actor-owned, status-only read-modify-write against the latest on-disk config JSON.
+    /// Preserves every unrelated on-disk field (including concurrently persisted
+    /// `history_cache`, `chart_bounds`, and identity metadata) and only writes when the
+    /// on-disk status matches `expected` (if provided). Returns the exact committed config.
+    func updateFundStatus(
+        fundId: String,
+        expected: FundStatus?,
+        to status: FundStatus
+    ) throws -> FundStatusUpdateResult {
+        resolveStorageLocation()
+        try requireSafeFundID(fundId)
+        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else {
+            let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+            if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
+                || hasICloudPlaceholder(for: tsvURL)
+                || hasICloudPlaceholder(for: configURL) {
+                throw NSError(domain: "FundStore", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "Fund config isn't available yet: \(fundId)"
+                ])
+            }
+            return .missing
+        }
+
+        let existing = try Data(contentsOf: configURL)
+        var existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
+        let currentStatus = existingConfig.status ?? .active
+        if let expected, currentStatus != expected {
+            return .statusMismatch(current: existingConfig)
+        }
+
+        existingConfig.status = status
+        let data = try JSONEncoder.pretty.encode(existingConfig)
+        try data.write(to: configURL, options: .atomic)
+        applyCompleteProtection(to: configURL)
+        return .updated(existingConfig)
     }
 
     /// Read-modify-write of the `history_cache` slot on a fund's config JSON. The write is
