@@ -20,6 +20,13 @@ func recommendationForLiveEquity(fund: FundData, currentEquity: Double, external
     return FundSummary.recommendation(for: fund, state: state)
 }
 
+/// Same recommendation as the dashboard's `FundSummary`, evaluated at `currentEquity`
+/// against a precomputed base `FundState`.
+func recommendationForLiveEquity(fund: FundData, baseState: FundState, currentEquity: Double) -> Recommendation? {
+    let state = fundStateForLiveEquity(baseState: baseState, currentEquity: currentEquity)
+    return FundSummary.recommendation(for: fund, state: state)
+}
+
 /// Format the recommendation headline for display in fund detail and guided entry cards.
 func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
     if rec.action == .HOLD { return "HOLD" }
