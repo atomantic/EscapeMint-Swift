@@ -585,19 +585,15 @@ func maxThresholdStored(entered: String) -> Double {
 func cleanNum(_ val: Double, decimals: Int = 2) -> String {
     guard val.isFinite, val != 0 else { return "" }
     let d = FundConfig.clampedDollarDecimals(decimals)
-    if d == 0 {
-        let rounded = String(format: "%.0f", val)
-        return (rounded == "0" || rounded == "-0") ? "" : rounded
-    }
-    if val == val.rounded(.down) {
-        return String(format: "%.0f", val)
+    let rounded = roundedCurrency(val, decimals: d)
+    guard rounded.isFinite, rounded != 0 else { return "" }
+    if d == 0 || rounded == rounded.rounded(.down) {
+        return String(format: "%.0f", rounded)
     }
     if d == 2 {
-        let formatted = String(format: "%.2f", val)
-        return (formatted == "0.00" || formatted == "-0.00") ? "" : formatted
+        return String(format: "%.2f", rounded)
     }
-    let trimmed = formatTrimmedDecimal(val, maxDecimals: d)
-    return (trimmed == "0" || trimmed == "-0") ? "" : trimmed
+    return formatTrimmedDecimal(rounded, maxDecimals: d)
 }
 func cleanNum(_ val: Double?, decimals: Int = 2) -> String {
     val.map { cleanNum($0, decimals: decimals) } ?? ""
