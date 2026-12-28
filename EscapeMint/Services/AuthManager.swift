@@ -188,13 +188,29 @@ final class AuthManager {
         syncExternalPortfolioAccess(locked: enabled)
     }
 
-    /// Test-only initializer. The injected context factory avoids a real
-    /// LocalAuthentication prompt and makes cancellation races reproducible.
-    init(
-        isEnabled: Bool,
+    private struct DockBadgeHooks {
+        #if os(macOS)
+        let update: ((Int, Bool) -> Void)?
+        let actionableCount: (() -> Int?)?
+
+        init(
+            update: ((Int, Bool) -> Void)? = nil,
+            actionableCount: (() -> Int?)? = nil
+        ) {
+            self.update = update
+            self.actionableCount = actionableCount
+        }
+        #endif
+
+        static var none: Self { Self() }
+    }
+
+    private init(
+        configuredIsEnabled isEnabled: Bool,
         contextFactory: any AuthenticationContextFactory,
-        persistEnabled: ((Bool) throws -> Void)? = { _ in },
-        externalAccessChanged: ((Bool) -> Void)? = { _ in }
+        persistEnabled: ((Bool) throws -> Void)?,
+        externalAccessChanged: ((Bool) -> Void)?,
+        dockBadgeHooks: DockBadgeHooks
     ) {
         self.contextFactory = contextFactory
         self.isEnabled = isEnabled
@@ -203,22 +219,22 @@ final class AuthManager {
         self.externalAccessChangedOverride = externalAccessChanged
         self.legacyDefaults = .standard
         #if os(macOS)
-        self.dockBadgeUpdateOverride = nil
-        self.actionableCountProvider = nil
+        self.dockBadgeUpdateOverride = dockBadgeHooks.update
+        self.actionableCountProvider = dockBadgeHooks.actionableCount
+        #else
+        _ = dockBadgeHooks
         #endif
         self.isUnlocked = !isEnabled
         refreshBiometry()
     }
 
-    /// Test-only initializer exercising initial Keychain load, UserDefaults
-    /// migration, fail-closed startup, and deferred reconciliation through
-    /// injectable seams without touching the real Keychain or `UserDefaults.standard`.
-    init(
-        readEnabled: @escaping () throws -> Bool?,
+    private init(
+        configuredReadEnabled readEnabled: @escaping () throws -> Bool?,
         contextFactory: any AuthenticationContextFactory,
-        persistEnabled: @escaping (Bool) throws -> Void = { _ in },
-        externalAccessChanged: ((Bool) -> Void)? = { _ in },
-        defaults: UserDefaults = .standard
+        persistEnabled: @escaping (Bool) throws -> Void,
+        externalAccessChanged: ((Bool) -> Void)?,
+        defaults: UserDefaults,
+        dockBadgeHooks: DockBadgeHooks
     ) {
         self.contextFactory = contextFactory
         self.readEnabledOverride = readEnabled
@@ -226,8 +242,10 @@ final class AuthManager {
         self.externalAccessChangedOverride = externalAccessChanged
         self.legacyDefaults = defaults
         #if os(macOS)
-        self.dockBadgeUpdateOverride = nil
-        self.actionableCountProvider = nil
+        self.dockBadgeUpdateOverride = dockBadgeHooks.update
+        self.actionableCountProvider = dockBadgeHooks.actionableCount
+        #else
+        _ = dockBadgeHooks
         #endif
         let state = Self.readStoredLockState(
             readEnabled: readEnabled,
@@ -240,11 +258,53 @@ final class AuthManager {
         self.isUnlocked = !enabled
         refreshBiometry()
         syncExternalPortfolioAccess(locked: enabled)
+        #if os(macOS)
+        if enabled, dockBadgeUpdateOverride != nil {
+            clearDockBadge()
+        }
+        #endif
+    }
+
+    /// Test-only initializer. The injected context factory avoids a real
+    /// LocalAuthentication prompt and makes cancellation races reproducible.
+    convenience init(
+        isEnabled: Bool,
+        contextFactory: any AuthenticationContextFactory,
+        persistEnabled: ((Bool) throws -> Void)? = { _ in },
+        externalAccessChanged: ((Bool) -> Void)? = { _ in }
+    ) {
+        self.init(
+            configuredIsEnabled: isEnabled,
+            contextFactory: contextFactory,
+            persistEnabled: persistEnabled,
+            externalAccessChanged: externalAccessChanged,
+            dockBadgeHooks: .none
+        )
+    }
+
+    /// Test-only initializer exercising initial Keychain load, UserDefaults
+    /// migration, fail-closed startup, and deferred reconciliation through
+    /// injectable seams without touching the real Keychain or `UserDefaults.standard`.
+    convenience init(
+        readEnabled: @escaping () throws -> Bool?,
+        contextFactory: any AuthenticationContextFactory,
+        persistEnabled: @escaping (Bool) throws -> Void = { _ in },
+        externalAccessChanged: ((Bool) -> Void)? = { _ in },
+        defaults: UserDefaults = .standard
+    ) {
+        self.init(
+            configuredReadEnabled: readEnabled,
+            contextFactory: contextFactory,
+            persistEnabled: persistEnabled,
+            externalAccessChanged: externalAccessChanged,
+            defaults: defaults,
+            dockBadgeHooks: .none
+        )
     }
 
     #if os(macOS)
     /// macOS test-only initializer with injectable Dock badge sink and actionable-count provider.
-    init(
+    convenience init(
         isEnabled: Bool,
         contextFactory: any AuthenticationContextFactory,
         persistEnabled: ((Bool) throws -> Void)? = { _ in },
@@ -252,21 +312,21 @@ final class AuthManager {
         dockBadgeUpdate: @escaping (Int, Bool) -> Void,
         actionableCount: @escaping () -> Int? = { 0 }
     ) {
-        self.contextFactory = contextFactory
-        self.isEnabled = isEnabled
-        self.readEnabledOverride = nil
-        self.persistEnabledOverride = persistEnabled
-        self.externalAccessChangedOverride = externalAccessChanged
-        self.legacyDefaults = .standard
-        self.dockBadgeUpdateOverride = dockBadgeUpdate
-        self.actionableCountProvider = actionableCount
-        self.isUnlocked = !isEnabled
-        refreshBiometry()
+        self.init(
+            configuredIsEnabled: isEnabled,
+            contextFactory: contextFactory,
+            persistEnabled: persistEnabled,
+            externalAccessChanged: externalAccessChanged,
+            dockBadgeHooks: DockBadgeHooks(
+                update: dockBadgeUpdate,
+                actionableCount: actionableCount
+            )
+        )
     }
 
     /// macOS test-only initializer exercising Keychain startup and deferred reconciliation
     /// with an injectable Dock badge sink and actionable-count provider.
-    init(
+    convenience init(
         readEnabled: @escaping () throws -> Bool?,
         contextFactory: any AuthenticationContextFactory,
         persistEnabled: @escaping (Bool) throws -> Void = { _ in },
@@ -275,27 +335,17 @@ final class AuthManager {
         dockBadgeUpdate: @escaping (Int, Bool) -> Void,
         actionableCount: @escaping () -> Int? = { 0 }
     ) {
-        self.contextFactory = contextFactory
-        self.readEnabledOverride = readEnabled
-        self.persistEnabledOverride = persistEnabled
-        self.externalAccessChangedOverride = externalAccessChanged
-        self.legacyDefaults = defaults
-        self.dockBadgeUpdateOverride = dockBadgeUpdate
-        self.actionableCountProvider = actionableCount
-        let state = Self.readStoredLockState(
-            readEnabled: readEnabled,
-            writeEnabled: persistEnabled,
-            defaults: defaults
+        self.init(
+            configuredReadEnabled: readEnabled,
+            contextFactory: contextFactory,
+            persistEnabled: persistEnabled,
+            externalAccessChanged: externalAccessChanged,
+            defaults: defaults,
+            dockBadgeHooks: DockBadgeHooks(
+                update: dockBadgeUpdate,
+                actionableCount: actionableCount
+            )
         )
-        let enabled = state != .disabled
-        self.isEnabled = enabled
-        self.pendingKeychainRecheck = (state == .unreadable)
-        self.isUnlocked = !enabled
-        refreshBiometry()
-        syncExternalPortfolioAccess(locked: enabled)
-        if enabled {
-            clearDockBadge()
-        }
     }
     #endif
 
