@@ -525,6 +525,13 @@ final class FundDataStore {
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
         await waitForPendingPersistence()
+        // Capture whether published summaries already matched the committed `funds`
+        // snapshot before advancing `mutationGeneration`. A no-op reload may only
+        // advance `publishedSummariesGeneration` without recomputing when this was
+        // true; otherwise (e.g. a prior changed reload or mutation committed `funds`
+        // and was interrupted before publishing summaries), we must recompute even
+        // when the disk diff against `funds` is empty.
+        let summariesMatchedAtEntry = hasSyncedSummaries
         let generation = beginMutation()
         // The interrupted reload may have committed funds but still be computing
         // their summaries. Its generation can no longer publish those results.
@@ -539,7 +546,11 @@ final class FundDataStore {
         }
 
         if let targetIds = fundIds, !targetIds.isEmpty, isLoaded, !interruptedReload {
-            await performTargetedReload(fundIds: targetIds, generation: generation)
+            await performTargetedReload(
+                fundIds: targetIds,
+                generation: generation,
+                summariesMatchedAtEntry: summariesMatchedAtEntry
+            )
             return
         }
 
@@ -563,15 +574,14 @@ final class FundDataStore {
         // Pending funds live outside `funds` and derived state; refresh them before the
         // no-op check so a fund that is still downloading keeps being reported.
         pendingFunds = Dictionary(directory.pending.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        // Incremental: when the disk content matches memory there is nothing to
-        // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
-        // Summaries still match the unchanged `funds`, so advance `publishedSummariesGeneration`
-        // to keep `hasSyncedSummaries` settled for this no-op reload generation.
+        // Incremental: when the disk content matches memory AND published summaries
+        // already matched the committed `funds` snapshot at reload entry, there is
+        // nothing to recompute, re-index, or notify (e.g. an iOS foreground with no
+        // changes). Advance `publishedSummariesGeneration` to keep `hasSyncedSummaries`
+        // settled for this no-op reload generation.
         let changedIds = isLoaded && !interruptedReload ? Self.changedFundIds(current: funds, loaded: loaded) : nil
-        if let changedIds, changedIds.isEmpty {
-            if publishedSummariesGeneration >= 0 {
-                publishedSummariesGeneration = generation
-            }
+        if let changedIds, changedIds.isEmpty, summariesMatchedAtEntry {
+            publishedSummariesGeneration = generation
             return
         }
         funds = loaded
@@ -586,7 +596,11 @@ final class FundDataStore {
         await recomputeWith(loaded, generation: generation)
     }
 
-    private func performTargetedReload(fundIds targetIds: Set<String>, generation: Int) async {
+    private func performTargetedReload(
+        fundIds targetIds: Set<String>,
+        generation: Int,
+        summariesMatchedAtEntry: Bool
+    ) async {
         let snapshots: [String: FundReadResult]
         do {
             snapshots = try await store.readFunds(ids: targetIds)
@@ -665,10 +679,8 @@ final class FundDataStore {
         downloadedPendingIDs = nextDownloadedPendingIDs
 
         let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
-        if changedIds.isEmpty {
-            if publishedSummariesGeneration >= 0 {
-                publishedSummariesGeneration = generation
-            }
+        if changedIds.isEmpty, summariesMatchedAtEntry {
+            publishedSummariesGeneration = generation
             return
         }
 

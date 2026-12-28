@@ -1567,4 +1567,93 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(refresher.testFundCount, 1)
         XCTAssertEqual(refresher.lastCompletedKey, SettingsStatsRefreshKey.make(from: store))
     }
+
+    func testNoOpReloadAfterInterruptedChangedReloadAndFailedReloadRecomputesSummaries() async {
+        let initial = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let shouldPause = OSAllocatedUnfairLock(initialState: false)
+        let recomputeGate = RecomputeGate()
+        let fake = FakeFundStore(seed: [initial])
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPause.withLock({ $0 }) { await recomputeGate.pauseOnce() }
+        })
+        await store.loadIfNeeded()
+        XCTAssertTrue(store.hasSyncedSummaries)
+        XCTAssertTrue(store.hasSettledHealthyState)
+        XCTAssertEqual(store.summary(byId: initial.id)?.currentValue ?? 0, 1200, accuracy: 0.01)
+        XCTAssertEqual(store.portfolio.totalValue, 1200, accuracy: 0.01)
+
+        // Mutate disk and hold R1 after it commits changed funds but before it publishes summaries.
+        var updated = initial
+        updated.entries.append(FundEntry(date: "2025-04-01", value: 2500, cash: 0, action: .HOLD, shares: 10))
+        fake.overwriteStoredFund(updated)
+        shouldPause.withLock { $0 = true }
+
+        let r1 = Task { await store.reload() }
+        await recomputeGate.waitForCalls(1)
+        XCTAssertEqual(store.fund(byId: initial.id)?.entries.last?.value, 2500)
+        XCTAssertEqual(store.summary(byId: initial.id)?.currentValue ?? 0, 1200, accuracy: 0.01)
+        XCTAssertEqual(store.portfolio.totalValue, 1200, accuracy: 0.01)
+        XCTAssertFalse(store.hasSyncedSummaries)
+
+        // R2 begins (invalidating R1), fails disk read, and clears activeReloadGeneration.
+        fake.setFailDirectoryReads(true)
+        await store.reload()
+        XCTAssertNotNil(store.readError)
+        XCTAssertFalse(store.hasSyncedSummaries)
+        XCTAssertEqual(store.summary(byId: initial.id)?.currentValue ?? 0, 1200, accuracy: 0.01)
+
+        // Release R1; its generation is stale so it cannot publish its summaries.
+        shouldPause.withLock { $0 = false }
+        await recomputeGate.release()
+        await r1.value
+        XCTAssertEqual(store.summary(byId: initial.id)?.currentValue ?? 0, 1200, accuracy: 0.01)
+        XCTAssertEqual(store.portfolio.totalValue, 1200, accuracy: 0.01)
+        XCTAssertFalse(store.hasSyncedSummaries)
+
+        // R3 sees disk == R1's committed funds (empty diff) and interruptedReload == false,
+        // but must still recompute because summaries did not match committed funds at R3 entry.
+        fake.setFailDirectoryReads(false)
+        await store.reload()
+        XCTAssertNil(store.readError)
+        XCTAssertTrue(store.hasSyncedSummaries)
+        XCTAssertTrue(store.hasSettledHealthyState)
+        XCTAssertEqual(store.summary(byId: initial.id)?.currentValue ?? 0, 2500, accuracy: 0.01)
+        XCTAssertEqual(store.portfolio.totalValue, 2500, accuracy: 0.01)
+
+        // Repeat with a targeted no-op R3 to verify performTargetedReload enforces the same invariant.
+        var updatedAgain = updated
+        updatedAgain.entries.append(FundEntry(date: "2025-05-01", value: 3100, cash: 0, action: .HOLD, shares: 10))
+        fake.overwriteStoredFund(updatedAgain)
+        let secondGate = RecomputeGate()
+        let secondPause = OSAllocatedUnfairLock(initialState: false)
+        let targetedFake = FakeFundStore(seed: [updated])
+        let targetedStore = FundDataStore(store: targetedFake, beforeApplyingRecompute: {
+            if secondPause.withLock({ $0 }) { await secondGate.pauseOnce() }
+        })
+        await targetedStore.loadIfNeeded()
+        XCTAssertEqual(targetedStore.summary(byId: updated.id)?.currentValue ?? 0, 2500, accuracy: 0.01)
+
+        targetedFake.overwriteStoredFund(updatedAgain)
+        secondPause.withLock { $0 = true }
+        let targetedR1 = Task { await targetedStore.reload() }
+        await secondGate.waitForCalls(1)
+
+        targetedFake.setFailDirectoryReads(true)
+        await targetedStore.reload()
+        XCTAssertNotNil(targetedStore.readError)
+
+        secondPause.withLock { $0 = false }
+        await secondGate.release()
+        await targetedR1.value
+        XCTAssertEqual(targetedStore.summary(byId: updated.id)?.currentValue ?? 0, 2500, accuracy: 0.01)
+        XCTAssertFalse(targetedStore.hasSyncedSummaries)
+
+        targetedFake.setFailDirectoryReads(false)
+        await targetedStore.reload(fundIds: [updated.id])
+        XCTAssertNil(targetedStore.readError)
+        XCTAssertTrue(targetedStore.hasSyncedSummaries)
+        XCTAssertTrue(targetedStore.hasSettledHealthyState)
+        XCTAssertEqual(targetedStore.summary(byId: updated.id)?.currentValue ?? 0, 3100, accuracy: 0.01)
+        XCTAssertEqual(targetedStore.portfolio.totalValue, 3100, accuracy: 0.01)
+    }
 }
