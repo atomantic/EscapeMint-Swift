@@ -1302,8 +1302,9 @@ final class FundMetricsTests: XCTestCase {
         let initialKey = AuditTrailView.FilterKey(
             revision: 1, platform: nil, action: nil, ticker: "", dateFrom: nil, dateTo: nil
         )
-        // Before first report settles, displayedReport is nil so initial loading state shows.
+        // Before first report settles, displayedReport and exportableEntries are nil.
         XCTAssertNil(state.displayedReport(for: initialKey))
+        XCTAssertNil(state.exportableEntries(for: initialKey))
         XCTAssertFalse(state.isRefreshing(for: initialKey))
         XCTAssertTrue(state.isUpdating(for: initialKey))
 
@@ -1311,16 +1312,19 @@ final class FundMetricsTests: XCTestCase {
         let initialReport = try XCTUnwrap(computedInitial)
         XCTAssertTrue(state.publish(initialReport, for: initialKey, currentVisibleKey: initialKey))
         XCTAssertEqual(state.displayedReport(for: initialKey)?.entries.count, 2)
+        XCTAssertEqual(state.exportableEntries(for: initialKey)?.count, 2)
         XCTAssertFalse(state.isRefreshing(for: initialKey))
 
         // While typing a search query, displayedReport retains the previous settled report
-        // and isRefreshing becomes true for the inline updating badge.
+        // and isRefreshing becomes true, but exportableEntries is nil so stale broader data
+        // cannot be exported during debounce/recomputation.
         let typingKey = AuditTrailView.FilterKey(
             revision: 1, platform: nil, action: nil, ticker: "B", dateFrom: nil, dateTo: nil
         )
         let retained = try XCTUnwrap(state.displayedReport(for: typingKey))
         XCTAssertEqual(retained.entries.count, 2)
         XCTAssertEqual(retained.expenses, 15.75, accuracy: 0.001)
+        XCTAssertNil(state.exportableEntries(for: typingKey), "export must be disabled while stale during filter debounce")
         XCTAssertTrue(state.isRefreshing(for: typingKey))
 
         // Out-of-order stale report for "B" is discarded once user advances to "AAPL".
@@ -1331,15 +1335,33 @@ final class FundMetricsTests: XCTestCase {
         )
         XCTAssertFalse(state.publish(bReport, for: typingKey, currentVisibleKey: finalKey))
         XCTAssertEqual(state.displayedReport(for: finalKey)?.entries.count, 2, "rejected stale publish must not overwrite displayed report")
+        XCTAssertNil(state.exportableEntries(for: finalKey), "export must remain disabled until narrowed filter settles")
         XCTAssertTrue(state.isRefreshing(for: finalKey))
 
-        // Settling the final key replaces the displayed report cleanly.
+        // Settling the final key replaces the displayed report and re-enables export with only the narrowed entries.
         let computedAAPL = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "AAPL")
         let aaplReport = try XCTUnwrap(computedAAPL)
         XCTAssertTrue(state.publish(aaplReport, for: finalKey, currentVisibleKey: finalKey))
         XCTAssertEqual(state.displayedReport(for: finalKey)?.entries.count, 1)
+        XCTAssertEqual(state.exportableEntries(for: finalKey)?.map(\.ticker), ["AAPL"])
         XCTAssertEqual(state.displayedReport(for: finalKey)?.expenses ?? -1, 3.25, accuracy: 0.001)
         XCTAssertFalse(state.isRefreshing(for: finalKey))
+
+        // Store revision bump also disables export until the new revision settles.
+        let rev2Key = AuditTrailView.FilterKey(
+            revision: 2, platform: nil, action: nil, ticker: "AAPL", dateFrom: nil, dateTo: nil
+        )
+        XCTAssertNotNil(state.displayedReport(for: rev2Key))
+        XCTAssertNil(state.exportableEntries(for: rev2Key), "export must be disabled while stale across store revision bump")
+
+        // Settling an empty filter result keeps export disabled.
+        let emptyKey = AuditTrailView.FilterKey(
+            revision: 2, platform: nil, action: nil, ticker: "ZZZZ", dateFrom: nil, dateTo: nil
+        )
+        let computedEmpty = await AuditTrailView.computeReportOffMain(entries: rows, ticker: "ZZZZ")
+        let emptyReport = try XCTUnwrap(computedEmpty)
+        XCTAssertTrue(state.publish(emptyReport, for: emptyKey, currentVisibleKey: emptyKey))
+        XCTAssertNil(state.exportableEntries(for: emptyKey))
     }
 
     @MainActor func testAuditReportAggregatesExpensesAndMatchesNotesCaseInsensitively() async throws {
@@ -1481,9 +1503,9 @@ final class FundMetricsTests: XCTestCase {
         let csv = AuditTrailView.serializeCSV(entries)
         let expected = [
             "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes",
-            "2025-01-15,BTC,Coinbase,1234.50,BUY,500.00,12.34,3.50,\"Bought \"\"dip\"\", Q1\nline2\"",
-            "2025-01-10,AAPL,Robinhood,-42.10,HOLD,,,,'=SUM(A1:A2)",
-            "2025-01-09,ETH,Kraken,800.00,SELL,200.00,,1.25,\"'  +1+1\r\nnext\"",
+            "2025-01-15,BTC,Coinbase,1234.5,BUY,500,12.34,3.5,\"Bought \"\"dip\"\", Q1\nline2\"",
+            "2025-01-10,AAPL,Robinhood,-42.1,HOLD,,,,'=SUM(A1:A2)",
+            "2025-01-09,ETH,Kraken,800,SELL,200,,1.25,\"'  +1+1\r\nnext\"",
         ].joined(separator: "\r\n") + "\r\n"
 
         XCTAssertEqual(csv, expected)
@@ -1491,6 +1513,38 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(AuditTrailView.csvEscapeTextCell("@cmd"), "'@cmd")
         XCTAssertEqual(AuditTrailView.csvEscapeTextCell("\tindented"), "'\tindented")
         XCTAssertEqual(AuditTrailView.csvEscapeTextCell("Normal note"), "Normal note")
+    }
+
+    func testAuditCSVPreservesUpToEightDecimalMicroAmountsAndFiltersNonFiniteValues() {
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(0.00012345), "0.00012345")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(0.00000001), "0.00000001")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(-0.00012345), "-0.00012345")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(0.0), "0")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(-0.0), "0")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(1234.5600000000002), "1234.56")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(.nan), "")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(.infinity), "")
+        XCTAssertEqual(AuditTrailView.formatCSVNumber(-.infinity), "")
+
+        let microEntry = AuditEntry(
+            id: "micro-1",
+            date: "2025-01-20",
+            ticker: "shib",
+            platform: "coinbase",
+            fundId: "coinbase-shib",
+            value: 0.00012345,
+            action: .BUY,
+            amount: 0.00000001,
+            dividend: 0.005,
+            expense: 0.0001,
+            notes: nil
+        )
+        let csv = AuditTrailView.serializeCSV([microEntry])
+        let expected = [
+            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes",
+            "2025-01-20,SHIB,Coinbase,0.00012345,BUY,0.00000001,0.005,0.0001,",
+        ].joined(separator: "\r\n") + "\r\n"
+        XCTAssertEqual(csv, expected)
     }
 
     @MainActor func testAuditCSVExportCoordinatorRespectsLockAndCleansUpTempFile() async throws {
@@ -1555,5 +1609,161 @@ final class FundMetricsTests: XCTestCase {
         if let tempURL = createdTempURL {
             XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporary CSV file must be cleaned up")
         }
+    }
+
+    @MainActor func testAuditCSVShareFlowRejectsOldOperationAfterLockUnlockAndTeardown() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "test"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-share-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Deterministic gate to suspend writeTemporaryCSV across lock→unlock and teardown.
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        // 1. Lock -> unlock during detached write invalidates the old share operation and cleans up its file.
+        let lockUnlockGate = WriteGate()
+        let lockUnlockFile = tempDir.appendingPathComponent("lock-unlock.csv")
+        let lockUnlockOps = AuditCSVExportCoordinator.Operations(
+            writeTemporaryCSV: { entries, _ in
+                try AuditTrailView.serializeCSV(entries).write(to: lockUnlockFile, atomically: true, encoding: .utf8)
+                await lockUnlockGate.waitForRelease()
+                return lockUnlockFile
+            },
+            writeCSVAtomically: { source, dest in
+                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+        let lockUnlockCoordinator = AuditCSVExportCoordinator(operations: lockUnlockOps, isUnlocked: { true })
+        let lockUnlockTask = Task { @MainActor in
+            try await lockUnlockCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "lock-unlock.csv")
+        }
+        await lockUnlockGate.waitUntilStarted()
+        XCTAssertTrue(lockUnlockCoordinator.isExporting)
+
+        // App locks and unlocks before the detached write finishes.
+        lockUnlockCoordinator.setPresentationSuppressed(true)
+        lockUnlockCoordinator.setPresentationSuppressed(false)
+        XCTAssertFalse(lockUnlockCoordinator.isExporting)
+
+        await lockUnlockGate.release()
+        let lockUnlockOutcome = try await lockUnlockTask.value
+        XCTAssertEqual(lockUnlockOutcome, .blockedByLock)
+        XCTAssertNil(lockUnlockCoordinator.activeShareItem)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: lockUnlockFile.path),
+            "invalidated lock->unlock share temp file must be removed"
+        )
+
+        // 2. View teardown (invalidateActiveExport) during detached write rejects old operation and cleans up its file.
+        let teardownGate = WriteGate()
+        let teardownFile = tempDir.appendingPathComponent("teardown.csv")
+        let teardownOps = AuditCSVExportCoordinator.Operations(
+            writeTemporaryCSV: { entries, _ in
+                try AuditTrailView.serializeCSV(entries).write(to: teardownFile, atomically: true, encoding: .utf8)
+                await teardownGate.waitForRelease()
+                return teardownFile
+            },
+            writeCSVAtomically: { source, dest in
+                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+        let teardownCoordinator = AuditCSVExportCoordinator(operations: teardownOps, isUnlocked: { true })
+        let teardownTask = Task { @MainActor in
+            try await teardownCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "teardown.csv")
+        }
+        await teardownGate.waitUntilStarted()
+        teardownCoordinator.invalidateActiveExport()
+        await teardownGate.release()
+        let teardownOutcome = try await teardownTask.value
+        XCTAssertEqual(teardownOutcome, .blockedByLock)
+        XCTAssertNil(teardownCoordinator.activeShareItem)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: teardownFile.path),
+            "invalidated teardown share temp file must be removed"
+        )
+
+        // 3. Normal share sets activeShareItem, enforces identity-scoped cleanup, and cleans up on lock.
+        let liveOps = AuditCSVExportCoordinator.Operations(
+            writeTemporaryCSV: { entries, filename in
+                let url = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+                try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
+                return url
+            },
+            writeCSVAtomically: { source, dest in
+                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+        let shareCoordinator = AuditCSVExportCoordinator(operations: liveOps, isUnlocked: { true })
+        let readyOutcome = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live.csv")
+        guard case let .ready(item1) = readyOutcome else {
+            return XCTFail("Expected .ready share outcome, got \(readyOutcome)")
+        }
+        XCTAssertEqual(shareCoordinator.activeShareItem, item1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+
+        // Mismatched ID must not clear active share item or delete its file.
+        shareCoordinator.clearActiveShareItem(matching: UUID())
+        XCTAssertEqual(shareCoordinator.activeShareItem, item1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+
+        // Matching ID clears active share item and removes the temp file.
+        shareCoordinator.clearActiveShareItem(matching: item1.id)
+        XCTAssertNil(shareCoordinator.activeShareItem)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path))
+
+        // Locking while a share item is presented clears it and removes the temp file.
+        let readyOutcome2 = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live2.csv")
+        guard case let .ready(item2) = readyOutcome2 else {
+            return XCTFail("Expected .ready share outcome, got \(readyOutcome2)")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path))
+        shareCoordinator.setPresentationSuppressed(true)
+        XCTAssertNil(shareCoordinator.activeShareItem)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
     }
 }

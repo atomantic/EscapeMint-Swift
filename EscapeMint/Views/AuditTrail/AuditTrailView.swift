@@ -33,9 +33,6 @@ struct AuditTrailView: View {
     @State private var filterAnnouncementText: String? = nil
     @State private var filterAnnouncementToken: Int = 0
     @State private var csvExportCoordinator = AuditCSVExportCoordinator()
-    @State private var csvShareItem: AuditCSVShareItem? = nil
-    @State private var pendingSharedCSVURL: URL? = nil
-    @State private var isExportingCSV = false
     @State private var activeBanner: BannerMessage? = nil
     @State private var auth = AuthManager.shared
 
@@ -154,6 +151,17 @@ struct AuditTrailView: View {
         /// Returns `nil` only before the first report finishes.
         func displayedReport(for visibleKey: FilterKey) -> Report? {
             currentReport(for: visibleKey) ?? completedReport
+        }
+
+        /// Returns entries eligible for CSV export only when the completed report
+        /// strictly matches `visibleKey` and contains at least one entry.
+        /// Returns `nil` during initial load, while stale during debounce/recomputation,
+        /// or when the settled report is empty.
+        func exportableEntries(for visibleKey: FilterKey) -> [AuditEntry]? {
+            guard let report = currentReport(for: visibleKey), !report.entries.isEmpty else {
+                return nil
+            }
+            return report.entries
         }
 
         /// True while waiting for initial computation, ticker debounce, or off-main
@@ -479,8 +487,22 @@ struct AuditTrailView: View {
         return "\"" + sanitized.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
+    /// Formats a finite numeric field using POSIX decimal notation while preserving
+    /// configured up-to-8-digit dollar precision (stripping trailing zeros and normalizing `-0`).
+    /// Non-finite values (`NaN`, `±infinity`) serialize as an empty cell.
     nonisolated static func formatCSVNumber(_ value: Double) -> String {
-        String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), roundCurrency(value))
+        guard value.isFinite else { return "" }
+        let normalized = value == 0 ? 0.0 : value
+        var formatted = String(format: "%.8f", locale: Locale(identifier: "en_US_POSIX"), normalized)
+        if formatted.contains(".") {
+            while formatted.last == "0" {
+                formatted.removeLast()
+            }
+            if formatted.last == "." {
+                formatted.removeLast()
+            }
+        }
+        return formatted == "-0" ? "0" : formatted
     }
 
     nonisolated static func defaultCSVFilename(referenceDate: Date = Date()) -> String {
@@ -512,7 +534,9 @@ struct AuditTrailView: View {
     var body: some View {
         let displayedReport = reportState.displayedReport(for: visibleFilterKey)
         let isRefreshing = reportState.isRefreshing(for: visibleFilterKey)
-        let isExportDisabled = (displayedReport?.entries.isEmpty ?? true) || isExportingCSV
+        let isExportDisabled = reportState.exportableEntries(for: visibleFilterKey) == nil
+            || csvExportCoordinator.isExporting
+            || isAppLocked
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 #if os(macOS)
@@ -528,7 +552,7 @@ struct AuditTrailView: View {
                     Spacer()
                     updatingBadge(isVisible: isRefreshing)
                     Button {
-                        exportDisplayedCSV(displayedReport?.entries ?? [])
+                        exportCurrentCSV()
                     } label: {
                         Label("Export CSV", systemImage: "square.and.arrow.up")
                             .minAccessibleTarget()
@@ -584,15 +608,9 @@ struct AuditTrailView: View {
         }
         .onChange(of: isAppLocked, initial: true) { _, locked in
             csvExportCoordinator.setPresentationSuppressed(locked)
-            if locked {
-                csvShareItem = nil
-                cleanupPendingSharedCSV()
-            }
         }
         .onDisappear {
             csvExportCoordinator.invalidateActiveExport()
-            csvShareItem = nil
-            cleanupPendingSharedCSV()
         }
         .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
             filterAnnouncementText
@@ -642,7 +660,7 @@ struct AuditTrailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
-                    exportDisplayedCSV(displayedReport?.entries ?? [])
+                    exportCurrentCSV()
                 } label: {
                     Label("Export CSV", systemImage: "square.and.arrow.up")
                 }
@@ -651,9 +669,9 @@ struct AuditTrailView: View {
                 .accessibilityHint("Exports the currently filtered and sorted audit entries as a CSV file")
             }
         }
-        .sheet(item: $csvShareItem, onDismiss: cleanupPendingSharedCSV) { item in
+        .sheet(item: shareSheetBinding) { item in
             ShareSheetView(items: [item.url]) { completed, error in
-                handleShareExportCompletion(completed: completed, error: error)
+                handleShareExportCompletion(for: item, completed: completed, error: error)
             }
         }
         #endif
@@ -1199,15 +1217,24 @@ struct AuditTrailView: View {
         }
     }
 
-    private func cleanupPendingSharedCSV() {
-        if let url = pendingSharedCSVURL {
-            pendingSharedCSVURL = nil
-            try? FileManager.default.removeItem(at: url)
-        }
+    #if os(iOS)
+    private var shareSheetBinding: Binding<AuditCSVShareItem?> {
+        Binding(
+            get: { csvExportCoordinator.activeShareItem },
+            set: { newValue in
+                if newValue == nil {
+                    csvExportCoordinator.clearActiveShareItem()
+                }
+            }
+        )
     }
 
-    #if os(iOS)
-    private func handleShareExportCompletion(completed: Bool, error: Error?) {
+    private func handleShareExportCompletion(
+        for item: AuditCSVShareItem,
+        completed: Bool,
+        error: Error?
+    ) {
+        guard csvExportCoordinator.shouldAcceptExport(generation: item.generation) else { return }
         if let error, !SettingsView.isUserCancellation(error) {
             let message = "CSV export failed. \(error.localizedDescription)"
             presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
@@ -1217,12 +1244,12 @@ struct AuditTrailView: View {
     }
     #endif
 
-    private func exportDisplayedCSV(_ entries: [AuditEntry]) {
-        guard !entries.isEmpty, !isExportingCSV, !isAppLocked else { return }
-        isExportingCSV = true
+    private func exportCurrentCSV() {
+        guard let entries = reportState.exportableEntries(for: visibleFilterKey),
+              !csvExportCoordinator.isExporting,
+              !isAppLocked else { return }
         let suggestedFilename = Self.defaultCSVFilename()
         Task {
-            defer { isExportingCSV = false }
             do {
                 #if os(macOS)
                 let outcome = try await csvExportCoordinator.exportCSV(
@@ -1233,16 +1260,10 @@ struct AuditTrailView: View {
                     presentBanner("Audit trail exported", severity: .success)
                 }
                 #else
-                cleanupPendingSharedCSV()
-                let url = try await Task.detached(priority: .userInitiated) {
-                    try AuditTrailView.writeTemporaryCSV(for: entries, filename: suggestedFilename)
-                }.value
-                guard !isAppLocked else {
-                    try? FileManager.default.removeItem(at: url)
-                    return
-                }
-                pendingSharedCSVURL = url
-                csvShareItem = AuditCSVShareItem(url: url)
+                _ = try await csvExportCoordinator.prepareShareCSV(
+                    entries: entries,
+                    suggestedFilename: suggestedFilename
+                )
                 #endif
             } catch {
                 guard !isAppLocked else { return }
@@ -1254,15 +1275,22 @@ struct AuditTrailView: View {
 
 }
 
-struct AuditCSVShareItem: Identifiable {
-    let id = UUID()
+struct AuditCSVShareItem: Identifiable, Equatable, Sendable {
+    let id: UUID
     let url: URL
+    let generation: Int
+
+    init(id: UUID = UUID(), url: URL, generation: Int = 0) {
+        self.id = id
+        self.url = url
+        self.generation = generation
+    }
 }
 
-/// Lock-aware coordinator for macOS Audit Trail CSV save-panel export.
-/// Tracks the active `NSSavePanel` weakly, bumps a generation token on lock or view
-/// disappearance, verifies unlocked state before presenting and before writing, and
-/// cleans up the temporary CSV file as soon as the export finishes or cancels.
+/// Lock-aware coordinator for Audit Trail CSV export across macOS (`NSSavePanel`)
+/// and iOS (`ShareSheetView`). Tracks active export generation and share-item identity,
+/// bumps generation on lock or view disappearance so lock→unlock or teardown invalidates
+/// any in-flight detached write, and cleans up temporary CSV files deterministically.
 @MainActor
 @Observable
 final class AuditCSVExportCoordinator {
@@ -1292,6 +1320,11 @@ final class AuditCSVExportCoordinator {
         case blockedByLock
     }
 
+    enum ShareOutcome: Equatable, Sendable {
+        case ready(AuditCSVShareItem)
+        case blockedByLock
+    }
+
     typealias SavePanelPresenter = @MainActor (
         _ suggestedFilename: String,
         _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
@@ -1299,10 +1332,14 @@ final class AuditCSVExportCoordinator {
 
     private(set) var isPresentationSuppressed = false
     private(set) var exportGeneration = 0
+    private(set) var activeShareItem: AuditCSVShareItem?
+    private var activeExportGeneration: Int?
     #if os(macOS)
     private weak var activeSavePanel: NSSavePanel?
     #endif
     private var activeCancelHandler: (@MainActor () -> Void)?
+
+    var isExporting: Bool { activeExportGeneration != nil }
 
     private let operations: Operations
     private let isUnlocked: @MainActor () -> Bool
@@ -1325,9 +1362,11 @@ final class AuditCSVExportCoordinator {
         }
     }
 
-    /// Cancels any active save panel and invalidates in-flight export generations.
+    /// Cancels any active save panel, clears any active share item (removing its temp file),
+    /// and bumps the generation token to invalidate in-flight export operations.
     func invalidateActiveExport() {
         exportGeneration &+= 1
+        activeExportGeneration = nil
         #if os(macOS)
         if let panel = activeSavePanel {
             activeSavePanel = nil
@@ -1338,6 +1377,17 @@ final class AuditCSVExportCoordinator {
             activeCancelHandler = nil
             cancel()
         }
+        clearActiveShareItem()
+    }
+
+    /// Clears the active iOS share item and removes its temporary CSV file.
+    /// When `id` is provided, only clears if the current item matches `id` so stale
+    /// dismissal callbacks cannot remove a newer share item's file.
+    func clearActiveShareItem(matching id: UUID? = nil) {
+        guard let item = activeShareItem else { return }
+        if let id, item.id != id { return }
+        activeShareItem = nil
+        operations.removeTemporaryFile(item.url)
     }
 
     func shouldAcceptExport(generation: Int) -> Bool {
@@ -1351,8 +1401,22 @@ final class AuditCSVExportCoordinator {
 
         exportGeneration &+= 1
         let generation = exportGeneration
+        activeExportGeneration = generation
+        defer {
+            if activeExportGeneration == generation {
+                activeExportGeneration = nil
+            }
+        }
 
-        let tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
+        let tempURL: URL
+        do {
+            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            throw error
+        }
         defer {
             operations.removeTemporaryFile(tempURL)
         }
@@ -1390,6 +1454,44 @@ final class AuditCSVExportCoordinator {
 
         try operations.writeCSVAtomically(tempURL, destinationURL)
         return .saved(destinationURL)
+    }
+
+    /// Prepares a temporary CSV file for iOS share-sheet presentation under the same
+    /// generation and lock/suppression ownership rules as `exportCSV`.
+    func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
+        guard !isPresentationSuppressed && isUnlocked() else {
+            return .blockedByLock
+        }
+
+        clearActiveShareItem()
+        exportGeneration &+= 1
+        let generation = exportGeneration
+        activeExportGeneration = generation
+        defer {
+            if activeExportGeneration == generation {
+                activeExportGeneration = nil
+            }
+        }
+
+        let tempURL: URL
+        do {
+            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            throw error
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            operations.removeTemporaryFile(tempURL)
+            return .blockedByLock
+        }
+
+        clearActiveShareItem()
+        let item = AuditCSVShareItem(url: tempURL, generation: generation)
+        activeShareItem = item
+        return .ready(item)
     }
 
     #if os(macOS)
