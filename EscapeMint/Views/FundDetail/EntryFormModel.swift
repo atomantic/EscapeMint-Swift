@@ -945,7 +945,17 @@ final class EntryFormModel {
             updated.value = roundCurrency(max(0, parseFormulaValue(equity)))
             // The picker shows an entry without an action as HOLD; don't turn it into one.
             updated.action = original.action == nil && action == .HOLD ? nil : action
-            let amt = roundCurrency(parseFormulaValue(amtText)); updated.amount = amt > 0 ? amt : nil
+            if action == .HOLD {
+                if let amountOverride {
+                    let amt = roundCurrency(parseFormulaValue(amountOverride))
+                    updated.amount = amt != 0 ? amt : nil
+                } else {
+                    updated.amount = original.amount
+                }
+            } else {
+                let amt = roundCurrency(parseFormulaValue(amtText))
+                updated.amount = amt > 0 ? amt : nil
+            }
             if isSharesActive {
                 let sh = parseFormulaValue(shares); updated.shares = sh != 0 ? sh : nil
             }

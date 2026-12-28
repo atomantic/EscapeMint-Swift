@@ -605,6 +605,66 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(fixedAmount.amount, 75)
     }
 
+    func testEditNoteOnlyOnHoldPreservesDeliberateNegativeAmount() throws {
+        let holdWithNegativeAmount = FundEntry(
+            date: "2026-01-10",
+            value: 1000,
+            action: .HOLD,
+            amount: -150,
+            notes: "Original note"
+        )
+        let model = EntryFormModel.forEdit(
+            entry: holdWithNegativeAmount,
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+
+        // Note-only edit on an existing HOLD preserves its deliberate signed negative amount.
+        model.notes = "Updated note"
+        XCTAssertNil(model.tradeAmountValidationError)
+        XCTAssertTrue(model.canSave)
+        let saved = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(saved.action, .HOLD)
+        XCTAssertEqual(saved.amount, -150)
+        XCTAssertEqual(saved.notes, "Updated note")
+
+        // Explicit amountOverride with HOLD also retains signed semantics.
+        let savedWithOverride = try XCTUnwrap(
+            model.buildEditedEntry(amountOverride: model.amount, notesOverride: "Override note")
+        )
+        XCTAssertEqual(savedWithOverride.action, .HOLD)
+        XCTAssertEqual(savedWithOverride.amount, -150)
+        XCTAssertEqual(savedWithOverride.notes, "Override note")
+
+        // Switching to BUY re-enables non-negative validation on the negative amount.
+        model.action = .BUY
+        XCTAssertNotNil(model.tradeAmountValidationError)
+        XCTAssertFalse(model.canSave)
+        XCTAssertNil(model.buildEditedEntry())
+
+        model.amount = "150"
+        XCTAssertNil(model.tradeAmountValidationError)
+        XCTAssertTrue(model.canSave)
+        let savedBuy = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(savedBuy.action, .BUY)
+        XCTAssertEqual(savedBuy.amount, 150)
+
+        // Switching a BUY entry to HOLD still clears the leftover trade amount.
+        let buyModel = EntryFormModel.forEdit(
+            entry: FundEntry(date: "2026-01-10", value: 1000, action: .BUY, amount: 150),
+            entryIndex: 0,
+            fundId: "robinhood-tqqq",
+            fundType: .stock,
+            fundConfig: FundConfig(fund_type: .stock)
+        )
+        buyModel.action = .HOLD
+        let convertedHold = try XCTUnwrap(buyModel.buildEditedEntry())
+        XCTAssertEqual(convertedHold.action, .HOLD)
+        XCTAssertNil(convertedHold.amount)
+    }
+
     func testCashQuickAndEditKeepSignedAmountsWhileRejectingNegativeBalanceBefore() throws {
         let fund = cashFund(balance: 500)
         let quick = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
