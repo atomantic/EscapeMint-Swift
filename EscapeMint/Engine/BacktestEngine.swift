@@ -151,7 +151,6 @@ enum BacktestError: Error, Equatable, Sendable {
 
 struct BacktestResult {
     let entries: [BacktestEntry]
-    let trades: [TradeRecord]
     let finalValue: Double
     let totalInvested: Double
     let totalExtracted: Double
@@ -230,15 +229,6 @@ struct BacktestResult {
         var unrealized: Double { equity - max(0, invested) }
         var realized: Double { (totalExtracted - (totalInvested - invested)) + sumCashInterest + sumDividends }
         var liquidPnL: Double { realized + unrealized }
-    }
-
-    struct TradeRecord {
-        let date: String
-        let action: FundAction
-        let amount: Double
-        let equity: Double
-        let price: Double
-        let reason: String
     }
 }
 
@@ -459,7 +449,8 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
     var sumCashInterest = 0.0
     var sumDividends = 0.0
     var entries: [BacktestResult.BacktestEntry] = []
-    var trades: [BacktestResult.TradeRecord] = []
+    var totalBuys = 0
+    var totalSells = 0
 
     // Equivalent shares for dividend tracking
     var equivShares: [String: Double] = [:]
@@ -564,9 +555,7 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
 
                 action = .BUY
                 amount = buyAmount
-
-                trades.append(.init(date: pp.date, action: .BUY, amount: buyAmount,
-                                    equity: equity, price: price, reason: rec.reasoning))
+                totalBuys += 1
             } else if rec.action == .SELL && shares > 0 {
                 let sellAmount: Double
                 if config.accumulate {
@@ -607,9 +596,7 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
 
                 action = .SELL
                 amount = sellAmount
-
-                trades.append(.init(date: pp.date, action: .SELL, amount: sellAmount,
-                                    equity: equity, price: price, reason: rec.reasoning))
+                totalSells += 1
             }
         }
 
@@ -648,9 +635,6 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
     let liquidAPY = daysElapsed > 0 && config.initialCash > 0
         ? (liquidGain / config.initialCash) * (365.0 / Double(daysElapsed)) : 0
 
-    let totalBuys = trades.filter { $0.action == .BUY }.count
-    let totalSells = trades.filter { $0.action == .SELL }.count
-
     // Compute max drawdown from time series
     var peak = 0.0
     var maxDrawdown = 0.0
@@ -663,7 +647,7 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
     }
 
     return .success(BacktestResult(
-        entries: entries, trades: trades,
+        entries: entries,
         finalValue: finalValue,
         totalInvested: totalInvested,
         totalExtracted: totalExtracted,

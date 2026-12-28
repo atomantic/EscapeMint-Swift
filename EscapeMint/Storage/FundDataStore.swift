@@ -95,11 +95,37 @@ final class FundDataStore {
     var hasSyncedSummaries: Bool {
         publishedSummariesGeneration == mutationGeneration
     }
+
+    /// True when the store is loaded with no read errors, no pending/unavailable funds,
+    /// and no unsettled mutations or reloads in flight.
+    var hasSettledHealthyState: Bool {
+        isLoaded
+            && readError == nil
+            && pendingFundCount == 0
+            && hasSyncedSummaries
+            && pendingPersistenceCount == 0
+            && activeReloadGeneration == nil
+    }
     private var pendingPersistenceCount = 0
     private var persistenceWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Monotonic per-fund token reserved before config/status mutations suspend,
+    /// so a delayed status-only RMW completion never overwrites a newer edit.
+    private var latestConfigMutationToken: [String: Int] = [:]
+    private var nextConfigMutationToken = 0
+
+    private func reserveConfigMutationToken(for fundId: String) -> Int {
+        nextConfigMutationToken += 1
+        let token = nextConfigMutationToken
+        latestConfigMutationToken[fundId] = token
+        return token
+    }
+
+    private func beginPersistenceBarrier() {
+        pendingPersistenceCount += 1
+    }
 
     private func beginPersistedMutation() -> Int {
-        pendingPersistenceCount += 1
+        beginPersistenceBarrier()
         return beginMutation()
     }
 
@@ -224,8 +250,10 @@ final class FundDataStore {
     /// state without the store reaching into Services / ChartCache / AppKit itself.
     struct RecomputeContext: Sendable {
         let funds: [FundData]
-        let actionableCount: Int
+        let actionableFunds: [ActionableFund]
         let fundVersions: [String: Int]
+
+        var actionableCount: Int { actionableFunds.count }
     }
 
     private var recomputeObservers: [@MainActor (RecomputeContext) -> Void] = []
@@ -502,6 +530,17 @@ final class FundDataStore {
                              : "Couldn’t read your portfolio files. Check storage access and try again."
     }
 
+    /// A failed read has not changed the committed funds. Keep an already-matching
+    /// summary snapshot settled across this generation, but never mark stale summaries
+    /// settled after a failed reload interrupted an unpublished change.
+    private func recordFailedReload(_ error: Error, generation: Int, summariesMatchedAtEntry: Bool) {
+        guard isCurrentMutation(generation) else { return }
+        recordReadError(error)
+        if summariesMatchedAtEntry {
+            publishedSummariesGeneration = generation
+        }
+    }
+
     func reload() async {
         await reload(fundIds: nil)
     }
@@ -514,6 +553,13 @@ final class FundDataStore {
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
         await waitForPendingPersistence()
+        // Capture whether published summaries already matched the committed `funds`
+        // snapshot before advancing `mutationGeneration`. A no-op reload may only
+        // advance `publishedSummariesGeneration` without recomputing when this was
+        // true; otherwise (e.g. a prior changed reload or mutation committed `funds`
+        // and was interrupted before publishing summaries), we must recompute even
+        // when the disk diff against `funds` is empty.
+        let summariesMatchedAtEntry = hasSyncedSummaries
         let generation = beginMutation()
         // The interrupted reload may have committed funds but still be computing
         // their summaries. Its generation can no longer publish those results.
@@ -528,7 +574,11 @@ final class FundDataStore {
         }
 
         if let targetIds = fundIds, !targetIds.isEmpty, isLoaded, !interruptedReload {
-            await performTargetedReload(fundIds: targetIds, generation: generation)
+            await performTargetedReload(
+                fundIds: targetIds,
+                generation: generation,
+                summariesMatchedAtEntry: summariesMatchedAtEntry
+            )
             return
         }
 
@@ -539,7 +589,7 @@ final class FundDataStore {
         do {
             directory = try await store.readFundDirectory()
         } catch {
-            if isCurrentMutation(generation) { recordReadError(error) }
+            recordFailedReload(error, generation: generation, summariesMatchedAtEntry: summariesMatchedAtEntry)
             return
         }
         let downloaded = await downloadedIDs(among: directory.unavailableIDs.union(directory.pending.map(\.id)))
@@ -552,10 +602,16 @@ final class FundDataStore {
         // Pending funds live outside `funds` and derived state; refresh them before the
         // no-op check so a fund that is still downloading keeps being reported.
         pendingFunds = Dictionary(directory.pending.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        // Incremental: when the disk content matches memory there is nothing to
-        // recompute, re-index, or notify (e.g. an iOS foreground with no changes).
+        // Incremental: when the disk content matches memory AND published summaries
+        // already matched the committed `funds` snapshot at reload entry, there is
+        // nothing to recompute, re-index, or notify (e.g. an iOS foreground with no
+        // changes). Advance `publishedSummariesGeneration` to keep `hasSyncedSummaries`
+        // settled for this no-op reload generation.
         let changedIds = isLoaded && !interruptedReload ? Self.changedFundIds(current: funds, loaded: loaded) : nil
-        if let changedIds, changedIds.isEmpty { return }
+        if let changedIds, changedIds.isEmpty, summariesMatchedAtEntry {
+            publishedSummariesGeneration = generation
+            return
+        }
         funds = loaded
         loadedFundCount = loaded.count
         // Only funds that were added, removed, or changed lose their cached metrics.
@@ -568,12 +624,16 @@ final class FundDataStore {
         await recomputeWith(loaded, generation: generation)
     }
 
-    private func performTargetedReload(fundIds targetIds: Set<String>, generation: Int) async {
+    private func performTargetedReload(
+        fundIds targetIds: Set<String>,
+        generation: Int,
+        summariesMatchedAtEntry: Bool
+    ) async {
         let snapshots: [String: FundReadResult]
         do {
             snapshots = try await store.readFunds(ids: targetIds)
         } catch {
-            if isCurrentMutation(generation) { recordReadError(error) }
+            recordFailedReload(error, generation: generation, summariesMatchedAtEntry: summariesMatchedAtEntry)
             return
         }
 
@@ -647,7 +707,10 @@ final class FundDataStore {
         downloadedPendingIDs = nextDownloadedPendingIDs
 
         let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
-        if changedIds.isEmpty { return }
+        if changedIds.isEmpty, summariesMatchedAtEntry {
+            publishedSummariesGeneration = generation
+            return
+        }
 
         funds = nextFunds
         loadedFundCount = nextFunds.count
@@ -719,9 +782,36 @@ final class FundDataStore {
         await store.dataStats()
     }
 
-    /// Number of test/demo funds currently on disk (platforms prefixed with "test").
+    /// Current fund count for backup preflight prompts.
+    /// Uses in-memory state only when in a healthy settled state (loaded, no readError,
+    /// no pending funds, synced summaries, no in-flight persistence/reload), falling back
+    /// to off-actor `dataStats().fundCount` otherwise.
+    func currentFundCount() async -> Int {
+        if hasSettledHealthyState {
+            return funds.count
+        }
+        return await store.dataStats().fundCount
+    }
+
+    /// Number of test/demo funds currently present (platforms matching `isTestPlatform`).
+    /// Uses in-memory `funds` and `pendingFunds` once configs are cleanly loaded with no
+    /// read error or in-flight persistence/reload, falling back to off-actor
+    /// `store.testFundCount()` otherwise.
     func testFundCount() async -> Int {
-        await store.testFundCount()
+        guard isConfigLoaded,
+              readError == nil,
+              pendingPersistenceCount == 0,
+              activeReloadGeneration == nil else {
+            return await store.testFundCount()
+        }
+        var testIds = Set<String>()
+        for fund in funds where isTestPlatform(fund.platform) {
+            testIds.insert(fund.id)
+        }
+        for fund in pendingFunds.values where isTestPlatform(fund.platform) {
+            testIds.insert(fund.id)
+        }
+        return testIds.count
     }
 
     /// Import funds from a TSV+JSON directory, reloading in-memory state when anything was imported.
@@ -912,6 +1002,7 @@ final class FundDataStore {
         funds.append(contentsOf: newFunds)
         loadedFundCount = funds.count
         for fund in newFunds {
+            _ = reserveConfigMutationToken(for: fund.id)
             bumpFundVersion(fund.id)
         }
         do {
@@ -939,6 +1030,7 @@ final class FundDataStore {
         guard let idx = funds.firstIndex(where: { $0.id == fund.id }) else { return }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        _ = reserveConfigMutationToken(for: fund.id)
         funds[idx] = fund
         bumpFundVersion(fund.id)
         do {
@@ -998,6 +1090,7 @@ final class FundDataStore {
         let snapshot = Self.applyRenames(to: funds, edits: preparedEdits)
         for (oldId, newFund) in preparedEdits {
             forgetFund(id: oldId)
+            _ = reserveConfigMutationToken(for: newFund.id)
             bumpFundVersion(newFund.id)
         }
         funds = snapshot
@@ -1031,6 +1124,7 @@ final class FundDataStore {
     private func forgetFund(id: String) {
         fundMetricsCache.removeValue(forKey: id)
         fundVersions.removeValue(forKey: id)
+        _ = reserveConfigMutationToken(for: id)
         // The version restarts if this id is re-created; drop caches keyed on it.
         notifyFundInvalidated(id)
     }
@@ -1322,6 +1416,7 @@ final class FundDataStore {
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        _ = reserveConfigMutationToken(for: fundId)
         funds[idx].config = config
         bumpFundVersion(fundId)
         var wroteSuccessfully = false
@@ -1350,6 +1445,98 @@ final class FundDataStore {
         }
         await recomputeCommittedState(generation: generation)
         return wroteSuccessfully
+    }
+
+    /// Durably transitions a fund's status (`active` / `closed`) using an actor-owned,
+    /// status-only read-modify-write against the latest on-disk config. Unlike optimistic
+    /// mutations, in-memory `funds` and derived `summaries` are only updated after disk
+    /// persistence succeeds, and only if no newer config/status mutation superseded this
+    /// fund while persistence was in flight. Returns `true` when the transition persisted
+    /// and was reconciled into memory.
+    @discardableResult
+    func setFundStatus(
+        fundId: String,
+        expected: FundStatus? = nil,
+        to status: FundStatus
+    ) async -> Bool {
+        guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
+        if let expected, (currentFund.config.status ?? .active) != expected {
+            return false
+        }
+
+        let mutationToken = reserveConfigMutationToken(for: fundId)
+        beginPersistenceBarrier()
+        defer { finishPersistedMutation() }
+
+        let result: FundStatusUpdateResult
+        do {
+            let storeResult = try await store.updateFundStatus(
+                fundId: fundId,
+                expected: expected,
+                to: status
+            )
+            switch storeResult {
+            case .updated(let committedConfig):
+                result = .updated(committedConfig)
+            case .statusMismatch(let currentConfig):
+                result = .statusMismatch(current: currentConfig)
+            case .missing:
+                // Re-read after the suspension: a concurrent delete must not be
+                // recreated, and a newer local edit must not be overwritten.
+                guard latestConfigMutationToken[fundId] == mutationToken,
+                      var committedFund = funds.first(where: { $0.id == fundId }) else {
+                    return false
+                }
+                if let expected, (committedFund.config.status ?? .active) != expected {
+                    return false
+                }
+                committedFund.config.status = status
+                try await store.writeFund(committedFund)
+                result = .updated(committedFund.config)
+            }
+        } catch {
+            recordDiskError("updating fund status", error)
+            return false
+        }
+
+        switch result {
+        case .updated(let committedConfig):
+            ICloudSyncMonitor.shared.markLocalWrite()
+            guard let idx = funds.firstIndex(where: { $0.id == fundId }),
+                  latestConfigMutationToken[fundId] == mutationToken else {
+                // A newer mutation superseded this fund while persistence was in flight;
+                // preserve the newer in-memory config and status instead of overwriting it.
+                return false
+            }
+            var reconciledConfig = committedConfig
+            // Preserve a concurrently patched derived `history_cache` if it landed in
+            // memory after our disk read and the committed config did not carry one.
+            if reconciledConfig.history_cache == nil,
+               let liveCache = funds[idx].config.history_cache {
+                reconciledConfig.history_cache = liveCache
+            }
+            let generation = beginMutation()
+            funds[idx].config = reconciledConfig
+            bumpFundVersion(fundId)
+            await recomputeCommittedState(generation: generation)
+            return true
+
+        case .statusMismatch(let currentConfig):
+            // Disk status no longer matched `expected`; reconcile memory with the latest
+            // on-disk config only if no newer local mutation has occurred for this fund.
+            if let idx = funds.firstIndex(where: { $0.id == fundId }),
+               latestConfigMutationToken[fundId] == mutationToken,
+               funds[idx].config != currentConfig {
+                let generation = beginMutation()
+                funds[idx].config = currentConfig
+                bumpFundVersion(fundId)
+                await recomputeCommittedState(generation: generation)
+            }
+            return false
+
+        case .missing:
+            return false
+        }
     }
 
     // MARK: - Advanced Tools (Recalculate / Interpolate)
@@ -1651,7 +1838,7 @@ final class FundDataStore {
         // debounced services side effects, the macOS dock badge). The store no longer
         // references ChartCache / Services / AppKit directly. Observers own their own
         // debounce + cancellation.
-        let context = RecomputeContext(funds: funds, actionableCount: actionableFunds.count, fundVersions: fundVersions)
+        let context = RecomputeContext(funds: funds, actionableFunds: actionableFunds, fundVersions: fundVersions)
         for observer in recomputeObservers { observer(context) }
     }
 
@@ -1779,5 +1966,86 @@ final class FundDataStore {
             }
         }
         return entries.sorted { $0.date > $1.date }
+    }
+}
+
+/// Observable key capturing every `FundDataStore` state dimension that affects
+/// Settings' Storage summary or whether an automatic stats scan should run.
+struct SettingsStatsRefreshKey: Equatable, Sendable {
+    let revision: Int
+    let isLoaded: Bool
+    let hasSyncedSummaries: Bool
+    let pendingFundCount: Int
+    let unreadableFundCount: Int
+    let hasReadError: Bool
+    let isICloud: Bool
+    let isDataTabVisible: Bool
+
+    /// Defer automatic disk scans only during transient in-flight mutations/reloads
+    /// on an already-loaded healthy store (e.g. optimistic `appendEntries` revision bump).
+    /// When settled, unloaded, or in a `readError` state, preserve disk stats fallback.
+    var shouldAutoRefresh: Bool {
+        guard isDataTabVisible else { return false }
+        if isLoaded && !hasReadError && !hasSyncedSummaries {
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    static func make(from store: FundDataStore, isDataTabVisible: Bool = true) -> Self {
+        Self(
+            revision: store.revision,
+            isLoaded: store.isLoaded,
+            hasSyncedSummaries: store.hasSyncedSummaries,
+            pendingFundCount: store.pendingFundCount,
+            unreadableFundCount: store.unreadableFundIds.count,
+            hasReadError: store.readError != nil,
+            isICloud: store.isICloud,
+            isDataTabVisible: isDataTabVisible
+        )
+    }
+}
+
+/// Manages Settings' async disk-stats and test-fund-count refreshes with stale-result fencing.
+@MainActor @Observable
+final class SettingsStatsRefresher {
+    private(set) var fundCount = 0
+    private(set) var dataSize = "..."
+    private(set) var testFundCount = 0
+    private(set) var lastCompletedKey: SettingsStatsRefreshKey?
+    private var activeGeneration = 0
+
+    /// Automatic refresh invoked from `.task(id:)`.
+    /// Skips transient unsettled states on a loaded healthy store; preserves disk fallback
+    /// when unloaded or when `readError` is set.
+    func refreshIfNeeded(from store: FundDataStore, isDataTabVisible: Bool = true) async {
+        let key = SettingsStatsRefreshKey.make(from: store, isDataTabVisible: isDataTabVisible)
+        guard key.shouldAutoRefresh else { return }
+        await refresh(from: store, isDataTabVisible: isDataTabVisible)
+    }
+
+    /// Explicit refresh invoked after user-initiated data operations (or from `refreshIfNeeded`).
+    /// Fences stale async results so an older scan cannot overwrite state after a newer
+    /// scan starts or after any observed store/storage key changes mid-scan.
+    func refresh(from store: FundDataStore, isDataTabVisible: Bool = true) async {
+        guard isDataTabVisible else { return }
+        let requestKey = SettingsStatsRefreshKey.make(from: store, isDataTabVisible: isDataTabVisible)
+        activeGeneration &+= 1
+        let generation = activeGeneration
+
+        let stats = await store.dataStats()
+        let testCount = await store.testFundCount()
+
+        guard !Task.isCancelled,
+              generation == activeGeneration,
+              SettingsStatsRefreshKey.make(from: store, isDataTabVisible: isDataTabVisible) == requestKey else {
+            return
+        }
+
+        fundCount = stats.fundCount
+        dataSize = stats.formattedSize
+        testFundCount = testCount
+        lastCompletedKey = requestKey
     }
 }

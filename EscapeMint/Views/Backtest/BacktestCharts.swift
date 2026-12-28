@@ -177,10 +177,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Value & Allocation") {
-                LegendLine(color: .orange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
+                LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
                 LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
-                LegendLine(color: .green, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
-                LegendLine(color: .cyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
+                LegendLine(color: .chartGreen, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
+                LegendLine(color: .chartCyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
             }
 
             Chart {
@@ -196,20 +196,20 @@ struct BacktestChartsGrid: View, SizeClassAware {
                         .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("CashTop", entry.invested + entry.cash), series: .value("Series", "CashBoundary"))
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(Color.chartGreen)
                         .lineStyle(ChartSeriesStyle.dashDot.strokeStyle)
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("Value", entry.equity), series: .value("Series", "Value"))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(Color.chartOrange)
                         .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("Target", entry.expectedTarget), series: .value("Series", "Target"))
-                        .foregroundStyle(Color.cyan)
+                        .foregroundStyle(Color.chartCyan)
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                 }
             }
-            .chartForegroundStyleScale(["Invested": Color.purple, "Cash": Color.green.opacity(0.6)])
+            .chartForegroundStyleScale(["Invested": Color.purple, "Cash": Color.chartGreen.opacity(0.6)])
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
@@ -220,10 +220,10 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.orange),
-                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple),
-                    ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.green),
-                    ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.cyan),
+                    ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.chartOrange, style: .solid),
+                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple, style: .dotted),
+                    ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.chartGreen, style: .dashDot),
+                    ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.chartCyan, style: .dashed),
                 ]
             }
         }
@@ -256,7 +256,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: "Captured Profit") {
                 LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
-                LegendLine(color: .cyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
+                LegendLine(color: .chartCyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
                 LegendLine(color: .mint, style: .dotted, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
             }
 
@@ -269,7 +269,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                     .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                     .interpolationMethod(.monotone)
                 LineMark(x: .value("Date", entry.dateValue), y: .value("Interest", entry.sumCashInterest), series: .value("Series", "Interest"))
-                    .foregroundStyle(Color.cyan)
+                    .foregroundStyle(Color.chartCyan)
                     .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                     .interpolationMethod(.monotone)
                 LineMark(x: .value("Date", entry.dateValue), y: .value("Dividends", entry.sumDividends), series: .value("Series", "Dividends"))
@@ -287,9 +287,9 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue),
-                    ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.cyan),
-                    ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint),
+                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue, style: .solid),
+                    ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.chartCyan, style: .dashed),
+                    ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint, style: .dotted),
                 ]
             }
         }
@@ -366,7 +366,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
         VStack(alignment: .leading, spacing: 4) {
             chartHeader(title: title) {
                 LegendLine(color: .purple, style: .solid, label: "Liquid")
-                LegendLine(color: .orange, style: .dashed, label: "Unrealized")
+                LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized")
                 LegendLine(color: .mint, style: .dotted, label: "Realized")
             }
 
@@ -387,7 +387,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 }
                 if hasNegative { emZeroLine() }
             }
-            .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.orange, "Realized": Color.mint])
+            .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.chartOrange, "Realized": Color.mint])
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
             .chartLegend(.hidden)
@@ -398,9 +398,9 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple),
-                    ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.orange),
-                    ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint),
+                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple, style: .solid),
+                    ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.chartOrange, style: .dashed),
+                    ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint, style: .dotted),
                 ]
             }
         }

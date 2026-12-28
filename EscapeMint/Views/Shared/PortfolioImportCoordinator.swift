@@ -126,7 +126,7 @@ final class PortfolioImportCoordinator {
                 try await FundDataStore.shared.importFromDirectory(url)
             },
             currentFundCount: {
-                await FundDataStore.shared.dataStats().fundCount
+                await FundDataStore.shared.currentFundCount()
             }
         )
     }
@@ -184,10 +184,6 @@ final class PortfolioImportCoordinator {
         !isPresentationSuppressed
             && pendingBackupImportURL != nil
             && (pendingBackupFundCount != nil || pendingBackupCountFailed)
-    }
-
-    var isShowingBanner: Bool {
-        !isPresentationSuppressed && bannerMessage != nil
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {

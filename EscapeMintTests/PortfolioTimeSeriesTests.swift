@@ -313,4 +313,84 @@ final class PortfolioTimeSeriesTests: XCTestCase {
             "Expected O(E + D) cursor cost near a single pass (got \(String(format: "%.2fx", replayRatio)): \(t2000)s vs single-pass \(tSinglePass2000)s)"
         )
     }
+
+    // MARK: - Precomputed Cumulative Fund Tops
+
+    func testCumulativeFundTopsParityAcrossReorderingMidSeriesStartAndLiquidation() throws {
+        // Fund A starts largest, then liquidates to 0 mid-series.
+        let fundA = FundData(platform: "robinhood", ticker: "aaa", config: stockConfig(), entries: [
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 3000, shares: 30, fund_size: 3000),
+            FundEntry(date: "2024-03-01", value: 3500, action: .HOLD, fund_size: 3000),
+            FundEntry(date: "2024-06-01", value: 0, action: .SELL, amount: 3600, shares: 30, fund_size: 0),
+            FundEntry(date: "2024-09-01", value: 0, action: .HOLD, fund_size: 0),
+        ])
+        // Fund B starts smaller than A, then overtakes A (reordering tickers).
+        let fundB = FundData(platform: "robinhood", ticker: "bbb", config: stockConfig(), entries: [
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10, fund_size: 1000),
+            FundEntry(date: "2024-03-01", value: 2000, action: .HOLD, fund_size: 1000),
+            FundEntry(date: "2024-06-01", value: 4000, action: .HOLD, fund_size: 1000),
+            FundEntry(date: "2024-09-01", value: 5000, action: .HOLD, fund_size: 1000),
+        ])
+        // Fund C starts mid-series (absent from earlier points' perFundValues).
+        let fundC = FundData(platform: "robinhood", ticker: "ccc", config: stockConfig(), entries: [
+            FundEntry(date: "2024-06-01", value: 0, action: .BUY, amount: 2500, shares: 25, fund_size: 2500),
+            FundEntry(date: "2024-09-01", value: 3000, action: .HOLD, fund_size: 2500),
+        ])
+
+        let series = computePortfolioTimeSeries([fundA, fundB, fundC])
+        XCTAssertEqual(series.count, 4)
+
+        let finalTickers = try XCTUnwrap(series.last?.sortedTickers)
+        XCTAssertEqual(finalTickers, ["BBB", "CCC", "AAA"])
+
+        // Earlier point had a different sortedTickers order and omitted CCC.
+        let jan = try XCTUnwrap(point(series, on: "2024-01-01"))
+        XCTAssertEqual(jan.sortedTickers, ["AAA", "BBB"])
+        XCTAssertNil(jan.perFundValues["CCC"])
+        XCTAssertEqual(jan.cumulativeFundTops, [1000, 1000, 4000])
+
+        let jun = try XCTUnwrap(point(series, on: "2024-06-01"))
+        XCTAssertEqual(jun.cumulativeFundTops, [4000, 6500, 6500])
+
+        let sep = try XCTUnwrap(point(series, on: "2024-09-01"))
+        XCTAssertEqual(sep.cumulativeFundTops, [5000, 8000, 8000])
+
+        // Exact parity with baseline prefix-reduction formula on every point and ticker.
+        for pt in series {
+            XCTAssertEqual(pt.cumulativeFundTopsTickers, finalTickers, "Ticker order mismatch on \(pt.date)")
+            XCTAssertEqual(pt.cumulativeFundTops.count, finalTickers.count, "Count mismatch on \(pt.date)")
+            for i in finalTickers.indices {
+                let baseline = finalTickers.prefix(i + 1).reduce(0.0) { $0 + (pt.perFundValues[$1] ?? 0) }
+                XCTAssertEqual(pt.cumulativeFundTops[i], baseline, accuracy: 1e-12, "Top mismatch at \(pt.date)[\(i)]")
+            }
+        }
+    }
+
+    func testComputeCumulativeFundTopsHelperEdgeCases() {
+        let pt = PortfolioTimeSeriesPoint(
+            id: "2024-01-01",
+            date: "2024-01-01",
+            parsedDate: parseISODate("2024-01-01"),
+            realizedAPY: 0,
+            liquidAPY: 0,
+            realized: 0,
+            unrealized: 0,
+            liquid: 0,
+            totalValue: 350,
+            totalInvested: 300,
+            totalFundSize: 350,
+            cashBalance: 0,
+            assetValue: 350,
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: ["AAPL": 125.5, "MSFT": 224.5],
+            sortedTickers: ["MSFT", "AAPL"]
+        )
+
+        XCTAssertEqual(computeCumulativeFundTops(for: pt, tickers: []), [])
+        XCTAssertEqual(
+            computeCumulativeFundTops(for: pt, tickers: ["MISSING", "AAPL", "ALSO_MISSING", "MSFT"]),
+            [0.0, 125.5, 125.5, 350.0]
+        )
+    }
 }

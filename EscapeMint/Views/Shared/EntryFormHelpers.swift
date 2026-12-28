@@ -20,6 +20,13 @@ func recommendationForLiveEquity(fund: FundData, currentEquity: Double, external
     return FundSummary.recommendation(for: fund, state: state)
 }
 
+/// Same recommendation as the dashboard's `FundSummary`, evaluated at `currentEquity`
+/// against a precomputed base `FundState`.
+func recommendationForLiveEquity(fund: FundData, baseState: FundState, currentEquity: Double) -> Recommendation? {
+    let state = fundStateForLiveEquity(baseState: baseState, currentEquity: currentEquity)
+    return FundSummary.recommendation(for: fund, state: state)
+}
+
 /// Format the recommendation headline for display in fund detail and guided entry cards.
 func recommendationTitle(_ rec: Recommendation, decimals: Int = 2) -> String {
     if rec.action == .HOLD { return "HOLD" }
@@ -151,7 +158,7 @@ struct CashEntryFormSection: View {
         if !separateDateSection {
             DatePicker("Date", selection: $model.date, displayedComponents: .date)
         }
-        NumericFieldRow(label: "Cash Balance Before ($)", placeholder: balancePlaceholder, text: $model.equity)
+        NumericFieldRow(label: "Cash Balance Before ($)", placeholder: balancePlaceholder, text: $model.equity, allowNegative: false)
         NumericFieldRow(label: "Amount ($)", placeholder: "+100 or -50", text: $model.amount)
         HStack {
             Text("Cash Balance After ($)")
@@ -187,6 +194,115 @@ struct CashEntryFormSection: View {
     }
 }
 
+/// Shared derivatives-entry form sections used by `EntrySheetView` and `EditEntryView`.
+struct DerivativesEntryFormSection: View {
+    @Bindable var model: EntryFormModel
+    @Binding var showOptional: Bool
+    var showValidationBanner: Bool = true
+    var entrySectionHeader: String? = nil
+
+    var body: some View {
+        if showValidationBanner {
+            FormValidationBanner(
+                message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
+                actionTitle: "Expand Optional"
+            ) {
+                showOptional = true
+            }
+        }
+
+        Section {
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            Picker("Action", selection: $model.action) {
+                ForEach(model.derivativesPickerActions, id: \.self) { action in
+                    Text(action.rawValue).tag(action)
+                }
+            }
+        }
+
+        Section {
+            actionRows
+        } header: {
+            if let entrySectionHeader {
+                Text(entrySectionHeader)
+                    .foregroundStyle(.mint)
+            } else {
+                Text("Action")
+            }
+        } footer: {
+            actionFooter
+        }
+
+        Section(isExpanded: $showOptional) {
+            optionalRows
+        } header: {
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private var amountPlaceholder: String {
+        switch model.action {
+        case .BUY, .SELL: "Notional / trade amount"
+        case .DEPOSIT: "Deposit amount"
+        case .WITHDRAW: "Withdrawal amount"
+        case .FUNDING, .INTEREST, .REBATE: "+received or -paid"
+        case .FEE: "Fee amount"
+        case .HOLD: "Optional"
+        default: "Amount"
+        }
+    }
+
+    @ViewBuilder
+    private var actionRows: some View {
+        if model.isDerivativesTradeAction {
+            NumericFieldRow(label: "Contracts", placeholder: "Number of contracts", text: $model.contracts)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per contract", text: $model.price)
+            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
+            NumericFieldRow(label: "Fee ($)", placeholder: "Broker fee", text: $model.fee, sign: "-")
+        } else {
+            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
+        }
+    }
+
+    @ViewBuilder
+    private var actionFooter: some View {
+        if let error = model.derivativesValidationError {
+            Text(error)
+                .foregroundStyle(.textSecondary)
+        } else {
+            switch model.action {
+            case .FUNDING, .INTEREST, .REBATE:
+                Text("Positive = received, negative = paid")
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var optionalRows: some View {
+        NumericFieldRow(label: "Margin Balance Override ($)", placeholder: "Optional", text: $model.cashOverride)
+        NumericFieldRow(label: "Unrealized P&L ($)", placeholder: "Optional", text: $model.unrealizedPnl)
+        NumericFieldRow(label: "Margin Locked ($)", placeholder: "Optional", text: $model.marginLocked)
+        NumericFieldRow(label: "Liquidation Price ($)", placeholder: "Optional", text: $model.liquidationPrice)
+        if model.features.supportsMargin {
+            NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
+            NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
+        }
+        LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: $model.notes)
+    }
+}
+
 @MainActor @ViewBuilder
 func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
     features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,
@@ -205,8 +321,8 @@ func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
         }
     }
     Section("Action") {
-        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value)
-        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount)
+        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value, allowNegative: false)
+        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount, allowNegative: action.wrappedValue == .HOLD)
             .disabled(action.wrappedValue == .HOLD)
             .opacity(action.wrappedValue == .HOLD ? 0.5 : 1)
     }
@@ -537,6 +653,28 @@ func sanitizeSignedFieldInput(_ input: String, sign: String?) -> String {
     return input
 }
 
+/// Inline validation error for a formula numeric field.
+/// Returns `nil` when blank or valid (and non-negative when `allowNegative` is `false`).
+func formulaInputValidationError(
+    _ input: String,
+    allowNegative: Bool = true,
+    negativeMessage: String = "Cannot be negative",
+    locale: Locale = .current
+) -> String? {
+    let trimmed = input.trimmingCharacters(in: .whitespaces)
+    if trimmed.isEmpty { return nil }
+    guard isValidFormulaInput(trimmed, locale: locale) else { return "Check number" }
+    if !allowNegative && parseFormulaValue(trimmed, locale: locale) < 0 {
+        return negativeMessage
+    }
+    return nil
+}
+
+/// True when the field is blank or parses as a valid non-negative formula.
+func isValidNonNegativeFormulaInput(_ input: String, locale: Locale = .current) -> Bool {
+    formulaInputValidationError(input, allowNegative: false, locale: locale) == nil
+}
+
 /// Per-step formula validation for `GuidedAddEntryContent`.
 /// Steps 1 and 2 validate only the active step's fields; Step 3 validates all fields before saving.
 func guidedStepNumbersAreValid(
@@ -553,28 +691,55 @@ func guidedStepNumbersAreValid(
     marginBorrowed: String,
     cashInterest: String,
     fee: String,
+    isCash: Bool = false,
+    action: FundAction = .BUY,
     locale: Locale = .current
 ) -> Bool {
     switch step {
     case 1:
         switch equityInput {
         case .direct:
-            return isValidFormulaInput(enteredEquity, locale: locale)
+            return isValidNonNegativeFormulaInput(enteredEquity, locale: locale)
         case .shares_price:
-            return isValidFormulaInput(sharesForDca, locale: locale)
+            return isValidNonNegativeFormulaInput(sharesForDca, locale: locale)
         }
     case 2:
-        var fields = [actualAmount]
-        if equityInput == .shares_price {
-            fields.append(actualShares)
+        if isCash {
+            return isValidFormulaInput(actualAmount, locale: locale)
         }
-        return fields.allSatisfy { isValidFormulaInput($0, locale: locale) }
+        if action != .HOLD && !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
+            return false
+        }
+        if equityInput == .shares_price && !isValidFormulaInput(actualShares, locale: locale) {
+            return false
+        }
+        return true
     default:
-        return [
-            enteredEquity, sharesForDca, actualAmount, actualShares,
-            equityBeforeOverride, equityAfterOverride,
+        var syntaxFields = [
+            enteredEquity, sharesForDca, actualShares,
+            equityBeforeOverride,
             dividend, marginAvailable, marginBorrowed, cashInterest, fee,
-        ].allSatisfy { isValidFormulaInput($0, locale: locale) }
+        ]
+        if isCash || action != .HOLD {
+            syntaxFields.append(actualAmount)
+        }
+        if action != .HOLD {
+            syntaxFields.append(equityAfterOverride)
+        }
+        guard syntaxFields.allSatisfy({ isValidFormulaInput($0, locale: locale) }) else {
+            return false
+        }
+        guard isValidNonNegativeFormulaInput(enteredEquity, locale: locale),
+              isValidNonNegativeFormulaInput(equityBeforeOverride, locale: locale) else {
+            return false
+        }
+        if action != .HOLD && !isValidNonNegativeFormulaInput(equityAfterOverride, locale: locale) {
+            return false
+        }
+        if !isCash && action != .HOLD && !isValidNonNegativeFormulaInput(actualAmount, locale: locale) {
+            return false
+        }
+        return true
     }
 }
 
@@ -599,10 +764,22 @@ func cashApyDisplay(stored: Double?) -> String {
 
 /// Format a currency Double for display in text fields — clean, no precision artifacts.
 /// Returns "" for 0 (treats zero as empty).
-func cleanNum(_ val: Double) -> String {
-    val == 0 ? "" : (val == val.rounded(.down) ? String(format: "%.0f", val) : String(format: "%.2f", val))
+func cleanNum(_ val: Double, decimals: Int = 2) -> String {
+    guard val.isFinite, val != 0 else { return "" }
+    let d = FundConfig.clampedDollarDecimals(decimals)
+    let rounded = roundedCurrency(val, decimals: d)
+    guard rounded.isFinite, rounded != 0 else { return "" }
+    if d == 0 || rounded == rounded.rounded(.down) {
+        return String(format: "%.0f", rounded)
+    }
+    if d == 2 {
+        return String(format: "%.2f", rounded)
+    }
+    return formatTrimmedDecimal(rounded, maxDecimals: d)
 }
-func cleanNum(_ val: Double?) -> String { val.map { cleanNum($0) } ?? "" }
+func cleanNum(_ val: Double?, decimals: Int = 2) -> String {
+    val.map { cleanNum($0, decimals: decimals) } ?? ""
+}
 
 /// Format a quantity (shares/contracts) — up to 8 decimals, trailing zeros stripped.
 func cleanShares(_ val: Double?) -> String {

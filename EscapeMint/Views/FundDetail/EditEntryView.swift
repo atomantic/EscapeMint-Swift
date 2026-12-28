@@ -77,6 +77,12 @@ struct EditEntryView: View {
                         entrySectionHeader: "Cash Balance Entry",
                         showOptional: $showOptional
                     )
+                } else if model.isDerivatives {
+                    DerivativesEntryFormSection(
+                        model: model,
+                        showOptional: $showOptional,
+                        showValidationBanner: false
+                    )
                 } else {
                     tradingForm
                 }

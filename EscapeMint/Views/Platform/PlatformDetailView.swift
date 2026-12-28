@@ -15,6 +15,9 @@ struct PlatformDetailSnapshot {
     let totalInterest: Double
 
     var isEmpty: Bool { orderedSummaries.isEmpty }
+    var activeFundCount: Int { activeSummaries.count }
+    var totalFundCount: Int { orderedSummaries.count }
+    var fundsSummaryText: String { "\(activeFundCount) active / \(totalFundCount) total" }
     var liquidPL: Double { totalUnrealized + totalRealized }
     var liquidPct: Double { totalInvested > 0 ? liquidPL / totalInvested : 0 }
 
@@ -78,6 +81,20 @@ struct PlatformDetailSnapshot {
 }
 
 struct PlatformDetailView: View {
+    nonisolated static let fundTableHeaders: [String] = [
+        "Fund",
+        "Type",
+        "Size",
+        "Value",
+        "Invested",
+        "Unrealized",
+        "Realized",
+        "Realized APY",
+        "Liquid APY",
+        "Entries",
+    ]
+    nonisolated static let fundTableMinWidth: CGFloat = 1020
+
     let platform: String
     private var store: FundDataStore { .shared }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -235,7 +252,7 @@ struct PlatformDetailView: View {
             StatBox(label: "Dividends", value: formatCurrency(snapshot.totalDividends), color: snapshot.totalDividends > 0 ? .mint : .textMuted, trend: snapshot.totalDividends > 0 ? .inflow : .neutral)
             StatBox(label: "Expenses", value: formatCurrency(snapshot.totalExpenses), color: snapshot.totalExpenses > 0 ? .destructiveText : .textMuted, trend: snapshot.totalExpenses > 0 ? .outflow : .neutral)
             StatBox(label: "Interest", value: formatCurrency(snapshot.totalInterest), color: snapshot.totalInterest > 0 ? .mint : .textMuted, trend: snapshot.totalInterest > 0 ? .inflow : .neutral)
-            StatBox(label: "Funds", value: "\(snapshot.activeSummaries.count) / \(snapshot.closedSummaries.count)")
+            StatBox(label: "Funds", value: snapshot.fundsSummaryText)
         }
     }
 
@@ -249,19 +266,19 @@ struct PlatformDetailView: View {
                 .sectionHeading()
 
             ScrollView(.horizontal, showsIndicators: true) {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 Grid(horizontalSpacing: 8) {
                     GridRow {
-                        Text("Fund").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Type").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Size").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Value").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Invested").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Unrealized").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("R.APY").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("L.APY").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Entries").frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Fund").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Type").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Size").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Value").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Invested").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Unrealized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Realized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text("Realized APY").lineLimit(1).frame(minWidth: 90, maxWidth: .infinity, alignment: .trailing)
+                        Text("Liquid APY").lineLimit(1).frame(minWidth: 85, maxWidth: .infinity, alignment: .trailing)
+                        Text("Entries").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
@@ -307,12 +324,14 @@ struct PlatformDetailView: View {
                                 TrendTableCell(
                                     value: formatPercentSigned(s.effectiveRealizedAPY),
                                     color: Color.gain(s.effectiveRealizedAPY, includingZero: false),
-                                    trend: MetricTrend.forValue(s.effectiveRealizedAPY)
+                                    trend: MetricTrend.forValue(s.effectiveRealizedAPY),
+                                    minWidth: 90
                                 )
                                 TrendTableCell(
                                     value: formatPercentSigned(s.effectiveLiquidAPY),
                                     color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
-                                    trend: MetricTrend.forValue(s.effectiveLiquidAPY)
+                                    trend: MetricTrend.forValue(s.effectiveLiquidAPY),
+                                    minWidth: 85
                                 )
                                 Text("\(s.fund.entries.count)").foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -325,7 +344,7 @@ struct PlatformDetailView: View {
                         .background(Color.bgCard)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain) // Full-row fund table button
                     .onHover { hovering in
                         #if os(macOS)
                         if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -336,7 +355,7 @@ struct PlatformDetailView: View {
                     Divider().background(Color.bgInput)
                 }
             }
-            .frame(minWidth: 960, alignment: .leading)
+            .frame(minWidth: Self.fundTableMinWidth, alignment: .leading)
             }
             .clipShape(.rect(cornerRadius: 8))
         }
@@ -372,50 +391,51 @@ struct PlatformDetailView: View {
                 .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
-            ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
-                NavigationLink(value: FundDestination(fundId: s.fund.id)) {
-                    VStack(spacing: 6) {
-                        HStack {
-                            CategoryBadge(category: s.fund.config.category, size: 10)
-                            Text(s.fund.ticker.uppercased())
-                                .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
-                            Text(s.features.label)
-                                .font(.caption2).foregroundStyle(.textMuted)
-                            if s.fund.config.status == .closed {
-                                Text("Closed").font(.caption2)
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Color.bgInput, in: .rect(cornerRadius: 3))
-                                    .foregroundStyle(.textMuted)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
+                    NavigationLink(value: FundDestination(fundId: s.fund.id)) {
+                        VStack(spacing: 6) {
+                            HStack {
+                                CategoryBadge(category: s.fund.config.category, size: 10)
+                                Text(s.fund.ticker.uppercased())
+                                    .font(.callout).fontWeight(.semibold).foregroundStyle(.textPrimary)
+                                Text(s.features.label)
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                if s.fund.config.status == .closed {
+                                    Text("Closed").font(.caption2)
+                                        .padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Color.bgInput, in: .rect(cornerRadius: 3))
+                                        .foregroundStyle(.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2).foregroundStyle(.textMuted)
+                                    .accessibilityHidden(true)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption2).foregroundStyle(.textMuted)
-                                .accessibilityHidden(true)
-                        }
 
-                        let miniStatColumns = dynamicTypeSize.isAccessibilitySize
-                            ? [GridItem(.flexible())]
-                            : [GridItem(.flexible()), GridItem(.flexible())]
-                        LazyVGrid(columns: miniStatColumns, spacing: 4) {
-                            fundMiniStat("Value", formatCurrency(s.currentValue))
-                            fundMiniStat("Unrealized", formatCurrencySigned(s.unrealizedGains),
-                                         color: Color.gain(s.unrealizedGains),
-                                         trend: MetricTrend.forValue(s.unrealizedGains))
-                            fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
-                                         color: Color.gain(s.effectiveRealized, includingZero: false),
-                                         trend: MetricTrend.forValue(s.effectiveRealized))
-                            fundMiniStat("L.APY", formatPercentSigned(s.effectiveLiquidAPY),
-                                         color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
-                                         trend: MetricTrend.forValue(s.effectiveLiquidAPY),
-                                         accessibilityLabel: "Liquid APY")
+                            let miniStatColumns = dynamicTypeSize.isAccessibilitySize
+                                ? [GridItem(.flexible())]
+                                : [GridItem(.flexible()), GridItem(.flexible())]
+                            LazyVGrid(columns: miniStatColumns, spacing: 4) {
+                                fundMiniStat("Value", formatCurrency(s.currentValue))
+                                fundMiniStat("Unrealized", formatCurrencySigned(s.unrealizedGains),
+                                             color: Color.gain(s.unrealizedGains),
+                                             trend: MetricTrend.forValue(s.unrealizedGains))
+                                fundMiniStat("Realized", formatCurrencySigned(s.effectiveRealized),
+                                             color: Color.gain(s.effectiveRealized, includingZero: false),
+                                             trend: MetricTrend.forValue(s.effectiveRealized))
+                                fundMiniStat("Liquid APY", formatPercentSigned(s.effectiveLiquidAPY),
+                                             color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
+                                             trend: MetricTrend.forValue(s.effectiveLiquidAPY))
+                            }
                         }
+                        .padding(12)
+                        .background(Color.bgCard)
+                        .clipShape(.rect(cornerRadius: 10))
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(12)
-                    .background(Color.bgCard)
-                    .clipShape(.rect(cornerRadius: 10))
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain) // Full-surface fund card link
                 }
-                .buttonStyle(.plain)
             }
         }
     }
@@ -423,8 +443,14 @@ struct PlatformDetailView: View {
     @ViewBuilder
     private func fundMiniStat(_ label: String, _ value: String, color: Color = .textPrimary, trend: MetricTrend = .neutral, accessibilityLabel: String? = nil) -> some View {
         let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
         VStack(spacing: 1) {
-            Text(label).font(.caption2).foregroundStyle(.textMuted)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.textMuted)
+                .lineLimit(isAccessibility ? nil : 1)
+                .minimumScaleFactor(isAccessibility ? 1.0 : 0.85)
+                .fixedSize(horizontal: false, vertical: isAccessibility)
             HStack(spacing: 2) {
                 if let symbolName = trend.symbolName {
                     Image(systemName: symbolName)

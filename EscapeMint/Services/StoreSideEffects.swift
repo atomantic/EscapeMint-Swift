@@ -59,7 +59,14 @@ extension FundDataStore {
         #if os(macOS)
         addRecomputeObserver { context in
             StoreDockBadge.update(
-                actionableCount: context.actionableCount,
+                actionableFunds: context.actionableFunds,
+                locked: AuthManager.shared.isEnabled
+            )
+        }
+        DismissedAlertsStore.shared.onChange = { [weak self] _ in
+            guard let self, self.isLoaded else { return }
+            StoreDockBadge.update(
+                actionableFunds: self.actionableFunds,
                 locked: AuthManager.shared.isEnabled
             )
         }

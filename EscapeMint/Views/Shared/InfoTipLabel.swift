@@ -42,7 +42,7 @@ struct InfoTipLabel: View {
                     .foregroundStyle(.textMuted)
                     .minAccessibleTarget()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain) // .minAccessibleTarget() applied
             .accessibilityLabel("More information about \(label)")
             .accessibilityHint("Shows help for \(label)")
             #if os(macOS)
@@ -58,6 +58,7 @@ struct InfoTipLabel: View {
 // MARK: - DCA Help Text
 
 enum DCAHelp {
+    static let initialCash = "Starting cash available at the beginning of the backtest for DCA purchases and earning cash yield."
     static let targetApy = "The annual percentage yield you're targeting. The system compares current performance against this to determine buy/sell recommendations."
     static let interval = "How many days between each DCA action. 7 = weekly, 14 = biweekly, 30 = monthly."
     static let minDCA = "Amount to invest when the asset is performing at or above your target APY."

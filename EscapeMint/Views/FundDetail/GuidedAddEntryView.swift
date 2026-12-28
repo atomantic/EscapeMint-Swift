@@ -61,7 +61,8 @@ struct GuidedAddEntryContent: View {
                     ),
                     currentEquity: model.currentEquity,
                     projectedCashBalanceAfter: model.projectedCashBalanceAfter,
-                    withdrawalIsTooLarge: model.withdrawalIsTooLarge
+                    withdrawalIsTooLarge: model.withdrawalIsTooLarge,
+                    amountValidationError: model.step2AmountValidationError
                 )
             default:
                 GuidedStep3(
@@ -69,6 +70,9 @@ struct GuidedAddEntryContent: View {
                     showShares: model.equityInput == .shares_price,
                     exitedPosition: model.isFullExit,
                     withdrawalIsTooLarge: model.withdrawalIsTooLarge,
+                    amountValidationError: model.tradeAmountValidationError,
+                    equityBeforeValidationError: model.equityValidationError,
+                    equityAfterValidationError: model.equityAfterValidationError,
                     date: $model.date,
                     action: $model.action,
                     actualAmount: $model.amount,
@@ -463,6 +467,7 @@ private struct GuidedStep2: View {
     let currentEquity: Double
     let projectedCashBalanceAfter: Double?
     let withdrawalIsTooLarge: Bool
+    let amountValidationError: String?
 
     // Scale the recommendation headline with Dynamic Type (anchored to .title).
     @ScaledMetric(relativeTo: .title) private var recAmountSize: CGFloat = 28
@@ -506,7 +511,8 @@ private struct GuidedStep2: View {
 
                     BigDollarInput(
                         text: $actualAmount,
-                        accessibilityLabel: "Actual amount ($)"
+                        accessibilityLabel: "Actual amount ($)",
+                        externalError: amountValidationError
                     )
                         .opacity(actualAction == .HOLD ? 0.4 : 1)
                         .disabled(actualAction == .HOLD)
@@ -672,6 +678,9 @@ private struct GuidedStep3: View {
     let showShares: Bool
     let exitedPosition: Bool
     let withdrawalIsTooLarge: Bool
+    let amountValidationError: String?
+    let equityBeforeValidationError: String?
+    let equityAfterValidationError: String?
     @Binding var date: Date
     @Binding var action: FundAction
     @Binding var actualAmount: String
@@ -777,7 +786,13 @@ private struct GuidedStep3: View {
             actionRow
             if action != .HOLD {
                 Divider()
-                NumericFieldRow(label: "Amount ($)", placeholder: "0.00", text: $actualAmount)
+                NumericFieldRow(
+                    label: "Amount ($)",
+                    placeholder: "0.00",
+                    text: $actualAmount,
+                    allowNegative: isCash,
+                    externalError: amountValidationError
+                )
                     .focused($focusedField, equals: .amount)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -787,7 +802,13 @@ private struct GuidedStep3: View {
                 }
             }
             Divider()
-            NumericFieldRow(label: isCash ? "Cash Balance Before ($)" : "Equity before ($)", placeholder: "0.00", text: $equityBefore)
+            NumericFieldRow(
+                label: isCash ? "Cash Balance Before ($)" : "Equity before ($)",
+                placeholder: "0.00",
+                text: $equityBefore,
+                allowNegative: false,
+                externalError: equityBeforeValidationError
+            )
                 .focused($focusedField, equals: .equityBefore)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -865,7 +886,13 @@ private struct GuidedStep3: View {
                 color: .destructiveText
             )
         } else {
-            NumericFieldRow(label: isCash ? "Cash Balance After ($)" : "Equity after ($)", placeholder: "0.00", text: $equityAfter)
+            NumericFieldRow(
+                label: isCash ? "Cash Balance After ($)" : "Equity after ($)",
+                placeholder: "0.00",
+                text: $equityAfter,
+                allowNegative: false,
+                externalError: equityAfterValidationError
+            )
                 .focused($focusedField, equals: .equityAfter)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
