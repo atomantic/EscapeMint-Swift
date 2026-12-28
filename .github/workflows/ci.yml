@@ -21,47 +21,90 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    env:
+      SHELLCHECK_VERSION: "v0.12.0"
+      SHELLCHECK_SHA256: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+      SWIFTLINT_VERSION: "0.65.1"
+      SWIFTLINT_SHA256: "caeed6f4a679c35539ffaf124f6c4ab4a8416917f7d8796279dc52b74026059d"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Cache pinned linter archives
+        id: linters-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-archives
+          key: ${{ runner.os }}-${{ runner.arch }}-linter-archives-sc-${{ env.SHELLCHECK_VERSION }}-${{ env.SHELLCHECK_SHA256 }}-al-${{ env.ACTIONLINT_VERSION }}-${{ env.ACTIONLINT_SHA256 }}-sl-${{ env.SWIFTLINT_VERSION }}-${{ env.SWIFTLINT_SHA256 }}
+
       - name: Install pinned linters
         env:
-          SHELLCHECK_VERSION: "v0.12.0"
-          SHELLCHECK_SHA256: "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754"
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-          SWIFTLINT_VERSION: "0.65.1"
-          SWIFTLINT_SHA256: "caeed6f4a679c35539ffaf124f6c4ab4a8416917f7d8796279dc52b74026059d"
+          CACHE_HIT: ${{ steps.linters-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
 
+          archive_dir="${RUNNER_TEMP}/lint-archives"
           bin_dir="${RUNNER_TEMP}/lint-bin"
           work_dir="$(mktemp -d "${RUNNER_TEMP}/lint-dl.XXXXXX")"
+          trap 'rm -rf "$work_dir"' EXIT
+
+          if [[ "$CACHE_HIT" != "true" || -L "$archive_dir" || ( -e "$archive_dir" && ! -d "$archive_dir" ) ]]; then
+            rm -rf "$archive_dir"
+          fi
+          mkdir -p "$archive_dir"
+          rm -rf "$bin_dir"
           mkdir -p "$bin_dir"
 
-          sc_archive="${work_dir}/shellcheck.tar.xz"
-          curl --fail --location --retry 3 --output "$sc_archive" \
+          ensure_archive() {
+            local archive="$1"
+            local expected_sha256="$2"
+            local url="$3"
+
+            if [[ -f "$archive" && ! -L "$archive" ]] && printf '%s  %s\n' "$expected_sha256" "$archive" | sha256sum --check --status; then
+              echo "${archive}: OK (cached)"
+              return 0
+            fi
+
+            if [[ -e "$archive" || -L "$archive" ]]; then
+              echo "::warning::Cached archive ${archive} failed integrity check; re-downloading." >&2
+              rm -rf "$archive"
+            fi
+
+            local tmp_archive="${work_dir}/${archive##*/}.dl"
+            curl --fail --location --retry 3 --output "$tmp_archive" "$url"
+            printf '%s  %s\n' "$expected_sha256" "$tmp_archive" | sha256sum --check
+            mv -f "$tmp_archive" "$archive"
+          }
+
+          sc_archive="${archive_dir}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          ensure_archive "$sc_archive" "$SHELLCHECK_SHA256" \
             "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
-          printf '%s  %s\n' "$SHELLCHECK_SHA256" "$sc_archive" | sha256sum --check
           tar -xJf "$sc_archive" -C "$work_dir"
           install -m 0755 "${work_dir}/shellcheck-${SHELLCHECK_VERSION}/shellcheck" "${bin_dir}/shellcheck"
 
-          al_archive="${work_dir}/actionlint.tar.gz"
-          curl --fail --location --retry 3 --output "$al_archive" \
+          al_archive="${archive_dir}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          ensure_archive "$al_archive" "$ACTIONLINT_SHA256" \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$al_archive" | sha256sum --check
-          tar -xzf "$al_archive" -C "$bin_dir" actionlint
-          chmod 0755 "${bin_dir}/actionlint"
+          tar -xzf "$al_archive" -C "$work_dir" actionlint
+          install -m 0755 "${work_dir}/actionlint" "${bin_dir}/actionlint"
 
-          sl_archive="${work_dir}/swiftlint.zip"
-          curl --fail --location --retry 3 --output "$sl_archive" \
+          sl_archive="${archive_dir}/swiftlint_${SWIFTLINT_VERSION}_linux_amd64.zip"
+          ensure_archive "$sl_archive" "$SWIFTLINT_SHA256" \
             "https://github.com/realm/SwiftLint/releases/download/${SWIFTLINT_VERSION}/swiftlint_linux_amd64.zip"
-          printf '%s  %s\n' "$SWIFTLINT_SHA256" "$sl_archive" | sha256sum --check
           unzip -q "$sl_archive" swiftlint-static -d "$work_dir"
           install -m 0755 "${work_dir}/swiftlint-static" "${bin_dir}/swiftlint"
+
+          for tool in shellcheck actionlint swiftlint; do
+            bin="${bin_dir}/${tool}"
+            if [[ ! -f "$bin" || -L "$bin" || ! -x "$bin" ]]; then
+              echo "::error::Expected regular executable linter binary at ${bin}" >&2
+              exit 1
+            fi
+          done
 
           echo "$bin_dir" >> "$GITHUB_PATH"
 
