@@ -433,4 +433,257 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(model.price, "100.00")
         XCTAssertEqual(model.equity, "1000.00")
     }
+
+    // MARK: - Derivatives Entry Form Mode
+
+    private func derivativesFund(entries: [FundEntry] = []) -> FundData {
+        let config = FundConfig(
+            fund_type: .derivatives,
+            status: .active,
+            cash_apy: 0.05,
+            manage_cash: true,
+            margin_enabled: true,
+            accumulate: false
+        )
+        return FundData(platform: "coinbase", ticker: "btc-perp", config: config, entries: entries)
+    }
+
+    func testDerivativesCreateDefaultsToQuickWithNoRecommendation() {
+        let fund = derivativesFund(entries: [
+            FundEntry(date: "2026-01-01", value: 0, action: .DEPOSIT, amount: 5000, margin_available: 4000, margin_borrowed: 250)
+        ])
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+
+        XCTAssertTrue(model.isDerivatives)
+        XCTAssertFalse(model.isCash)
+        XCTAssertEqual(model.layout, .quick)
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertTrue(model.isDerivativesTradeAction)
+        XCTAssertNil(model.liveRecommendation)
+        XCTAssertEqual(model.marginAvailable, "4000.00")
+        XCTAssertEqual(model.marginBorrowed, "250.00")
+        XCTAssertFalse(model.isDirty)
+
+        // Layout switching is a no-op for derivatives.
+        model.switchLayout(toQuick: false)
+        XCTAssertEqual(model.layout, .quick)
+
+        model.refreshLiveRecommendation(applyToFields: true)
+        XCTAssertNil(model.liveRecommendation)
+
+        XCTAssertEqual(
+            EntryFormModel.derivativesActions,
+            [.BUY, .SELL, .DEPOSIT, .WITHDRAW, .FUNDING, .INTEREST, .REBATE, .FEE]
+        )
+    }
+
+    func testDerivativesCreateBuyAndSellPopulateContractsPriceAmountAndFee() throws {
+        let fund = derivativesFund()
+        let buyModel = EntryFormModel.forCreate(fund: fund)
+        buyModel.date = parseISODate("2026-02-01")
+        buyModel.action = .BUY
+        buyModel.contracts = "2.5"
+        buyModel.price = "40000.5"
+        buyModel.amount = "100001.25"
+        buyModel.fee = "12.50"
+        buyModel.deposit = "500"      // Hidden stock field must be ignored
+        buyModel.withdrawal = "100"   // Hidden stock field must be ignored
+        buyModel.notes = "Long BTC"
+
+        XCTAssertTrue(buyModel.isDirty)
+        XCTAssertTrue(buyModel.canSave)
+
+        let buyEntry = try XCTUnwrap(buyModel.buildNewEntry())
+        XCTAssertEqual(buyEntry.action, .BUY)
+        XCTAssertEqual(buyEntry.contracts ?? 0, 2.5, accuracy: 0.0001)
+        XCTAssertEqual(buyEntry.price ?? 0, 40000.5, accuracy: 0.0001)
+        XCTAssertEqual(buyEntry.amount ?? 0, 100001.25, accuracy: 0.001)
+        XCTAssertEqual(buyEntry.fee ?? 0, 12.50, accuracy: 0.001)
+        XCTAssertNil(buyEntry.expense, "Derivatives fee must write to entry.fee, not entry.expense")
+        XCTAssertNil(buyEntry.shares)
+        XCTAssertNil(buyEntry.fund_size, "Derivatives must not invoke stock computeFundSizeForEntry")
+        XCTAssertEqual(buyEntry.notes, "Long BTC", "Derivatives must not append Deposit/Withdrawal notes")
+
+        let sellModel = EntryFormModel.forCreate(fund: derivativesFund(entries: [buyEntry]))
+        sellModel.date = parseISODate("2026-02-05")
+        sellModel.action = .SELL
+        sellModel.contracts = "1.5"
+        sellModel.price = "42000"
+        sellModel.amount = "63000"
+        sellModel.fee = "7.50"
+
+        let sellEntry = try XCTUnwrap(sellModel.buildNewEntry())
+        XCTAssertEqual(sellEntry.action, .SELL)
+        XCTAssertEqual(sellEntry.contracts ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(sellEntry.price ?? 0, 42000, accuracy: 0.0001)
+        XCTAssertEqual(sellEntry.amount ?? 0, 63000, accuracy: 0.001)
+        XCTAssertEqual(sellEntry.fee ?? 0, 7.50, accuracy: 0.001)
+        XCTAssertNil(sellEntry.expense)
+
+        // Verify DerivativesAccumulator reflects saved contracts, price, and fees immediately.
+        var acc = DerivativesAccumulator()
+        acc.apply(FundEntry(date: "2026-01-31", value: 0, action: .DEPOSIT, amount: 50000))
+        acc.apply(buyEntry)
+        acc.apply(sellEntry)
+        XCTAssertEqual(acc.position, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(acc.cumFees, 20.0, accuracy: 0.001)
+        XCTAssertEqual(acc.lastTradePrice, 42000, accuracy: 0.001)
+    }
+
+    func testDerivativesNonTradeActionsPreserveSignedAmountsAndUpdateAccumulator() throws {
+        let fund = derivativesFund()
+        let cases: [(FundAction, String, Double)] = [
+            (.DEPOSIT, "10000", 10000),
+            (.WITHDRAW, "1500", 1500),
+            (.FUNDING, "-45.25", -45.25),
+            (.INTEREST, "12.50", 12.50),
+            (.REBATE, "-3.10", -3.10),
+            (.FEE, "8.00", 8.00),
+        ]
+
+        var acc = DerivativesAccumulator()
+        for (index, (action, amountText, expectedAmount)) in cases.enumerated() {
+            let model = EntryFormModel.forCreate(fund: fund)
+            model.date = parseISODate(String(format: "2026-02-%02d", index + 1))
+            model.action = action
+            model.amount = amountText
+            // Stale trade values must not be written for non-trade actions.
+            model.contracts = "5"
+            model.price = "50000"
+            model.fee = "9.99"
+
+            XCTAssertFalse(model.isDerivativesTradeAction)
+            XCTAssertTrue(model.canSave)
+
+            let entry = try XCTUnwrap(model.buildNewEntry())
+            XCTAssertEqual(entry.action, action)
+            XCTAssertEqual(entry.amount ?? 0, expectedAmount, accuracy: 0.001)
+            XCTAssertNil(entry.contracts)
+            XCTAssertNil(entry.price)
+            XCTAssertNil(entry.fee)
+            XCTAssertNil(entry.expense)
+            acc.apply(entry)
+        }
+
+        XCTAssertEqual(acc.cumFunding, -45.25, accuracy: 0.001)
+        XCTAssertEqual(acc.cumInterest, 12.50, accuracy: 0.001)
+        XCTAssertEqual(acc.cumRebates, -3.10, accuracy: 0.001)
+        XCTAssertEqual(acc.cumFees, 8.00, accuracy: 0.001)
+        // 10000 - 1500 - 45.25 + 12.50 - 3.10 - 8.00 = 8456.15
+        XCTAssertEqual(acc.marginBalance, 8456.15, accuracy: 0.001)
+    }
+
+    func testDerivativesEditRoundTripsFieldsAndLeavesExpenseUnchanged() throws {
+        let original = FundEntry(
+            date: "2026-02-10",
+            value: 0,
+            cash: 9500.25,
+            action: .BUY,
+            amount: 40000,
+            price: 40000,
+            expense: 99.00,
+            margin_available: 3200.50,
+            margin_borrowed: 150.00,
+            notes: "Initial fill",
+            contracts: 1.25,
+            liquidation_price: 28500.75,
+            unrealized_pnl: -120.40,
+            margin_locked: 4000.00,
+            fee: 14.25
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+
+        XCTAssertTrue(model.isDerivatives)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertEqual(model.contracts, "1.25")
+        XCTAssertEqual(model.price, "40000")
+        XCTAssertEqual(model.amount, "40000")
+        XCTAssertEqual(model.fee, "14.25")
+        XCTAssertEqual(model.cashOverride, "9500.25")
+        XCTAssertEqual(model.unrealizedPnl, "-120.40")
+        XCTAssertEqual(model.marginLocked, "4000")
+        XCTAssertEqual(model.liquidationPrice, "28500.75")
+        XCTAssertEqual(model.marginAvailable, "3200.50")
+        XCTAssertEqual(model.marginBorrowed, "150")
+        XCTAssertEqual(model.notes, "Initial fill")
+
+        // Modify fields and verify dirty tracking + save.
+        model.contracts = "1.5"
+        model.fee = "16.00"
+        model.unrealizedPnl = "250.50"
+        XCTAssertTrue(model.isDirty)
+
+        let edited = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(edited.action, .BUY)
+        XCTAssertEqual(edited.contracts ?? 0, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(edited.price ?? 0, 40000, accuracy: 0.0001)
+        XCTAssertEqual(edited.amount ?? 0, 40000, accuracy: 0.001)
+        XCTAssertEqual(edited.fee ?? 0, 16.00, accuracy: 0.001)
+        XCTAssertEqual(edited.expense ?? 0, 99.00, accuracy: 0.001, "Editing derivatives must leave entry.expense unchanged")
+        XCTAssertEqual(edited.cash ?? 0, 9500.25, accuracy: 0.001)
+        XCTAssertEqual(edited.unrealized_pnl ?? 0, 250.50, accuracy: 0.001)
+        XCTAssertEqual(edited.margin_locked ?? 0, 4000.00, accuracy: 0.001)
+        XCTAssertEqual(edited.liquidation_price ?? 0, 28500.75, accuracy: 0.0001)
+        XCTAssertEqual(edited.margin_available ?? 0, 3200.50, accuracy: 0.001)
+        XCTAssertEqual(edited.margin_borrowed ?? 0, 150.00, accuracy: 0.001)
+        XCTAssertEqual(edited.notes, "Initial fill")
+    }
+
+    func testDerivativesActionSwitchingAndValidation() throws {
+        let original = FundEntry(
+            date: "2026-02-10",
+            value: 0,
+            action: .BUY,
+            amount: 1000,
+            price: 500,
+            contracts: 2,
+            fee: 3.50
+        )
+        let model = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+
+        // Invalid contracts blocks Save while action is BUY.
+        model.contracts = "bad"
+        XCTAssertFalse(model.canSave)
+
+        // Switching to a non-trade action deactivates contracts/price/fee so hidden invalid input does not block Save.
+        model.action = .FUNDING
+        model.amount = "-12.75"
+        XCTAssertFalse(model.isDerivativesTradeAction)
+        XCTAssertTrue(model.canSave)
+
+        let switched = try XCTUnwrap(model.buildEditedEntry())
+        XCTAssertEqual(switched.action, .FUNDING)
+        XCTAssertEqual(switched.amount ?? 0, -12.75, accuracy: 0.001)
+        XCTAssertNil(switched.contracts)
+        XCTAssertNil(switched.price)
+        XCTAssertNil(switched.fee)
+
+        // Switching back to SELL re-activates contracts validation.
+        model.action = .SELL
+        XCTAssertTrue(model.isDerivativesTradeAction)
+        XCTAssertFalse(model.canSave)
+
+        model.contracts = "2"
+        XCTAssertTrue(model.canSave)
+
+        // Invalid optional override fields surface in invalidOptionalFieldNames and block Save.
+        model.liquidationPrice = "not-a-number"
+        model.unrealizedPnl = "oops"
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.invalidOptionalFieldNames, ["Unrealized P&L ($)", "Liquidation Price ($)"])
+        XCTAssertNotNil(model.collapsedOptionalValidationMessage)
+    }
 }

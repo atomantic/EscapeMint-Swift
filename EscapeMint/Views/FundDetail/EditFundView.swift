@@ -237,7 +237,7 @@ struct EditFundView: View {
             dcaTipField("Dollar decimals", tip: "Number of decimal places for dollar values. Use 5 for low-price crypto like DOGE ($0.09424).", text: $dollarDecimals, placeholder: "2", kind: .dollarDecimals)
         }
 
-        if !isCashFund(fund.config.fund_type) {
+        if features.supportsShares {
             Section {
                 Picker("Equity input", selection: $equityInput) {
                     Text("Direct (enter portfolio value)").tag(EquityInputMethod.direct)

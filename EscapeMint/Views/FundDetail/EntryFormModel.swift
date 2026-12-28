@@ -39,12 +39,18 @@ final class EntryFormModel {
     var date: Date = Date()
     var action: FundAction = .BUY
 
+    /// Actions supported by `DerivativesAccumulator.apply` in canonical order.
+    static let derivativesActions: [FundAction] = [
+        .BUY, .SELL, .DEPOSIT, .WITHDRAW, .FUNDING, .INTEREST, .REBATE, .FEE,
+    ]
+
     /// Pre-action equity (trading funds) or pre-action cash balance (cash funds).
     var equity: String = ""
     /// Unsigned trade/cash amount in trading & Guided cash layouts; signed (`+` deposit, `-` withdraw)
-    /// in Quick & Edit cash layouts.
+    /// in Quick & Edit cash layouts; signed for derivatives `FUNDING`/`INTEREST`/`REBATE`.
     var amount: String = ""
     var shares: String = ""
+    var contracts: String = ""
     var price: String = ""
 
     /// Guided Step 1 shares-price input.
@@ -68,6 +74,11 @@ final class EntryFormModel {
     var fee: String = ""
     var marginAvailable: String = ""
     var marginBorrowed: String = ""
+    /// Optional derivatives override fields.
+    var cashOverride: String = ""
+    var unrealizedPnl: String = ""
+    var marginLocked: String = ""
+    var liquidationPrice: String = ""
     /// Only used in Edit mode for trading funds (never rendered or read during create).
     var fundSizeText: String = ""
     var notes: String = ""
@@ -86,6 +97,7 @@ final class EntryFormModel {
         var equity: String
         var amount: String
         var shares: String
+        var contracts: String
         var price: String
         var sharesForDca: String
         var exitedPosition: Bool
@@ -96,6 +108,10 @@ final class EntryFormModel {
         var fee: String
         var marginAvailable: String
         var marginBorrowed: String
+        var cashOverride: String
+        var unrealizedPnl: String
+        var marginLocked: String
+        var liquidationPrice: String
         var fundSizeText: String
         var notes: String
     }
@@ -109,6 +125,7 @@ final class EntryFormModel {
             equity: equity,
             amount: amount,
             shares: shares,
+            contracts: contracts,
             price: price,
             sharesForDca: sharesForDca,
             exitedPosition: exitedPosition,
@@ -119,6 +136,10 @@ final class EntryFormModel {
             fee: fee,
             marginAvailable: marginAvailable,
             marginBorrowed: marginBorrowed,
+            cashOverride: cashOverride,
+            unrealizedPnl: unrealizedPnl,
+            marginLocked: marginLocked,
+            liquidationPrice: liquidationPrice,
             fundSizeText: fundSizeText,
             notes: notes
         )
@@ -166,16 +187,17 @@ final class EntryFormModel {
         externalCashAvailable: Double? = nil,
         startInQuickLayout: Bool = false
     ) -> EntryFormModel {
-        EntryFormModel(
+        let fundType = fund.config.fund_type ?? .stock
+        return EntryFormModel(
             fundId: fund.id,
             platform: fund.platform,
             ticker: fund.ticker,
-            fundType: fund.config.fund_type ?? .stock,
+            fundType: fundType,
             fundConfig: fund.config,
             existingEntries: fund.entries,
             externalCashAvailable: externalCashAvailable,
             mode: .create,
-            layout: startInQuickLayout ? .quick : .guided
+            layout: (startInQuickLayout || fundType == .derivatives) ? .quick : .guided
         )
     }
 
@@ -205,6 +227,8 @@ final class EntryFormModel {
     // MARK: - Derived Properties
 
     var isCash: Bool { isCashFund(fundType) }
+    var isDerivatives: Bool { fundType == .derivatives }
+    var isDerivativesTradeAction: Bool { isDerivatives && (action == .BUY || action == .SELL) }
     var features: FundTypeFeatures { getFeatures(fundType) }
     var dd: Int { fundConfig.dollarDec }
     var equityInput: EquityInputMethod { fundConfig.effectiveEquityInput }
@@ -231,7 +255,7 @@ final class EntryFormModel {
 
     /// Single source of truth for "this entry fully closes the position."
     var isFullExit: Bool {
-        exitedPosition && action == .SELL && !isCash
+        exitedPosition && action == .SELL && !isCash && !isDerivatives
     }
 
     // MARK: - Field Activation
@@ -240,14 +264,22 @@ final class EntryFormModel {
     /// or unsupported fields never silently block Save, override active inputs, or clobber
     /// existing values on edit.
     private var isMarginActive: Bool { features.supportsMargin }
-    private var isSharesActive: Bool { !isCash && features.supportsShares }
-    private var isPriceActive: Bool { isSharesActive && (isEditing || layout == .quick) }
-    private var isDividendActive: Bool { !isCash && features.supportsDividends }
+    private var isContractsActive: Bool { isDerivativesTradeAction }
+    private var isSharesActive: Bool { !isCash && !isDerivatives && features.supportsShares }
+    private var isPriceActive: Bool {
+        if isDerivatives { return isDerivativesTradeAction }
+        return isSharesActive && (isEditing || layout == .quick)
+    }
+    private var isFeeActive: Bool {
+        if isDerivatives { return isDerivativesTradeAction }
+        return true
+    }
+    private var isDividendActive: Bool { !isCash && !isDerivatives && features.supportsDividends }
     private var isCashInterestActive: Bool { isCash }
-    private var isFundSizeActive: Bool { !isCash && isEditing }
-    private var isCashMovementActive: Bool { !isCash && !isEditing }
-    private var isEquityAfterActive: Bool { !isEditing && layout == .guided }
-    private var isSharesForDcaActive: Bool { !isCash && !isEditing && layout == .guided && equityInput == .shares_price }
+    private var isFundSizeActive: Bool { !isCash && !isDerivatives && isEditing }
+    private var isCashMovementActive: Bool { !isCash && !isDerivatives && !isEditing }
+    private var isEquityAfterActive: Bool { !isDerivatives && !isEditing && layout == .guided }
+    private var isSharesForDcaActive: Bool { !isCash && !isDerivatives && !isEditing && layout == .guided && equityInput == .shares_price }
 
     /// Pre-action equity (or cash balance) derived from the active inputs.
     var currentEquity: Double {
@@ -306,8 +338,25 @@ final class EntryFormModel {
     }
 
     /// Only validates fields currently active for the form's `mode`, `layout`, `isCash`,
-    /// `equityInput`, and `features` so hidden fields never silently disable Save.
+    /// `isDerivatives`, `equityInput`, and `features` so hidden fields never silently disable Save.
     private var activeNumericFields: [String] {
+        if isDerivatives {
+            var fields = [amount, cashOverride, unrealizedPnl, marginLocked, liquidationPrice]
+            if isContractsActive {
+                fields.append(contracts)
+            }
+            if isPriceActive {
+                fields.append(price)
+            }
+            if isFeeActive {
+                fields.append(fee)
+            }
+            if isMarginActive {
+                fields += [marginAvailable, marginBorrowed]
+            }
+            return fields
+        }
+
         var fields = [equity, amount, fee]
         if isMarginActive {
             fields += [marginAvailable, marginBorrowed]
@@ -348,6 +397,15 @@ final class EntryFormModel {
                 checks.append(("Interest Earned ($)", cashInterest))
             }
             checks.append(("Fee ($)", fee))
+            if isMarginActive {
+                checks.append(("Margin Available ($)", marginAvailable))
+                checks.append(("Margin Borrowed ($)", marginBorrowed))
+            }
+        } else if isDerivatives {
+            checks.append(("Margin Balance Override ($)", cashOverride))
+            checks.append(("Unrealized P&L ($)", unrealizedPnl))
+            checks.append(("Margin Locked ($)", marginLocked))
+            checks.append(("Liquidation Price ($)", liquidationPrice))
             if isMarginActive {
                 checks.append(("Margin Available ($)", marginAvailable))
                 checks.append(("Margin Borrowed ($)", marginBorrowed))
@@ -468,6 +526,9 @@ final class EntryFormModel {
             equity = formatDecimal(lastBalance)
             action = .DEPOSIT
             liveRecommendation = nil
+        } else if isDerivatives {
+            action = .BUY
+            liveRecommendation = nil
         } else {
             let prefilled = prefilledEquityValue(for: existingEntries)
             equity = formatDecimal(prefilled)
@@ -493,6 +554,22 @@ final class EntryFormModel {
 
     private func seedForEdit(_ entry: FundEntry) {
         date = parseISODate(entry.date)
+        if isDerivatives {
+            action = entry.action ?? .BUY
+            amount = cleanNum(entry.amount)
+            contracts = cleanShares(entry.contracts)
+            price = cleanShares(entry.price)
+            fee = cleanNum(entry.fee)
+            cashOverride = cleanNum(entry.cash)
+            unrealizedPnl = cleanNum(entry.unrealized_pnl)
+            marginLocked = cleanNum(entry.margin_locked)
+            liquidationPrice = cleanShares(entry.liquidation_price)
+            marginAvailable = cleanNum(entry.margin_available)
+            marginBorrowed = cleanNum(entry.margin_borrowed)
+            notes = entry.notes ?? ""
+            return
+        }
+
         action = entry.action ?? .HOLD
         if isCash {
             let postBalance = entry.cashFundBalance
@@ -542,6 +619,7 @@ final class EntryFormModel {
 
     /// Switch between Guided and Quick layouts while preserving all user-entered fields.
     func switchLayout(toQuick: Bool) {
+        guard !isDerivatives else { return }
         let target: EntryFormLayout = toQuick ? .quick : .guided
         guard layout != target else { return }
 
@@ -611,9 +689,9 @@ final class EntryFormModel {
     }
 
     /// Recomputes `liveRecommendation` via `recommendationForLiveEquity` for trading funds,
-    /// regardless of `isDueForAction`. Always `nil` for cash funds.
+    /// regardless of `isDueForAction`. Always `nil` for cash and derivatives funds.
     func refreshLiveRecommendation(applyToFields: Bool = false) {
-        guard !isCash else {
+        guard !isCash && !isDerivatives else {
             liveRecommendation = nil
             return
         }
@@ -779,6 +857,40 @@ final class EntryFormModel {
             return entry
         }
 
+        if isDerivatives {
+            var entry = FundEntry(date: dateStr, value: 0, action: action)
+            let amt = roundCurrency(parseFormulaValue(amount))
+            if amt != 0 { entry.amount = amt }
+            if isContractsActive {
+                let c = parseFormulaValue(contracts)
+                if c != 0 { entry.contracts = c }
+            }
+            if isPriceActive {
+                let p = parseFormulaValue(price)
+                if p != 0 { entry.price = p }
+            }
+            if isFeeActive {
+                let f = roundCurrency(parseFormulaValue(fee))
+                if f != 0 { entry.fee = f }
+            }
+            let cashVal = roundCurrency(parseFormulaValue(cashOverride))
+            if cashVal != 0 { entry.cash = cashVal }
+            let upnl = roundCurrency(parseFormulaValue(unrealizedPnl))
+            if upnl != 0 { entry.unrealized_pnl = upnl }
+            let ml = roundCurrency(parseFormulaValue(marginLocked))
+            if ml != 0 { entry.margin_locked = ml }
+            let lp = parseFormulaValue(liquidationPrice)
+            if lp != 0 { entry.liquidation_price = lp }
+            if isMarginActive {
+                let ma = roundCurrency(parseFormulaValue(marginAvailable))
+                if ma != 0 { entry.margin_available = ma }
+                let mb = roundCurrency(parseFormulaValue(marginBorrowed))
+                if mb != 0 { entry.margin_borrowed = mb }
+            }
+            if !notes.isEmpty { entry.notes = notes }
+            return entry
+        }
+
         let amt = roundCurrency(parseFormulaValue(amount))
         var parsedShares = isSharesActive ? parseFormulaValue(shares) : 0
         let fullExit = isFullExit && amt > 0
@@ -854,6 +966,46 @@ final class EntryFormModel {
         let noteText = notesOverride ?? notes
         var updated = original
         updated.date = isoDateFormatter.string(from: date)
+
+        if isDerivatives {
+            updated.action = action
+            let amt = roundCurrency(parseFormulaValue(amtText))
+            updated.amount = amt != 0 ? amt : nil
+            if isContractsActive {
+                let c = parseFormulaValue(contracts)
+                updated.contracts = c != 0 ? c : nil
+            } else {
+                updated.contracts = nil
+            }
+            if isPriceActive {
+                let p = parseFormulaValue(price)
+                updated.price = p != 0 ? p : nil
+            } else {
+                updated.price = nil
+            }
+            if isFeeActive {
+                let f = roundCurrency(parseFormulaValue(fee))
+                updated.fee = f != 0 ? f : nil
+            } else {
+                updated.fee = nil
+            }
+            let cashVal = roundCurrency(parseFormulaValue(cashOverride))
+            updated.cash = cashVal != 0 ? cashVal : nil
+            let upnl = roundCurrency(parseFormulaValue(unrealizedPnl))
+            updated.unrealized_pnl = upnl != 0 ? upnl : nil
+            let ml = roundCurrency(parseFormulaValue(marginLocked))
+            updated.margin_locked = ml != 0 ? ml : nil
+            let lp = parseFormulaValue(liquidationPrice)
+            updated.liquidation_price = lp != 0 ? lp : nil
+            if isMarginActive {
+                let mav = roundCurrency(parseFormulaValue(marginAvailable))
+                updated.margin_available = mav != 0 ? mav : nil
+                let mbr = roundCurrency(parseFormulaValue(marginBorrowed))
+                updated.margin_borrowed = mbr != 0 ? mbr : nil
+            }
+            updated.notes = noteText.isEmpty ? nil : noteText
+            return updated
+        }
 
         if isCash {
             guard let cashEntry = validatedCashEntry(amountOverride: amtText) else { return nil }

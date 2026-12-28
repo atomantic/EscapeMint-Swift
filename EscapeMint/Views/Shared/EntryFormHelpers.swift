@@ -187,6 +187,109 @@ struct CashEntryFormSection: View {
     }
 }
 
+/// Shared derivatives-entry form sections used by `EntrySheetView` and `EditEntryView`.
+struct DerivativesEntryFormSection: View {
+    @Bindable var model: EntryFormModel
+    @Binding var showOptional: Bool
+    var showValidationBanner: Bool = true
+    var entrySectionHeader: String? = nil
+
+    var body: some View {
+        if showValidationBanner {
+            FormValidationBanner(
+                message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
+                actionTitle: "Expand Optional"
+            ) {
+                showOptional = true
+            }
+        }
+
+        Section {
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            Picker("Action", selection: $model.action) {
+                ForEach(EntryFormModel.derivativesActions, id: \.self) { action in
+                    Text(action.rawValue).tag(action)
+                }
+            }
+        }
+
+        Section {
+            actionRows
+        } header: {
+            if let entrySectionHeader {
+                Text(entrySectionHeader)
+                    .foregroundStyle(.mint)
+            } else {
+                Text("Action")
+            }
+        } footer: {
+            actionFooter
+        }
+
+        Section(isExpanded: $showOptional) {
+            optionalRows
+        } header: {
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
+            } label: {
+                HStack {
+                    Text("Optional")
+                    Spacer()
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
+                        .font(.caption2).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private var amountPlaceholder: String {
+        switch model.action {
+        case .BUY, .SELL: "Notional / trade amount"
+        case .DEPOSIT: "Deposit amount"
+        case .WITHDRAW: "Withdrawal amount"
+        case .FUNDING, .INTEREST, .REBATE: "+received or -paid"
+        case .FEE: "Fee amount"
+        default: "Amount"
+        }
+    }
+
+    @ViewBuilder
+    private var actionRows: some View {
+        if model.isDerivativesTradeAction {
+            NumericFieldRow(label: "Contracts", placeholder: "Number of contracts", text: $model.contracts)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per contract", text: $model.price)
+            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
+            NumericFieldRow(label: "Fee ($)", placeholder: "Broker fee", text: $model.fee, sign: "-")
+        } else {
+            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
+        }
+    }
+
+    @ViewBuilder
+    private var actionFooter: some View {
+        switch model.action {
+        case .FUNDING, .INTEREST, .REBATE:
+            Text("Positive = received, negative = paid")
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var optionalRows: some View {
+        NumericFieldRow(label: "Margin Balance Override ($)", placeholder: "Optional", text: $model.cashOverride)
+        NumericFieldRow(label: "Unrealized P&L ($)", placeholder: "Optional", text: $model.unrealizedPnl)
+        NumericFieldRow(label: "Margin Locked ($)", placeholder: "Optional", text: $model.marginLocked)
+        NumericFieldRow(label: "Liquidation Price ($)", placeholder: "Optional", text: $model.liquidationPrice)
+        if model.features.supportsMargin {
+            NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
+            NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
+        }
+        LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: $model.notes)
+    }
+}
+
 @MainActor @ViewBuilder
 func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
     features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,
