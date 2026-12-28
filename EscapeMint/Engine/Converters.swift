@@ -84,9 +84,16 @@ private let isoGregorianCalendar: Calendar = {
 /// across `@MainActor` chart/UI reads and `Task.detached` background engine jobs.
 private let isoDateFormatterLock = OSAllocatedUnfairLock()
 
+/// Parse a canonical `yyyy-MM-dd` string using an injected Gregorian calendar without acquiring
+/// `isoDateFormatterLock`. Returns `nil` for noncanonical or invalid calendar dates.
+func parseCanonicalISODate(_ dateStr: String, calendar: Calendar) -> Date? {
+    guard let (year, month, day) = parseISODateComponents(dateStr) else { return nil }
+    return calendar.date(from: DateComponents(year: year, month: month, day: day))
+}
+
 private func parseISODateOptional(_ dateStr: String) -> Date? {
-    if let (year, month, day) = parseISODateComponents(dateStr) {
-        return isoGregorianCalendar.date(from: DateComponents(year: year, month: month, day: day))
+    if let parsed = parseCanonicalISODate(dateStr, calendar: isoGregorianCalendar) {
+        return parsed
     }
     return isoDateFormatterLock.withLock {
         isoDateFormatter.date(from: dateStr)

@@ -2208,10 +2208,80 @@ final class EngineTests: XCTestCase {
             "", "not-a-date", "2025-00-10", "2025-13-01", "2025-04-31", "2025-02-30",
         ]
 
+        var localCal = Calendar(identifier: .gregorian)
+        localCal.timeZone = isoDateFormatter.timeZone
+
         for input in samples {
-            let expected = isoDateFormatter.date(from: input) ?? sentinel
             let actual = parseISODate(input, fallback: sentinel)
-            XCTAssertEqual(actual, expected, "parseISODate parity mismatch for '\(input)'")
+            if let expected = isoDateFormatter.date(from: input) {
+                if actual != expected, let parts = parseISODateComponents(input) {
+                    // In midnight-DST fall-back zones (e.g. America/Havana on 2024-11-03),
+                    // 00:00 occurs twice and Calendar vs DateFormatter may pick different folds
+                    // on the same calendar day.
+                    let comps = localCal.dateComponents([.year, .month, .day], from: actual)
+                    XCTAssertEqual(comps.year, parts.year, "year mismatch for '\(input)'")
+                    XCTAssertEqual(comps.month, parts.month, "month mismatch for '\(input)'")
+                    XCTAssertEqual(comps.day, parts.day, "day mismatch for '\(input)'")
+                } else {
+                    XCTAssertEqual(actual, expected, "parseISODate parity mismatch for '\(input)'")
+                }
+            } else if let parts = parseISODateComponents(input) {
+                // In midnight-DST spring-forward zones (e.g. America/Havana on 2024-03-10),
+                // DateFormatter returns nil because 00:00 does not exist; Calendar resolves
+                // to the first valid instant on that same calendar day.
+                XCTAssertNotEqual(actual, sentinel, "Expected valid date for '\(input)'")
+                let comps = localCal.dateComponents([.year, .month, .day], from: actual)
+                XCTAssertEqual(comps.year, parts.year, "year mismatch for '\(input)'")
+                XCTAssertEqual(comps.month, parts.month, "month mismatch for '\(input)'")
+                XCTAssertEqual(comps.day, parts.day, "day mismatch for '\(input)'")
+            } else {
+                XCTAssertEqual(actual, sentinel, "Expected fallback sentinel for '\(input)'")
+            }
+        }
+    }
+
+    func testParseCanonicalISODateMidnightDSTZones() throws {
+        // Time zones that spring forward or fall back at local midnight (00:00).
+        // On spring-forward dates local 00:00 does not exist: Calendar.date(from:) resolves
+        // to the first valid instant on that calendar day instead of returning nil.
+        let fixtures: [(zoneId: String, transitionDates: [String], regularDates: [String])] = [
+            ("America/Havana", ["2024-03-10", "2024-11-03", "2025-03-09"], ["2024-06-15", "2025-01-15"]),
+            ("America/Sao_Paulo", ["2018-11-04", "2019-02-17"], ["2024-06-15", "2025-01-15"]),
+            ("America/Santiago", ["2024-09-08", "2024-04-07"], ["2024-06-15", "2025-01-15"]),
+            ("Asia/Beirut", ["2024-03-31", "2024-10-27"], ["2024-06-15", "2025-01-15"]),
+        ]
+
+        for fixture in fixtures {
+            let timeZone = try XCTUnwrap(TimeZone(identifier: fixture.zoneId))
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd"
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = timeZone
+
+            for dateStr in fixture.transitionDates {
+                let parsed = try XCTUnwrap(
+                    parseCanonicalISODate(dateStr, calendar: calendar),
+                    "Expected valid date for \(dateStr) in \(fixture.zoneId)"
+                )
+                let components = calendar.dateComponents([.year, .month, .day], from: parsed)
+                let expectedParts = try XCTUnwrap(parseISODateComponents(dateStr))
+                XCTAssertEqual(components.year, expectedParts.year, "\(fixture.zoneId) \(dateStr) year")
+                XCTAssertEqual(components.month, expectedParts.month, "\(fixture.zoneId) \(dateStr) month")
+                XCTAssertEqual(components.day, expectedParts.day, "\(fixture.zoneId) \(dateStr) day")
+            }
+
+            for dateStr in fixture.regularDates {
+                let parsed = parseCanonicalISODate(dateStr, calendar: calendar)
+                let expected = formatter.date(from: dateStr)
+                XCTAssertEqual(parsed, expected, "Parity mismatch for \(dateStr) in \(fixture.zoneId)")
+            }
+
+            XCTAssertNil(parseCanonicalISODate("2025-02-29", calendar: calendar))
+            XCTAssertNil(parseCanonicalISODate("2025-1-5", calendar: calendar))
+            XCTAssertNil(parseCanonicalISODate("not-a-date", calendar: calendar))
         }
     }
 
