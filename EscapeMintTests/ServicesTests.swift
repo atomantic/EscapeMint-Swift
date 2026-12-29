@@ -1195,6 +1195,42 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(spy.indexedItems.count, 1)
     }
 
+    func testSpotlightIndexerExcludesDemoFundsInMixedPortfolioAndDeletesStaleDemoIds() {
+        let spy = SpySearchableIndex()
+        let defaults = makeIsolatedDefaults()
+        // Simulate a prior app launch that indexed both a real fund and a demo fund.
+        defaults.set(["coinbase-BTC", "coinbasetest-BTC"], forKey: "spotlightIndexedFundIds")
+        let indexer = SpotlightIndexer(index: spy, defaults: defaults)
+
+        let realBTC = spotlightFund("coinbase", "BTC")
+        let demoBTC = spotlightFund("coinbasetest", "BTC")
+        let demoETH = spotlightFund("demo-exchange", "ETH")
+
+        indexer.indexFunds([realBTC, demoBTC, demoETH])
+
+        XCTAssertEqual(spy.indexedItems.map(\.uniqueIdentifier), ["coinbase-BTC"])
+        XCTAssertEqual(spy.deletedIdentifiers, ["coinbasetest-BTC"],
+                       "Previously indexed demo identifiers must be removed on reconciliation")
+        XCTAssertEqual(defaults.stringArray(forKey: "spotlightIndexedFundIds"), ["coinbase-BTC"])
+    }
+
+    func testSpotlightIndexerDemoOnlyPortfolioIndexesNothingAndClearsStaleDemoIds() {
+        let spy = SpySearchableIndex()
+        let defaults = makeIsolatedDefaults()
+        defaults.set(["coinbasetest-BTC", "testbroker-VTI"], forKey: "spotlightIndexedFundIds")
+        let indexer = SpotlightIndexer(index: spy, defaults: defaults)
+
+        let demoBTC = spotlightFund("coinbasetest", "BTC")
+        let demoVTI = spotlightFund("testbroker", "VTI")
+
+        indexer.indexFunds([demoBTC, demoVTI])
+
+        XCTAssertTrue(spy.indexedItems.isEmpty, "Demo-only portfolio must not index any Spotlight items")
+        XCTAssertEqual(spy.indexCallCount, 0)
+        XCTAssertEqual(spy.deletedIdentifiers, ["coinbasetest-BTC", "testbroker-VTI"])
+        XCTAssertEqual(defaults.stringArray(forKey: "spotlightIndexedFundIds"), [])
+    }
+
     // MARK: - WidgetSnapshot
 
     func testWidgetSnapshotCodableRoundTrip() throws {
@@ -1493,7 +1529,7 @@ final class ServicesTests: XCTestCase {
 
         let funds: [FundData] = [
             FundData(
-                platform: "coinbasetest", ticker: "cash",
+                platform: "fidelity", ticker: "cash",
                 config: FundConfig(fund_type: .cash, status: .active, interval_days: 7, manage_cash: true, accumulate: true),
                 entries: [FundEntry(date: "2020-01-01", value: 2500, cash: 2500, action: .DEPOSIT, amount: 2500)]
             ),
@@ -1569,7 +1605,7 @@ final class ServicesTests: XCTestCase {
 
         var funds: [FundData] = [
             FundData(
-                platform: "coinbasetest", ticker: "cash",
+                platform: "fidelity", ticker: "cash",
                 config: FundConfig(fund_type: .cash, status: .active, interval_days: 7, manage_cash: true, accumulate: true),
                 entries: [FundEntry(date: "2020-01-01", value: 3000, cash: 3000, action: .DEPOSIT, amount: 3000)]
             ),
@@ -1788,6 +1824,130 @@ final class ServicesTests: XCTestCase {
         let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
         XCTAssertNil(snapshot.topPerformer)
         XCTAssertEqual(PortfolioVoiceSummary.topPerformer(snapshot), PortfolioVoiceSummary.noDataMessage)
+    }
+
+    @MainActor
+    func testWidgetSnapshotAndVoiceSummaryExcludeDemoFundsInMixedPortfolio() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-mixed-demo-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let today = "2026-02-15"
+
+        let realActive = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        let realClosed = FundData(
+            platform: "vanguard", ticker: "VTI",
+            config: FundConfig(fund_type: .stock, status: .closed, interval_days: 30, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 500),
+                FundEntry(date: "2025-06-01", value: 600, action: .SELL, amount: 600),
+            ]
+        )
+        // Demo fund with higher gain and due action — must not leak into totals, counts, topFunds, or topPerformer.
+        let demoActive = FundData(
+            platform: "coinbasetest", ticker: "SOL",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 5000, action: .HOLD),
+            ]
+        )
+        let demoClosed = FundData(
+            platform: "demo-broker", ticker: "ETH",
+            config: FundConfig(fund_type: .crypto, status: .closed, interval_days: 7, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 2000),
+                FundEntry(date: "2025-06-01", value: 3000, action: .SELL, amount: 3000),
+            ]
+        )
+
+        store.seedForPreview([realActive, realClosed, demoActive, demoClosed], asOfDate: today)
+        let realOnlyStore = FundDataStore(store: makeIsolatedFundStore())
+        realOnlyStore.seedForPreview([realActive, realClosed], asOfDate: today)
+
+        let dismissedAlerts = DismissedAlertsStore(defaults: makeScratchDefaults())
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertFalse(snapshot.isPortfolioEmpty)
+        XCTAssertEqual(snapshot.totalValue, realOnlyStore.portfolio.totalValue, accuracy: 0.001)
+        XCTAssertEqual(snapshot.totalGainUsd, realOnlyStore.portfolio.totalGainUsd, accuracy: 0.001)
+        XCTAssertEqual(snapshot.totalGainPct, realOnlyStore.portfolio.totalGainPct * 100, accuracy: 0.001)
+        XCTAssertEqual(snapshot.activeFunds, 1)
+        XCTAssertEqual(snapshot.totalFunds, 2)
+        XCTAssertEqual(snapshot.actionableCount, 1)
+        XCTAssertEqual(snapshot.topFunds.map(\.fundId), ["coinbase-BTC"])
+        XCTAssertEqual(snapshot.topPerformer?.fundId, "coinbase-BTC")
+
+        let valuePhrase = PortfolioVoiceSummary.portfolioValue(snapshot)
+        let topPhrase = PortfolioVoiceSummary.topPerformer(snapshot)
+        let morningPhrase = PortfolioVoiceSummary.morningSummary(snapshot)
+        XCTAssertTrue(topPhrase.contains("BTC"))
+        XCTAssertTrue(topPhrase.contains("Coinbase"))
+        XCTAssertFalse(topPhrase.contains("SOL"))
+        XCTAssertFalse(topPhrase.localizedCaseInsensitiveContains("coinbasetest"))
+        XCTAssertTrue(morningPhrase.contains("1 fund"))
+        XCTAssertTrue(morningPhrase.contains("1 action is due today"))
+        XCTAssertNotEqual(valuePhrase, PortfolioVoiceSummary.noDataMessage)
+    }
+
+    @MainActor
+    func testWidgetSnapshotAndVoiceSummaryDemoOnlyPortfolioUsesEmptyState() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-demo-only-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let demoActive = FundData(
+            platform: "coinbasetest", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 10_000),
+                FundEntry(date: "2026-02-01", value: 15_000, action: .HOLD),
+            ]
+        )
+        let demoClosed = FundData(
+            platform: "testbroker", ticker: "VTI",
+            config: FundConfig(fund_type: .stock, status: .closed, interval_days: 30, accumulate: true),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 2_000),
+                FundEntry(date: "2025-06-01", value: 2_500, action: .SELL, amount: 2_500),
+            ]
+        )
+
+        store.seedForPreview([demoActive, demoClosed], asOfDate: "2026-02-15")
+        let dismissedAlerts = DismissedAlertsStore(defaults: makeScratchDefaults())
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertTrue(snapshot.isPortfolioEmpty, "Demo-only portfolio must leave widgets in empty state")
+        XCTAssertTrue(WidgetEntryState.loaded.showsEmptyState(snapshot: snapshot))
+        XCTAssertEqual(snapshot.totalValue, 0)
+        XCTAssertEqual(snapshot.totalGainUsd, 0)
+        XCTAssertEqual(snapshot.totalGainPct, 0)
+        XCTAssertEqual(snapshot.activeFunds, 0)
+        XCTAssertEqual(snapshot.totalFunds, 0)
+        XCTAssertEqual(snapshot.actionableCount, 0)
+        XCTAssertTrue(snapshot.topFunds.isEmpty)
+        XCTAssertNil(snapshot.topPerformer)
+
+        XCTAssertEqual(PortfolioVoiceSummary.portfolioValue(snapshot), PortfolioVoiceSummary.noDataMessage)
+        XCTAssertEqual(PortfolioVoiceSummary.topPerformer(snapshot), PortfolioVoiceSummary.noDataMessage)
+        XCTAssertEqual(PortfolioVoiceSummary.morningSummary(snapshot), PortfolioVoiceSummary.noDataMessage)
     }
 
     func testWidgetSnapshotBackwardCompatibleTopPerformerDecodingAndContentComparison() throws {
