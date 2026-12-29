@@ -1702,6 +1702,25 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(result.skippedFundIDs, ["broker-second"])
         XCTAssertFalse(result.skippedFunds[0].reason.isEmpty)
     }
+
+    func testExistingFundIDsPropagatesEnumerationErrorInsteadOfReturningZero() async throws {
+        // Non-existent directory (fresh install) returns empty set without throwing.
+        let missingDir = tempDir.appending(path: "missing-funds-dir-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let freshStore = FundStore(fundsDirectory: missingDir)
+        let emptyIDs = try await freshStore.existingFundIDs()
+        XCTAssertTrue(emptyIDs.isEmpty)
+
+        // Unreadable/non-directory path throws instead of returning an authoritative empty set.
+        let regularFile = tempDir.appending(path: "not-a-directory-\(UUID().uuidString)", directoryHint: .notDirectory)
+        try Data("blocked".utf8).write(to: regularFile)
+        let brokenStore = FundStore(fundsDirectory: regularFile)
+        do {
+            _ = try await brokenStore.existingFundIDs()
+            XCTFail("Expected existingFundIDs() to propagate directory enumeration failure")
+        } catch {
+            // Expected: enumeration error surfaced rather than mapped to zero.
+        }
+    }
 }
 
 // MARK: - Test Helpers

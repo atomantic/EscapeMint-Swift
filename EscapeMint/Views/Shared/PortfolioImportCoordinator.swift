@@ -73,7 +73,7 @@ final class PortfolioImportCoordinator {
         var importFromBackupJSONWithResult: @Sendable (URL, Bool) async throws -> PortfolioImportResult
         var importFromDirectoryWithResult: @Sendable (URL) async throws -> PortfolioImportResult
         var currentFundCount: @Sendable () async -> Int
-        var currentFundIDs: @Sendable () async -> Set<String>
+        var currentFundIDs: @Sendable () async throws -> Set<String>
 
         init(
             prepareBackupImport: @escaping @Sendable (URL) async throws -> PreparedBackupImport,
@@ -82,7 +82,7 @@ final class PortfolioImportCoordinator {
             importFromBackupJSON: (@Sendable (URL, Bool) async throws -> PortfolioImportResult)? = nil,
             importFromDirectory: (@Sendable (URL) async throws -> PortfolioImportResult)? = nil,
             currentFundCount: @escaping @Sendable () async -> Int,
-            currentFundIDs: @escaping @Sendable () async -> Set<String> = { [] }
+            currentFundIDs: @escaping @Sendable () async throws -> Set<String> = { [] }
         ) {
             self.prepareBackupImport = prepareBackupImport
             self.prepareDirectoryImport = prepareDirectoryImport
@@ -186,7 +186,7 @@ final class PortfolioImportCoordinator {
                 await FundDataStore.shared.currentFundCount()
             },
             currentFundIDs: {
-                await FundDataStore.shared.currentFundIDs()
+                try await FundDataStore.shared.currentFundIDs()
             }
         )
     }
@@ -197,7 +197,7 @@ final class PortfolioImportCoordinator {
     private(set) var pendingImportSourceKind: ImportSourceKind = .backupJSON
     private(set) var pendingPreparedBackup: PreparedBackupImport?
     var pendingBackupFundCount: Int?
-    private(set) var pendingMatchingFundCount = 0
+    private(set) var pendingMatchingFundCount: Int?
     private(set) var pendingSkippedItemCount = 0
     var pendingBackupCountFailed = false
     var existingFundCount = 0
@@ -249,6 +249,10 @@ final class PortfolioImportCoordinator {
 
     var restoreAlertTitle: String {
         pendingImportSourceKind == .folder ? "Import Folder" : "Restore Backup"
+    }
+
+    var replaceAllActionTitle: String {
+        pendingSkippedItemCount > 0 ? "Replace All Anyway" : "Replace All"
     }
 
     var isShowingRestoreAlert: Bool {
@@ -326,6 +330,10 @@ final class PortfolioImportCoordinator {
                 }
                 return "This folder has no valid funds to import."
             }
+            if pendingSkippedItemCount > 0 {
+                let itemWord = pendingSkippedItemCount == 1 ? "item" : "items"
+                return "This backup has no funds that can be restored (\(pendingSkippedItemCount) skipped \(itemWord))."
+            }
             return "This backup has no funds that can be restored."
         }
 
@@ -335,17 +343,32 @@ final class PortfolioImportCoordinator {
             : "This backup has \(backupCount) \(fundWord). You have \(existingFundCount) now."
 
         var detailLines: [String] = []
-        if isFolder || pendingMatchingFundCount > 0 {
-            let matchWord = pendingMatchingFundCount == 1 ? "fund" : "funds"
-            detailLines.append("\(pendingMatchingFundCount) existing \(matchWord) will be overwritten on Merge.")
+        if let matchingCount = pendingMatchingFundCount {
+            if isFolder || matchingCount > 0 {
+                let matchWord = matchingCount == 1 ? "fund" : "funds"
+                detailLines.append("\(matchingCount) existing \(matchWord) will be overwritten on Merge.")
+            }
+        } else {
+            detailLines.append("Couldn’t check how many existing funds will be overwritten on Merge.")
         }
         if isFolder || pendingSkippedItemCount > 0 {
             let itemWord = pendingSkippedItemCount == 1 ? "item" : "items"
-            detailLines.append("\(pendingSkippedItemCount) unreadable or invalid \(itemWord) will be skipped.")
+            let skippedIDs = pendingPreparedBackup?.skippedItems.map(\.id) ?? []
+            let idSuffix = skippedIDs.isEmpty ? "" : " (\(Self.formattedSkippedFundIDs(skippedIDs)))"
+            if isFolder {
+                detailLines.append("\(pendingSkippedItemCount) unreadable or invalid \(itemWord) will be skipped\(idSuffix).")
+            } else {
+                detailLines.append("\(pendingSkippedItemCount) invalid, duplicate, or ineligible \(itemWord) will be skipped\(idSuffix).")
+            }
         }
 
         let sourceNoun = isFolder ? "folder" : "backup"
-        let footer = "Merge adds these funds to your current portfolio and updates any matching funds. Replace All swaps your current portfolio with this \(sourceNoun)."
+        let footer: String
+        if pendingSkippedItemCount > 0 {
+            footer = "Merge adds these funds to your current portfolio and updates any matching funds. Warning: Replace All removes all current portfolio data and does not preserve existing funds for skipped items."
+        } else {
+            footer = "Merge adds these funds to your current portfolio and updates any matching funds. Replace All swaps your current portfolio with this \(sourceNoun)."
+        }
 
         if detailLines.isEmpty {
             return "\(header)\n\n\(footer)"
@@ -425,7 +448,7 @@ final class PortfolioImportCoordinator {
         pendingImportSourceKind = .backupJSON
         pendingPreparedBackup = nil
         pendingBackupFundCount = nil
-        pendingMatchingFundCount = 0
+        pendingMatchingFundCount = nil
         pendingSkippedItemCount = 0
         pendingBackupCountFailed = false
     }
@@ -455,7 +478,7 @@ final class PortfolioImportCoordinator {
         pendingImportSourceKind = sourceKind
         pendingPreparedBackup = nil
         pendingBackupFundCount = nil
-        pendingMatchingFundCount = 0
+        pendingMatchingFundCount = nil
         pendingSkippedItemCount = 0
         pendingBackupCountFailed = false
         pendingBackupImportURL = url
@@ -479,7 +502,13 @@ final class PortfolioImportCoordinator {
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
         let currentCount = await operations.currentFundCount()
-        let existingIDs = await operations.currentFundIDs()
+        let existingIDs: Set<String>?
+        do {
+            existingIDs = try await operations.currentFundIDs()
+        } catch {
+            importLogger.warning("Couldn't enumerate existing fund IDs for overwrite count: \(error.localizedDescription, privacy: .public)")
+            existingIDs = nil
+        }
         let prepared: PreparedBackupImport?
         let validationError: Error?
         do {
@@ -511,7 +540,11 @@ final class PortfolioImportCoordinator {
 
         existingFundCount = currentCount
         pendingImportSourceKind = prepared?.sourceKind ?? sourceKind
-        pendingMatchingFundCount = prepared?.funds.filter { existingIDs.contains($0.id) }.count ?? 0
+        if let existingIDs {
+            pendingMatchingFundCount = prepared?.funds.filter { existingIDs.contains($0.id) }.count ?? 0
+        } else {
+            pendingMatchingFundCount = nil
+        }
         pendingSkippedItemCount = prepared?.skippedCount ?? 0
         pendingPreparedBackup = prepared.flatMap { $0.fundCount > 0 ? $0 : nil }
         pendingBackupFundCount = prepared?.fundCount
@@ -740,7 +773,7 @@ private struct PortfolioImportPresenter: ViewModifier {
                     Button("Merge") {
                         coordinator.confirmBackupImport(mode: .merge)
                     }
-                    Button("Replace All", role: .destructive) {
+                    Button(coordinator.replaceAllActionTitle, role: .destructive) {
                         coordinator.confirmBackupImport(mode: .replace)
                     }
                 }

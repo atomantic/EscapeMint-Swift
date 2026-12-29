@@ -797,11 +797,13 @@ final class FundDataStore {
     }
 
     /// Current fund IDs for import preflight overwrite counts.
-    func currentFundIDs() async -> Set<String> {
+    /// Throws when the on-disk portfolio directory cannot be enumerated so preflight does not
+    /// claim an authoritative zero overwrite count on I/O errors.
+    func currentFundIDs() async throws -> Set<String> {
         if hasSettledHealthyState {
             return Set(funds.map(\.id))
         }
-        return await store.existingFundIDs()
+        return try await store.existingFundIDs()
     }
 
     /// Number of test/demo funds currently present (platforms matching `isTestPlatform`).

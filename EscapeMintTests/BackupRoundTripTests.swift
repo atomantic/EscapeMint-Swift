@@ -561,4 +561,105 @@ extension BackupRoundTripTests {
         let restored = await store.readFundById(fund.id)
         XCTAssertEqual(restored?.entries, [entry])
     }
+
+    func testMixedBackupJSONRecordsSkippedItemsForMergeAndReplaceWhileKeepingMalformedHistoryFailClosed() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-mixed-json-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let liveDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolated = FundStore(fundsDirectory: liveDir)
+        try await isolated.writeFund(FundData(
+            platform: "broker",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        ))
+        try await isolated.writeFund(FundData(
+            platform: "broker",
+            ticker: "keep",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 200)]
+        ))
+
+        let mixedURL = root.appending(path: "mixed.json", directoryHint: .notDirectory)
+        let mixedJSON = """
+        {"funds":[
+            {"id":"broker-btc","platform":"broker","ticker":"btc","config":{},"entries":[{"date":"2025-02-01","value":500}]},
+            {"id":"broker-btc","platform":"broker","ticker":"btc","config":{},"entries":[{"date":"2025-03-01","value":600}]},
+            {"id":"../escape","platform":"broker","ticker":"eth","config":{},"entries":[]},
+            {"id":"   ","platform":"broker","ticker":"sol","config":{},"entries":[]},
+            {"id":"coinbasetest-eth","platform":"coinbasetest","ticker":"eth","config":{},"entries":[]},
+            {"id":"blank-plat","platform":"   ","ticker":"xrp","config":{},"entries":[]},
+            {"id":"broker-noticker","platform":"broker","ticker":"","config":{},"entries":[]}
+        ]}
+        """
+        try Data(mixedJSON.utf8).write(to: mixedURL)
+
+        let prepared = try await isolated.prepareBackupImport(from: mixedURL)
+        XCTAssertEqual(prepared.sourceKind, .backupJSON)
+        XCTAssertEqual(prepared.fundCount, 1)
+        XCTAssertEqual(prepared.funds.map(\.id), ["broker-btc"])
+        XCTAssertEqual(prepared.skippedCount, 6)
+        XCTAssertEqual(
+            prepared.skippedItems.map(\.id),
+            ["broker-btc", "../escape", "(blank id)", "coinbasetest-eth", "blank-plat", "broker-noticker"]
+        )
+        XCTAssertTrue(prepared.skippedItems[0].reason.localizedCaseInsensitiveContains("duplicate"))
+        XCTAssertTrue(prepared.skippedItems[1].reason.localizedCaseInsensitiveContains("unsafe"))
+        XCTAssertTrue(prepared.skippedItems[2].reason.localizedCaseInsensitiveContains("unsafe"))
+        XCTAssertTrue(prepared.skippedItems[3].reason.localizedCaseInsensitiveContains("test"))
+        XCTAssertTrue(prepared.skippedItems[4].reason.localizedCaseInsensitiveContains("platform"))
+        XCTAssertTrue(prepared.skippedItems[5].reason.localizedCaseInsensitiveContains("ticker"))
+
+        // Merge updates broker-btc, preserves broker-keep, and reports all skipped items.
+        let mergeResult = try await isolated.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(mergeResult.importedCount, 1)
+        XCTAssertTrue(mergeResult.hasPartialFailures)
+        XCTAssertEqual(mergeResult.skippedFunds, prepared.skippedItems)
+        let mergedBTC = await isolated.readFundById("broker-btc")
+        XCTAssertEqual(mergedBTC?.entries.first?.value, 500)
+        let preservedKeep = await isolated.readFundById("broker-keep")
+        XCTAssertEqual(preservedKeep?.entries.first?.value, 200)
+
+        // Replace All swaps live root to staged funds and still reports all skipped items.
+        let replaceResult = try await isolated.replaceAllFundsWithResult(from: prepared)
+        XCTAssertEqual(replaceResult.importedCount, 1)
+        XCTAssertTrue(replaceResult.hasPartialFailures)
+        XCTAssertEqual(replaceResult.skippedFunds, prepared.skippedItems)
+        let replacedBTC = await isolated.readFundById("broker-btc")
+        XCTAssertEqual(replacedBTC?.entries.first?.value, 500)
+        let removedKeep = await isolated.readFundById("broker-keep")
+        XCTAssertNil(removedKeep)
+
+        // Direct URL helpers also surface skipped items for Merge and Replace All.
+        let directMerge = try await isolated.importFromBackupJSONWithResult(mixedURL)
+        XCTAssertEqual(directMerge.importedCount, 1)
+        XCTAssertEqual(directMerge.skippedFunds, prepared.skippedItems)
+        let directReplace = try await isolated.replaceAllFundsFromBackupJSONWithResult(mixedURL)
+        XCTAssertEqual(directReplace.importedCount, 1)
+        XCTAssertEqual(directReplace.skippedFunds, prepared.skippedItems)
+
+        // Malformed transaction history remains fail-closed even when mixed with skipped/valid funds.
+        let malformedURL = root.appending(path: "mixed-malformed.json", directoryHint: .notDirectory)
+        let malformedJSON = """
+        {"funds":[
+            {"id":"coinbasetest-eth","platform":"coinbasetest","ticker":"eth","config":{},"entries":[]},
+            {"id":"broker-bad-history","platform":"broker","ticker":"bad","config":{},"entries":[{"date":"2025-01-01\\tbad","value":100}]}
+        ]}
+        """
+        try Data(malformedJSON.utf8).write(to: malformedURL)
+        do {
+            _ = try await isolated.prepareBackupImport(from: malformedURL)
+            XCTFail("Expected malformed history in mixed JSON backup to fail closed")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 8)
+            XCTAssertEqual(
+                error.localizedDescription,
+                "Backup contains an unreadable transaction history for broker-bad-history."
+            )
+        }
+    }
 }

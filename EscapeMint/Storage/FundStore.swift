@@ -233,7 +233,7 @@ protocol FundStoreProtocol: Sendable {
     // delegates to (views call FundDataStore, which routes through this store).
     func dataStats() async -> FundStore.DataStats
     func testFundCount() async -> Int
-    func existingFundIDs() async -> Set<String>
+    func existingFundIDs() async throws -> Set<String>
     func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport
     func importFromDirectory(_ sourceDir: URL) async throws -> Int
     func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult
@@ -349,8 +349,8 @@ extension FundStoreProtocol {
 
     /// Default implementations keep existing `FundStoreProtocol` fakes source-compatible.
     /// `FundStore` overrides these to stage once and commit directly from memory.
-    func existingFundIDs() async -> Set<String> {
-        guard let listing = try? readAllFundConfigs() else { return [] }
+    func existingFundIDs() async throws -> Set<String> {
+        let listing = try readAllFundConfigs()
         return Set(listing.configs.map(\.id))
     }
 
@@ -2825,13 +2825,28 @@ actor FundStore {
 
     // MARK: - Backup JSON Import
 
+    /// Returns a human-readable skip reason when a fund is ineligible for backup export/restore,
+    /// or `nil` when the fund is eligible.
+    static func backupIneligibilityReason(id: String, platform: String, ticker: String) -> String? {
+        if !isSafeFundID(id) {
+            return "Invalid or unsafe fund identifier"
+        }
+        if isTestPlatform(platform) {
+            return "Test or demo platform funds cannot be restored"
+        }
+        if platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Missing platform name"
+        }
+        if ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Missing ticker symbol"
+        }
+        return nil
+    }
+
     /// Single source of truth for whether a fund is eligible for backup export and restore.
     /// Keeping both paths symmetric guarantees any exported backup passes restore validation.
     static func isRestorableBackupFund(id: String, platform: String, ticker: String) -> Bool {
-        isSafeFundID(id)
-            && !isTestPlatform(platform)
-            && !platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        backupIneligibilityReason(id: id, platform: platform, ticker: ticker) == nil
     }
 
     func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
@@ -2840,7 +2855,12 @@ actor FundStore {
 
     private func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
         let staged = try stageBackupFunds(from: jsonURL, allowEmpty: true)
-        return PreparedBackupImport(sourceURL: jsonURL, funds: staged)
+        return PreparedBackupImport(
+            sourceURL: jsonURL,
+            sourceKind: .backupJSON,
+            funds: staged.funds,
+            skippedItems: staged.skipped
+        )
     }
 
     func backupJSONFundCount(_ jsonURL: URL) throws -> Int {
@@ -2884,14 +2904,29 @@ actor FundStore {
     /// Decode and semantically validate the complete import set before writing a
     /// single live file. A syntactically valid backup containing only demo/unsafe
     /// funds is not a usable restore and must never trigger a destructive replace.
-    private func stageBackupFunds(from jsonURL: URL, allowEmpty: Bool = false) throws -> [StagedBackupFund] {
+    /// Records every skipped/duplicate fund with its reason while keeping malformed
+    /// transaction histories fail-closed.
+    private func stageBackupFunds(
+        from jsonURL: URL,
+        allowEmpty: Bool = false
+    ) throws -> (funds: [StagedBackupFund], skipped: [SkippedImportFund]) {
         let backup = try Self.decodeBackup(Data(contentsOf: jsonURL))
         var staged: [StagedBackupFund] = []
+        var skipped: [SkippedImportFund] = []
         staged.reserveCapacity(backup.funds.count)
         var seen = Set<String>()
         for fund in backup.funds {
-            guard Self.isRestorableBackupFund(id: fund.id, platform: fund.platform, ticker: fund.ticker),
-                  seen.insert(fund.id).inserted else { continue }
+            let displayID = fund.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(blank id)" : fund.id
+            if let reason = Self.backupIneligibilityReason(id: fund.id, platform: fund.platform, ticker: fund.ticker) {
+                Self.logger.warning("skipping backup fund '\(displayID, privacy: .private)': \(reason, privacy: .public)")
+                skipped.append(SkippedImportFund(id: displayID, reason: reason))
+                continue
+            }
+            guard seen.insert(fund.id).inserted else {
+                Self.logger.warning("skipping duplicate backup fund '\(fund.id, privacy: .private)'")
+                skipped.append(SkippedImportFund(id: fund.id, reason: "Duplicate fund identifier in backup"))
+                continue
+            }
             guard Self.hasReadableEntries(fund.entries) else {
                 throw NSError(domain: "FundStore", code: 8, userInfo: [
                     NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
@@ -2918,7 +2953,7 @@ actor FundStore {
         guard allowEmpty || !staged.isEmpty else {
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
-        return staged
+        return (funds: staged, skipped: skipped)
     }
 
     func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int {
@@ -3184,11 +3219,18 @@ actor FundStore {
 
     /// On-disk fund identifiers for import preflight overwrite counts.
     /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
-    nonisolated func existingFundIDs() async -> Set<String> {
+    /// Returns an empty set only when `fundsDirectory` does not exist yet; propagates other I/O errors
+    /// so callers do not present an authoritative "0 existing funds will be overwritten" on failure.
+    nonisolated func existingFundIDs() async throws -> Set<String> {
         await resolveStorageLocation()
         let dir = fundsDirectory
-        return await Task.detached(priority: .utility) {
-            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+        return try await Task.detached(priority: .utility) {
+            let files: [URL]
+            do {
+                files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return Set<String>()
+            } catch let error as POSIXError where error.code == .ENOENT {
                 return Set<String>()
             }
             return Set(files.compactMap { file -> String? in
