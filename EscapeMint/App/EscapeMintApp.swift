@@ -202,12 +202,7 @@ struct EscapeMintApp: App {
                 .keyboardShortcut("q", modifiers: .command)
             }
             CommandGroup(replacing: .newItem) {
-                Button("New Fund") {
-                    guard NSApp.mainWindow?.attachedSheet == nil else { return }
-                    newFundRequested = true
-                    AppDelegate.showOrCreateMainWindow()
-                }
-                .keyboardShortcut("n", modifiers: .command)
+                NewFundCommand(newFundRequested: $newFundRequested)
             }
             CommandGroup(after: .toolbar) {
                 Button("Refresh") {
@@ -257,6 +252,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appearsActive) private var appearsActive
     @Binding var newFundRequested: Bool
+    @State private var activeEditor: FundEditor?
     #endif
     @State private var showNewFund = false
     @State private var appearance = AppearanceManager.shared
@@ -297,6 +293,27 @@ struct ContentView: View {
         return !introCompleted || showIntroOnLaunch
     }
 
+    #if os(macOS)
+    enum NewFundRequestAction: Equatable, Sendable {
+        case wait
+        case drop
+        case present
+    }
+
+    nonisolated static func resolveNewFundRequest(
+        newFundRequested: Bool,
+        appearsActive: Bool,
+        isStoreLoaded: Bool,
+        showIntroGuide: Bool,
+        isEditorActive: Bool
+    ) -> NewFundRequestAction {
+        guard newFundRequested, appearsActive else { return .wait }
+        if isEditorActive { return .drop }
+        guard isStoreLoaded, !showIntroGuide else { return .wait }
+        return .present
+    }
+    #endif
+
     private var isLocked: Bool {
         Self.isLockScreenActive(isAuthEnabled: auth.isEnabled, isUnlocked: auth.isUnlocked)
     }
@@ -309,15 +326,29 @@ struct ContentView: View {
                 loadingView
             } else {
                 #if os(macOS)
-                MacContentView()
+                MacContentView(editor: $activeEditor)
                     .tint(.mint)
                     // A request survives reopening the window, loading, and unlock.
-                    // Only the active window consumes it, regardless of selection.
-                    .onChange(of: newFundRequested && appearsActive && store.isLoaded && !showIntroGuide,
-                              initial: true) { _, ready in
-                        guard ready, newFundRequested else { return }
-                        newFundRequested = false
-                        showNewFund = true
+                    // Only the active window consumes it, and an open editor blocks it.
+                    .onChange(
+                        of: Self.resolveNewFundRequest(
+                            newFundRequested: newFundRequested,
+                            appearsActive: appearsActive,
+                            isStoreLoaded: store.isLoaded,
+                            showIntroGuide: showIntroGuide,
+                            isEditorActive: activeEditor != nil
+                        ),
+                        initial: true
+                    ) { _, action in
+                        switch action {
+                        case .wait:
+                            break
+                        case .drop:
+                            newFundRequested = false
+                        case .present:
+                            newFundRequested = false
+                            showNewFund = true
+                        }
                     }
                 #else
                 tabContent
@@ -334,6 +365,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(appearance.mode.colorScheme)
         .privacySensitive()
+        #if os(macOS)
+        .focusedSceneValue(\.isFundEditorActive, activeEditor != nil)
+        #endif
         .alert(
             "Changed on Two Devices",
             isPresented: Binding(
@@ -447,6 +481,9 @@ struct ContentView: View {
         showStrategyGuide = false
         showNewFund = false
         pendingWelcomeAction = nil
+        #if os(macOS)
+        activeEditor = nil
+        #endif
     }
 
     private func presentLaunchWelcomeIfNeeded() {
@@ -820,6 +857,35 @@ private extension View {
 #endif
 
 #if os(macOS)
+struct NewFundCommand: View {
+    @FocusedSceneValue(\.isFundEditorActive) private var isFundEditorActive
+    @Binding var newFundRequested: Bool
+
+    nonisolated static func canRequestNewFund(
+        hasAttachedSheet: Bool,
+        isEditorActive: Bool
+    ) -> Bool {
+        !hasAttachedSheet && !isEditorActive
+    }
+
+    private var isEditorActive: Bool {
+        isFundEditorActive == true
+    }
+
+    var body: some View {
+        Button("New Fund") {
+            guard Self.canRequestNewFund(
+                hasAttachedSheet: NSApp.mainWindow?.attachedSheet != nil,
+                isEditorActive: isEditorActive
+            ) else { return }
+            newFundRequested = true
+            AppDelegate.showOrCreateMainWindow()
+        }
+        .keyboardShortcut("n", modifiers: .command)
+        .disabled(isEditorActive)
+    }
+}
+
 struct ShowMainWindowCommand: View {
     @Environment(\.openWindow) private var openWindow
 
@@ -839,9 +905,51 @@ struct ShowMainWindowCommand: View {
 struct MacContentView: View {
     private var store: FundDataStore { .shared }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var editor: FundEditor?
     @State private var selectedNav: NavItem? = .dashboard
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var pendingAddEntryFundId: String?
+    @State private var notificationGate = NotificationGate()
+
+    enum DeferredNavigation: Equatable, Sendable {
+        case fund(String)
+        case dashboard
+        case backtest
+        case platforms
+        case platform(String)
+    }
+
+    struct NotificationGate: Equatable, Sendable {
+        var deferredNavigation: DeferredNavigation?
+        var deferredAddEntryFundId: String?
+
+        mutating func receiveNavigation(_ target: DeferredNavigation, isEditorActive: Bool) -> DeferredNavigation? {
+            guard isEditorActive else { return target }
+            deferredNavigation = target
+            if let pending = deferredAddEntryFundId {
+                if case .fund(let id) = target, id == pending {
+                    // Preserve matching deferred add-entry for the same fund
+                } else {
+                    deferredAddEntryFundId = nil
+                }
+            }
+            return nil
+        }
+
+        mutating func receiveShowAddEntry(fundId: String, isEditorActive: Bool) -> String? {
+            guard isEditorActive else { return fundId }
+            deferredAddEntryFundId = fundId
+            return nil
+        }
+
+        mutating func takeDeferred() -> (navigation: DeferredNavigation?, addEntryFundId: String?) {
+            defer {
+                deferredNavigation = nil
+                deferredAddEntryFundId = nil
+            }
+            return (deferredNavigation, deferredAddEntryFundId)
+        }
+    }
 
     enum PlatformSection: String, Hashable {
         case active
@@ -999,6 +1107,41 @@ struct MacContentView: View {
         }
     }
 
+    private func applyNavigation(_ target: DeferredNavigation) {
+        switch target {
+        case .fund(let id):
+            showFund(id)
+        case .dashboard:
+            selectedNav = .dashboard
+        case .backtest:
+            selectedNav = .backtest
+        case .platforms:
+            selectedNav = .platforms
+        case .platform(let name):
+            let section = Self.defaultPlatformSection(
+                for: name,
+                activePlatforms: currentSidebarGrouping.activePlatforms
+            )
+            selectedNav = .platform(name, section: section)
+        }
+    }
+
+    private func handleNavigationNotification(_ target: DeferredNavigation) {
+        if let immediate = notificationGate.receiveNavigation(target, isEditorActive: editor != nil) {
+            applyNavigation(immediate)
+        }
+    }
+
+    private func flushDeferredNotifications() {
+        let deferred = notificationGate.takeDeferred()
+        if let addEntryId = deferred.addEntryFundId {
+            pendingAddEntryFundId = addEntryId
+        }
+        if let nav = deferred.navigation {
+            applyNavigation(nav)
+        }
+    }
+
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
@@ -1007,31 +1150,37 @@ struct MacContentView: View {
             detail
         }
         .navigationSplitViewStyle(.balanced)
-        .modifier(FundEditorOverlay())
+        .modifier(FundEditorOverlay(editor: $editor))
         .onChange(of: store.revision, initial: true) { _, revision in
             cachedSidebarGrouping = Self.buildSidebarGrouping(from: store.summaries)
             cachedGroupingRevision = revision
         }
-        .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
-        .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
+        .onChange(of: editor == nil) { _, isClosed in
+            guard isClosed else { return }
+            flushDeferredNotifications()
+        }
+        .onReceive(NotificationCenter.default.selectFundPublisher()) { id in
+            handleNavigationNotification(.fund(id))
+        }
+        .onAppear {
+            if editor == nil, let id = PendingFundLink.take() { showFund(id) }
+        }
         .onReceive(NotificationCenter.default.showAddEntryPublisher()) { id in
-            pendingAddEntryFundId = id
+            if let immediateId = notificationGate.receiveShowAddEntry(fundId: id, isEditorActive: editor != nil) {
+                pendingAddEntryFundId = immediateId
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
-            selectedNav = .dashboard
+            handleNavigationNotification(.dashboard)
         }
         .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
-            selectedNav = .backtest
+            handleNavigationNotification(.backtest)
         }
         .onReceive(NotificationCenter.default.publisher(for: .selectPlatforms)) { _ in
-            selectedNav = .platforms
+            handleNavigationNotification(.platforms)
         }
         .onReceive(NotificationCenter.default.selectPlatformPublisher()) { name in
-            let section = Self.defaultPlatformSection(
-                for: name,
-                activePlatforms: currentSidebarGrouping.activePlatforms
-            )
-            selectedNav = .platform(name, section: section)
+            handleNavigationNotification(.platform(name))
         }
         .onChange(of: selectedNav) { _, newNav in
             // Clear stale pending add-entry if user navigated elsewhere
@@ -1277,9 +1426,16 @@ struct MacContentView: View {
             case .settings:
                 SettingsView()
             case .fund(let id):
-                FundDetailView(fundId: id, autoShowAddEntry: pendingAddEntryFundId == id)
-                    .id(id)
-                    .onAppear { pendingAddEntryFundId = nil }
+                FundDetailView(
+                    fundId: id,
+                    autoShowAddEntry: pendingAddEntryFundId == id,
+                    onAutoShowAddEntryConsumed: {
+                        if pendingAddEntryFundId == id {
+                            pendingAddEntryFundId = nil
+                        }
+                    }
+                )
+                .id(id)
             case .platform(let name, _):
                 PlatformDetailView(platform: name)
             }

@@ -1640,6 +1640,108 @@ extension FormValidationTests {
         XCTAssertEqual(FundEditor.width(in: 900), 480)
         XCTAssertEqual(FundEditor.width(in: 1400), 644, accuracy: 0.01)
         XCTAssertEqual(FundEditor.width(in: 2000), 680)
+        XCTAssertGreaterThan(FundEditor.backdropOpacity, 0)
+        XCTAssertLessThan(FundEditor.backdropOpacity, 1)
+    }
+
+    func testNewFundCommandBlockedWhileEditorOrSheetIsActive() {
+        XCTAssertTrue(NewFundCommand.canRequestNewFund(hasAttachedSheet: false, isEditorActive: false))
+        XCTAssertFalse(NewFundCommand.canRequestNewFund(hasAttachedSheet: true, isEditorActive: false))
+        XCTAssertFalse(NewFundCommand.canRequestNewFund(hasAttachedSheet: false, isEditorActive: true))
+        XCTAssertFalse(NewFundCommand.canRequestNewFund(hasAttachedSheet: true, isEditorActive: true))
+    }
+
+    func testContentViewNewFundRequestDropsWhileEditorIsActive() {
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                showIntroGuide: false,
+                isEditorActive: true
+            ),
+            .drop
+        )
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                showIntroGuide: false,
+                isEditorActive: false
+            ),
+            .present
+        )
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: false,
+                isStoreLoaded: true,
+                showIntroGuide: false,
+                isEditorActive: true
+            ),
+            .wait
+        )
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: false,
+                showIntroGuide: false,
+                isEditorActive: false
+            ),
+            .wait
+        )
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                showIntroGuide: true,
+                isEditorActive: false
+            ),
+            .wait
+        )
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: false,
+                appearsActive: true,
+                isStoreLoaded: true,
+                showIntroGuide: false,
+                isEditorActive: false
+            ),
+            .wait
+        )
+    }
+
+    func testMacContentViewNotificationGateDefersWhileEditorIsActiveAndFlushesOnClose() {
+        var gate = MacContentView.NotificationGate()
+
+        // Immediate pass-through when editor is inactive
+        XCTAssertEqual(gate.receiveNavigation(.fund("robinhood-tqqq"), isEditorActive: false), .fund("robinhood-tqqq"))
+        XCTAssertEqual(gate.receiveShowAddEntry(fundId: "robinhood-tqqq", isEditorActive: false), "robinhood-tqqq")
+        XCTAssertNil(gate.deferredNavigation)
+        XCTAssertNil(gate.deferredAddEntryFundId)
+
+        // Deferred while editor is active
+        XCTAssertNil(gate.receiveNavigation(.fund("robinhood-spy"), isEditorActive: true))
+        XCTAssertNil(gate.receiveShowAddEntry(fundId: "robinhood-spy", isEditorActive: true))
+        XCTAssertEqual(gate.deferredNavigation, .fund("robinhood-spy"))
+        XCTAssertEqual(gate.deferredAddEntryFundId, "robinhood-spy")
+
+        // Flush returns both and resets the queue
+        let flushed = gate.takeDeferred()
+        XCTAssertEqual(flushed.navigation, .fund("robinhood-spy"))
+        XCTAssertEqual(flushed.addEntryFundId, "robinhood-spy")
+        XCTAssertNil(gate.deferredNavigation)
+        XCTAssertNil(gate.deferredAddEntryFundId)
+
+        // Switching to dashboard while active clears any stale deferred add-entry
+        XCTAssertNil(gate.receiveShowAddEntry(fundId: "robinhood-spy", isEditorActive: true))
+        XCTAssertNil(gate.receiveNavigation(.dashboard, isEditorActive: true))
+        let dashboardFlush = gate.takeDeferred()
+        XCTAssertEqual(dashboardFlush.navigation, .dashboard)
+        XCTAssertNil(dashboardFlush.addEntryFundId)
     }
 }
 #endif

@@ -6,6 +6,8 @@ enum FundEditor {
     case fund(FundData)
     case entry(FundData, FundEntry, Int)
 
+    static let backdropOpacity: Double = 0.28
+
     static func width(in available: CGFloat) -> CGFloat {
         min(available, max(480, min(680, available * 0.46)))
     }
@@ -29,12 +31,25 @@ enum FundEditor {
 
 extension EnvironmentValues {
     @Entry var fundEditor: Binding<FundEditor?> = .constant(nil)
+    @Entry var fundEditorCancelRequestCount = 0
+}
+
+private struct FundEditorActiveFocusedKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
+extension FocusedValues {
+    var isFundEditorActive: Bool? {
+        get { self[FundEditorActiveFocusedKey.self] }
+        set { self[FundEditorActiveFocusedKey.self] = newValue }
+    }
 }
 
 /// Present above the split view so sidebar navigation can't silently discard a draft.
 struct FundEditorOverlay: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var editor: FundEditor?
+    @Binding var editor: FundEditor?
+    @State private var cancelRequestCount = 0
 
     func body(content: Content) -> some View {
         content
@@ -42,16 +57,35 @@ struct FundEditorOverlay: ViewModifier {
             .accessibilityHidden(editor != nil)
             .overlay {
                 GeometryReader { proxy in
-                    if let editor {
-                        editor.panel
-                            .frame(width: FundEditor.width(in: proxy.size.width), height: proxy.size.height)
-                            .background(.regularMaterial)
-                            .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
-                            .shadow(color: .black.opacity(0.16), radius: 16, x: -4)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .accessibilityAddTraits(.isModal)
-                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    ZStack(alignment: .trailing) {
+                        if editor != nil {
+                            Color.black.opacity(FundEditor.backdropOpacity)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    cancelRequestCount += 1
+                                }
+                                .accessibilityLabel("Dismiss editor")
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction {
+                                    cancelRequestCount += 1
+                                }
+                                .transition(.opacity)
+                                .zIndex(0)
+                        }
+                        if let editor {
+                            editor.panel
+                                .environment(\.fundEditorCancelRequestCount, cancelRequestCount)
+                                .frame(width: FundEditor.width(in: proxy.size.width), height: proxy.size.height)
+                                .background(.regularMaterial)
+                                .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
+                                .shadow(color: .black.opacity(0.16), radius: 16, x: -4)
+                                .accessibilityAddTraits(.isModal)
+                                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                                .zIndex(1)
+                        }
                     }
+                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .trailing)
                 }
                 .clipped()
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: editor != nil)
@@ -67,6 +101,9 @@ struct FundEditorForm<Content: View>: View {
     let canSave: Bool
     let isDirty: Bool
     @State private var showDiscardConfirm = false
+    #if os(macOS)
+    @Environment(\.fundEditorCancelRequestCount) private var cancelRequestCount
+    #endif
     private var dismiss = DismissFundEditor()
     let save: () -> Void
     @ViewBuilder let content: () -> Content
@@ -82,7 +119,15 @@ struct FundEditorForm<Content: View>: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        layout
+            .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm, onDiscard: { dismiss() })
+            .onChange(of: cancelRequestCount) { _, _ in
+                cancel()
+            }
+        #else
         layout.formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm, onDiscard: { dismiss() })
+        #endif
     }
 
     @ViewBuilder
