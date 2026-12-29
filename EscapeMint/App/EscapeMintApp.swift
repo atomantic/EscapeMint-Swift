@@ -400,12 +400,13 @@ struct ContentView: View {
         newFundRequested: Bool,
         appearsActive: Bool,
         isStoreLoaded: Bool,
+        hasHandledLaunchWelcome: Bool = true,
         showIntroGuide: Bool,
         isEditorActive: Bool
     ) -> NewFundRequestAction {
         guard newFundRequested, appearsActive else { return .wait }
         if isEditorActive { return .drop }
-        guard isStoreLoaded, !showIntroGuide else { return .wait }
+        guard isStoreLoaded, hasHandledLaunchWelcome, !showIntroGuide else { return .wait }
         return .present
     }
     #endif
@@ -431,6 +432,7 @@ struct ContentView: View {
                             newFundRequested: newFundRequested,
                             appearsActive: appearsActive,
                             isStoreLoaded: store.isLoaded,
+                            hasHandledLaunchWelcome: hasHandledLaunchWelcome && !welcomeDismissedByLock,
                             showIntroGuide: showIntroGuide,
                             isEditorActive: activeEditor != nil
                         ),
