@@ -266,6 +266,182 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertFalse(store.isRenaming(fundId: fundB.id))
     }
 
+    func testSameIDOrdinaryRenameBlocksConcurrentConfigStatusAndDelete() async {
+        var closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        closedConfig.target_apy = 0.12
+        let fund = FundData(platform: "p", ticker: "old", config: closedConfig,
+                            entries: [FundEntry(date: "2025-01-01", value: 100)])
+        var renameConfig = closedConfig
+        renameConfig.target_apy = 0.25
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], renameGate: gate, failDirectoryReadsOnRenameGate: false)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // Ordinary rename preserves stable fund_id ("p-old") while changing ticker to "new".
+        let rename = Task { await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: renameConfig) }
+        await gate.waitUntilHeld()
+
+        XCTAssertTrue(store.isRenaming(fundId: fund.id))
+        XCTAssertTrue(store.isRenaming(platform: "p"))
+
+        // Concurrent config update on the same stable ID must be rejected while rename is in flight.
+        var competingConfig = closedConfig
+        competingConfig.target_apy = 0.99
+        let configOk = await store.updateConfig(fundId: fund.id, config: competingConfig)
+        XCTAssertFalse(configOk)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.12)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.12)
+
+        // Concurrent status transition on the same stable ID must be rejected while rename is in flight.
+        let statusOk = await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        XCTAssertFalse(statusOk)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .closed)
+
+        // Concurrent fund and platform deletions must be rejected while rename is in flight.
+        let deleteFundOk = await store.deleteFund(id: fund.id)
+        XCTAssertFalse(deleteFundOk)
+        XCTAssertNotNil(store.fund(byId: fund.id))
+        XCTAssertNotNil(fake.storedFund(fund.id))
+
+        let deletePlatformOk = await store.deletePlatform(named: "p")
+        XCTAssertFalse(deletePlatformOk)
+        XCTAssertNotNil(store.fund(byId: fund.id))
+        XCTAssertNotNil(fake.storedFund(fund.id))
+
+        await gate.release()
+        let renameOk = await rename.value
+
+        XCTAssertTrue(renameOk)
+        XCTAssertFalse(store.isRenaming(fundId: fund.id))
+        XCTAssertFalse(store.isRenaming(platform: "p"))
+        XCTAssertEqual(store.fund(byId: fund.id)?.ticker, "new")
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.25)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .closed)
+        XCTAssertEqual(fake.storedFund(fund.id)?.ticker, "new")
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.25)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .closed)
+
+        // Once the rename settles, status transitions are admitted normally.
+        let reopenedAfterRename = await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active)
+        XCTAssertTrue(reopenedAfterRename)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+    }
+
+    func testSameIDOrdinaryRenamePreservesConcurrentEntryOnSuccessAndRollback() async {
+        let config = FundConfig(fund_type: .stock, status: .active)
+        let firstEntry = FundEntry(date: "2025-01-01", value: 100)
+        let concurrentEntry = FundEntry(date: "2025-01-08", value: 150)
+
+        // Success path: ordinary same-ID rename preserves concurrent entry in memory and on disk.
+        let fundSuccess = FundData(platform: "p", ticker: "old", config: config, entries: [firstEntry])
+        let successGate = BatchPersistenceGate()
+        let fakeSuccess = FakeFundStore(seed: [fundSuccess], renameGate: successGate, failDirectoryReadsOnRenameGate: false)
+        let storeSuccess = FundDataStore(store: fakeSuccess)
+        await storeSuccess.loadIfNeeded()
+
+        let renameSuccess = Task {
+            await storeSuccess.renameFund(from: fundSuccess.id, platform: "p", ticker: "new", config: config)
+        }
+        await successGate.waitUntilHeld()
+        let appendedSuccess = await storeSuccess.appendEntry(fundId: fundSuccess.id, entry: concurrentEntry)
+        XCTAssertTrue(appendedSuccess)
+        await successGate.release()
+        let ok = await renameSuccess.value
+
+        XCTAssertTrue(ok)
+        XCTAssertEqual(storeSuccess.fund(byId: fundSuccess.id)?.ticker, "new")
+        XCTAssertEqual(storeSuccess.fund(byId: fundSuccess.id)?.entries.map(\.date), ["2025-01-01", "2025-01-08"])
+        XCTAssertEqual(fakeSuccess.storedFund(fundSuccess.id)?.ticker, "new")
+        XCTAssertEqual(fakeSuccess.storedFund(fundSuccess.id)?.entries.map(\.date), ["2025-01-01", "2025-01-08"])
+
+        // Rollback path: failed ordinary same-ID rename keeps original ticker and concurrent entry.
+        let fundFail = FundData(platform: "p", ticker: "old", config: config, entries: [firstEntry])
+        let failGate = BatchPersistenceGate()
+        let fakeFail = FakeFundStore(seed: [fundFail], failRenames: true, renameGate: failGate, failDirectoryReadsOnRenameGate: false)
+        let storeFail = FundDataStore(store: fakeFail)
+        await storeFail.loadIfNeeded()
+
+        let renameFail = Task {
+            await storeFail.renameFund(from: fundFail.id, platform: "p", ticker: "new", config: config)
+        }
+        await failGate.waitUntilHeld()
+        let appendedFail = await storeFail.appendEntry(fundId: fundFail.id, entry: concurrentEntry)
+        XCTAssertTrue(appendedFail)
+        await failGate.release()
+        let failedOk = await renameFail.value
+
+        XCTAssertFalse(failedOk)
+        XCTAssertEqual(storeFail.lastDiskWriteSeverity, .error)
+        XCTAssertEqual(storeFail.fund(byId: fundFail.id)?.ticker, "old")
+        XCTAssertEqual(storeFail.fund(byId: fundFail.id)?.entries.map(\.date), ["2025-01-01", "2025-01-08"])
+        XCTAssertEqual(fakeFail.storedFund(fundFail.id)?.ticker, "old")
+        XCTAssertEqual(fakeFail.storedFund(fundFail.id)?.entries.map(\.date), ["2025-01-01", "2025-01-08"])
+    }
+
+    func testChangedIDDelayedRenameBlocksConcurrentDelete() async {
+        var config = FundConfig(fund_type: .stock, status: .active)
+        config.fund_id = "p-old"
+        let fund = FundData(platform: "p", ticker: "old", config: config,
+                            entries: [FundEntry(date: "2025-01-01", value: 100)])
+        var renamedConfig = config
+        renamedConfig.fund_id = "p-new"
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], renameGate: gate, failDirectoryReadsOnRenameGate: false)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let rename = Task { await store.renameFund(from: "p-old", platform: "p", ticker: "new", config: renamedConfig) }
+        await gate.waitUntilHeld()
+
+        let deletedOld = await store.deleteFund(id: "p-old")
+        let deletedNew = await store.deleteFund(id: "p-new")
+        XCTAssertFalse(deletedOld)
+        XCTAssertFalse(deletedNew)
+        XCTAssertNotNil(store.fund(byId: "p-old"))
+        XCTAssertNotNil(fake.storedFund("p-old"))
+
+        await gate.release()
+        let ok = await rename.value
+
+        XCTAssertTrue(ok)
+        XCTAssertNil(store.fund(byId: "p-old"))
+        XCTAssertEqual(store.fund(byId: "p-new")?.ticker, "new")
+        XCTAssertNil(fake.storedFund("p-old"))
+        XCTAssertEqual(fake.storedFund("p-new")?.ticker, "new")
+    }
+
+    func testInFlightStatusUpdateBlocksConcurrentRenameAndCommitsCleanly() async {
+        let closedConfig = FundConfig(fund_type: .stock, status: .closed)
+        let fund = FundData(platform: "p", ticker: "old", config: closedConfig,
+                            entries: [FundEntry(date: "2025-01-01", value: 100)])
+        let statusGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], statusUpdateGate: statusGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let reopen = Task { await store.setFundStatus(fundId: fund.id, expected: .closed, to: .active) }
+        await statusGate.waitUntilHeld()
+
+        let renameOk = await store.renameFund(from: fund.id, platform: "p", ticker: "new", config: closedConfig)
+        XCTAssertFalse(renameOk)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertEqual(store.fund(byId: fund.id)?.ticker, "old")
+
+        await statusGate.release()
+        let reopenOk = await reopen.value
+
+        XCTAssertTrue(reopenOk)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+        XCTAssertEqual(store.fund(byId: fund.id)?.ticker, "old")
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.ticker, "old")
+    }
+
     /// Minimal `FundStoreProtocol` fake backed by an in-memory `[id: FundData]` map.
     private final class FakeFundStore: FundStoreProtocol, @unchecked Sendable {
         private struct State {

@@ -129,7 +129,8 @@ struct EditFundView: View {
     }
 
     var body: some View {
-        FundEditorForm(title: "Edit \(fund.ticker.uppercased())", isSaving: isSaving, canSave: canSave,
+        let isRenamingFund = activeStore.isRenaming(fundId: fund.id)
+        FundEditorForm(title: "Edit \(fund.ticker.uppercased())", isSaving: isSaving, canSave: canSave && !isRenamingFund,
                        isDirty: isDirty, save: save) {
             #if os(macOS)
             if isTradingFund {
@@ -161,7 +162,7 @@ struct EditFundView: View {
                     Button("Delete Fund", role: .destructive) {
                         showDeleteConfirm = true
                     }
-                    .disabled(isSaving)
+                    .disabled(isSaving || isRenamingFund)
                 }
             }
             .formStyle(.grouped)
@@ -414,7 +415,7 @@ struct EditFundView: View {
     }
 
     private func save() {
-        guard !isSaving, canSave else { return }
+        guard !isSaving, canSave, !activeStore.isRenaming(fundId: fund.id) else { return }
         isSaving = true
 
         let config = updatedConfig()
@@ -462,13 +463,18 @@ struct EditFundView: View {
     }
 
     private func deleteFund() {
-        guard !isSaving else { return }
+        guard !isSaving, !activeStore.isRenaming(fundId: fund.id) else { return }
         isSaving = true
         let store = activeStore
         Task {
-            await store.deleteFund(id: fund.id)
-            dismiss()
-            onDeleted?() ?? onSaved(fund.id)
+            if await store.deleteFund(id: fund.id) {
+                dismiss()
+                onDeleted?() ?? onSaved(fund.id)
+            } else {
+                isSaving = false
+                saveError = store.lastDiskWriteError ?? "Couldn't delete fund. Please try again."
+                showSaveError = true
+            }
         }
     }
 }

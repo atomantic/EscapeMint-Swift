@@ -79,6 +79,40 @@ final class FundDataStore {
         }
         return false
     }
+
+    /// True while any in-flight rename touches `platform` (as source or target).
+    func isRenaming(platform: String) -> Bool {
+        let cleanPlatform = Self.normalizedName(platform)
+        for batch in renamingFrom.values {
+            for entry in batch where Self.normalizedName(entry.original.platform) == cleanPlatform
+                || Self.normalizedName(entry.target.platform) == cleanPlatform {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Reference counts of in-flight non-rename metadata/lifecycle mutations per fund ID
+    /// (`updateConfig`, `setFundStatus`, `updateFund`, `deleteFund`). Prevents a rename
+    /// from starting while a metadata mutation for the same fund is awaiting disk.
+    private var activeMetadataMutations: [String: Int] = [:]
+
+    private func hasActiveMetadataMutation(fundId: String) -> Bool {
+        activeMetadataMutations[fundId, default: 0] > 0
+    }
+
+    private func beginMetadataMutation(for fundId: String) {
+        activeMetadataMutations[fundId, default: 0] += 1
+    }
+
+    private func endMetadataMutation(for fundId: String) {
+        guard let count = activeMetadataMutations[fundId] else { return }
+        if count <= 1 {
+            activeMetadataMutations.removeValue(forKey: fundId)
+        } else {
+            activeMetadataMutations[fundId] = count - 1
+        }
+    }
     private var startupTask: Task<Void, Never>?
 
     private(set) var isLoaded = false
@@ -1010,8 +1044,12 @@ final class FundDataStore {
             .subtracting(batchIds)
         var targets: [String: String] = [:]
         for (oldId, newFund) in edits {
-            if isRenaming(fundId: oldId) {
+            if isRenaming(fundId: oldId) || (newFund.id != oldId && isRenaming(fundId: newFund.id)) {
                 return "A rename for \(oldId) is already in progress."
+            }
+            if hasActiveMetadataMutation(fundId: oldId)
+                || (newFund.id != oldId && hasActiveMetadataMutation(fundId: newFund.id)) {
+                return "Wait for pending changes on \(oldId) to finish before renaming."
             }
             if let conflict = renameConflict(oldId: oldId, platform: newFund.platform,
                                              ticker: newFund.ticker, excluding: batchIds) {
@@ -1073,7 +1111,14 @@ final class FundDataStore {
     }
 
     func updateFund(_ fund: FundData) async {
+        guard !isRenaming(fundId: fund.id) else {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Wait for the fund rename to finish before saving changes."
+            return
+        }
         guard let idx = funds.firstIndex(where: { $0.id == fund.id }) else { return }
+        beginMetadataMutation(for: fund.id)
+        defer { endMetadataMutation(for: fund.id) }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         _ = reserveConfigMutationToken(for: fund.id)
@@ -1168,8 +1213,13 @@ final class FundDataStore {
         let generation = beginMutation()
         let snapshot = Self.applyRenames(to: funds, edits: committedEdits)
         for (oldId, newFund) in committedEdits {
-            forgetFund(id: oldId)
-            _ = reserveConfigMutationToken(for: newFund.id)
+            if oldId != newFund.id {
+                forgetFund(id: oldId)
+                _ = reserveConfigMutationToken(for: newFund.id)
+            } else {
+                fundMetricsCache.removeValue(forKey: oldId)
+                _ = reserveConfigMutationToken(for: oldId)
+            }
             bumpFundVersion(newFund.id)
         }
         funds = snapshot
@@ -1251,7 +1301,15 @@ final class FundDataStore {
         return String(oldId.dropLast(suffix.count))
     }
 
-    func deleteFund(id: String) async {
+    @discardableResult
+    func deleteFund(id: String) async -> Bool {
+        if isRenaming(fundId: id) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Wait for the fund rename to finish before deleting this fund."
+            return false
+        }
+        beginMetadataMutation(for: id)
+        defer { endMetadataMutation(for: id) }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         funds.removeAll { $0.id == id }
@@ -1264,11 +1322,18 @@ final class FundDataStore {
             recordDiskError("deleting fund", error)
         }
         await recomputeCommittedState(generation: generation)
+        return true
     }
 
-    func deletePlatform(named platform: String) async {
+    @discardableResult
+    func deletePlatform(named platform: String) async -> Bool {
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !cleanPlatform.isEmpty else { return }
+        guard !cleanPlatform.isEmpty else { return false }
+        if isRenaming(platform: cleanPlatform) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Wait for the platform rename to finish before deleting \(cleanPlatform)."
+            return false
+        }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
 
@@ -1294,6 +1359,7 @@ final class FundDataStore {
             recordDiskError("deleting platform \(cleanPlatform)", error)
         }
         await recomputeCommittedState(generation: generation)
+        return true
     }
 
     nonisolated static func applyPlatformDeletion(to funds: [FundData], platform: String) -> [FundData] {
@@ -1479,7 +1545,14 @@ final class FundDataStore {
 
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) async -> Bool {
+        if isRenaming(fundId: fundId) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Wait for the fund rename to finish before saving changes."
+            return false
+        }
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
+        beginMetadataMutation(for: fundId)
+        defer { endMetadataMutation(for: fundId) }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         _ = reserveConfigMutationToken(for: fundId)
@@ -1525,11 +1598,18 @@ final class FundDataStore {
         expected: FundStatus? = nil,
         to status: FundStatus
     ) async -> Bool {
+        if isRenaming(fundId: fundId) {
+            lastDiskWriteSeverity = .warning
+            lastDiskWriteError = "Wait for the fund rename to finish before changing its status."
+            return false
+        }
         guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
         if let expected, (currentFund.config.status ?? .active) != expected {
             return false
         }
 
+        beginMetadataMutation(for: fundId)
+        defer { endMetadataMutation(for: fundId) }
         let mutationToken = reserveConfigMutationToken(for: fundId)
         beginPersistenceBarrier()
         defer { finishPersistedMutation() }

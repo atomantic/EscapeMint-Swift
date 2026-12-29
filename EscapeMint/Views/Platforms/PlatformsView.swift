@@ -410,13 +410,13 @@ struct PlatformsView: View {
         } label: {
             Label("Rename Platform", systemImage: "pencil")
         }
-        .disabled(isRenamingPlatform)
+        .disabled(isRenamingPlatform || store.isRenaming(platform: info.name))
         Button(role: .destructive) {
             attemptDelete(info)
         } label: {
             Label("Delete Platform", systemImage: "trash")
         }
-        .disabled(isDeletingPlatform || isRenamingPlatform)
+        .disabled(isDeletingPlatform || isRenamingPlatform || store.isRenaming(platform: info.name))
     }
 
     // MARK: - Empty State
@@ -459,10 +459,12 @@ struct PlatformsView: View {
 
     private func deletePlatform(_ info: PlatformInfo) {
         platformToDelete = nil
+        guard !isDeletingPlatform, !store.isRenaming(platform: info.name) else { return }
         isDeletingPlatform = true
         Task {
-            await store.deletePlatform(named: info.name)
-            editingPlatform = nil
+            if await store.deletePlatform(named: info.name) {
+                editingPlatform = nil
+            }
             isDeletingPlatform = false
         }
     }

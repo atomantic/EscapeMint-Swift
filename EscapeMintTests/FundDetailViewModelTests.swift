@@ -438,6 +438,13 @@ final class FundDetailViewModelTests: XCTestCase {
         ))
     }
 
+    func testCanReopenDisablesWhileReopeningOrRenaming() {
+        XCTAssertTrue(FundDetailView.canReopen(isReopening: false, isRenaming: false))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: true, isRenaming: false))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: false, isRenaming: true))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: true, isRenaming: true))
+    }
+
     // MARK: - Helpers
 
     private func derivativesUnrealizedEntries() -> [FundEntry] {

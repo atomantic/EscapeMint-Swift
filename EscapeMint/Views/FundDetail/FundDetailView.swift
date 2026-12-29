@@ -54,6 +54,10 @@ struct FundDetailView: View {
         return updated
     }
 
+    nonisolated static func canReopen(isReopening: Bool, isRenaming: Bool) -> Bool {
+        !isReopening && !isRenaming
+    }
+
     nonisolated static func shouldHandleExternalDeletion(
         isLoaded: Bool,
         wasDeleted: Bool,
@@ -114,6 +118,7 @@ struct FundDetailView: View {
                         Image(systemName: "gearshape")
                     }
                     .accessibilityLabel("Edit Fund")
+                    .disabled(store.isRenaming(fundId: activeFundId))
                 }
                 #endif
             }
@@ -210,6 +215,7 @@ struct FundDetailView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.accessiblePlain)
+                    .disabled(store.isRenaming(fundId: fund.id))
                     .padding(.trailing, 10)
                     if !Self.canTakeAction(status: fund.config.status) {
                         Button { showReopenConfirm = true } label: {
@@ -218,7 +224,7 @@ struct FundDetailView: View {
                                 .foregroundStyle(.mint)
                         }
                         .buttonStyle(.accessiblePlain)
-                        .disabled(viewModel.isReopening)
+                        .disabled(!Self.canReopen(isReopening: viewModel.isReopening, isRenaming: store.isRenaming(fundId: fund.id)))
                     } else {
                         Button { showAddEntry = true } label: {
                             Label("Take Action", systemImage: "plus.circle.fill")
@@ -280,7 +286,7 @@ struct FundDetailView: View {
                         .background(Color.accentFill)
                         .clipShape(.rect(cornerRadius: 20))
                 }
-                .disabled(viewModel.isReopening)
+                .disabled(!Self.canReopen(isReopening: viewModel.isReopening, isRenaming: store.isRenaming(fundId: fund.id)))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .background(.bar)
