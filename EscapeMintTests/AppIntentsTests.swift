@@ -256,6 +256,34 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertTrue(phrase.contains("No DCA actions are due today"))
     }
 
+    func testMorningSummaryOmitsSnoozedFundsFromDueExampleAndCount() {
+        let partiallySnoozed = [
+            fund("BTC", value: 5000, gainPct: 22.0, due: false, action: "BUY", amount: 150),
+            fund("ETH", value: 3000, gainPct: 12.0, due: true, action: "BUY", amount: 200),
+        ]
+        let partialPhrase = PortfolioVoiceSummary.morningSummary(
+            snapshot(actionableCount: 1, topFunds: partiallySnoozed),
+            now: utcDate(hour: 9),
+            calendar: utcCalendar()
+        )
+        XCTAssertTrue(partialPhrase.contains("1 action is due today."))
+        XCTAssertTrue(partialPhrase.contains("For example, BUY ETH"))
+        XCTAssertFalse(partialPhrase.contains("BTC"))
+
+        let allSnoozed = [
+            fund("BTC", value: 5000, gainPct: 22.0, due: false, action: "BUY", amount: 150),
+            fund("ETH", value: 3000, gainPct: 12.0, due: false, action: "BUY", amount: 200),
+        ]
+        let allSnoozedPhrase = PortfolioVoiceSummary.morningSummary(
+            snapshot(actionableCount: 0, topFunds: allSnoozed),
+            now: utcDate(hour: 9),
+            calendar: utcCalendar()
+        )
+        XCTAssertTrue(allSnoozedPhrase.contains("No DCA actions are due today."))
+        XCTAssertFalse(allSnoozedPhrase.contains("BTC"))
+        XCTAssertFalse(allSnoozedPhrase.contains("ETH"))
+    }
+
     func testMorningSummaryNoData() {
         XCTAssertEqual(
             PortfolioVoiceSummary.morningSummary(nil),

@@ -1481,6 +1481,230 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
+    func testSnapshotExcludesCashDerivativesAndZeroIntervalFromDueState() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-non-actionable-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let dismissedAlerts = DismissedAlertsStore(defaults: makeScratchDefaults())
+        let today = todayString()
+
+        let funds: [FundData] = [
+            FundData(
+                platform: "coinbasetest", ticker: "cash",
+                config: FundConfig(fund_type: .cash, status: .active, interval_days: 7, manage_cash: true, accumulate: true),
+                entries: [FundEntry(date: "2020-01-01", value: 2500, cash: 2500, action: .DEPOSIT, amount: 2500)]
+            ),
+            FundData(
+                platform: "coinbase", ticker: "PERP",
+                config: FundConfig(fund_type: .derivatives, status: .active, interval_days: 7),
+                entries: [FundEntry(date: "2020-01-01", value: 0, cash: 5000, action: .DEPOSIT, amount: 5000)]
+            ),
+            FundData(
+                platform: "broker", ticker: "ZEROINT",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 0, accumulate: true),
+                entries: [FundEntry(date: "2020-01-01", value: 1000, action: .BUY, amount: 1000)]
+            ),
+            FundData(
+                platform: "broker", ticker: "NILINT",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: nil, accumulate: true),
+                entries: [FundEntry(date: "2020-01-01", value: 1000, action: .BUY, amount: 1000)]
+            ),
+        ]
+
+        store.seedForPreview(funds, asOfDate: today)
+        let provider = WidgetDataProvider()
+        provider.updateSnapshot(
+            store: store,
+            dismissedAlerts: dismissedAlerts,
+            containerURL: dir,
+            externalAccessIsLocked: false
+        )
+        await provider.flush()
+
+        let snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snapshot.actionableCount, 0)
+        XCTAssertEqual(snapshot.topFunds.count, 4)
+        for fund in snapshot.topFunds {
+            XCTAssertFalse(fund.isDueForAction, "\(fund.ticker) must not be marked due")
+            XCTAssertFalse(
+                widgetFundAccessibilityLabel(fund).localizedCaseInsensitiveContains("due"),
+                "VoiceOver label for \(fund.ticker) must not announce due state"
+            )
+        }
+        XCTAssertTrue(PortfolioVoiceSummary.morningSummary(snapshot).contains("No DCA actions are due today."))
+    }
+
+    @MainActor
+    func testSnapshotFiltersSnoozedAlertsAndPreservesDueFundOrdering() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-snoozed-due-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let dismissedAlerts = DismissedAlertsStore(defaults: makeScratchDefaults())
+        let today = todayString()
+
+        let btcFund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(
+                fund_type: .crypto, status: .active, target_apy: 0.10, interval_days: 7,
+                input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+                manage_cash: true, accumulate: true
+            ),
+            entries: [FundEntry(date: "2020-01-01", value: 1000, cash: 500, action: .BUY, amount: 500)]
+        )
+        let ethFund = FundData(
+            platform: "coinbase", ticker: "ETH",
+            config: FundConfig(
+                fund_type: .crypto, status: .active, target_apy: 0.10, interval_days: 7,
+                input_min_usd: 100, input_mid_usd: 150, input_max_usd: 200,
+                manage_cash: true, accumulate: true
+            ),
+            entries: [FundEntry(date: "2020-01-01", value: 800, cash: 500, action: .BUY, amount: 400)]
+        )
+
+        var funds: [FundData] = [
+            FundData(
+                platform: "coinbasetest", ticker: "cash",
+                config: FundConfig(fund_type: .cash, status: .active, interval_days: 7, manage_cash: true, accumulate: true),
+                entries: [FundEntry(date: "2020-01-01", value: 3000, cash: 3000, action: .DEPOSIT, amount: 3000)]
+            ),
+            FundData(
+                platform: "coinbase", ticker: "PERP",
+                config: FundConfig(fund_type: .derivatives, status: .active, interval_days: 7),
+                entries: [FundEntry(date: "2020-01-01", value: 0, cash: 5000, action: .DEPOSIT, amount: 5000)]
+            ),
+            FundData(
+                platform: "broker", ticker: "ZEROINT",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 0, accumulate: true),
+                entries: [FundEntry(date: "2020-01-01", value: 900, action: .BUY, amount: 900)]
+            ),
+        ]
+        for i in 1...5 {
+            funds.append(FundData(
+                platform: "broker", ticker: "ND\(i)",
+                config: FundConfig(fund_type: .crypto, status: .active, interval_days: 30, accumulate: true),
+                entries: [FundEntry(date: today, value: 1000, action: .BUY, amount: 1000)]
+            ))
+        }
+        funds.append(btcFund)
+        funds.append(ethFund)
+
+        store.seedForPreview(funds, asOfDate: today)
+        let provider = WidgetDataProvider()
+
+        // Both trading funds are due and must sort ahead of cash/derivatives/zero-interval/non-due funds.
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let initial = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(initial.actionableCount, 2)
+        XCTAssertEqual(Set(initial.topFunds.prefix(2).compactMap(\.fundId)), [btcFund.id, ethFund.id])
+        XCTAssertTrue(initial.topFunds[0].isDueForAction)
+        XCTAssertTrue(initial.topFunds[1].isDueForAction)
+        XCTAssertFalse(initial.topFunds[2].isDueForAction)
+        XCTAssertTrue(PortfolioVoiceSummary.morningSummary(initial).contains("2 actions are due today."))
+
+        // Snoozing BTC removes its due flag, drops actionableCount to 1, and omits BTC from Siri's due example.
+        dismissedAlerts.dismiss(btcFund.id)
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let afterOneSnooze = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(afterOneSnooze.actionableCount, 1)
+        XCTAssertEqual(afterOneSnooze.topFunds[0].fundId, ethFund.id)
+        XCTAssertTrue(afterOneSnooze.topFunds[0].isDueForAction)
+        XCTAssertFalse(afterOneSnooze.topFunds[1].isDueForAction)
+        if let btcRow = afterOneSnooze.topFunds.first(where: { $0.fundId == btcFund.id }) {
+            XCTAssertFalse(btcRow.isDueForAction)
+        }
+        let oneSnoozeSpeech = PortfolioVoiceSummary.morningSummary(afterOneSnooze)
+        XCTAssertTrue(oneSnoozeSpeech.contains("1 action is due today."))
+        XCTAssertTrue(oneSnoozeSpeech.contains("ETH"))
+        XCTAssertFalse(oneSnoozeSpeech.contains("BTC"))
+
+        // Snoozing ETH drops actionableCount to 0 and removes all due flags and spoken due actions.
+        dismissedAlerts.dismiss(ethFund.id)
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let afterAllSnoozed = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(afterAllSnoozed.actionableCount, 0)
+        XCTAssertTrue(afterAllSnoozed.topFunds.allSatisfy { !$0.isDueForAction })
+        XCTAssertTrue(PortfolioVoiceSummary.morningSummary(afterAllSnoozed).contains("No DCA actions are due today."))
+
+        // Restoring snoozed alerts brings both due funds back to the top of the widget snapshot.
+        dismissedAlerts.restore(ids: [btcFund.id, ethFund.id])
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+
+        let afterRestore = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(afterRestore.actionableCount, 2)
+        XCTAssertEqual(Set(afterRestore.topFunds.prefix(2).compactMap(\.fundId)), [btcFund.id, ethFund.id])
+        XCTAssertTrue(afterRestore.topFunds[0].isDueForAction)
+        XCTAssertTrue(afterRestore.topFunds[1].isDueForAction)
+    }
+
+    @MainActor
+    func testDismissedAlertsChangeRefreshesWidgetSnapshotAndRespectsBiometricLock() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-snooze-observer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let dismissedAlerts = DismissedAlertsStore(defaults: makeScratchDefaults())
+        let provider = WidgetDataProvider()
+        let btcFund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7, accumulate: true),
+            entries: [FundEntry(date: "2020-01-01", value: 1000, action: .BUY, amount: 1000)]
+        )
+        store.seedForPreview([btcFund], asOfDate: todayString())
+
+        var isLocked = false
+        dismissedAlerts.onChange = { _ in
+            StoreSideEffects.shared.onDismissedAlertsChange(
+                store: store,
+                dismissedAlerts: dismissedAlerts,
+                isLocked: isLocked,
+                widgetProvider: provider,
+                containerURL: dir
+            )
+        }
+
+        provider.updateSnapshot(store: store, dismissedAlerts: dismissedAlerts, containerURL: dir, externalAccessIsLocked: false)
+        await provider.flush()
+        let initial = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(initial.actionableCount, 1)
+        XCTAssertEqual(initial.topFunds.first?.isDueForAction, true)
+
+        // Snoozing fires onChange and immediately updates the widget snapshot.
+        dismissedAlerts.dismiss(btcFund.id)
+        await provider.flush()
+        let snoozed = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(snoozed.actionableCount, 0)
+        XCTAssertEqual(snoozed.topFunds.first?.isDueForAction, false)
+
+        // Restoring fires onChange and restores the due state in the widget snapshot.
+        dismissedAlerts.restore(btcFund.id)
+        await provider.flush()
+        let restored = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(restored.actionableCount, 1)
+        XCTAssertEqual(restored.topFunds.first?.isDueForAction, true)
+
+        // When biometric lock is enabled, dismissed alert changes redact the snapshot instead of writing values.
+        isLocked = true
+        dismissedAlerts.dismiss(btcFund.id)
+        await provider.flush()
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
     func testSnapshotComputesTopPerformerAcrossAllActiveFundsBeyondTopSeven() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "widget-top-performer-\(UUID().uuidString)", directoryHint: .isDirectory)

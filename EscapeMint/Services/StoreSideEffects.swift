@@ -1,3 +1,5 @@
+import Foundation
+
 /// Owns the post-recompute side effects that used to live inside `FundDataStore`:
 /// background chart precompute (ChartCache) and the debounced services fan-out
 /// (DCA notifications, Spotlight, widget snapshot). Keeping these here means the
@@ -44,6 +46,44 @@ final class StoreSideEffects {
             #endif
         }
     }
+
+    /// React to dismissed (snoozed) alert changes: update the macOS Dock badge and
+    /// immediately refresh the shared widget snapshot on iOS (or on macOS when a
+    /// test container URL is explicitly supplied, avoiding the App Group TCC prompt).
+    func onDismissedAlertsChange(
+        store: FundDataStore,
+        dismissedAlerts: DismissedAlertsStore = .shared,
+        isLocked: Bool? = nil,
+        widgetProvider: WidgetDataProvider = .shared,
+        containerURL: URL? = nil
+    ) {
+        guard store.isLoaded else { return }
+        let locked = isLocked ?? AuthManager.shared.isEnabled
+        #if os(macOS)
+        StoreDockBadge.update(
+            actionableFunds: store.actionableFunds,
+            dismissedAlerts: dismissedAlerts,
+            locked: locked
+        )
+        #endif
+        #if os(iOS)
+        widgetProvider.updateSnapshot(
+            store: store,
+            dismissedAlerts: dismissedAlerts,
+            containerURL: containerURL,
+            externalAccessIsLocked: locked
+        )
+        #else
+        if let containerURL {
+            widgetProvider.updateSnapshot(
+                store: store,
+                dismissedAlerts: dismissedAlerts,
+                containerURL: containerURL,
+                externalAccessIsLocked: locked
+            )
+        }
+        #endif
+    }
 }
 
 extension FundDataStore {
@@ -63,13 +103,10 @@ extension FundDataStore {
                 locked: AuthManager.shared.isEnabled
             )
         }
-        DismissedAlertsStore.shared.onChange = { [weak self] _ in
-            guard let self, self.isLoaded else { return }
-            StoreDockBadge.update(
-                actionableFunds: self.actionableFunds,
-                locked: AuthManager.shared.isEnabled
-            )
-        }
         #endif
+        DismissedAlertsStore.shared.onChange = { [weak self] _ in
+            guard let self else { return }
+            StoreSideEffects.shared.onDismissedAlertsChange(store: self)
+        }
     }
 }

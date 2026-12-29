@@ -333,11 +333,7 @@ struct FundSummary {
     }
 
     private static func computeIsDueForAction(fund: FundData, today: String) -> Bool {
-        // Stock funds: not actionable on weekends/holidays
-        if fund.config.fund_type == .stock && !isStockTradingDay(today) { return false }
-        guard let intervalDays = fund.config.interval_days, intervalDays > 0 else { return true }
-        guard let lastEntry = fund.entries.last else { return true }
-        return daysBetween(lastEntry.date, today) >= intervalDays
+        tradingFundDueStatus(fund, today: today) != nil
     }
 
     /// Returns the closed-fund metrics AND the fingerprint used to gate the cache, so callers
