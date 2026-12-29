@@ -240,7 +240,18 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         )
     }
 
-    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
+    nonisolated static func makeChartDescriptor(
+        title: String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        seriesSuffix: String,
+        bounds: ChartBounds?,
+        points: [Point],
+        domain: ClosedRange<Double>,
+        primary: DualSeriesSpec<Point>,
+        secondary: DualSeriesSpec<Point>,
+        formatValue: @Sendable (Double) -> String
+    ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primary.label)\(seriesSuffix) \(formatValue(primary.value(last))), \(secondary.label)\(seriesSuffix) \(formatValue(secondary.value(last)))."
         return LazyAccessibleChartDescriptor.timeSeries(
@@ -257,6 +268,21 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                 AccessibleSeriesSpec(name: "\(primary.label)\(seriesSuffix)", value: primary.value),
                 AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value),
             ]
+        )
+    }
+
+    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
+        Self.makeChartDescriptor(
+            title: title,
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
+            seriesSuffix: seriesSuffix,
+            bounds: bounds,
+            points: points,
+            domain: domain,
+            primary: primary,
+            secondary: secondary,
+            formatValue: formatValue
         )
     }
 

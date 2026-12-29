@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import Accessibility
 @testable import EscapeMint
 
 /// Unit and regression tests for chart hover isolation, local BacktestConfigPanel drafts,
@@ -264,6 +265,131 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertFalse(meta.hasNegative)
         XCTAssertNil(meta.effectiveBounds)
         XCTAssertEqual(meta.domain, 0.15...0.25)
+    }
+
+    func testDualSeriesChartCardDescriptorOmitsOverflowDatesAndPreservesFiniteHistory() throws {
+        // End-to-end derivatives history: Day 1 overflows compound APY (.infinity),
+        // followed by two finite dates.
+        var config = FundConfig(
+            fund_type: .derivatives, status: .active,
+            target_apy: 0.25, interval_days: 7,
+            input_min_usd: 100, input_mid_usd: 200, input_max_usd: 300,
+            max_at_pct: -0.25, min_profit_usd: 50, cash_apy: 0.0
+        )
+        config.contract_multiplier = 0.01
+        config.maintenance_margin_rate = 0.05
+
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 100, action: .DEPOSIT, amount: 100),
+            FundEntry(date: "2025-01-01", value: 1099, action: .FUNDING, amount: 999),
+            FundEntry(date: "2025-01-01", value: 999.01, action: .WITHDRAW, amount: 99.99),
+            FundEntry(date: "2025-02-01", value: 10999.01, action: .DEPOSIT, amount: 10000),
+            FundEntry(date: "2025-03-01", value: 11249.01, action: .FUNDING, amount: 250),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: config)
+        XCTAssertEqual(points.count, 3)
+        XCTAssertTrue(points[0].liquidAPY.isInfinite)
+        XCTAssertTrue(points[0].realizedAPY.isInfinite)
+        XCTAssertTrue(points[1].liquidAPY.isFinite)
+        XCTAssertTrue(points[2].liquidAPY.isFinite)
+
+        let primary = DualSeriesSpec<DerivativesChartPoint>(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidAPY)
+        let secondary = DualSeriesSpec<DerivativesChartPoint>(label: "Realized", color: .mint, style: .dashed, value: \.realizedAPY)
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: true,
+            primary: primary.value,
+            secondary: secondary.value
+        )
+        let lazy = try XCTUnwrap(
+            DualSeriesChartCard.makeChartDescriptor(
+                title: "APY",
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                seriesSuffix: " APY",
+                bounds: nil,
+                points: points,
+                domain: meta.domain,
+                primary: primary,
+                secondary: secondary,
+                formatValue: { formatPercent($0) }
+            )
+        )
+        let ax = lazy.makeChartDescriptor()
+        XCTAssertEqual(ax.series.map(\.name), ["Liquid APY", "Realized APY"])
+        // Day 1 overflow date must be omitted (not fabricated as 0%); both finite dates remain.
+        XCTAssertEqual(ax.series[0].dataPoints.count, 2)
+        XCTAssertEqual(ax.series[1].dataPoints.count, 2)
+        XCTAssertEqual(try XCTUnwrap(ax.series[0].dataPoints[0].yValue).__number, points[1].liquidAPY, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(ax.series[0].dataPoints[1].yValue).__number, points[2].liquidAPY, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(ax.series[1].dataPoints[0].yValue).__number, points[1].realizedAPY, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(ax.series[1].dataPoints[1].yValue).__number, points[2].realizedAPY, accuracy: 1e-9)
+        let overflowDateLabel = formatTooltipDate("2025-01-01")
+        XCTAssertFalse(ax.series[0].dataPoints.contains { $0.label?.contains(overflowDateLabel) == true })
+        XCTAssertFalse(ax.series[1].dataPoints.contains { $0.label?.contains(overflowDateLabel) == true })
+
+        // Asymmetric non-finite: only Liquid overflows on day 1; Realized remains intact on both days.
+        let asymmetricPoints = [
+            makeDerivativesPoint(date: "2025-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 999, capturedProfit: 10, liquidAPY: .infinity, realizedAPY: 0.12),
+            makeDerivativesPoint(date: "2025-02-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 100, capturedProfit: 20, liquidAPY: 0.25, realizedAPY: 0.18),
+        ]
+        let asymMeta = DualSeriesChartMetadata(
+            points: asymmetricPoints,
+            bounds: nil,
+            isPercent: true,
+            primary: primary.value,
+            secondary: secondary.value
+        )
+        let asymLazy = try XCTUnwrap(
+            DualSeriesChartCard.makeChartDescriptor(
+                title: "APY",
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                seriesSuffix: " APY",
+                bounds: nil,
+                points: asymmetricPoints,
+                domain: asymMeta.domain,
+                primary: primary,
+                secondary: secondary,
+                formatValue: { formatPercent($0) }
+            )
+        )
+        let asymAX = asymLazy.makeChartDescriptor()
+        XCTAssertEqual(asymAX.series.map(\.name), ["Liquid APY", "Realized APY"])
+        XCTAssertEqual(asymAX.series[0].dataPoints.count, 1)
+        XCTAssertEqual(try XCTUnwrap(asymAX.series[0].dataPoints[0].yValue).__number, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(asymAX.series[1].dataPoints.count, 2)
+        XCTAssertEqual(try XCTUnwrap(asymAX.series[1].dataPoints[0].yValue).__number, 0.12, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(asymAX.series[1].dataPoints[1].yValue).__number, 0.18, accuracy: 1e-9)
+
+        // All-overflow history: summary uses honest dash and no series fabricates 0%.
+        let overflowOnly = [points[0]]
+        let overflowMeta = DualSeriesChartMetadata(
+            points: overflowOnly,
+            bounds: nil,
+            isPercent: true,
+            primary: primary.value,
+            secondary: secondary.value
+        )
+        let overflowLazy = try XCTUnwrap(
+            DualSeriesChartCard.makeChartDescriptor(
+                title: "APY",
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                seriesSuffix: " APY",
+                bounds: nil,
+                points: overflowOnly,
+                domain: overflowMeta.domain,
+                primary: primary,
+                secondary: secondary,
+                formatValue: { formatPercent($0) }
+            )
+        )
+        let overflowAX = overflowLazy.makeChartDescriptor()
+        XCTAssertTrue(overflowAX.summary?.contains("—") == true)
+        XCTAssertTrue(overflowAX.series.isEmpty)
     }
 
     func testAPYChartMetadataMatchesInlineLogic() {
