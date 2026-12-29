@@ -727,6 +727,44 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertTrue(summary.isDueForAction)
     }
 
+    func testFundSummaryIsDueForActionExcludesNonActionableFunds() {
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ]
+        let asOfDate = "2025-01-15"
+
+        // Cash fund with a positive interval_days (matching bundled coinbasetest-cash.json) is not due on its own.
+        let cashConfig = makeConfig(fundType: .cash, intervalDays: 7)
+        let cashFund = FundData(platform: "coinbasetest", ticker: "cash", config: cashConfig, entries: entries)
+        XCTAssertFalse(FundSummary(cashFund, asOfDate: asOfDate).isDueForAction)
+
+        // Derivatives fund with a positive interval_days is never due.
+        let derivConfig = makeConfig(fundType: .derivatives, intervalDays: 7)
+        let derivFund = FundData(platform: "coinbase", ticker: "PERP", config: derivConfig, entries: entries)
+        XCTAssertFalse(FundSummary(derivFund, asOfDate: asOfDate).isDueForAction)
+
+        // Closed fund is never due.
+        let closedConfig = makeConfig(fundType: .stock, status: .closed, intervalDays: 7)
+        let closedFund = FundData(platform: "broker", ticker: "AAPL", config: closedConfig, entries: entries)
+        XCTAssertFalse(FundSummary(closedFund, asOfDate: asOfDate).isDueForAction)
+
+        // Trading fund with nil interval_days is never due.
+        var nilIntervalConfig = makeConfig(fundType: .crypto, intervalDays: 7)
+        nilIntervalConfig.interval_days = nil
+        let nilIntervalFund = FundData(platform: "coinbase", ticker: "NILINT", config: nilIntervalConfig, entries: entries)
+        XCTAssertFalse(FundSummary(nilIntervalFund, asOfDate: asOfDate).isDueForAction)
+
+        // Trading fund with zero interval_days is never due.
+        let zeroIntervalConfig = makeConfig(fundType: .crypto, intervalDays: 0)
+        let zeroIntervalFund = FundData(platform: "coinbase", ticker: "ZEROINT", config: zeroIntervalConfig, entries: entries)
+        XCTAssertFalse(FundSummary(zeroIntervalFund, asOfDate: asOfDate).isDueForAction)
+
+        // Active trading fund with positive interval_days past its interval remains due.
+        let activeCryptoConfig = makeConfig(fundType: .crypto, intervalDays: 7)
+        let activeCryptoFund = FundData(platform: "coinbase", ticker: "BTC", config: activeCryptoConfig, entries: entries)
+        XCTAssertTrue(FundSummary(activeCryptoFund, asOfDate: asOfDate).isDueForAction)
+    }
+
     // MARK: - Closed Fund Metrics Edge Cases
 
     func testClosedFundMetricsShortDuration() {

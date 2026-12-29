@@ -371,6 +371,7 @@ final class WidgetDataProvider {
     /// be injected to verify startup behavior without touching the App Group.
     func updateSnapshot(
         store: FundDataStore = .shared,
+        dismissedAlerts: DismissedAlertsStore = .shared,
         containerURL: URL? = nil,
         externalAccessIsLocked: Bool = WidgetSnapshotTransport.externalPortfolioAccessIsLocked
     ) {
@@ -386,7 +387,9 @@ final class WidgetDataProvider {
         guard store.isLoaded, store.loadingPhase == .ready else { return }
 
         let portfolio = store.portfolio
-        let actionable = store.actionableFunds
+        let dismissedIds = dismissedAlerts.dismissedIds
+        let activeActionable = store.actionableFunds.filter { !dismissedIds.contains($0.id) }
+        let actionableIds = Set(activeActionable.map(\.id))
 
         let activeFundSnapshots: [WidgetFundSnapshot] = store.summaries
             .filter { $0.fund.config.status != .closed }
@@ -397,7 +400,7 @@ final class WidgetDataProvider {
                     platform: summary.fund.platform.capitalized,
                     value: summary.currentValue,
                     gainPct: summary.metrics.gainPct * 100,
-                    isDueForAction: summary.isDueForAction,
+                    isDueForAction: actionableIds.contains(summary.fund.id),
                     recommendedAction: summary.recommendation?.action.rawValue,
                     recommendedAmount: summary.recommendation?.amount
                 )
@@ -420,7 +423,7 @@ final class WidgetDataProvider {
             totalGainPct: portfolio.totalGainPct * 100,
             activeFunds: portfolio.activeFunds,
             totalFunds: portfolio.activeFunds + portfolio.closedFunds,
-            actionableCount: actionable.count,
+            actionableCount: activeActionable.count,
             topFunds: topFunds,
             topPerformer: topPerformer,
             updatedAt: Date()
