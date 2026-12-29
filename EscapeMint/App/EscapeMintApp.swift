@@ -858,7 +858,7 @@ private extension View {
 
 #if os(macOS)
 struct NewFundCommand: View {
-    @FocusedSceneValue(\.isFundEditorActive) private var isFundEditorActive
+    @FocusedValue(\.isFundEditorActive) private var isFundEditorActive
     @Binding var newFundRequested: Bool
 
     nonisolated static func canRequestNewFund(
