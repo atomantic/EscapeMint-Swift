@@ -517,7 +517,7 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
         let gainPct = rawGainPct.isFinite ? rawGainPct : 0.0
         let targetDiff = equity - expectedTarget
 
-        let cashAvailable = config.reinvest ? cash : max(0, (config.initialCash + cash - totalInvested) - costBasis)
+        let cashAvailable = config.reinvest ? cash : min(cash, max(0, config.initialCash - costBasis))
 
         let state = FundState(
             cashAvailableUsd: cashAvailable,
@@ -544,10 +544,11 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
                 totalInvested += buyAmount
                 costBasis += buyAmount
 
-                // Track equivalent shares per asset for dividends
+                // Track equivalent shares per constituent in the synthetic fixed-basket index
+                // (1 index unit = 100 * weight / basePrice shares of each constituent)
                 for (ticker, weight) in normalizedAllocations {
                     guard let basePrice = basePrices[ticker], basePrice > 0 else { continue }
-                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyAmount * weight) / basePrice
+                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyShares * 100.0 * weight) / basePrice
                 }
 
                 // Add this buy to the discount-factor accumulator
@@ -575,11 +576,13 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
                     equivShares[ticker] = (equivShares[ticker] ?? 0) * (1 - sellProportion)
                 }
 
-                // Liquidation detection
-                let sharesLiquidated = shares < FundMath.shareDustThreshold
-                let valueLiquidated = equity <= sellAmount + FundMath.currencyTolerance
-                let dollarsLiquidated = totalExtracted >= totalInvested
-                let isFullLiquidation = sharesLiquidated || valueLiquidated || dollarsLiquidated
+                // Liquidation detection (matches live FundEngine share/value rules)
+                let isFullLiquidation = isShareOrValueLiquidation(
+                    shares: sellShares,
+                    remainingShares: shares,
+                    value: equity,
+                    amount: sellAmount
+                )
 
                 if isFullLiquidation {
                     costBasis = 0

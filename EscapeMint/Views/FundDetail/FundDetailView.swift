@@ -9,6 +9,8 @@ private struct EditTarget: Identifiable {
 struct FundDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let fundId: String
+    private let autoShowAddEntry: Bool
+    private let onAutoShowAddEntryConsumed: (() -> Void)?
     private var store: FundDataStore { .shared }
     private var cache: ChartCache { .shared }
     @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
@@ -34,8 +36,14 @@ struct FundDetailView: View {
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @State private var viewModel = FundDetailViewModel()
 
-    init(fundId: String, autoShowAddEntry: Bool = false) {
+    init(
+        fundId: String,
+        autoShowAddEntry: Bool = false,
+        onAutoShowAddEntryConsumed: (() -> Void)? = nil
+    ) {
         self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+        self.onAutoShowAddEntryConsumed = onAutoShowAddEntryConsumed
         _activeFundId = State(initialValue: fundId)
         _pendingAutoShowAddEntry = State(initialValue: autoShowAddEntry)
     }
@@ -44,14 +52,40 @@ struct FundDetailView: View {
         status != .closed
     }
 
-    nonisolated static func shouldAutoShowAddEntry(pending: Bool, status: FundStatus?) -> Bool {
-        pending && canTakeAction(status: status)
+    nonisolated static func shouldAutoShowAddEntry(
+        pending: Bool,
+        status: FundStatus?,
+        isEditorActive: Bool = false
+    ) -> Bool {
+        pending && !isEditorActive && canTakeAction(status: status)
+    }
+
+    private var isEditorActive: Bool {
+        #if os(macOS)
+        editor.wrappedValue != nil
+        #else
+        false
+        #endif
     }
 
     nonisolated static func reopenedConfig(from config: FundConfig) -> FundConfig {
         var updated = config
         updated.status = .active
         return updated
+    }
+
+    nonisolated static func canReopen(isReopening: Bool, isRenaming: Bool) -> Bool {
+        !isReopening && !isRenaming
+    }
+
+    nonisolated static func shouldHandleExternalDeletion(
+        isLoaded: Bool,
+        wasDeleted: Bool,
+        hasFund: Bool,
+        hasSummary: Bool,
+        isRenaming: Bool
+    ) -> Bool {
+        !wasDeleted && !(hasFund && hasSummary) && isLoaded && !isRenaming
     }
 
     private var fund: FundData? { store.fund(byId: activeFundId) }
@@ -68,7 +102,13 @@ struct FundDetailView: View {
                 Color.bg.ignoresSafeArea()
             } else if let fund, let summary {
                 fundContent(fund, summary: summary)
-            } else if store.isLoaded {
+            } else if Self.shouldHandleExternalDeletion(
+                isLoaded: store.isLoaded,
+                wasDeleted: wasDeleted,
+                hasFund: fund != nil,
+                hasSummary: summary != nil,
+                isRenaming: store.isRenaming(fundId: activeFundId)
+            ) {
                 // Fund doesn't exist (was deleted externally)
                 Color.bg.ignoresSafeArea()
                     .onAppear {
@@ -98,6 +138,7 @@ struct FundDetailView: View {
                         Image(systemName: "gearshape")
                     }
                     .accessibilityLabel("Edit Fund")
+                    .disabled(store.isRenaming(fundId: activeFundId))
                 }
                 #endif
             }
@@ -113,13 +154,22 @@ struct FundDetailView: View {
             showReopenConfirm = false
             viewModel.updateScope(fundId: newId)
         }
-        // Waits for the fund to load so the sheet is never blank.
-        .onChange(of: fund != nil, initial: true) { _, hasFund in
-            if hasFund, let currentFund = fund, pendingAutoShowAddEntry {
-                pendingAutoShowAddEntry = false
-                if Self.shouldAutoShowAddEntry(pending: true, status: currentFund.config.status) {
-                    showAddEntry = true
-                }
+        .onChange(of: autoShowAddEntry) { _, shouldAutoShow in
+            if shouldAutoShow {
+                pendingAutoShowAddEntry = true
+            }
+        }
+        // Waits for the fund to load and any active editor overlay to close so sheets never stack.
+        .onChange(of: fund != nil && !isEditorActive && pendingAutoShowAddEntry, initial: true) { _, canPresent in
+            guard canPresent, let currentFund = fund, pendingAutoShowAddEntry else { return }
+            pendingAutoShowAddEntry = false
+            onAutoShowAddEntryConsumed?()
+            if Self.shouldAutoShowAddEntry(
+                pending: true,
+                status: currentFund.config.status,
+                isEditorActive: isEditorActive
+            ) {
+                showAddEntry = true
             }
         }
         .confirmationDialog(
@@ -194,6 +244,7 @@ struct FundDetailView: View {
                             .foregroundStyle(.textSecondary)
                     }
                     .buttonStyle(.accessiblePlain)
+                    .disabled(store.isRenaming(fundId: fund.id))
                     .padding(.trailing, 10)
                     if !Self.canTakeAction(status: fund.config.status) {
                         Button { showReopenConfirm = true } label: {
@@ -202,7 +253,7 @@ struct FundDetailView: View {
                                 .foregroundStyle(.mint)
                         }
                         .buttonStyle(.accessiblePlain)
-                        .disabled(viewModel.isReopening)
+                        .disabled(!Self.canReopen(isReopening: viewModel.isReopening, isRenaming: store.isRenaming(fundId: fund.id)))
                     } else {
                         Button { showAddEntry = true } label: {
                             Label("Take Action", systemImage: "plus.circle.fill")
@@ -264,7 +315,7 @@ struct FundDetailView: View {
                         .background(Color.accentFill)
                         .clipShape(.rect(cornerRadius: 20))
                 }
-                .disabled(viewModel.isReopening)
+                .disabled(!Self.canReopen(isReopening: viewModel.isReopening, isRenaming: store.isRenaming(fundId: fund.id)))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
                 .background(.bar)

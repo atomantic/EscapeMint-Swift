@@ -350,6 +350,8 @@ final class FundDetailViewModelTests: XCTestCase {
 
         XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .closed))
         XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: false, status: .active))
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .active, isEditorActive: true))
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: nil, isEditorActive: true))
         XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .active))
         XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: nil))
     }
@@ -395,6 +397,54 @@ final class FundDetailViewModelTests: XCTestCase {
             currentGeneration: 2,
             currentFundId: nil
         ))
+    }
+
+    func testShouldHandleExternalDeletionSkipsInFlightRenamesAndPreservesTrueDeletions() {
+        // Missing fund during an in-flight rename must NOT trigger external-deletion fallback.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: true
+        ))
+        // True external deletion (loaded, not locally deleted, missing fund, not renaming) must trigger fallback.
+        XCTAssertTrue(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        // Already marked locally deleted, still loading, or still present must NOT trigger fallback.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: true,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: false,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: true,
+            hasSummary: true,
+            isRenaming: false
+        ))
+    }
+
+    func testCanReopenDisablesWhileReopeningOrRenaming() {
+        XCTAssertTrue(FundDetailView.canReopen(isReopening: false, isRenaming: false))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: true, isRenaming: false))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: false, isRenaming: true))
+        XCTAssertFalse(FundDetailView.canReopen(isReopening: true, isRenaming: true))
     }
 
     // MARK: - Helpers

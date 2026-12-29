@@ -548,6 +548,32 @@ struct ActionableFund: Identifiable {
     }
 }
 
+/// Evaluates whether a single trading fund is due for a DCA action on `today`,
+/// returning `(daysOverdue, intervalDays)` when due or `nil` when not actionable.
+/// Closed, cash, derivatives, non-positive-interval, and non-trading-day stock funds
+/// are never due by schedule (cash deposit needs are derived across funds in `computeActionableFunds`).
+func tradingFundDueStatus(_ fund: FundData, today: String) -> (daysOverdue: Int, intervalDays: Int)? {
+    let config = fund.config
+    guard config.status != .closed,
+          !isCashFund(config.fund_type),
+          config.fund_type != .derivatives,
+          let intervalDays = config.interval_days,
+          intervalDays > 0 else { return nil }
+
+    // Stock funds: skip on weekends and US market holidays
+    if config.fund_type == .stock && !isStockTradingDay(today) { return nil }
+
+    let daysOverdue: Int
+    if let lastEntry = fund.entries.last {
+        daysOverdue = daysBetween(lastEntry.date, today) - intervalDays
+    } else {
+        // New fund with no entries — always due
+        daysOverdue = 0
+    }
+    guard daysOverdue >= 0 else { return nil }
+    return (daysOverdue, intervalDays)
+}
+
 func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [ActionableFund] {
     let today = asOfDate ?? todayString()
     let fundById = Dictionary(uniqueKeysWithValues: funds.map { ($0.id, $0) })
@@ -564,29 +590,8 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
 
     // First pass: find trading funds that are actionable
     for fund in funds {
+        guard let due = tradingFundDueStatus(fund, today: today) else { continue }
         let config = fund.config
-        guard config.status != .closed,
-              !isCashFund(config.fund_type),
-              config.fund_type != .derivatives,
-              let intervalDays = config.interval_days,
-              intervalDays > 0 else { continue }
-
-        // Stock funds: skip on weekends and US market holidays
-        if config.fund_type == .stock && !isStockTradingDay(today) { continue }
-
-        // Check if due
-        let isDue: Bool
-        let daysOverdue: Int
-        if let lastEntry = fund.entries.last {
-            let daysSince = daysBetween(lastEntry.date, today)
-            daysOverdue = daysSince - intervalDays
-            isDue = daysOverdue >= 0
-        } else {
-            // New fund with no entries — always due
-            daysOverdue = 0
-            isDue = true
-        }
-        guard isDue else { continue }
 
         // Check if this fund needs platform cash.
         // A fund only requires the cash fund to be funded if it can't cover
@@ -607,7 +612,7 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
             }
         }
 
-        results.append(ActionableFund(id: fund.id, fund: fund, daysOverdue: daysOverdue, intervalDays: intervalDays))
+        results.append(ActionableFund(id: fund.id, fund: fund, daysOverdue: due.daysOverdue, intervalDays: due.intervalDays))
     }
 
     // Second pass: add cash funds that need deposits (at the top)

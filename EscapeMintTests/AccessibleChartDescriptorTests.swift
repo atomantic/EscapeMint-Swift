@@ -1465,4 +1465,114 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         let yAxis = try XCTUnwrap(ax.yAxis)
         XCTAssertGreaterThanOrEqual(yAxis.range.upperBound, 10_000, "Stacked Y-axis must cover stacked total (3,000 + 7,000), not just max single series (7,000)")
     }
+
+    // MARK: - Non-Finite Filtering
+
+    func testTimeSeriesFiltersNonFiniteValuesPerSeriesWithoutDroppingValidSeries() throws {
+        struct APYRow: Sendable {
+            let date: Date
+            let label: String
+            let liquid: Double
+            let realized: Double
+        }
+
+        let d1 = parseISODate("2025-01-01")
+        let d2 = parseISODate("2025-01-15")
+        let d3 = parseISODate("2025-02-01")
+        let rows = [
+            APYRow(date: d1, label: "2025-01-01", liquid: .infinity, realized: 0.10),
+            APYRow(date: d2, label: "2025-01-15", liquid: 0.25, realized: .nan),
+            APYRow(date: d3, label: "2025-02-01", liquid: 0.30, realized: 0.20),
+        ]
+
+        let descriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "APY",
+                summary: "Asymmetric non-finite APY test",
+                points: rows,
+                date: \.date,
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquid),
+                    AccessibleSeriesSpec(name: "Realized APY", value: \.realized),
+                ]
+            )
+        )
+
+        XCTAssertEqual(descriptor.series.map(\.name), ["Liquid APY", "Realized APY"])
+        // Liquid omits d1 (.infinity) and keeps d2, d3 without fabricating 0%.
+        XCTAssertEqual(descriptor.series[0].points.count, 2)
+        XCTAssertEqual(descriptor.series[0].points.map(\.y), [0.25, 0.30])
+        XCTAssertFalse(descriptor.series[0].points.contains { $0.label?.contains(formatTooltipDate("2025-01-01")) == true })
+        // Realized keeps d1 (valid) and d3, omitting only d2 (.nan).
+        XCTAssertEqual(descriptor.series[1].points.count, 2)
+        XCTAssertEqual(descriptor.series[1].points.map(\.y), [0.10, 0.20])
+        XCTAssertTrue(descriptor.series[1].points[0].label?.contains(formatTooltipDate("2025-01-01")) == true)
+
+        // When one entire series is non-finite, drop only that empty series and preserve the valid series.
+        let oneEmptyRows = [
+            APYRow(date: d1, label: "2025-01-01", liquid: .infinity, realized: 0.10),
+            APYRow(date: d2, label: "2025-01-15", liquid: .nan, realized: 0.20),
+        ]
+        let oneEmptyDescriptor = try XCTUnwrap(
+            AccessibleChartDescriptor.timeSeries(
+                title: "APY",
+                summary: "One empty series test",
+                points: oneEmptyRows,
+                date: \.date,
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquid),
+                    AccessibleSeriesSpec(name: "Realized APY", value: \.realized),
+                ]
+            )
+        )
+        XCTAssertEqual(oneEmptyDescriptor.series.map(\.name), ["Realized APY"])
+        XCTAssertEqual(oneEmptyDescriptor.series[0].points.map(\.y), [0.10, 0.20])
+
+        // Lazy descriptor fingerprint must distinguish non-finite (omitted) from finite 0.0 (plotted).
+        let zeroRows = [
+            APYRow(date: d1, label: "2025-01-01", liquid: 0.0, realized: 0.10),
+            APYRow(date: d2, label: "2025-01-15", liquid: 0.25, realized: 0.20),
+        ]
+        let infRows = [
+            APYRow(date: d1, label: "2025-01-01", liquid: .infinity, realized: 0.10),
+            APYRow(date: d2, label: "2025-01-15", liquid: 0.25, realized: 0.20),
+        ]
+        let lazyZero = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "APY",
+                summary: "Summary",
+                points: zeroRows,
+                date: \.date,
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquid),
+                    AccessibleSeriesSpec(name: "Realized APY", value: \.realized),
+                ]
+            )
+        )
+        let lazyInf = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "APY",
+                summary: "Summary",
+                points: infRows,
+                date: \.date,
+                dateLabel: { formatTooltipDate($0.label) },
+                yAxisTitle: "APY",
+                yFormat: .percent,
+                series: [
+                    AccessibleSeriesSpec(name: "Liquid APY", value: \.liquid),
+                    AccessibleSeriesSpec(name: "Realized APY", value: \.realized),
+                ]
+            )
+        )
+        XCTAssertNotEqual(lazyZero, lazyInf, "Non-finite omitted points must not collide with finite 0.0 in lazy fingerprint")
+    }
 }

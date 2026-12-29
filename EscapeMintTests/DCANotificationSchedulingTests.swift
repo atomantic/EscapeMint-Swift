@@ -772,4 +772,80 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertEqual(metadata.skippedIneligibleFundCount, 0)
         XCTAssertNil(metadata.skippedSummary)
     }
+
+    // MARK: - Demo fund exclusion
+
+    /// Mixed real + demo portfolios schedule reminders and report schedule metadata
+    /// strictly for real funds, skipping all platforms matched by `isTestPlatform`.
+    func testRescheduleAndMetadataExcludeDemoFundsInMixedPortfolio() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let realBTC = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                           lastEntryDate: "2020-01-01")
+        let realCash = fund(platform: "bank", ticker: "USD", type: .cash, intervalDays: 7,
+                            lastEntryDate: "2020-01-01")
+        let demoSuffix = fund(platform: "coinbasetest", ticker: "BTC", type: .crypto, intervalDays: 7,
+                              lastEntryDate: "2020-01-01")
+        let demoPrefix = fund(platform: "demo-broker", ticker: "VTI", type: .stock, intervalDays: 14,
+                              lastEntryDate: "2020-01-01")
+        let testPrefixClosed = fund(platform: "testexchange", ticker: "ETH", type: .crypto, intervalDays: 7,
+                                    status: .closed, lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [realBTC, realCash, demoSuffix, demoPrefix, testPrefixClosed] }
+        )
+
+        let metadata = manager.scheduleMetadata
+        XCTAssertEqual(metadata.eligibleFundCount, 1)
+        XCTAssertEqual(metadata.skippedCashCount, 1)
+        XCTAssertEqual(metadata.skippedClosedCount, 0, "Closed demo funds must not be counted in skipped metadata")
+        XCTAssertEqual(metadata.skippedIneligibleFundCount, 1)
+
+        await manager.rescheduleAll()
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-BTC"])
+    }
+
+    /// Demo-only portfolios schedule nothing, report zero eligible/skipped counts, and
+    /// clear any previously scheduled demo reminders during reconciliation.
+    func testDemoOnlyPortfolioSchedulesNothingAndClearsStaleDemoNotificationsOnReconcile() async throws {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+
+        // Simulate a stale demo reminder left over from an earlier app version.
+        let staleContent = UNMutableNotificationContent()
+        staleContent.title = "DCA Reminder: BTC"
+        staleContent.body = "Time to review your BTC position on Coinbasetest"
+        let staleRequest = UNNotificationRequest(
+            identifier: "dca-coinbasetest-BTC",
+            content: staleContent,
+            trigger: nil
+        )
+        try await center.add(staleRequest)
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbasetest-BTC"])
+
+        let demoBTC = fund(platform: "coinbasetest", ticker: "BTC", type: .crypto, intervalDays: 7,
+                           lastEntryDate: "2020-01-01")
+        let demoVTI = fund(platform: "demobroker", ticker: "VTI", type: .stock, intervalDays: 14,
+                           lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { [demoBTC, demoVTI] }
+        )
+
+        let metadata = manager.scheduleMetadata
+        XCTAssertEqual(metadata.eligibleFundCount, 0)
+        XCTAssertEqual(metadata.skippedIneligibleFundCount, 0)
+        XCTAssertNil(metadata.skippedSummary)
+
+        await manager.reconcile()
+
+        XCTAssertTrue(center.addedRequests.isEmpty, "Reconciliation must clear stale demo reminders")
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+    }
 }

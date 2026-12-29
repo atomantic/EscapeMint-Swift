@@ -724,7 +724,7 @@ private struct GuidedStep3: View {
 
     private var detailRows: [DetailRow] {
         var rows: [DetailRow] = []
-        if features.supportsShares && !showShares {
+        if features.supportsShares && !showShares && action != .HOLD {
             rows.append(DetailRow(id: "shares", label: "Shares / Units", text: $sharesBinding, sign: nil, placeholder: "0"))
         }
         if features.supportsDividends {

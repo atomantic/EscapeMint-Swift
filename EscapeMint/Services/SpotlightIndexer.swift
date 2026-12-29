@@ -124,7 +124,9 @@ final class SpotlightIndexer: Sendable {
     /// (deleted or renamed funds) are removed, then only funds whose metadata fingerprint
     /// changed since the last successful index are submitted to CoreSpotlight.
     func indexFunds(_ funds: [FundData]) {
-        let fingerprints = funds.map(MetadataFingerprint.init(fund:))
+        let fingerprints = funds
+            .filter { !isTestPlatform($0.platform) }
+            .map(MetadataFingerprint.init(fund:))
 
         let (requestedAt, staleIds, changedFingerprints): (UInt, Set<String>, [MetadataFingerprint]) = lock.withLock {
             let currentIds = Set(fingerprints.map(\.id))

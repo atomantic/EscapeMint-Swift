@@ -62,8 +62,9 @@ extension View {
 /// Auto-clamp APY charts when outliers would make the chart unreadable.
 /// If most values fit within -100%...+100% but outliers push beyond, clamp to that range.
 func apyAutoBounds(_ values: [Double]) -> ChartBounds? {
-    guard !values.isEmpty else { return nil }
-    let sorted = values.sorted()
+    let finite = values.filter(\.isFinite)
+    guard !finite.isEmpty else { return nil }
+    let sorted = finite.sorted()
     // Use 5th/95th percentile to detect outliers
     let p5 = sorted[max(0, Int(Double(sorted.count) * 0.05))]
     let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
@@ -83,7 +84,7 @@ struct DualSeriesChartMetadata: Equatable {
     let domain: ClosedRange<Double>
 
     init(values: [Double], bounds: ChartBounds?, isPercent: Bool) {
-        self.hasNegative = values.contains { $0 < 0 }
+        self.hasNegative = values.contains { $0.isFinite && $0 < 0 }
         let effective = bounds ?? (isPercent ? apyAutoBounds(values) : nil)
         self.effectiveBounds = effective
         self.domain = chartYDomain(effective, points: values)
@@ -239,7 +240,18 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         )
     }
 
-    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
+    nonisolated static func makeChartDescriptor(
+        title: String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        seriesSuffix: String,
+        bounds: ChartBounds?,
+        points: [Point],
+        domain: ClosedRange<Double>,
+        primary: DualSeriesSpec<Point>,
+        secondary: DualSeriesSpec<Point>,
+        formatValue: @Sendable (Double) -> String
+    ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primary.label)\(seriesSuffix) \(formatValue(primary.value(last))), \(secondary.label)\(seriesSuffix) \(formatValue(secondary.value(last)))."
         return LazyAccessibleChartDescriptor.timeSeries(
@@ -256,6 +268,21 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                 AccessibleSeriesSpec(name: "\(primary.label)\(seriesSuffix)", value: primary.value),
                 AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value),
             ]
+        )
+    }
+
+    private func makeChartDescriptor(points: [Point], domain: ClosedRange<Double>) -> LazyAccessibleChartDescriptor? {
+        Self.makeChartDescriptor(
+            title: title,
+            yAxisTitle: yAxisTitle,
+            yFormat: yFormat,
+            seriesSuffix: seriesSuffix,
+            bounds: bounds,
+            points: points,
+            domain: domain,
+            primary: primary,
+            secondary: secondary,
+            formatValue: formatValue
         )
     }
 
@@ -283,29 +310,35 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                     Chart {
                         ForEach(points) { pt in
                             let d = pt.dateValue
-                            let pVal = domain.clamping(primary.value(pt))
-                            let sVal = domain.clamping(secondary.value(pt))
-                            if areaMode == .secondary {
-                                AreaMark(x: .value("Date", d), y: .value(secondary.label, sVal))
-                                    .foregroundStyle(secondary.color.opacity(0.1))
-                                    .interpolationMethod(.linear)
-                            } else if areaMode == .secondaryBaseline {
-                                AreaMark(
-                                    x: .value("Date", d),
-                                    yStart: .value("Baseline", domain.clamping(0)),
-                                    yEnd: .value(secondary.label, sVal)
-                                )
-                                    .foregroundStyle(secondary.color.opacity(0.1))
-                                    .interpolationMethod(.linear)
+                            let rawPrimary = primary.value(pt)
+                            let rawSecondary = secondary.value(pt)
+                            if rawSecondary.isFinite {
+                                let sVal = domain.clamping(rawSecondary)
+                                if areaMode == .secondary {
+                                    AreaMark(x: .value("Date", d), y: .value(secondary.label, sVal))
+                                        .foregroundStyle(secondary.color.opacity(0.1))
+                                        .interpolationMethod(.linear)
+                                } else if areaMode == .secondaryBaseline {
+                                    AreaMark(
+                                        x: .value("Date", d),
+                                        yStart: .value("Baseline", domain.clamping(0)),
+                                        yEnd: .value(secondary.label, sVal)
+                                    )
+                                        .foregroundStyle(secondary.color.opacity(0.1))
+                                        .interpolationMethod(.linear)
+                                }
+                                LineMark(x: .value("Date", d), y: .value(secondary.label, sVal))
+                                    .foregroundStyle(by: .value("Type", secondary.label))
+                                    .lineStyle(secondary.style.strokeStyle)
+                                    .interpolationMethod(.monotone)
                             }
-                            LineMark(x: .value("Date", d), y: .value(primary.label, pVal))
-                                .foregroundStyle(by: .value("Type", primary.label))
-                                .lineStyle(primary.style.strokeStyle)
-                                .interpolationMethod(.monotone)
-                            LineMark(x: .value("Date", d), y: .value(secondary.label, sVal))
-                                .foregroundStyle(by: .value("Type", secondary.label))
-                                .lineStyle(secondary.style.strokeStyle)
-                                .interpolationMethod(.monotone)
+                            if rawPrimary.isFinite {
+                                let pVal = domain.clamping(rawPrimary)
+                                LineMark(x: .value("Date", d), y: .value(primary.label, pVal))
+                                    .foregroundStyle(by: .value("Type", primary.label))
+                                    .lineStyle(primary.style.strokeStyle)
+                                    .interpolationMethod(.monotone)
+                            }
                         }
                         if meta.hasNegative { emZeroLine() }
                     }
