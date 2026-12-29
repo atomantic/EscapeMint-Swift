@@ -385,23 +385,43 @@ final class WidgetDataProvider {
         // are ready, including when disabling protection during progressive load.
         guard store.isLoaded, store.loadingPhase == .ready else { return }
 
-        let portfolio = store.portfolio
-        let actionable = store.actionableFunds
+        var totalValue = 0.0
+        var totalStartInput = 0.0
+        var totalRealizedGains = 0.0
+        var totalUnrealizedGains = 0.0
+        var activeFunds = 0
+        var closedFunds = 0
+        var activeFundSnapshots: [WidgetFundSnapshot] = []
 
-        let activeFundSnapshots: [WidgetFundSnapshot] = store.summaries
-            .filter { $0.fund.config.status != .closed }
-            .map { summary in
-                WidgetFundSnapshot(
-                    fundId: summary.fund.id,
-                    ticker: summary.fund.ticker.uppercased(),
-                    platform: summary.fund.platform.capitalized,
-                    value: summary.currentValue,
-                    gainPct: summary.metrics.gainPct * 100,
-                    isDueForAction: summary.isDueForAction,
-                    recommendedAction: summary.recommendation?.action.rawValue,
-                    recommendedAmount: summary.recommendation?.amount
+        for summary in store.summaries where !isTestPlatform(summary.fund.platform) {
+            let fm = summary.metrics
+            totalValue += fm.currentValue
+            totalStartInput += fm.startInput
+            totalRealizedGains += fm.realizedGains
+            totalUnrealizedGains += fm.unrealizedGains
+
+            if fm.status == .closed {
+                closedFunds += 1
+            } else {
+                activeFunds += 1
+                activeFundSnapshots.append(
+                    WidgetFundSnapshot(
+                        fundId: summary.fund.id,
+                        ticker: summary.fund.ticker.uppercased(),
+                        platform: summary.fund.platform.capitalized,
+                        value: summary.currentValue,
+                        gainPct: fm.gainPct * 100,
+                        isDueForAction: summary.isDueForAction,
+                        recommendedAction: summary.recommendation?.action.rawValue,
+                        recommendedAmount: summary.recommendation?.amount
+                    )
                 )
             }
+        }
+
+        let totalGainUsd = totalRealizedGains + totalUnrealizedGains
+        let totalGainPct = totalStartInput > 0 ? (totalValue / totalStartInput - 1.0) * 100 : 0
+        let actionableCount = store.actionableFunds.filter { !isTestPlatform($0.fund.platform) }.count
 
         let topPerformer = activeFundSnapshots.max { lhs, rhs in
             if lhs.gainPct == rhs.gainPct { return lhs.value < rhs.value }
@@ -415,12 +435,12 @@ final class WidgetDataProvider {
         )
 
         let snapshot = WidgetSnapshot(
-            totalValue: portfolio.totalValue,
-            totalGainUsd: portfolio.totalGainUsd,
-            totalGainPct: portfolio.totalGainPct * 100,
-            activeFunds: portfolio.activeFunds,
-            totalFunds: portfolio.activeFunds + portfolio.closedFunds,
-            actionableCount: actionable.count,
+            totalValue: totalValue,
+            totalGainUsd: totalGainUsd,
+            totalGainPct: totalGainPct,
+            activeFunds: activeFunds,
+            totalFunds: activeFunds + closedFunds,
+            actionableCount: actionableCount,
             topFunds: topFunds,
             topPerformer: topPerformer,
             updatedAt: Date()

@@ -340,6 +340,9 @@ final class DCANotificationManager {
         var missingInterval = 0
 
         for fund in funds {
+            if isTestPlatform(fund.platform) {
+                continue
+            }
             if fund.config.status == .closed {
                 closed += 1
                 continue
@@ -494,7 +497,9 @@ final class DCANotificationManager {
     }
 
     private func buildDesiredSchedule(now: Date, isLocked: Bool) -> [ScheduledReminder] {
-        let funds = fundsProvider().filter { $0.config.status != .closed }
+        let funds = fundsProvider().filter {
+            $0.config.status != .closed && !isTestPlatform($0.platform)
+        }
         let calendar = Calendar.current
         var entries: [ScheduledReminder] = []
 
