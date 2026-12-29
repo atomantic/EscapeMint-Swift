@@ -302,7 +302,109 @@ final class OnboardingAndImportTests: XCTestCase {
             WelcomeFlowView.existingPortfolioSubtitle(fundCount: 3),
             "You already have 3 funds tracked. Add another fund, import a backup, or load sample data."
         )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("replaces")
+        )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("demo funds")
+        )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("real funds")
+        )
+        XCTAssertTrue(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: false, hasInlineHandler: true))
+        XCTAssertFalse(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: true, hasInlineHandler: true))
+        XCTAssertFalse(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: false, hasInlineHandler: false))
         _ = populatedView.body
+    }
+
+    func testRootLaunchWelcomeSampleDataRequiresConfirmationWhenPopulatedAndKeepsEmptyOneClick() {
+        // Empty first-run preserves one-click inline sample data loading.
+        XCTAssertTrue(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: false))
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: false,
+                isDataBusy: false
+            ),
+            .loadSampleData
+        )
+
+        // Populated launch welcome (e.g. showIntroOnLaunch) must route through replacement confirmation.
+        XCTAssertFalse(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: true))
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: true,
+                isDataBusy: false
+            ),
+            .confirmLoadSampleData
+        )
+
+        // Busy data operations ignore duplicate sample-data and import triggers.
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: false,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .importBackup,
+                hasExistingFunds: true,
+                isDataBusy: false
+            ),
+            .importBackup
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .importBackup,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .createFund,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .createFund
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .openStrategyGuide,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .openStrategyGuide
+        )
+
+        // Shared replacement confirmation copy warns when test funds exist.
+        XCTAssertFalse(
+            SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: false)
+                .contains("Existing test funds will be replaced.")
+        )
+        XCTAssertTrue(
+            SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: true)
+                .contains("Existing test funds will be replaced.")
+        )
+
+        let realFund = FundData(platform: "robinhood", ticker: "spy", config: FundConfig(), entries: [])
+        let testFund = FundData(platform: "coinbasetest", ticker: "btc", config: FundConfig(), entries: [])
+        XCTAssertFalse(SampleDataBanner.hasExistingTestFunds(funds: [realFund], pendingFunds: []))
+        XCTAssertTrue(SampleDataBanner.hasExistingTestFunds(funds: [realFund, testFund], pendingFunds: []))
+        XCTAssertTrue(SampleDataBanner.hasExistingTestFunds(funds: [realFund], pendingFunds: [testFund]))
     }
 
     func testSettingsViewWelcomeDismissRoutesSampleDataThroughConfirmationAndDetectsTestFunds() {

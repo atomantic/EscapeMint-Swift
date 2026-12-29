@@ -78,9 +78,11 @@ struct SettingsView: View {
         funds: [FundData],
         pendingFunds: [FundData]
     ) -> Bool {
-        refresherTestFundCount > 0
-            || funds.contains { isTestPlatform($0.platform) }
-            || pendingFunds.contains { isTestPlatform($0.platform) }
+        SampleDataBanner.hasExistingTestFunds(
+            refresherTestFundCount: refresherTestFundCount,
+            funds: funds,
+            pendingFunds: pendingFunds
+        )
     }
 
     var body: some View {
@@ -165,11 +167,11 @@ struct SettingsView: View {
             } message: {
                 Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use \(Self.dataImportButtonTitle).")
             }
-            .alert("Load Test Data", isPresented: $showLoadTestConfirm) {
+            .alert(SampleDataBanner.loadConfirmationTitle, isPresented: $showLoadTestConfirm) {
                 Button("Cancel", role: .cancel) {}
-                Button("Load Test Data") { loadTestData() }
+                Button(SampleDataBanner.loadConfirmationActionTitle) { loadTestData() }
             } message: {
-                Text("This will create 5 demo funds simulating DCA investing over 5 years:\n\n\u{2022} coinbasetest-btc (Bitcoin)\n\u{2022} robinhoodtest-tqqq (3x Nasdaq ETF)\n\u{2022} robinhoodtest-spxl (3x S&P 500 ETF)\n\u{2022} Plus cash funds for each platform\(hasExistingTestFunds ? "\n\nExisting test funds will be replaced." : "")")
+                Text(SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: hasExistingTestFunds))
             }
             .alert("Remove Test Data?", isPresented: $showRemoveTestConfirm) {
                 Button("Cancel", role: .cancel) {}

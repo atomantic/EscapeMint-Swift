@@ -265,9 +265,11 @@ struct ContentView: View {
     @AppStorage(AppStorageKeys.showIntroOnLaunch) private var showIntroOnLaunch = false
     @State private var showIntroGuide = false
     @State private var showStrategyGuide = false
+    @State private var showLoadTestConfirm = false
     @State private var hasHandledLaunchWelcome = false
     @State private var welcomeDismissedByLock = false
     @State private var pendingWelcomeAction: WelcomeAction?
+    @State private var activity = DataActivityTracker.shared
     @State private var importCoordinator = PortfolioImportCoordinator()
     @State private var bannerCoordinator = BannerCoordinator()
     @State private var selectedTab: Int = {
@@ -340,12 +342,54 @@ struct ContentView: View {
         ) == .present
     }
 
+    enum WelcomeDismissOutcome: Equatable, Sendable {
+        case createFund
+        case importBackup
+        case loadSampleData
+        case confirmLoadSampleData
+        case openStrategyGuide
+        case ignored
+    }
+
+    nonisolated static func allowsInlineSampleDataLoad(hasExistingFunds: Bool) -> Bool {
+        !hasExistingFunds
+    }
+
+    nonisolated static func welcomeDismissOutcome(
+        for action: WelcomeAction,
+        hasExistingFunds: Bool,
+        isDataBusy: Bool
+    ) -> WelcomeDismissOutcome {
+        switch action {
+        case .createFund:
+            return .createFund
+        case .importBackup:
+            return isDataBusy ? .ignored : .importBackup
+        case .exploreSampleData:
+            guard !isDataBusy else { return .ignored }
+            return hasExistingFunds ? .confirmLoadSampleData : .loadSampleData
+        case .openStrategyGuide:
+            return .openStrategyGuide
+        }
+    }
+
     private var existingFundCount: Int {
         store.funds.count + store.pendingFundCount
     }
 
     private var hasExistingFunds: Bool {
         existingFundCount > 0
+    }
+
+    private var hasExistingTestFunds: Bool {
+        SampleDataBanner.hasExistingTestFunds(
+            funds: store.funds,
+            pendingFunds: Array(store.pendingFunds.values)
+        )
+    }
+
+    private var isDataBusy: Bool {
+        activity.isBusy || activity.isCheckingBackup
     }
 
     private var isLocked: Bool {
@@ -414,10 +458,18 @@ struct ContentView: View {
                 onAction: { action in
                     pendingWelcomeAction = action
                 },
-                onExploreSampleData: {
-                    await loadSampleDataFromWelcome()
-                }
+                onExploreSampleData: Self.allowsInlineSampleDataLoad(hasExistingFunds: hasExistingFunds)
+                    ? { await loadSampleDataFromWelcome() }
+                    : nil
             )
+        }
+        .alert(SampleDataBanner.loadConfirmationTitle, isPresented: $showLoadTestConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button(SampleDataBanner.loadConfirmationActionTitle) {
+                Task { await loadSampleDataFromWelcome() }
+            }
+        } message: {
+            Text(SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: hasExistingTestFunds))
         }
         .sheet(isPresented: $showStrategyGuide) {
             IntroGuideView(isPresented: $showStrategyGuide)
@@ -504,6 +556,7 @@ struct ContentView: View {
         showIntroGuide = false
         showStrategyGuide = false
         showNewFund = false
+        showLoadTestConfirm = false
         pendingWelcomeAction = nil
     }
 
@@ -541,15 +594,23 @@ struct ContentView: View {
         introCompleted = true
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
-        switch action {
+        switch Self.welcomeDismissOutcome(
+            for: action,
+            hasExistingFunds: hasExistingFunds,
+            isDataBusy: isDataBusy
+        ) {
         case .createFund:
             showNewFund = true
         case .importBackup:
             importCoordinator.pickImport(mode: .backupOrFolder)
-        case .exploreSampleData:
+        case .loadSampleData:
             Task { await loadSampleDataFromWelcome() }
+        case .confirmLoadSampleData:
+            showLoadTestConfirm = true
         case .openStrategyGuide:
             showStrategyGuide = true
+        case .ignored:
+            break
         }
     }
 

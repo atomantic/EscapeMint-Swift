@@ -31,6 +31,15 @@ struct WelcomeFlowView: View {
 
     nonisolated static let existingPortfolioTitle = "Continue with your portfolio"
     nonisolated static let existingPortfolioCreateFundTitle = "Add New Fund"
+    nonisolated static let existingPortfolioSampleDataSubtitle =
+        "Load 5 demo funds alongside your real funds (replaces any existing demo funds)"
+
+    nonisolated static func shouldRunInlineSampleData(
+        hasExistingFunds: Bool,
+        hasInlineHandler: Bool
+    ) -> Bool {
+        !hasExistingFunds && hasInlineHandler
+    }
 
     nonisolated static func existingPortfolioSubtitle(fundCount: Int) -> String {
         let noun = fundCount == 1 ? "fund" : "funds"
@@ -320,7 +329,7 @@ struct WelcomeFlowView: View {
                     title: isLoadingSampleData ? "Loading Sample Data…" : "Load Sample Data",
                     subtitle: isLoadingSampleData
                         ? "Creating 5 demo funds with 5 years of simulated history"
-                        : "Add 5 demo funds alongside your portfolio to test DCA behavior",
+                        : Self.existingPortfolioSampleDataSubtitle,
                     systemImage: "flask",
                     isLoading: isLoadingSampleData,
                     action: { handleExploreSampleData() }
@@ -478,7 +487,10 @@ struct WelcomeFlowView: View {
 
     private func handleExploreSampleData() {
         guard !isLoadingSampleData else { return }
-        guard let onExploreSampleData else {
+        guard Self.shouldRunInlineSampleData(
+            hasExistingFunds: hasExistingFunds,
+            hasInlineHandler: onExploreSampleData != nil
+        ), let onExploreSampleData else {
             trigger(.exploreSampleData)
             return
         }
