@@ -1929,8 +1929,109 @@ final class OnboardingAndImportTests: XCTestCase {
         await coordinator.validateDirectoryImport(from: folderURL, token: token)
 
         XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.existingFundCount)
         XCTAssertNil(coordinator.pendingMatchingFundCount)
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 0 now"))
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 2 now"))
         XCTAssertFalse(coordinator.restoreBackupMessage.contains("0 existing funds will be overwritten"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Your current portfolio total is unknown"))
         XCTAssertTrue(coordinator.restoreBackupMessage.contains("Couldn’t check how many existing funds will be overwritten on Merge."))
+    }
+
+    func testEnumerationFailureWithZeroCountFallbackShowsUnknownTotalAndGatesReplaceAll() async {
+        actor EnumerationState {
+            var shouldThrow = true
+            var replaceCalls = 0
+            func setShouldThrow(_ value: Bool) { shouldThrow = value }
+            func readIDs() throws -> Set<String> {
+                if shouldThrow {
+                    throw MockImportError.unreadableBackup
+                }
+                return ["coinbase-btc", "fidelity-qqq"]
+            }
+            func recordReplace() { replaceCalls += 1 }
+        }
+
+        let state = EnumerationState()
+        let backupURL = URL(filePath: "/tmp/escapemint-enum-fail-zero-fallback.json", directoryHint: .notDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: backupURL,
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in staged },
+                prepareDirectoryImport: { url in PreparedBackupImport(sourceURL: url, sourceKind: .folder, funds: []) },
+                importPreparedBackup: { prepared, replacing in
+                    if replacing {
+                        await state.recordReplace()
+                    }
+                    return PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                // Simulates dataStats() returning 0 on enumeration error.
+                currentFundCount: { 0 },
+                currentFundIDs: { try await state.readIDs() }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let token = coordinator.beginBackupValidation(for: backupURL, sourceKind: .backupJSON)
+        await coordinator.validateBackupImport(from: backupURL, token: token)
+
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertNil(coordinator.existingFundCount)
+        XCTAssertNil(coordinator.pendingMatchingFundCount)
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        XCTAssertEqual(coordinator.replaceAllActionTitle, "Replace All…")
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 0 now"))
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("0 existing funds will be overwritten"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Your current portfolio total is unknown"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Couldn’t check how many existing funds will be overwritten on Merge."))
+
+        // Tapping Replace All while portfolio total is unknown must NOT execute destructive replacement.
+        coordinator.confirmBackupImport(mode: .replace)
+        await Task.yield()
+        let replaceCallsBeforeExplicitConfirm = await state.replaceCalls
+        XCTAssertEqual(replaceCallsBeforeExplicitConfirm, 0)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertTrue(coordinator.isConfirmingUnknownPortfolioReplace)
+        XCTAssertTrue(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertTrue(coordinator.unknownPortfolioReplaceMessage.contains("couldn’t read your current portfolio"))
+
+        // Retrying check after storage recovers resolves the real total and clears the unknown-replace gate.
+        await state.setShouldThrow(false)
+        await coordinator.refreshPendingImportPreflightAsync()
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertFalse(coordinator.isExistingPortfolioUnknown)
+        XCTAssertEqual(coordinator.existingFundCount, 2)
+        XCTAssertEqual(coordinator.pendingMatchingFundCount, 1)
+        XCTAssertEqual(coordinator.replaceAllActionTitle, "Replace All")
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("You have 2 now."))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("1 existing fund will be overwritten on Merge."))
+
+        // If enumeration fails again, explicit confirmation via confirmUnknownPortfolioReplace() permits Replace All.
+        await state.setShouldThrow(true)
+        await coordinator.refreshPendingImportPreflightAsync()
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        coordinator.confirmBackupImport(mode: .replace)
+        XCTAssertTrue(coordinator.isShowingUnknownPortfolioReplaceAlert)
+
+        let replaceDone = expectation(description: "explicit unknown portfolio replace completed")
+        coordinator.onImportCompleted = { replaceDone.fulfill() }
+        coordinator.confirmUnknownPortfolioReplace()
+        await fulfillment(of: [replaceDone], timeout: 2)
+        await Task.yield()
+
+        let finalReplaceCalls = await state.replaceCalls
+        XCTAssertEqual(finalReplaceCalls, 1)
+        XCTAssertFalse(coordinator.isConfirmingUnknownPortfolioReplace)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
     }
 }

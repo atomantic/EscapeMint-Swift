@@ -75,6 +75,15 @@ final class PortfolioImportCoordinator {
         var currentFundCount: @Sendable () async -> Int
         var currentFundIDs: @Sendable () async throws -> Set<String>
 
+        private static func synthesizedExistingFundIDs(
+            from countProvider: @escaping @Sendable () async -> Int
+        ) -> @Sendable () async throws -> Set<String> {
+            {
+                let count = await countProvider()
+                return Set((0..<max(0, count)).map { "__compat-existing-fund-\($0)" })
+            }
+        }
+
         init(
             prepareBackupImport: @escaping @Sendable (URL) async throws -> PreparedBackupImport,
             prepareDirectoryImport: @escaping @Sendable (URL) async throws -> PreparedBackupImport,
@@ -82,7 +91,7 @@ final class PortfolioImportCoordinator {
             importFromBackupJSON: (@Sendable (URL, Bool) async throws -> PortfolioImportResult)? = nil,
             importFromDirectory: (@Sendable (URL) async throws -> PortfolioImportResult)? = nil,
             currentFundCount: @escaping @Sendable () async -> Int,
-            currentFundIDs: @escaping @Sendable () async throws -> Set<String> = { [] }
+            currentFundIDs: (@Sendable () async throws -> Set<String>)? = nil
         ) {
             self.prepareBackupImport = prepareBackupImport
             self.prepareDirectoryImport = prepareDirectoryImport
@@ -96,7 +105,7 @@ final class PortfolioImportCoordinator {
                 return try await importPreparedBackup(prepared, false)
             }
             self.currentFundCount = currentFundCount
-            self.currentFundIDs = currentFundIDs
+            self.currentFundIDs = currentFundIDs ?? Self.synthesizedExistingFundIDs(from: currentFundCount)
         }
 
         /// Compatibility initializer for tests injecting `PreparedBackupImport` + `Int`-returning closures.
@@ -130,7 +139,7 @@ final class PortfolioImportCoordinator {
                 return PortfolioImportResult(importedCount: count, skippedFunds: [])
             }
             self.currentFundCount = currentFundCount
-            self.currentFundIDs = { [] }
+            self.currentFundIDs = Self.synthesizedExistingFundIDs(from: currentFundCount)
         }
 
         /// Compatibility initializer for tests injecting count/URL backup closures.
@@ -163,7 +172,7 @@ final class PortfolioImportCoordinator {
                 return PortfolioImportResult(importedCount: count, skippedFunds: [])
             }
             self.currentFundCount = currentFundCount
-            self.currentFundIDs = { [] }
+            self.currentFundIDs = Self.synthesizedExistingFundIDs(from: currentFundCount)
         }
 
         static let live = Operations(
@@ -200,7 +209,8 @@ final class PortfolioImportCoordinator {
     private(set) var pendingMatchingFundCount: Int?
     private(set) var pendingSkippedItemCount = 0
     var pendingBackupCountFailed = false
-    var existingFundCount = 0
+    var existingFundCount: Int?
+    private(set) var isConfirmingUnknownPortfolioReplace = false
     var bannerMessage: BannerMessage?
     /// True from the moment an import is accepted until its completion handler returns.
     private(set) var isImporting = false
@@ -251,14 +261,38 @@ final class PortfolioImportCoordinator {
         pendingImportSourceKind == .folder ? "Import Folder" : "Restore Backup"
     }
 
+    var isExistingPortfolioUnknown: Bool {
+        existingFundCount == nil
+    }
+
     var replaceAllActionTitle: String {
-        pendingSkippedItemCount > 0 ? "Replace All Anyway" : "Replace All"
+        if isExistingPortfolioUnknown {
+            return "Replace All…"
+        }
+        return pendingSkippedItemCount > 0 ? "Replace All Anyway" : "Replace All"
     }
 
     var isShowingRestoreAlert: Bool {
         !isPresentationSuppressed
+            && !isConfirmingUnknownPortfolioReplace
             && pendingBackupImportURL != nil
             && (pendingBackupFundCount != nil || pendingBackupCountFailed)
+    }
+
+    var isShowingUnknownPortfolioReplaceAlert: Bool {
+        !isPresentationSuppressed
+            && isConfirmingUnknownPortfolioReplace
+            && pendingPreparedBackup != nil
+            && canConfirmRestore
+    }
+
+    var unknownPortfolioReplaceMessage: String {
+        let base = "EscapeMint couldn’t read your current portfolio, so you may have existing funds that will be permanently deleted by Replace All. You can retry checking your current portfolio first, or replace all data anyway."
+        if pendingSkippedItemCount > 0 {
+            let itemWord = pendingSkippedItemCount == 1 ? "item" : "items"
+            return "\(base)\n\nWarning: \(pendingSkippedItemCount) skipped \(itemWord) will not be restored, and Replace All does not preserve existing funds for skipped items."
+        }
+        return base
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
@@ -338,9 +372,15 @@ final class PortfolioImportCoordinator {
         }
 
         let fundWord = backupCount == 1 ? "fund" : "funds"
+        let existingSummary: String
+        if let existingFundCount {
+            existingSummary = "You have \(existingFundCount) now."
+        } else {
+            existingSummary = "Your current portfolio total is unknown (couldn’t read existing funds)."
+        }
         let header = isFolder
-            ? "This folder has \(backupCount) valid \(fundWord) to import. You have \(existingFundCount) now."
-            : "This backup has \(backupCount) \(fundWord). You have \(existingFundCount) now."
+            ? "This folder has \(backupCount) valid \(fundWord) to import. \(existingSummary)"
+            : "This backup has \(backupCount) \(fundWord). \(existingSummary)"
 
         var detailLines: [String] = []
         if let matchingCount = pendingMatchingFundCount {
@@ -364,8 +404,12 @@ final class PortfolioImportCoordinator {
 
         let sourceNoun = isFolder ? "folder" : "backup"
         let footer: String
-        if pendingSkippedItemCount > 0 {
+        if pendingSkippedItemCount > 0 && isExistingPortfolioUnknown {
+            footer = "Merge adds these funds to your current portfolio and updates any matching funds. Warning: Replace All removes all current portfolio data—even though your existing fund count couldn’t be verified—and does not preserve existing funds for skipped items."
+        } else if pendingSkippedItemCount > 0 {
             footer = "Merge adds these funds to your current portfolio and updates any matching funds. Warning: Replace All removes all current portfolio data and does not preserve existing funds for skipped items."
+        } else if isExistingPortfolioUnknown {
+            footer = "Merge adds these funds to your current portfolio and updates any matching funds. Warning: Replace All removes all current portfolio data—even though your existing fund count couldn’t be verified. Retry checking first or confirm Replace All."
         } else {
             footer = "Merge adds these funds to your current portfolio and updates any matching funds. Replace All swaps your current portfolio with this \(sourceNoun)."
         }
@@ -451,6 +495,8 @@ final class PortfolioImportCoordinator {
         pendingMatchingFundCount = nil
         pendingSkippedItemCount = 0
         pendingBackupCountFailed = false
+        existingFundCount = nil
+        isConfirmingUnknownPortfolioReplace = false
     }
 
     func prepareBackupImport(from url: URL) {
@@ -459,6 +505,23 @@ final class PortfolioImportCoordinator {
 
     func prepareDirectoryImport(from url: URL) {
         prepareImport(from: url, sourceKind: .folder)
+    }
+
+    func refreshPendingImportPreflight() {
+        guard let url = pendingBackupImportURL else { return }
+        let sourceKind = pendingImportSourceKind
+        isConfirmingUnknownPortfolioReplace = false
+        prepareImport(from: url, sourceKind: sourceKind)
+    }
+
+    /// Re-runs preflight validation for the currently pending import URL.
+    /// Exposed internally for direct async testing.
+    func refreshPendingImportPreflightAsync() async {
+        guard let url = pendingBackupImportURL else { return }
+        let sourceKind = pendingImportSourceKind
+        isConfirmingUnknownPortfolioReplace = false
+        let token = beginBackupValidation(for: url, sourceKind: sourceKind)
+        await validateImport(from: url, sourceKind: sourceKind, token: token)
     }
 
     private func prepareImport(from url: URL, sourceKind: ImportSourceKind) {
@@ -481,6 +544,8 @@ final class PortfolioImportCoordinator {
         pendingMatchingFundCount = nil
         pendingSkippedItemCount = 0
         pendingBackupCountFailed = false
+        existingFundCount = nil
+        isConfirmingUnknownPortfolioReplace = false
         pendingBackupImportURL = url
         return token
     }
@@ -501,12 +566,11 @@ final class PortfolioImportCoordinator {
         let gotAccess = url.startAccessingSecurityScopedResource()
         defer { if gotAccess { url.stopAccessingSecurityScopedResource() } }
 
-        let currentCount = await operations.currentFundCount()
         let existingIDs: Set<String>?
         do {
             existingIDs = try await operations.currentFundIDs()
         } catch {
-            importLogger.warning("Couldn't enumerate existing fund IDs for overwrite count: \(error.localizedDescription, privacy: .public)")
+            importLogger.warning("Couldn't enumerate existing fund IDs for preflight summary: \(error.localizedDescription, privacy: .public)")
             existingIDs = nil
         }
         let prepared: PreparedBackupImport?
@@ -538,13 +602,15 @@ final class PortfolioImportCoordinator {
             return
         }
 
-        existingFundCount = currentCount
         pendingImportSourceKind = prepared?.sourceKind ?? sourceKind
         if let existingIDs {
+            existingFundCount = existingIDs.count
             pendingMatchingFundCount = prepared?.funds.filter { existingIDs.contains($0.id) }.count ?? 0
         } else {
+            existingFundCount = nil
             pendingMatchingFundCount = nil
         }
+        isConfirmingUnknownPortfolioReplace = false
         pendingSkippedItemCount = prepared?.skippedCount ?? 0
         pendingPreparedBackup = prepared.flatMap { $0.fundCount > 0 ? $0 : nil }
         pendingBackupFundCount = prepared?.fundCount
@@ -577,11 +643,30 @@ final class PortfolioImportCoordinator {
     func confirmBackupImport(mode: BackupImportMode) {
         guard let prepared = pendingPreparedBackup,
               prepared.fundCount > 0,
+              canConfirmRestore else { return }
+        if mode == .replace && isExistingPortfolioUnknown {
+            guard !isImporting else { return }
+            isConfirmingUnknownPortfolioReplace = true
+            return
+        }
+        guard beginImport() else { return }
+        cancelPendingBackupImport()
+        Task {
+            await runBackupImport(prepared, mode: mode)
+        }
+    }
+
+    /// Confirms destructive Replace All after the user explicitly acknowledges that the current
+    /// portfolio could not be enumerated during preflight.
+    func confirmUnknownPortfolioReplace() {
+        guard isConfirmingUnknownPortfolioReplace,
+              let prepared = pendingPreparedBackup,
+              prepared.fundCount > 0,
               canConfirmRestore,
               beginImport() else { return }
         cancelPendingBackupImport()
         Task {
-            await runBackupImport(prepared, mode: mode)
+            await runBackupImport(prepared, mode: .replace)
         }
     }
 
@@ -763,13 +848,25 @@ private struct PortfolioImportPresenter: ViewModifier {
                 coordinator.restoreAlertTitle,
                 isPresented: Binding(
                     get: { coordinator.isShowingRestoreAlert },
-                    set: { if !$0 && !coordinator.isPresentationSuppressed { coordinator.cancelPendingBackupImport() } }
+                    set: {
+                        if !$0
+                            && !coordinator.isPresentationSuppressed
+                            && !coordinator.isConfirmingUnknownPortfolioReplace
+                            && !coordinator.isCheckingBackup {
+                            coordinator.cancelPendingBackupImport()
+                        }
+                    }
                 )
             ) {
                 Button("Cancel", role: .cancel) {
                     coordinator.cancelPendingBackupImport()
                 }
                 if coordinator.canConfirmRestore {
+                    if coordinator.isExistingPortfolioUnknown {
+                        Button("Retry Check") {
+                            coordinator.refreshPendingImportPreflight()
+                        }
+                    }
                     Button("Merge") {
                         coordinator.confirmBackupImport(mode: .merge)
                     }
@@ -779,6 +876,32 @@ private struct PortfolioImportPresenter: ViewModifier {
                 }
             } message: {
                 Text(coordinator.restoreBackupMessage)
+            }
+            .alert(
+                "Replace Unknown Portfolio?",
+                isPresented: Binding(
+                    get: { coordinator.isShowingUnknownPortfolioReplaceAlert },
+                    set: {
+                        if !$0
+                            && !coordinator.isPresentationSuppressed
+                            && !coordinator.isCheckingBackup
+                            && !coordinator.isImporting {
+                            coordinator.cancelPendingBackupImport()
+                        }
+                    }
+                )
+            ) {
+                Button("Cancel", role: .cancel) {
+                    coordinator.cancelPendingBackupImport()
+                }
+                Button("Retry Check") {
+                    coordinator.refreshPendingImportPreflight()
+                }
+                Button("Replace All Anyway", role: .destructive) {
+                    coordinator.confirmUnknownPortfolioReplace()
+                }
+            } message: {
+                Text(coordinator.unknownPortfolioReplaceMessage)
             }
             .modifier(OptionalBannerModifier(
                 enabled: showToast && !coordinator.isPresentationSuppressed,
