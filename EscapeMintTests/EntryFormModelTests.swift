@@ -1942,4 +1942,110 @@ extension EntryFormModelTests {
         let deposit = try XCTUnwrap(edit.buildEditedEntry())
         XCTAssertEqual(deposit.formulas, ["amount": "10+20"])
     }
+
+    func testGuidedDirectStockAndCryptoSharesValidationAndSaving() throws {
+        let cryptoConfig = FundConfig(
+            fund_type: .crypto,
+            status: .active,
+            target_apy: 0.25,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            cash_apy: 0,
+            manage_cash: true,
+            accumulate: true
+        )
+        let cryptoFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: cryptoConfig,
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .DEPOSIT, amount: 1500, fund_size: 1500),
+                FundEntry(date: "2026-01-02", value: 1000, action: .BUY, amount: 1000, shares: 0.02, price: 50000, fund_size: 1500)
+            ]
+        )
+
+        for fund in [stockFund(equityInput: .direct), cryptoFund] {
+            XCTAssertEqual(fund.config.effectiveEquityInput, .direct)
+
+            // BUY and SELL persist entered shares (including formulas) and allow blank shares.
+            for tradeAction in [FundAction.BUY, .SELL] {
+                let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+                model.date = parseISODate("2026-02-01")
+                model.equity = "1200"
+                model.markEquityEdited()
+                model.advanceGuidedStep()
+                model.action = tradeAction
+                model.amount = "200"
+                model.advanceGuidedStep()
+
+                // Blank shares passes validation and saves entry.shares as nil.
+                model.shares = ""
+                XCTAssertTrue(model.canSave)
+                let blankEntry = try XCTUnwrap(model.buildNewEntry())
+                XCTAssertEqual(blankEntry.action, tradeAction)
+                XCTAssertNil(blankEntry.shares)
+                XCTAssertNil(blankEntry.formulas?["shares"])
+
+                // Invalid shares disables Save and blocks buildNewEntry.
+                model.shares = "=1+"
+                XCTAssertFalse(model.numbersAreValid)
+                XCTAssertFalse(model.canSave)
+                XCTAssertNil(model.buildNewEntry())
+
+                // Valid plain shares persists on save.
+                model.shares = "2.5"
+                XCTAssertTrue(model.canSave)
+                let savedEntry = try XCTUnwrap(model.buildNewEntry())
+                XCTAssertEqual(savedEntry.action, tradeAction)
+                XCTAssertEqual(savedEntry.shares ?? 0, 2.5, accuracy: 0.0001)
+                XCTAssertNil(savedEntry.formulas?["shares"])
+
+                // Valid formula shares persists both value and formula.
+                model.shares = "=1.25+0.75"
+                XCTAssertTrue(model.canSave)
+                let formulaEntry = try XCTUnwrap(model.buildNewEntry())
+                XCTAssertEqual(formulaEntry.shares ?? 0, 2.0, accuracy: 0.0001)
+                XCTAssertEqual(formulaEntry.formulas?["shares"], "=1.25+0.75")
+            }
+
+            // Switching to HOLD ignores stale invalid shares text and omits shares on save.
+            let holdModel = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+            holdModel.date = parseISODate("2026-02-01")
+            holdModel.equity = "1200"
+            holdModel.markEquityEdited()
+            holdModel.advanceGuidedStep()
+            holdModel.action = .BUY
+            holdModel.amount = "200"
+            holdModel.advanceGuidedStep()
+            holdModel.shares = "not-a-number"
+            XCTAssertFalse(holdModel.canSave)
+
+            holdModel.action = .HOLD
+            XCTAssertTrue(holdModel.numbersAreValid)
+            XCTAssertTrue(holdModel.canSave)
+            let holdEntry = try XCTUnwrap(holdModel.buildNewEntry())
+            XCTAssertEqual(holdEntry.action, .HOLD)
+            XCTAssertNil(holdEntry.shares)
+            XCTAssertNil(holdEntry.formulas?["shares"])
+        }
+
+        // Full exit on a guided .direct SELL preserves explicit non-zero shares.
+        let exitModel = EntryFormModel.forCreate(fund: stockFund(accumulate: false, equityInput: .direct), startInQuickLayout: false)
+        exitModel.date = parseISODate("2026-03-01")
+        exitModel.equity = "1500"
+        exitModel.markEquityEdited()
+        exitModel.advanceGuidedStep()
+        exitModel.action = .SELL
+        exitModel.amount = "1495.50"
+        exitModel.setExitedPosition(true)
+        exitModel.advanceGuidedStep()
+        exitModel.shares = "9.75"
+        XCTAssertTrue(exitModel.canSave)
+        let exitEntry = try XCTUnwrap(exitModel.buildNewEntry())
+        XCTAssertEqual(exitEntry.shares ?? 0, 9.75, accuracy: 0.0001)
+    }
 }
