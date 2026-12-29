@@ -678,8 +678,8 @@ struct SettingsView: View {
 
     @MainActor
     static func navigateToDashboard(
-        showMainWindow: () -> Void = defaultShowMainWindow,
-        postSelectDashboard: () -> Void = { NotificationCenter.default.postSelectDashboard() }
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectDashboard: @MainActor () -> Void = { NotificationCenter.default.postSelectDashboard() }
     ) {
         showMainWindow()
         postSelectDashboard()

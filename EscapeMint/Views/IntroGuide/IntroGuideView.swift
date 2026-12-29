@@ -355,9 +355,9 @@ struct IntroGuideView: View {
     @MainActor
     static func navigate(
         to destination: Destination,
-        showMainWindow: () -> Void = defaultShowMainWindow,
-        postSelectBacktest: () -> Void = { NotificationCenter.default.postSelectBacktest() },
-        postSelectDashboard: () -> Void = { NotificationCenter.default.postSelectDashboard() }
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectBacktest: @MainActor () -> Void = { NotificationCenter.default.postSelectBacktest() },
+        postSelectDashboard: @MainActor () -> Void = { NotificationCenter.default.postSelectDashboard() }
     ) {
         showMainWindow()
         switch destination {
