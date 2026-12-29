@@ -223,6 +223,7 @@ struct EscapeMintApp: App {
             if newPhase == .background { AuthManager.shared.lock() }
             if newPhase == .active {
                 AuthManager.shared.reconcileDeferredLockState()
+                AuthManager.shared.refreshBiometry()
                 DismissedAlertsStore.shared.refresh()
                 Task {
                     await FundDataStore.shared.refreshForNewDay()

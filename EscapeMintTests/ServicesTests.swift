@@ -57,6 +57,7 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
     var biometricsAvailable = false
     private(set) var wasInvalidated = false
     private(set) var evaluationCount = 0
+    private(set) var evaluatedPolicies: [LAPolicy] = []
     private var continuation: CheckedContinuation<Void, Error>?
     private var startedWaiter: CheckedContinuation<Void, Never>?
     private var finishedWaiter: CheckedContinuation<Void, Never>?
@@ -66,6 +67,7 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
 
     func evaluatePolicy(_ policy: LAPolicy, localizedReason: String) async throws {
         evaluationCount += 1
+        evaluatedPolicies.append(policy)
         hasFinished = false
         defer {
             hasFinished = true
@@ -107,9 +109,11 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
 @MainActor
 private final class DeferredAuthenticationContextFactory: AuthenticationContextFactory {
     let context = DeferredAuthenticationContext()
+    private(set) var makeContextCallCount = 0
 
     func makeContext() -> any AuthenticationContext {
-        context
+        makeContextCallCount += 1
+        return context
     }
 }
 
@@ -203,19 +207,30 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
-    func testFailedDisablingPreservesAuthenticationAndExternalLock() {
+    func testFailedDisablingPreservesAuthenticationAndExternalLock() async {
         var externalLockChanges: [Bool] = []
+        var persistAttemptCount = 0
+        let factory = DeferredAuthenticationContextFactory()
         let auth = AuthManager(
             isEnabled: true,
-            contextFactory: DeferredAuthenticationContextFactory(),
-            persistEnabled: { _ in throw NSError(domain: "AuthPersistenceTests", code: 1) },
+            contextFactory: factory,
+            persistEnabled: { _ in
+                persistAttemptCount += 1
+                throw NSError(domain: "AuthPersistenceTests", code: 1)
+            },
             externalAccessChanged: { externalLockChanges.append($0) }
         )
 
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+
         XCTAssertFalse(auth.setEnabled(false))
 
+        XCTAssertEqual(persistAttemptCount, 1, "Unlocked disable attempt must reach Keychain persistence")
         XCTAssertTrue(auth.isEnabled, "A rejected write must preserve the authoritative enabled setting")
-        XCTAssertFalse(auth.isUnlocked, "Persistence failure must not unlock the app")
         XCTAssertTrue(externalLockChanges.isEmpty, "Persistence failure must not grant external access")
         XCTAssertNotNil(auth.settingError, "Settings must explain why the toggle did not change")
     }
@@ -257,16 +272,17 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
-    func testAuthManagerSetEnabledUpdatesCacheWithoutRereadingKeychain() {
+    func testAuthManagerSetEnabledUpdatesCacheWithoutRereadingKeychain() async {
         var readCount = 0
         var shouldFailWrite = true
         var persistedValues: [Bool] = []
+        let factory = DeferredAuthenticationContextFactory()
         let auth = AuthManager(
             readEnabled: {
                 readCount += 1
                 return true
             },
-            contextFactory: DeferredAuthenticationContextFactory(),
+            contextFactory: factory,
             persistEnabled: { value in
                 if shouldFailWrite {
                     throw NSError(domain: "AuthPersistenceTests", code: 2)
@@ -276,9 +292,14 @@ final class ServicesTests: XCTestCase {
             defaults: makeScratchDefaults()
         )
 
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+
         XCTAssertFalse(auth.setEnabled(false))
         XCTAssertTrue(auth.isEnabled, "Failed write must leave cached isEnabled unchanged")
-        XCTAssertFalse(auth.isUnlocked)
         XCTAssertEqual(readCount, 1)
 
         shouldFailWrite = false
@@ -563,16 +584,29 @@ final class ServicesTests: XCTestCase {
         auth.lock()
         XCTAssertNil(auth.authError, "lock() must clear any previous auth error")
 
-        // Fail again, then verify setEnabled(false) clears authError.
+        // Fail again, then verify setEnabled(false) is rejected while locked and unlocking permits disabling.
         auth.authenticate()
         await factory.context.waitForEvaluation()
         factory.context.fail(LAError(.userCancel))
         await factory.context.waitForEvaluationToFinish()
         XCTAssertNotNil(auth.authError)
 
-        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.setEnabled(false), "Disabling biometric lock while locked must be rejected")
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertNotNil(auth.authError, "Rejected disable while locked must not clear authError")
+
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
         XCTAssertTrue(auth.isUnlocked)
-        XCTAssertNil(auth.authError, "Disabling biometric lock must clear authError")
+        XCTAssertNil(auth.authError)
+
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError, "Disabling biometric lock must leave authError cleared")
     }
 
     @MainActor
@@ -621,6 +655,257 @@ final class ServicesTests: XCTestCase {
         factory.context.biometryType = .touchID
         let touchID = AuthManager(isEnabled: true, contextFactory: factory)
         XCTAssertEqual(touchID.unlockButtonTitle, "Unlock with Touch ID")
+    }
+
+    @MainActor
+    func testAuthManagerRefreshBiometryUpdatesStateWithoutPrompting() {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+
+        let auth = AuthManager(isEnabled: false, contextFactory: factory)
+        XCTAssertFalse(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .none)
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertEqual(factory.makeContextCallCount, 1)
+        XCTAssertEqual(factory.context.evaluationCount, 0)
+
+        // User enrolls Face ID in OS Settings and returns to EscapeMint.
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        auth.refreshBiometry()
+
+        XCTAssertTrue(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .faceID)
+        XCTAssertEqual(auth.biometryName, "Face ID")
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Face ID")
+        XCTAssertEqual(factory.makeContextCallCount, 2, "refreshBiometry() must evaluate a fresh context")
+        XCTAssertEqual(factory.context.evaluationCount, 0, "refreshBiometry() must not trigger a biometric prompt")
+
+        // User disables biometrics in OS Settings and returns to EscapeMint.
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        auth.refreshBiometry()
+
+        XCTAssertFalse(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .none)
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertEqual(factory.makeContextCallCount, 3)
+        XCTAssertEqual(factory.context.evaluationCount, 0)
+    }
+
+    @MainActor
+    func testAuthManagerCanDisableActiveLockWhenBiometryUnavailable() async {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        var shouldFailPersist = false
+        var persisted: [Bool] = []
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { value in
+                if shouldFailPersist {
+                    throw NSError(domain: "AuthPersistenceTests", code: 3)
+                }
+                persisted.append(value)
+            },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.biometryAvailable)
+
+        // 1. Locked session must reject disabling without persisting or restoring external access.
+        XCTAssertFalse(auth.setEnabled(false), "Locked session must not disable lock without authentication")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertTrue(persisted.isEmpty)
+        XCTAssertTrue(externalLockChanges.isEmpty)
+        XCTAssertNotNil(auth.settingError)
+
+        // 2. Cancelled passcode/device-owner auth keeps the session locked and rejects disabling.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.userCancel))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertEqual(factory.context.evaluatedPolicies, [.deviceOwnerAuthentication])
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.setEnabled(false), "Cancelled passcode auth must not permit disabling lock")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertTrue(persisted.isEmpty)
+        XCTAssertTrue(externalLockChanges.isEmpty)
+
+        // 3. Failed passcode/device-owner auth keeps the session locked and rejects disabling.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.fail(LAError(.authenticationFailed))
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertEqual(factory.context.evaluatedPolicies, [.deviceOwnerAuthentication, .deviceOwnerAuthentication])
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.setEnabled(false), "Failed passcode auth must not permit disabling lock")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertTrue(persisted.isEmpty)
+        XCTAssertTrue(externalLockChanges.isEmpty)
+
+        // 4. Successful passcode/device-owner auth unlocks the session.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertEqual(
+            factory.context.evaluatedPolicies,
+            [.deviceOwnerAuthentication, .deviceOwnerAuthentication, .deviceOwnerAuthentication]
+        )
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.authError)
+        XCTAssertNil(auth.settingError)
+
+        // 5. Keychain write failure while unlocked still fails closed.
+        shouldFailPersist = true
+        XCTAssertFalse(auth.setEnabled(false), "Keychain write failure must preserve lock")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertTrue(persisted.isEmpty)
+        XCTAssertTrue(externalLockChanges.isEmpty)
+        XCTAssertNotNil(auth.settingError)
+
+        // 6. Unlocked session with healthy Keychain write disables lock and restores external access.
+        shouldFailPersist = false
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertNil(auth.settingError)
+        XCTAssertEqual(persisted, [false])
+        XCTAssertEqual(externalLockChanges, [false], "Disabling active lock without biometrics must restore external access")
+
+        // 7. Re-enabling and locking again rejects any stale disable action.
+        XCTAssertTrue(auth.setEnabled(true))
+        auth.lock()
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(auth.setEnabled(false), "Re-locked session must reject a stale disable call")
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertEqual(persisted, [false, true])
+        XCTAssertEqual(externalLockChanges, [false, true, true])
+    }
+
+    func testSettingsViewSecurityLockControlStateExposesDisableToggleWithoutBiometrics() {
+        let activeFallback = SettingsView.securityLockControlState(
+            isEnabled: true,
+            biometryAvailable: false,
+            biometryName: "Biometric Auth"
+        )
+        guard case .toggle(let title, let fallbackNote) = activeFallback else {
+            return XCTFail("Active lock without biometrics must expose a toggle to disable it")
+        }
+        #if os(macOS)
+        XCTAssertEqual(title, "Require Device Password")
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("device password") == true)
+        #else
+        XCTAssertEqual(title, "Require Passcode")
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("device passcode") == true)
+        #endif
+        XCTAssertNotNil(fallbackNote)
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("biometric") == true)
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("if") == true)
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: false,
+                biometryAvailable: false,
+                biometryName: "Biometric Auth"
+            ),
+            .unavailable,
+            "Disabled lock without biometrics must continue showing the unavailable row"
+        )
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: false,
+                biometryAvailable: true,
+                biometryName: "Face ID"
+            ),
+            .toggle(title: "Require Face ID", fallbackNote: nil)
+        )
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: true,
+                biometryAvailable: true,
+                biometryName: "Touch ID"
+            ),
+            .toggle(title: "Require Touch ID", fallbackNote: nil)
+        )
+    }
+
+    @MainActor
+    func testSettingsViewSecurityLockControlStateTracksAuthManagerRefreshAndDisable() async {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+
+        // Active lock with unavailable biometrics exposes the fallback toggle so user can turn it off once unlocked.
+        let initialState = SettingsView.securityLockControlState(
+            isEnabled: auth.isEnabled,
+            biometryAvailable: auth.biometryAvailable,
+            biometryName: auth.biometryName
+        )
+        if case .toggle(let title, let note) = initialState {
+            #if os(macOS)
+            XCTAssertEqual(title, "Require Device Password")
+            #else
+            XCTAssertEqual(title, "Require Passcode")
+            #endif
+            XCTAssertNotNil(note)
+        } else {
+            XCTFail("Expected active toggle when lock is enabled without biometrics")
+        }
+
+        // Before unlocking, disabling is rejected and state stays enabled.
+        XCTAssertFalse(auth.setEnabled(false))
+        XCTAssertTrue(externalLockChanges.isEmpty)
+        XCTAssertTrue(auth.isEnabled)
+
+        // After legitimate passcode/device-owner unlock, disabling turns off lock and returns to unavailable state.
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
+        XCTAssertTrue(auth.isUnlocked)
+
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertEqual(externalLockChanges, [false])
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: auth.isEnabled,
+                biometryAvailable: auth.biometryAvailable,
+                biometryName: auth.biometryName
+            ),
+            .unavailable
+        )
+
+        // Enrolling Touch ID in OS Settings and foregrounding updates Settings without restart.
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .touchID
+        auth.refreshBiometry()
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: auth.isEnabled,
+                biometryAvailable: auth.biometryAvailable,
+                biometryName: auth.biometryName
+            ),
+            .toggle(title: "Require Touch ID", fallbackNote: nil)
+        )
     }
 
     #if os(macOS)
@@ -751,7 +1036,7 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
-    func testStoreDockBadgeReflectsSnoozedRestoredAndRolloverAlerts() {
+    func testStoreDockBadgeReflectsSnoozedRestoredAndRolloverAlerts() async {
         let defaults = makeScratchDefaults()
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -804,15 +1089,20 @@ final class ServicesTests: XCTestCase {
         refreshBadge(true)
         XCTAssertEqual(appliedLabels, ["2", "1", nil, nil])
 
-        // Toggling biometric lock off restores the unsnoozed count (1), not raw count (2).
+        // Toggling biometric lock off after unlocking restores the unsnoozed count (1), not raw count (2).
+        let factory = DeferredAuthenticationContextFactory()
         let auth = AuthManager(
             isEnabled: true,
-            contextFactory: DeferredAuthenticationContextFactory(),
+            contextFactory: factory,
             dockBadgeUpdate: { count, locked in
                 StoreDockBadge.update(actionableCount: count, locked: locked) { appliedLabels.append($0) }
             },
             actionableCount: { dismissedAlerts.unsnoozedCount(for: alerts) }
         )
+        auth.authenticate()
+        await factory.context.waitForEvaluation()
+        factory.context.succeed()
+        await factory.context.waitForEvaluationToFinish()
         XCTAssertTrue(auth.setEnabled(false))
         XCTAssertEqual(appliedLabels, ["2", "1", nil, nil, "1"])
 

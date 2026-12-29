@@ -68,6 +68,7 @@ struct SettingsView: View {
                 await statsRefresher.refreshIfNeeded(from: store, isDataTabVisible: shouldRefreshDataStats)
             }
             .onAppear {
+                auth.refreshBiometry()
                 importCoordinator.onImportCompleted = {
                     if statsRefresher.lastCompletedKey == statsRefreshKey {
                         await refreshStats()
@@ -82,6 +83,7 @@ struct SettingsView: View {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
+                    auth.refreshBiometry()
                     Task { await notifications.checkAuthorization() }
                 }
             }
@@ -259,12 +261,20 @@ struct SettingsView: View {
         }
 
         Section {
-            if auth.biometryAvailable {
-                Toggle("Require \(auth.biometryName)", isOn: Binding(
+            switch Self.securityLockControlState(
+                isEnabled: auth.isEnabled,
+                biometryAvailable: auth.biometryAvailable,
+                biometryName: auth.biometryName
+            ) {
+            case .toggle(let title, let fallbackNote):
+                Toggle(title, isOn: Binding(
                     get: { auth.isEnabled },
                     set: { auth.setEnabled($0) }
                 ))
-            } else {
+                if let fallbackNote {
+                    InlineFeedbackView(message: fallbackNote, severity: .info)
+                }
+            case .unavailable:
                 LabeledContent("Biometric Auth", value: "Not Available")
                     .foregroundStyle(.secondary)
             }
@@ -548,6 +558,35 @@ struct SettingsView: View {
         } else {
             Label(title, systemImage: systemImage)
         }
+    }
+
+    enum SecurityLockControlState: Equatable, Sendable {
+        case toggle(title: String, fallbackNote: String?)
+        case unavailable
+    }
+
+    nonisolated static func securityLockControlState(
+        isEnabled: Bool,
+        biometryAvailable: Bool,
+        biometryName: String
+    ) -> SecurityLockControlState {
+        if biometryAvailable {
+            return .toggle(title: "Require \(biometryName)", fallbackNote: nil)
+        }
+        if isEnabled {
+            #if os(macOS)
+            return .toggle(
+                title: "Require Device Password",
+                fallbackNote: "Biometrics are unavailable. Unlocking falls back to your device password if one is configured."
+            )
+            #else
+            return .toggle(
+                title: "Require Passcode",
+                fallbackNote: "Biometrics are unavailable. Unlocking falls back to your device passcode if one is configured."
+            )
+            #endif
+        }
+        return .unavailable
     }
 
     nonisolated static func shouldPresentNotificationFailureBanner(
