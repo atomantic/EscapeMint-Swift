@@ -1708,6 +1708,18 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(Set(replaceResult.skippedFundIDs), ["broker-bad", "broker-orphan"])
         let obsoleteAfterReplace = await store.readFundById("broker-obsolete")
         XCTAssertNil(obsoleteAfterReplace)
+
+        // Direct folder URL helper preserves real skip details on concrete FundStore and protocol dispatch.
+        let directFolderResult = try await store.importFromDirectoryWithResult(sourceDir)
+        XCTAssertEqual(directFolderResult.importedCount, 2)
+        XCTAssertTrue(directFolderResult.hasPartialFailures)
+        XCTAssertEqual(directFolderResult.skippedFunds, prepared.skippedItems)
+
+        let protocolStore: any FundStoreProtocol = store
+        let protocolFolderResult = try await protocolStore.importFromDirectoryWithResult(sourceDir)
+        XCTAssertEqual(protocolFolderResult.importedCount, 2)
+        XCTAssertTrue(protocolFolderResult.hasPartialFailures)
+        XCTAssertEqual(protocolFolderResult.skippedFunds, prepared.skippedItems)
     }
 
     func testImportPreparedBackupWithResultReportsPartialWriteFailures() async throws {

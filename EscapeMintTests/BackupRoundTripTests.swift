@@ -644,13 +644,21 @@ extension BackupRoundTripTests {
         let removedKeep = await isolated.readFundById("broker-keep")
         XCTAssertNil(removedKeep)
 
-        // Direct URL helpers also surface skipped items for Merge and Replace All.
+        // Direct URL helpers also surface skipped items for Merge and Replace All,
+        // both on concrete FundStore and through existential FundStoreProtocol dispatch.
         let directMerge = try await isolated.importFromBackupJSONWithResult(mixedURL)
         XCTAssertEqual(directMerge.importedCount, 1)
         XCTAssertEqual(directMerge.skippedFunds, prepared.skippedItems)
         let directReplace = try await isolated.replaceAllFundsFromBackupJSONWithResult(mixedURL)
         XCTAssertEqual(directReplace.importedCount, 1)
         XCTAssertEqual(directReplace.skippedFunds, prepared.skippedItems)
+        let protocolStore: any FundStoreProtocol = isolated
+        let protocolMerge = try await protocolStore.importFromBackupJSONWithResult(mixedURL)
+        XCTAssertEqual(protocolMerge.importedCount, 1)
+        XCTAssertEqual(protocolMerge.skippedFunds, prepared.skippedItems)
+        let protocolReplace = try await protocolStore.replaceAllFundsFromBackupJSONWithResult(mixedURL)
+        XCTAssertEqual(protocolReplace.importedCount, 1)
+        XCTAssertEqual(protocolReplace.skippedFunds, prepared.skippedItems)
 
         // Malformed transaction history remains fail-closed even when mixed with skipped/valid funds.
         let malformedURL = root.appending(path: "mixed-malformed.json", directoryHint: .notDirectory)

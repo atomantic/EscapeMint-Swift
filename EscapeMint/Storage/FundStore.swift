@@ -2834,13 +2834,12 @@ actor FundStore {
         )
     }
 
-    func importFromDirectoryWithResult(_ sourceDir: URL) throws -> PortfolioImportResult {
-        let prepared = try prepareDirectoryImportSync(from: sourceDir)
-        return try importPreparedBackupSyncWithResult(prepared)
+    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir))
     }
 
     func importFromDirectory(_ sourceDir: URL) throws -> Int {
-        try importFromDirectoryWithResult(sourceDir).importedCount
+        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir)).importedCount
     }
 
     // MARK: - Backup JSON Import
@@ -3018,10 +3017,10 @@ actor FundStore {
     }
 
     func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try importFromBackupJSONWithResult(jsonURL).importedCount
+        try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL)).importedCount
     }
 
-    func importFromBackupJSONWithResult(_ jsonURL: URL) throws -> PortfolioImportResult {
+    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
         try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL))
     }
 
@@ -3124,10 +3123,10 @@ actor FundStore {
     }
 
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try replaceAllFundsFromBackupJSONWithResult(jsonURL).importedCount
+        try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL)).importedCount
     }
 
-    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) throws -> PortfolioImportResult {
+    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
         try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL))
     }
 
