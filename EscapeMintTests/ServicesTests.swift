@@ -107,9 +107,11 @@ private final class DeferredAuthenticationContext: AuthenticationContext {
 @MainActor
 private final class DeferredAuthenticationContextFactory: AuthenticationContextFactory {
     let context = DeferredAuthenticationContext()
+    private(set) var makeContextCallCount = 0
 
     func makeContext() -> any AuthenticationContext {
-        context
+        makeContextCallCount += 1
+        return context
     }
 }
 
@@ -621,6 +623,163 @@ final class ServicesTests: XCTestCase {
         factory.context.biometryType = .touchID
         let touchID = AuthManager(isEnabled: true, contextFactory: factory)
         XCTAssertEqual(touchID.unlockButtonTitle, "Unlock with Touch ID")
+    }
+
+    @MainActor
+    func testAuthManagerRefreshBiometryUpdatesStateWithoutPrompting() {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+
+        let auth = AuthManager(isEnabled: false, contextFactory: factory)
+        XCTAssertFalse(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .none)
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertEqual(factory.makeContextCallCount, 1)
+        XCTAssertEqual(factory.context.evaluationCount, 0)
+
+        // User enrolls Face ID in OS Settings and returns to EscapeMint.
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .faceID
+        auth.refreshBiometry()
+
+        XCTAssertTrue(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .faceID)
+        XCTAssertEqual(auth.biometryName, "Face ID")
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Face ID")
+        XCTAssertEqual(factory.makeContextCallCount, 2, "refreshBiometry() must evaluate a fresh context")
+        XCTAssertEqual(factory.context.evaluationCount, 0, "refreshBiometry() must not trigger a biometric prompt")
+
+        // User disables biometrics in OS Settings and returns to EscapeMint.
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        auth.refreshBiometry()
+
+        XCTAssertFalse(auth.biometryAvailable)
+        XCTAssertEqual(auth.biometryType, .none)
+        XCTAssertEqual(auth.unlockButtonTitle, "Unlock with Passcode")
+        XCTAssertEqual(factory.makeContextCallCount, 3)
+        XCTAssertEqual(factory.context.evaluationCount, 0)
+    }
+
+    @MainActor
+    func testAuthManagerCanDisableActiveLockWhenBiometryUnavailable() {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        var persisted: [Bool] = []
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { persisted.append($0) },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+        XCTAssertTrue(auth.isEnabled)
+        XCTAssertFalse(auth.biometryAvailable)
+
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertFalse(auth.isEnabled)
+        XCTAssertTrue(auth.isUnlocked)
+        XCTAssertEqual(persisted, [false])
+        XCTAssertEqual(externalLockChanges, [false], "Disabling active lock without biometrics must restore external access")
+    }
+
+    func testSettingsViewSecurityLockControlStateExposesDisableToggleWithoutBiometrics() {
+        let activeFallback = SettingsView.securityLockControlState(
+            isEnabled: true,
+            biometryAvailable: false,
+            biometryName: "Biometric Auth"
+        )
+        guard case .toggle(let title, let fallbackNote) = activeFallback else {
+            return XCTFail("Active lock without biometrics must expose a toggle to disable it")
+        }
+        XCTAssertEqual(title, "Require Passcode")
+        XCTAssertNotNil(fallbackNote)
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("passcode") == true)
+        XCTAssertTrue(fallbackNote?.localizedCaseInsensitiveContains("biometric") == true)
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: false,
+                biometryAvailable: false,
+                biometryName: "Biometric Auth"
+            ),
+            .unavailable,
+            "Disabled lock without biometrics must continue showing the unavailable row"
+        )
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: false,
+                biometryAvailable: true,
+                biometryName: "Face ID"
+            ),
+            .toggle(title: "Require Face ID", fallbackNote: nil)
+        )
+
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: true,
+                biometryAvailable: true,
+                biometryName: "Touch ID"
+            ),
+            .toggle(title: "Require Touch ID", fallbackNote: nil)
+        )
+    }
+
+    @MainActor
+    func testSettingsViewSecurityLockControlStateTracksAuthManagerRefreshAndDisable() {
+        let factory = DeferredAuthenticationContextFactory()
+        factory.context.biometricsAvailable = false
+        factory.context.biometryType = .none
+        var externalLockChanges: [Bool] = []
+
+        let auth = AuthManager(
+            isEnabled: true,
+            contextFactory: factory,
+            persistEnabled: { _ in },
+            externalAccessChanged: { externalLockChanges.append($0) }
+        )
+
+        // Active lock with unavailable biometrics exposes the passcode toggle so user can turn it off.
+        let initialState = SettingsView.securityLockControlState(
+            isEnabled: auth.isEnabled,
+            biometryAvailable: auth.biometryAvailable,
+            biometryName: auth.biometryName
+        )
+        if case .toggle(let title, let note) = initialState {
+            XCTAssertEqual(title, "Require Passcode")
+            XCTAssertNotNil(note)
+        } else {
+            XCTFail("Expected active toggle when lock is enabled without biometrics")
+        }
+
+        // Disabling the toggle turns off lock, restores external access, and returns to unavailable state.
+        XCTAssertTrue(auth.setEnabled(false))
+        XCTAssertEqual(externalLockChanges, [false])
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: auth.isEnabled,
+                biometryAvailable: auth.biometryAvailable,
+                biometryName: auth.biometryName
+            ),
+            .unavailable
+        )
+
+        // Enrolling Touch ID in OS Settings and foregrounding updates Settings without restart.
+        factory.context.biometricsAvailable = true
+        factory.context.biometryType = .touchID
+        auth.refreshBiometry()
+        XCTAssertEqual(
+            SettingsView.securityLockControlState(
+                isEnabled: auth.isEnabled,
+                biometryAvailable: auth.biometryAvailable,
+                biometryName: auth.biometryName
+            ),
+            .toggle(title: "Require Touch ID", fallbackNote: nil)
+        )
     }
 
     #if os(macOS)

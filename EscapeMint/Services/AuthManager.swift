@@ -638,7 +638,7 @@ final class AuthManager {
     }
     #endif
 
-    private func refreshBiometry() {
+    func refreshBiometry() {
         let context = contextFactory.makeContext()
         biometryAvailable = context.canEvaluateBiometrics()
         biometryType = context.biometryType
