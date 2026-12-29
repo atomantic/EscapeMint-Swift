@@ -458,9 +458,7 @@ struct ContentView: View {
                 onAction: { action in
                     pendingWelcomeAction = action
                 },
-                onExploreSampleData: Self.allowsInlineSampleDataLoad(hasExistingFunds: hasExistingFunds)
-                    ? { await loadSampleDataFromWelcome() }
-                    : nil
+                onExploreSampleData: inlineWelcomeSampleDataHandler
             )
         }
         .alert(SampleDataBanner.loadConfirmationTitle, isPresented: $showLoadTestConfirm) {
@@ -739,6 +737,13 @@ struct ContentView: View {
         if !presented && !banner.isPersistent && importCoordinator.bannerMessage?.id == incomingID {
             importCoordinator.bannerMessage = nil
         }
+    }
+
+    private var inlineWelcomeSampleDataHandler: (@MainActor @Sendable () async -> Void)? {
+        guard Self.allowsInlineSampleDataLoad(hasExistingFunds: hasExistingFunds) else {
+            return nil
+        }
+        return { await loadSampleDataFromWelcome() }
     }
 
     private func loadSampleDataFromWelcome() async {
