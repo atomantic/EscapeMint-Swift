@@ -1739,7 +1739,8 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(result.importedCount, 1)
         XCTAssertTrue(result.hasPartialFailures)
         XCTAssertEqual(result.skippedFundIDs, ["broker-second"])
-        XCTAssertFalse(result.skippedFunds[0].reason.isEmpty)
+        let firstSkipped = try XCTUnwrap(result.skippedFunds.first)
+        XCTAssertFalse(firstSkipped.reason.isEmpty)
     }
 
     func testExistingFundIDsPropagatesEnumerationErrorInsteadOfReturningZero() async throws {

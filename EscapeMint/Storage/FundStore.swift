@@ -2848,7 +2848,7 @@ actor FundStore {
     /// Returns a human-readable skip reason when a fund is ineligible for backup export/restore,
     /// or `nil` when the fund is eligible.
     static func backupIneligibilityReason(id: String, platform: String, ticker: String) -> String? {
-        if !isSafeFundID(id) {
+        if !isSafeFundID(id) || id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Invalid or unsafe fund identifier"
         }
         if isTestPlatform(platform) {

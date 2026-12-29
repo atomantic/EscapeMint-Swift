@@ -601,17 +601,28 @@ extension BackupRoundTripTests {
         XCTAssertEqual(prepared.sourceKind, .backupJSON)
         XCTAssertEqual(prepared.fundCount, 1)
         XCTAssertEqual(prepared.funds.map(\.id), ["broker-btc"])
+        let skippedItems = prepared.skippedItems
         XCTAssertEqual(prepared.skippedCount, 6)
         XCTAssertEqual(
-            prepared.skippedItems.map(\.id),
+            skippedItems.map(\.id),
             ["broker-btc", "../escape", "(blank id)", "coinbasetest-eth", "blank-plat", "broker-noticker"]
         )
-        XCTAssertTrue(prepared.skippedItems[0].reason.localizedCaseInsensitiveContains("duplicate"))
-        XCTAssertTrue(prepared.skippedItems[1].reason.localizedCaseInsensitiveContains("unsafe"))
-        XCTAssertTrue(prepared.skippedItems[2].reason.localizedCaseInsensitiveContains("unsafe"))
-        XCTAssertTrue(prepared.skippedItems[3].reason.localizedCaseInsensitiveContains("test"))
-        XCTAssertTrue(prepared.skippedItems[4].reason.localizedCaseInsensitiveContains("platform"))
-        XCTAssertTrue(prepared.skippedItems[5].reason.localizedCaseInsensitiveContains("ticker"))
+        guard skippedItems.count == 6 else { return }
+        XCTAssertTrue(skippedItems[0].reason.localizedCaseInsensitiveContains("duplicate"))
+        XCTAssertTrue(skippedItems[1].reason.localizedCaseInsensitiveContains("unsafe"))
+        XCTAssertTrue(skippedItems[2].reason.localizedCaseInsensitiveContains("unsafe"))
+        XCTAssertTrue(skippedItems[3].reason.localizedCaseInsensitiveContains("test"))
+        XCTAssertTrue(skippedItems[4].reason.localizedCaseInsensitiveContains("platform"))
+        XCTAssertTrue(skippedItems[5].reason.localizedCaseInsensitiveContains("ticker"))
+
+        // Backup eligibility rejects whitespace-only IDs while retaining valid legacy names with spaces/Unicode.
+        XCTAssertFalse(FundStore.isRestorableBackupFund(id: "   ", platform: "broker", ticker: "sol"))
+        XCTAssertNotNil(FundStore.backupIneligibilityReason(id: "\t\n", platform: "broker", ticker: "sol"))
+        for legacyID in ["name space", "Crédit-資産"] {
+            XCTAssertTrue(FundStore.isSafeFundID(legacyID))
+            XCTAssertTrue(FundStore.isRestorableBackupFund(id: legacyID, platform: "broker", ticker: "btc"))
+            XCTAssertNil(FundStore.backupIneligibilityReason(id: legacyID, platform: "broker", ticker: "btc"))
+        }
 
         // Merge updates broker-btc, preserves broker-keep, and reports all skipped items.
         let mergeResult = try await isolated.importPreparedBackupWithResult(prepared)
