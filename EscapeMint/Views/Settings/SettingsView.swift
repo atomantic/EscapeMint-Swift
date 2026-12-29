@@ -574,10 +574,17 @@ struct SettingsView: View {
             return .toggle(title: "Require \(biometryName)", fallbackNote: nil)
         }
         if isEnabled {
+            #if os(macOS)
+            return .toggle(
+                title: "Require Device Password",
+                fallbackNote: "Biometrics are unavailable. Unlocking falls back to your device password if one is configured."
+            )
+            #else
             return .toggle(
                 title: "Require Passcode",
-                fallbackNote: "Biometrics are unavailable. Your device passcode is currently used to unlock EscapeMint."
+                fallbackNote: "Biometrics are unavailable. Unlocking falls back to your device passcode if one is configured."
             )
+            #endif
         }
         return .unavailable
     }

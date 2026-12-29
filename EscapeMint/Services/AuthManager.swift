@@ -427,6 +427,10 @@ final class AuthManager {
 
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
+        if !enabled && isEnabled && !isUnlocked {
+            settingError = "Unlock EscapeMint before turning off authentication."
+            return false
+        }
         cancelAuthenticationAttempt()
         guard persistEnabledSetting(enabled) else { return false }
         pendingKeychainRecheck = false
@@ -571,6 +575,7 @@ final class AuthManager {
               isEnabled,
               !Task.isCancelled else { return }
         authError = nil
+        settingError = nil
         isUnlocked = true
         // A widget or App Intent cannot verify this in-app authentication event.
         // Keep the cross-process snapshot redacted for the full lifetime of an
