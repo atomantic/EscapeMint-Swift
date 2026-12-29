@@ -99,6 +99,27 @@ struct JSONNull: Codable {
     }
 }
 
+/// Distinguishes whether a staged import came from a single JSON backup file or a folder of fund pairs.
+enum ImportSourceKind: Equatable, Sendable {
+    case backupJSON
+    case folder
+}
+
+/// Describes a fund or file that could not be staged or written during import.
+struct SkippedImportFund: Sendable, Equatable {
+    let id: String
+    let reason: String
+}
+
+/// Structured outcome of a folder or JSON backup import, including any partial failures.
+struct PortfolioImportResult: Sendable, Equatable {
+    let importedCount: Int
+    let skippedFunds: [SkippedImportFund]
+
+    var hasPartialFailures: Bool { !skippedFunds.isEmpty }
+    var skippedFundIDs: [String] { skippedFunds.map(\.id) }
+}
+
 /// A single validated fund ready to be written to disk without re-parsing or re-encoding.
 struct StagedBackupFund: Sendable, Equatable {
     let id: String
@@ -106,12 +127,27 @@ struct StagedBackupFund: Sendable, Equatable {
     let tsvData: Data
 }
 
-/// Validated backup payload staged once during preflight and reused on commit.
+/// Validated import payload staged once during preflight and reused on commit.
 struct PreparedBackupImport: Sendable, Equatable {
     let sourceURL: URL
+    let sourceKind: ImportSourceKind
     let funds: [StagedBackupFund]
+    let skippedItems: [SkippedImportFund]
+
+    init(
+        sourceURL: URL,
+        sourceKind: ImportSourceKind = .backupJSON,
+        funds: [StagedBackupFund],
+        skippedItems: [SkippedImportFund] = []
+    ) {
+        self.sourceURL = sourceURL
+        self.sourceKind = sourceKind
+        self.funds = funds
+        self.skippedItems = skippedItems
+    }
 
     var fundCount: Int { funds.count }
+    var skippedCount: Int { skippedItems.count }
 }
 
 /// Result of a batch `updateHistoryCaches` call. Separates funds whose on-disk
@@ -197,13 +233,20 @@ protocol FundStoreProtocol: Sendable {
     // delegates to (views call FundDataStore, which routes through this store).
     func dataStats() async -> FundStore.DataStats
     func testFundCount() async -> Int
+    func existingFundIDs() async throws -> Set<String>
+    func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport
     func importFromDirectory(_ sourceDir: URL) async throws -> Int
+    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult
     func backupJSONFundCount(_ jsonURL: URL) async throws -> Int
     func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport
     func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int
+    func importPreparedBackupWithResult(_ prepared: PreparedBackupImport) async throws -> PortfolioImportResult
     func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int
+    func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult
     func importFromBackupJSON(_ jsonURL: URL) async throws -> Int
+    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int
+    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult
     func exportToBackupJSON() async throws -> URL
     func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?)
     func loadTestData() async throws -> Int
@@ -306,6 +349,19 @@ extension FundStoreProtocol {
 
     /// Default implementations keep existing `FundStoreProtocol` fakes source-compatible.
     /// `FundStore` overrides these to stage once and commit directly from memory.
+    func existingFundIDs() async throws -> Set<String> {
+        let listing = try readAllFundConfigs()
+        return Set(listing.configs.map(\.id))
+    }
+
+    func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
+        PreparedBackupImport(sourceURL: sourceDir, sourceKind: .folder, funds: [])
+    }
+
+    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        PortfolioImportResult(importedCount: try await importFromDirectory(sourceDir), skippedFunds: [])
+    }
+
     func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
         let count = try await backupJSONFundCount(jsonURL)
         let placeholderFunds = (0..<count).map { index in
@@ -318,8 +374,24 @@ extension FundStoreProtocol {
         try await importFromBackupJSON(prepared.sourceURL)
     }
 
+    func importPreparedBackupWithResult(_ prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        PortfolioImportResult(importedCount: try await importPreparedBackup(prepared), skippedFunds: [])
+    }
+
     func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
         try await replaceAllFundsFromBackupJSON(prepared.sourceURL)
+    }
+
+    func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        PortfolioImportResult(importedCount: try await replaceAllFunds(from: prepared), skippedFunds: [])
+    }
+
+    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        PortfolioImportResult(importedCount: try await importFromBackupJSON(jsonURL), skippedFunds: [])
+    }
+
+    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        PortfolioImportResult(importedCount: try await replaceAllFundsFromBackupJSON(jsonURL), skippedFunds: [])
     }
 }
 
@@ -2672,24 +2744,44 @@ actor FundStore {
 
     // MARK: - Import
 
-    func importFromDirectory(_ sourceDir: URL) throws -> Int {
-        resolveStorageLocation()
+    /// Scan and validate a folder of per-fund `.tsv` and `.json` pairs without modifying any
+    /// live portfolio files. Returns staged valid pairs alongside skipped/invalid items.
+    func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
+        try prepareDirectoryImportSync(from: sourceDir)
+    }
+
+    private func prepareDirectoryImportSync(from sourceDir: URL) throws -> PreparedBackupImport {
         let fm = fileManager
         // Propagate enumeration errors — previously `try?` silently swallowed a security-scope
         // expiry or permission-denied failure, returning 0 with no user-facing indication.
         let files = try fm.contentsOfDirectory(at: sourceDir, includingPropertiesForKeys: nil)
 
-        let tsvFiles = files.filter { $0.pathExtension == "tsv" }
-        var imported = 0
+        let visibleFiles = files.filter { !$0.lastPathComponent.hasPrefix(".") }
+        let tsvFiles = visibleFiles
+            .filter { $0.pathExtension == "tsv" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let jsonFiles = visibleFiles
+            .filter { $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+        let tsvBaseNames = Set(tsvFiles.map { $0.deletingPathExtension().lastPathComponent })
+
+        var staged: [StagedBackupFund] = []
+        var skipped: [SkippedImportFund] = []
+        staged.reserveCapacity(tsvFiles.count)
 
         for tsvFile in tsvFiles {
             let baseName = tsvFile.deletingPathExtension().lastPathComponent
             guard Self.isSafeFundID(baseName) else {
                 Self.logger.warning("skipping directory import with unsafe id: \(baseName, privacy: .private)")
+                skipped.append(SkippedImportFund(id: baseName, reason: "Invalid or unsafe fund identifier"))
                 continue
             }
             let jsonFile = sourceDir.appending(path: "\(baseName).json", directoryHint: .notDirectory)
-            guard fm.fileExists(atPath: jsonFile.path(percentEncoded: false)) else { continue }
+            guard fm.fileExists(atPath: jsonFile.path(percentEncoded: false)) else {
+                skipped.append(SkippedImportFund(id: baseName, reason: "Missing config (.json) file"))
+                continue
+            }
             do {
                 let configData = try Data(contentsOf: jsonFile)
                 let tsvData = try Data(contentsOf: tsvFile)
@@ -2699,20 +2791,82 @@ actor FundStore {
                    persistedID != baseName || !Self.isSafeFundID(persistedID) {
                     throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
                 }
+                // `readFundConfig` requires persisted __platform and __ticker; reject missing or
+                // blank metadata during preflight rather than deriving from filename (persisted IDs
+                // can survive rename) or replacing a readable live fund with an unreadable pair.
+                let hasPlatform = !(config.platform?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let hasTicker = !(config.ticker?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if !hasPlatform || !hasTicker {
+                    let missing: String
+                    if !hasPlatform && !hasTicker {
+                        missing = "platform and ticker"
+                    } else if !hasPlatform {
+                        missing = "platform"
+                    } else {
+                        missing = "ticker"
+                    }
+                    throw NSError(
+                        domain: "FundStore",
+                        code: 6,
+                        userInfo: [NSLocalizedDescriptionKey: "Directory import config is missing required \(missing) metadata"]
+                    )
+                }
                 try validateTSVData(tsvData)
-                try replaceValidatedFundPair(id: baseName, configData: configData, tsvData: tsvData)
-                imported += 1
+                staged.append(StagedBackupFund(id: baseName, configData: configData, tsvData: tsvData))
             } catch {
                 Self.logger.warning("skipping directory fund '\(baseName, privacy: .private)': \(error.localizedDescription, privacy: .public)")
+                skipped.append(SkippedImportFund(id: baseName, reason: error.localizedDescription))
             }
         }
-        guard imported > 0 else {
-            throw NSError(domain: "FundStore", code: 7, userInfo: [NSLocalizedDescriptionKey: "No usable fund pairs found in import directory"])
+
+        // Report orphan .json files that have no matching .tsv history file.
+        for jsonFile in jsonFiles {
+            let baseName = jsonFile.deletingPathExtension().lastPathComponent
+            guard !tsvBaseNames.contains(baseName) else { continue }
+            skipped.append(SkippedImportFund(id: baseName, reason: "Missing history (.tsv) file"))
         }
-        return imported
+
+        return PreparedBackupImport(
+            sourceURL: sourceDir,
+            sourceKind: .folder,
+            funds: staged,
+            skippedItems: skipped
+        )
+    }
+
+    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir))
+    }
+
+    func importFromDirectory(_ sourceDir: URL) throws -> Int {
+        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir)).importedCount
     }
 
     // MARK: - Backup JSON Import
+
+    /// Returns a human-readable skip reason when a fund is ineligible for backup export/restore,
+    /// or `nil` when the fund is eligible.
+    static func backupIneligibilityReason(id: String, platform: String, ticker: String) -> String? {
+        if !isSafeFundID(id) || id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Invalid or unsafe fund identifier"
+        }
+        if isTestPlatform(platform) {
+            return "Test or demo platform funds cannot be restored"
+        }
+        if platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Missing platform name"
+        }
+        if ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Missing ticker symbol"
+        }
+        return nil
+    }
+
+    /// Single source of truth for whether a fund is eligible for backup export and restore.
+    /// Keeping both paths symmetric guarantees any exported backup passes restore validation.
+    static func isRestorableBackupFund(id: String, platform: String, ticker: String) -> Bool {
+        backupIneligibilityReason(id: id, platform: platform, ticker: ticker) == nil
+    }
 
     func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
         try prepareBackupImportSync(from: jsonURL)
@@ -2720,7 +2874,12 @@ actor FundStore {
 
     private func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
         let staged = try stageBackupFunds(from: jsonURL, allowEmpty: true)
-        return PreparedBackupImport(sourceURL: jsonURL, funds: staged)
+        return PreparedBackupImport(
+            sourceURL: jsonURL,
+            sourceKind: .backupJSON,
+            funds: staged.funds,
+            skippedItems: staged.skipped
+        )
     }
 
     func backupJSONFundCount(_ jsonURL: URL) throws -> Int {
@@ -2764,16 +2923,29 @@ actor FundStore {
     /// Decode and semantically validate the complete import set before writing a
     /// single live file. A syntactically valid backup containing only demo/unsafe
     /// funds is not a usable restore and must never trigger a destructive replace.
-    private func stageBackupFunds(from jsonURL: URL, allowEmpty: Bool = false) throws -> [StagedBackupFund] {
+    /// Records every skipped/duplicate fund with its reason while keeping malformed
+    /// transaction histories fail-closed.
+    private func stageBackupFunds(
+        from jsonURL: URL,
+        allowEmpty: Bool = false
+    ) throws -> (funds: [StagedBackupFund], skipped: [SkippedImportFund]) {
         let backup = try Self.decodeBackup(Data(contentsOf: jsonURL))
         var staged: [StagedBackupFund] = []
+        var skipped: [SkippedImportFund] = []
         staged.reserveCapacity(backup.funds.count)
         var seen = Set<String>()
         for fund in backup.funds {
-            guard Self.isSafeFundID(fund.id), !isTestPlatform(fund.platform) else { continue }
-            guard !fund.platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !fund.ticker.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  seen.insert(fund.id).inserted else { continue }
+            let displayID = fund.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(blank id)" : fund.id
+            if let reason = Self.backupIneligibilityReason(id: fund.id, platform: fund.platform, ticker: fund.ticker) {
+                Self.logger.warning("skipping backup fund '\(displayID, privacy: .private)': \(reason, privacy: .public)")
+                skipped.append(SkippedImportFund(id: displayID, reason: reason))
+                continue
+            }
+            guard seen.insert(fund.id).inserted else {
+                Self.logger.warning("skipping duplicate backup fund '\(fund.id, privacy: .private)'")
+                skipped.append(SkippedImportFund(id: fund.id, reason: "Duplicate fund identifier in backup"))
+                continue
+            }
             guard Self.hasReadableEntries(fund.entries) else {
                 throw NSError(domain: "FundStore", code: 8, userInfo: [
                     NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
@@ -2800,50 +2972,76 @@ actor FundStore {
         guard allowEmpty || !staged.isEmpty else {
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
-        return staged
+        return (funds: staged, skipped: skipped)
     }
 
     func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int {
-        try importPreparedBackupSync(prepared)
+        try importPreparedBackupSyncWithResult(prepared).importedCount
     }
 
-    private func importPreparedBackupSync(_ prepared: PreparedBackupImport) throws -> Int {
+    func importPreparedBackupWithResult(_ prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        try importPreparedBackupSyncWithResult(prepared)
+    }
+
+    private func importPreparedBackupSyncWithResult(_ prepared: PreparedBackupImport) throws -> PortfolioImportResult {
         resolveStorageLocation()
         try fileManager.createDirectory(at: fundsDirectory, withIntermediateDirectories: true)
         guard !prepared.funds.isEmpty else {
+            if prepared.sourceKind == .folder {
+                throw NSError(domain: "FundStore", code: 7, userInfo: [NSLocalizedDescriptionKey: "No usable fund pairs found in import directory"])
+            }
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
         var imported = 0
+        var writeFailures: [SkippedImportFund] = []
         for fund in prepared.funds {
             do {
                 try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
                 imported += 1
             } catch {
-                Self.logger.warning("skipping backup fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
+                Self.logger.warning("skipping imported fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
+                writeFailures.append(SkippedImportFund(id: fund.id, reason: error.localizedDescription))
             }
         }
         guard imported > 0 else {
-            throw NSError(domain: "FundStore", code: 7, userInfo: [NSLocalizedDescriptionKey: "No funds could be imported"])
+            let message = prepared.sourceKind == .folder
+                ? "No usable fund pairs found in import directory"
+                : "No funds could be imported"
+            throw NSError(domain: "FundStore", code: 7, userInfo: [NSLocalizedDescriptionKey: message])
         }
-        // Report partial success so the facade marks writes and reloads committed pairs.
-        return imported
+        // Report partial success with explicit skipped/failed items so the UI warns clearly.
+        return PortfolioImportResult(
+            importedCount: imported,
+            skippedFunds: prepared.skippedItems + writeFailures
+        )
     }
 
     func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try importPreparedBackupSync(prepareBackupImportSync(from: jsonURL))
+        try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL)).importedCount
+    }
+
+    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL))
     }
 
     /// Replace both the active and fallback roots. Keep every original directory
     /// until all replacements commit, so neither fallback nor a later migration can
     /// resurrect removed funds. Roll back every changed root on any commit failure.
     func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
-        try replaceAllFundsSync(from: prepared)
+        try replaceAllFundsSyncWithResult(from: prepared).importedCount
     }
 
-    private func replaceAllFundsSync(from prepared: PreparedBackupImport) throws -> Int {
+    func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        try replaceAllFundsSyncWithResult(from: prepared)
+    }
+
+    private func replaceAllFundsSyncWithResult(from prepared: PreparedBackupImport) throws -> PortfolioImportResult {
         resolveStorageLocation()
         let staged = prepared.funds
         guard !staged.isEmpty else {
+            if prepared.sourceKind == .folder {
+                throw NSError(domain: "FundStore", code: 7, userInfo: [NSLocalizedDescriptionKey: "No usable fund pairs found in import directory"])
+            }
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
         for fund in staged {
@@ -2921,11 +3119,15 @@ actor FundStore {
             }
         }
         recordAllFundsSynced(staged)
-        return staged.count
+        return PortfolioImportResult(importedCount: staged.count, skippedFunds: prepared.skippedItems)
     }
 
     func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try replaceAllFundsSync(from: prepareBackupImportSync(from: jsonURL))
+        try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL)).importedCount
+    }
+
+    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL))
     }
 
     private static var incompletePortfolio: NSError {
@@ -2943,6 +3145,14 @@ actor FundStore {
     }
 
     func exportToBackupJSON() throws -> URL {
+        let exportableFunds = try fundsForBackup().filter {
+            Self.isRestorableBackupFund(id: $0.id, platform: $0.platform, ticker: $0.ticker)
+        }
+        guard !exportableFunds.isEmpty else {
+            throw NSError(domain: "FundStore", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "No real funds to export. Add or import at least one non-test fund before exporting a backup."
+            ])
+        }
         let exportDir = fileManager.temporaryDirectory.appending(path: "escapemint-export", directoryHint: .isDirectory)
         // Avoid deleting the file an active share sheet is still using.
         let cutoff = Date().addingTimeInterval(-86400)
@@ -2953,7 +3163,7 @@ actor FundStore {
                 }
             }
         }
-        return try saveBackup(fundsForBackup(), in: exportDir)
+        return try saveBackup(exportableFunds, in: exportDir)
     }
 
     private func saveBackup(_ funds: [FundData], in directory: URL) throws -> URL {
@@ -3024,6 +3234,32 @@ actor FundStore {
             if totalBytes < 1024 * 1024 { return String(format: "%.1f KB", Double(totalBytes) / 1024) }
             return String(format: "%.1f MB", Double(totalBytes) / 1024 / 1024)
         }
+    }
+
+    /// On-disk fund identifiers for import preflight overwrite counts.
+    /// Runs off the actor executor after storage resolution so concurrent actor writes do not block.
+    /// Returns an empty set only when `fundsDirectory` does not exist yet; propagates other I/O errors
+    /// so callers do not present an authoritative "0 existing funds will be overwritten" on failure.
+    nonisolated func existingFundIDs() async throws -> Set<String> {
+        await resolveStorageLocation()
+        let dir = fundsDirectory
+        return try await Task.detached(priority: .utility) {
+            let files: [URL]
+            do {
+                files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return Set<String>()
+            } catch let error as POSIXError where error.code == .ENOENT {
+                return Set<String>()
+            }
+            return Set(files.compactMap { file -> String? in
+                guard !file.lastPathComponent.hasPrefix(".") else { return nil }
+                let ext = file.pathExtension
+                guard ext == "tsv" || ext == "json" else { return nil }
+                let id = file.deletingPathExtension().lastPathComponent
+                return Self.isSafeFundID(id) ? id : nil
+            })
+        }.value
     }
 
     /// On-disk fund count and total byte size.

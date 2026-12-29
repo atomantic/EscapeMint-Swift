@@ -1362,19 +1362,26 @@ final class StorageTests: XCTestCase {
         let originalConfigBytes = try Data(contentsOf: existingConfigURL)
         let originalTSVBytes = try Data(contentsOf: existingTSVURL)
 
-        func writePair(id: String, tsvData: Data) throws {
-            let cfg = FundConfig(fund_id: id, fund_type: .stock, status: .active, target_apy: 0.25)
+        func writePair(id: String, ticker: String, tsvData: Data) throws {
+            let cfg = FundConfig(
+                fund_id: id,
+                platform: "broker",
+                ticker: ticker,
+                fund_type: .stock,
+                status: .active,
+                target_apy: 0.25
+            )
             try JSONEncoder.pretty.encode(cfg)
                 .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
             try tsvData.write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
         }
 
         let validTSV = Data(buildTSV([FundEntry(date: "2025-02-01", value: 250)]).utf8)
-        try writePair(id: "broker-good1", tsvData: validTSV)
-        try writePair(id: "broker-good2", tsvData: validTSV)
-        try writePair(id: existing.id, tsvData: Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8))
-        try writePair(id: "broker-badutf8", tsvData: Data([0xFF, 0xFE, 0x80]))
-        try writePair(id: "broker-badheader", tsvData: Data("foo\tbar\n1\t2\n".utf8))
+        try writePair(id: "broker-good1", ticker: "good1", tsvData: validTSV)
+        try writePair(id: "broker-good2", ticker: "good2", tsvData: validTSV)
+        try writePair(id: existing.id, ticker: existing.ticker, tsvData: Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8))
+        try writePair(id: "broker-badutf8", ticker: "badutf8", tsvData: Data([0xFF, 0xFE, 0x80]))
+        try writePair(id: "broker-badheader", ticker: "badheader", tsvData: Data("foo\tbar\n1\t2\n".utf8))
 
         await store.resetPairCommitStats()
         let imported = try await store.importFromDirectory(sourceDir)
@@ -1502,6 +1509,8 @@ final class StorageTests: XCTestCase {
 
             var srcCfg = updatedConfig
             srcCfg.fund_id = existing.id
+            srcCfg.platform = existing.platform
+            srcCfg.ticker = existing.ticker
             try JSONEncoder.pretty.encode(srcCfg)
                 .write(to: sourceDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory))
             try Data(buildTSV(updatedEntries).utf8)
@@ -1598,6 +1607,315 @@ final class StorageTests: XCTestCase {
         let diskFiles = try FileManager.default.contentsOfDirectory(atPath: importDir.path(percentEncoded: false))
         XCTAssertEqual(diskFiles.count, fundCount * 2)
         XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
+    }
+
+    func testPrepareDirectoryImportStagesWithoutMutatingLiveFilesAndReportsSkippedItems() async throws {
+        let liveDir = tempDir.appending(path: "dir-preflight-live", directoryHint: .isDirectory)
+        let sourceDir = tempDir.appending(path: "dir-preflight-source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+        let store = FundStore(fundsDirectory: liveDir)
+        let existing = FundData(
+            platform: "broker",
+            ticker: "existing",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await store.writeFund(existing)
+
+        // Write a valid update for existing, a valid new fund, an invalid TSV pair, and an orphan JSON.
+        let updatedCfg = FundConfig(
+            fund_id: existing.id,
+            platform: existing.platform,
+            ticker: existing.ticker,
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.25
+        )
+        try JSONEncoder.pretty.encode(updatedCfg)
+            .write(to: sourceDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 500)]).utf8)
+            .write(to: sourceDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory))
+
+        let newCfg = FundConfig(
+            fund_id: "broker-new",
+            platform: "broker",
+            ticker: "new",
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.15
+        )
+        try JSONEncoder.pretty.encode(newCfg)
+            .write(to: sourceDir.appending(path: "broker-new.json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 250)]).utf8)
+            .write(to: sourceDir.appending(path: "broker-new.tsv", directoryHint: .notDirectory))
+
+        let badCfg = FundConfig(
+            fund_id: "broker-bad",
+            platform: "broker",
+            ticker: "bad",
+            fund_type: .stock,
+            status: .active
+        )
+        try JSONEncoder.pretty.encode(badCfg)
+            .write(to: sourceDir.appending(path: "broker-bad.json", directoryHint: .notDirectory))
+        try Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8)
+            .write(to: sourceDir.appending(path: "broker-bad.tsv", directoryHint: .notDirectory))
+
+        let orphanCfg = FundConfig(
+            fund_id: "broker-orphan",
+            platform: "broker",
+            ticker: "orphan",
+            fund_type: .stock,
+            status: .active
+        )
+        try JSONEncoder.pretty.encode(orphanCfg)
+            .write(to: sourceDir.appending(path: "broker-orphan.json", directoryHint: .notDirectory))
+
+        // Preflight scan must not modify live files.
+        let prepared = try await store.prepareDirectoryImport(from: sourceDir)
+        XCTAssertEqual(prepared.sourceKind, .folder)
+        XCTAssertEqual(prepared.fundCount, 2)
+        XCTAssertEqual(prepared.skippedCount, 2)
+        XCTAssertEqual(Set(prepared.skippedItems.map(\.id)), ["broker-bad", "broker-orphan"])
+
+        let liveBeforeConfirm = await store.readFundById(existing.id)
+        XCTAssertEqual(liveBeforeConfirm?.entries.first?.value, 100, "Preflight scan must not overwrite live funds")
+        let newBeforeConfirm = await store.readFundById("broker-new")
+        XCTAssertNil(newBeforeConfirm)
+
+        // Merge commit writes valid pairs and preserves skipped items in result.
+        let mergeResult = try await store.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(mergeResult.importedCount, 2)
+        XCTAssertTrue(mergeResult.hasPartialFailures)
+        XCTAssertEqual(Set(mergeResult.skippedFundIDs), ["broker-bad", "broker-orphan"])
+
+        let liveAfterMerge = await store.readFundById(existing.id)
+        XCTAssertEqual(liveAfterMerge?.entries.first?.value, 500)
+        let newAfterMerge = await store.readFundById("broker-new")
+        XCTAssertEqual(newAfterMerge?.entries.first?.value, 250)
+
+        // Replace All commit removes funds not in the prepared folder and still reports skipped items.
+        try await store.writeFund(FundData(
+            platform: "broker",
+            ticker: "obsolete",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 999)]
+        ))
+        let replaceResult = try await store.replaceAllFundsWithResult(from: prepared)
+        XCTAssertEqual(replaceResult.importedCount, 2)
+        XCTAssertEqual(Set(replaceResult.skippedFundIDs), ["broker-bad", "broker-orphan"])
+        let obsoleteAfterReplace = await store.readFundById("broker-obsolete")
+        XCTAssertNil(obsoleteAfterReplace)
+
+        // Direct folder URL helper preserves real skip details on concrete FundStore and protocol dispatch.
+        let directFolderResult = try await store.importFromDirectoryWithResult(sourceDir)
+        XCTAssertEqual(directFolderResult.importedCount, 2)
+        XCTAssertTrue(directFolderResult.hasPartialFailures)
+        XCTAssertEqual(directFolderResult.skippedFunds, prepared.skippedItems)
+
+        let protocolStore: any FundStoreProtocol = store
+        let protocolFolderResult = try await protocolStore.importFromDirectoryWithResult(sourceDir)
+        XCTAssertEqual(protocolFolderResult.importedCount, 2)
+        XCTAssertTrue(protocolFolderResult.hasPartialFailures)
+        XCTAssertEqual(protocolFolderResult.skippedFunds, prepared.skippedItems)
+    }
+
+    func testImportPreparedBackupWithResultReportsPartialWriteFailures() async throws {
+        let dir = tempDir.appending(path: "partial-write-target", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Block writing the second fund's TSV by creating a directory at that path.
+        let blockedTSV = dir.appending(path: "broker-second.tsv", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: blockedTSV, withIntermediateDirectories: true)
+
+        let cfg1 = try JSONEncoder.pretty.encode(
+            FundConfig(fund_id: "broker-first", platform: "broker", ticker: "first", fund_type: .stock, status: .active)
+        )
+        let cfg2 = try JSONEncoder.pretty.encode(
+            FundConfig(fund_id: "broker-second", platform: "broker", ticker: "second", fund_type: .stock, status: .active)
+        )
+        let tsv = Data(buildTSV([FundEntry(date: "2025-01-01", value: 100)]).utf8)
+        let prepared = PreparedBackupImport(
+            sourceURL: tempDir.appending(path: "backup.json", directoryHint: .notDirectory),
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "broker-first", configData: cfg1, tsvData: tsv),
+                StagedBackupFund(id: "broker-second", configData: cfg2, tsvData: tsv),
+            ]
+        )
+
+        let store = FundStore(fundsDirectory: dir)
+        let result = try await store.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(result.importedCount, 1)
+        XCTAssertTrue(result.hasPartialFailures)
+        XCTAssertEqual(result.skippedFundIDs, ["broker-second"])
+        let firstSkipped = try XCTUnwrap(result.skippedFunds.first)
+        XCTAssertFalse(firstSkipped.reason.isEmpty)
+    }
+
+    func testExistingFundIDsPropagatesEnumerationErrorInsteadOfReturningZero() async throws {
+        // Non-existent directory (fresh install) returns empty set without throwing.
+        let missingDir = tempDir.appending(path: "missing-funds-dir-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let freshStore = FundStore(fundsDirectory: missingDir)
+        let emptyIDs = try await freshStore.existingFundIDs()
+        XCTAssertTrue(emptyIDs.isEmpty)
+
+        // Unreadable/non-directory path throws instead of returning an authoritative empty set.
+        let regularFile = tempDir.appending(path: "not-a-directory-\(UUID().uuidString)", directoryHint: .notDirectory)
+        try Data("blocked".utf8).write(to: regularFile)
+        let brokenStore = FundStore(fundsDirectory: regularFile)
+        do {
+            _ = try await brokenStore.existingFundIDs()
+            XCTFail("Expected existingFundIDs() to propagate directory enumeration failure")
+        } catch {
+            // Expected: enumeration error surfaced rather than mapped to zero.
+        }
+    }
+
+    func testPrepareDirectoryImportRejectsMissingOrBlankPlatformTickerAndPreservesLiveCounterpart() async throws {
+        let liveDir = tempDir.appending(path: "dir-missing-meta-live", directoryHint: .isDirectory)
+        let sourceDir = tempDir.appending(path: "dir-missing-meta-source", directoryHint: .isDirectory)
+        let invalidOnlyDir = tempDir.appending(path: "dir-missing-meta-only", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: invalidOnlyDir, withIntermediateDirectories: true)
+
+        let store = FundStore(fundsDirectory: liveDir)
+        let existing = FundData(
+            platform: "broker",
+            ticker: "existing",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await store.writeFund(existing)
+
+        let validTSV = Data(buildTSV([FundEntry(date: "2025-02-01", value: 999)]).utf8)
+        let validNewTSV = Data(buildTSV([FundEntry(date: "2025-02-01", value: 300)]).utf8)
+
+        // Counterpart for existing live fund with valid TSV but missing __platform and __ticker.
+        let missingBothCfg = FundConfig(fund_id: existing.id, fund_type: .stock, status: .active, target_apy: 0.25)
+        for dir in [sourceDir, invalidOnlyDir] {
+            try JSONEncoder.pretty.encode(missingBothCfg)
+                .write(to: dir.appending(path: "\(existing.id).json", directoryHint: .notDirectory))
+            try validTSV
+                .write(to: dir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory))
+        }
+
+        // Additional blank-platform and blank-ticker pairs with valid TSV.
+        let blankPlatformCfg = FundConfig(
+            fund_id: "broker-blankplatform",
+            platform: "   ",
+            ticker: "bp",
+            fund_type: .stock,
+            status: .active
+        )
+        try JSONEncoder.pretty.encode(blankPlatformCfg)
+            .write(to: sourceDir.appending(path: "broker-blankplatform.json", directoryHint: .notDirectory))
+        try validTSV
+            .write(to: sourceDir.appending(path: "broker-blankplatform.tsv", directoryHint: .notDirectory))
+
+        let blankTickerCfg = FundConfig(
+            fund_id: "broker-blankticker",
+            platform: "broker",
+            ticker: "",
+            fund_type: .stock,
+            status: .active
+        )
+        try JSONEncoder.pretty.encode(blankTickerCfg)
+            .write(to: sourceDir.appending(path: "broker-blankticker.json", directoryHint: .notDirectory))
+        try validTSV
+            .write(to: sourceDir.appending(path: "broker-blankticker.tsv", directoryHint: .notDirectory))
+
+        // One valid fund pair with complete metadata.
+        let validNewCfg = FundConfig(
+            fund_id: "broker-valid",
+            platform: "broker",
+            ticker: "valid",
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.12
+        )
+        try JSONEncoder.pretty.encode(validNewCfg)
+            .write(to: sourceDir.appending(path: "broker-valid.json", directoryHint: .notDirectory))
+        try validNewTSV
+            .write(to: sourceDir.appending(path: "broker-valid.tsv", directoryHint: .notDirectory))
+
+        // Preflight must reject missing/blank metadata without deriving from filename,
+        // while preserving parse-once staging.
+        await store.resetPairCommitStats()
+        let prepared = try await store.prepareDirectoryImport(from: sourceDir)
+        let preflightStats = await store.pairCommitStats
+        XCTAssertEqual(prepared.sourceKind, .folder)
+        XCTAssertEqual(prepared.fundCount, 1)
+        XCTAssertEqual(prepared.funds.map(\.id), ["broker-valid"])
+        XCTAssertEqual(prepared.skippedCount, 3)
+        XCTAssertEqual(
+            Set(prepared.skippedItems.map(\.id)),
+            [existing.id, "broker-blankplatform", "broker-blankticker"]
+        )
+        XCTAssertEqual(preflightStats.configJSONDecodes, 4, "Each pair config should be decoded once")
+        XCTAssertEqual(preflightStats.tsvFullParses, 1, "Invalid metadata pairs should fail before TSV parsing")
+
+        let reasonsByID = Dictionary(uniqueKeysWithValues: prepared.skippedItems.map { ($0.id, $0.reason) })
+        XCTAssertTrue(reasonsByID[existing.id]?.contains("platform and ticker") == true)
+        XCTAssertTrue(reasonsByID["broker-blankplatform"]?.contains("platform") == true)
+        XCTAssertTrue(reasonsByID["broker-blankticker"]?.contains("ticker") == true)
+
+        // Merge safety: valid fund is imported, skipped funds are reported, and the live counterpart stays intact.
+        let mergeResult = try await store.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(mergeResult.importedCount, 1)
+        XCTAssertTrue(mergeResult.hasPartialFailures)
+        XCTAssertEqual(
+            Set(mergeResult.skippedFundIDs),
+            [existing.id, "broker-blankplatform", "broker-blankticker"]
+        )
+        let liveAfterMerge = await store.readFundById(existing.id)
+        XCTAssertEqual(liveAfterMerge?.entries.first?.value, 100, "Missing-metadata counterpart must not overwrite live fund")
+        let validAfterMerge = await store.readFundById("broker-valid")
+        XCTAssertEqual(validAfterMerge?.entries.first?.value, 300)
+        let blankPlatformAfterMerge = await store.readFundById("broker-blankplatform")
+        XCTAssertNil(blankPlatformAfterMerge)
+        let blankTickerAfterMerge = await store.readFundById("broker-blankticker")
+        XCTAssertNil(blankTickerAfterMerge)
+
+        // Export remains valid after Merge.
+        let mergedExportURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: mergedExportURL) }
+        let mergedExportPrepared = try await store.prepareBackupImport(from: mergedExportURL)
+        XCTAssertEqual(mergedExportPrepared.fundCount, 2)
+
+        // Replace All safety (invalid-only folder): must fail closed and preserve live funds.
+        let invalidOnlyPrepared = try await store.prepareDirectoryImport(from: invalidOnlyDir)
+        XCTAssertEqual(invalidOnlyPrepared.fundCount, 0)
+        XCTAssertEqual(invalidOnlyPrepared.skippedItems.map(\.id), [existing.id])
+        do {
+            _ = try await store.replaceAllFundsWithResult(from: invalidOnlyPrepared)
+            XCTFail("Expected Replace All to fail when folder contains only missing-metadata pairs")
+        } catch let error as NSError {
+            XCTAssertEqual(error.code, 7)
+        }
+        let liveAfterRejectedReplace = await store.readFundById(existing.id)
+        XCTAssertEqual(liveAfterRejectedReplace?.entries.first?.value, 100)
+
+        // Replace All safety (mixed folder): writes only the valid staged pair, never an unreadable counterpart,
+        // and leaves the portfolio exportable.
+        let replaceResult = try await store.replaceAllFundsWithResult(from: prepared)
+        XCTAssertEqual(replaceResult.importedCount, 1)
+        XCTAssertEqual(
+            Set(replaceResult.skippedFundIDs),
+            [existing.id, "broker-blankplatform", "broker-blankticker"]
+        )
+        let existingAfterReplace = await store.readFundById(existing.id)
+        XCTAssertNil(existingAfterReplace)
+        let validAfterReplace = await store.readFundById("broker-valid")
+        XCTAssertEqual(validAfterReplace?.entries.first?.value, 300)
+
+        let replacedExportURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: replacedExportURL) }
+        let replacedExportPrepared = try await store.prepareBackupImport(from: replacedExportURL)
+        XCTAssertEqual(replacedExportPrepared.fundCount, 1)
     }
 }
 

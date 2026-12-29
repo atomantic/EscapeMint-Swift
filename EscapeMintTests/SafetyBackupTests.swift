@@ -128,4 +128,61 @@ final class SafetyBackupTests: XCTestCase {
         let restored = try await store.importFromBackupJSON(url)
         XCTAssertEqual(restored, ids.count)
     }
+
+    func testExportToBackupJSONRejectsEmptyAndTestOnlyPortfolios() async throws {
+        let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+
+        // Empty portfolio must fail with an actionable error.
+        do {
+            _ = try await store.exportToBackupJSON()
+            XCTFail("Expected exportToBackupJSON to reject an empty portfolio")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 8)
+            XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("real fund"))
+        }
+
+        // Test-only portfolio must also fail so exported files never fail restore validation.
+        try await store.writeFund(FundData(
+            platform: "coinbasetest",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        ))
+        do {
+            _ = try await store.exportToBackupJSON()
+            XCTFail("Expected exportToBackupJSON to reject a test-only portfolio")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 8)
+            XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("real fund"))
+        }
+    }
+
+    func testExportToBackupJSONExcludesTestFundsAndPassesRestoreValidation() async throws {
+        let store = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        try await seed(store, ["btc"])
+        try await store.writeFund(FundData(
+            platform: "coinbasetest",
+            ticker: "eth",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 200)]
+        ))
+
+        let backupURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        let prepared = try await store.prepareBackupImport(from: backupURL)
+        XCTAssertEqual(prepared.fundCount, 1)
+        XCTAssertEqual(prepared.funds.map(\.id), ["coinbase-btc"])
+
+        let freshFunds = root.appending(path: "fresh-symmetric/funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: freshFunds, withIntermediateDirectories: true)
+        let fresh = FundStore(fundsDirectory: freshFunds, backupsDirectory: backupsDir)
+        let result = try await fresh.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(result.importedCount, 1)
+        XCTAssertFalse(result.hasPartialFailures)
+        let restoredTest = await fresh.readFundById("coinbasetest-eth")
+        XCTAssertNil(restoredTest)
+    }
 }

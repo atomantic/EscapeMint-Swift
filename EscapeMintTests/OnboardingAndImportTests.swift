@@ -1543,4 +1543,495 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedBackupURL.path(percentEncoded: false)))
     }
+
+    // MARK: - Unified Folder Preflight, Partial Failures & Export Gate
+
+    func testHandlePickedDirectoryOpensPreflightConfirmationWithoutWritingAndRespectsCancel() async throws {
+        actor CallRecorder {
+            var prepareDirCalls = 0
+            var commitCalls = 0
+            func recordPrepareDir() { prepareDirCalls += 1 }
+            func recordCommit() { commitCalls += 1 }
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-folder-preflight-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let recorder = CallRecorder()
+        let staged = PreparedBackupImport(
+            sourceURL: tempDir,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+                StagedBackupFund(id: "robinhood-spy", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ],
+            skippedItems: [
+                SkippedImportFund(id: "broken-eth", reason: "Invalid TSV format"),
+            ]
+        )
+
+        let activity = DataActivityTracker()
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: []) },
+                prepareDirectoryImport: { _ in
+                    await recorder.recordPrepareDir()
+                    return staged
+                },
+                importPreparedBackup: { prepared, _ in
+                    await recorder.recordCommit()
+                    return PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                currentFundCount: { 2 },
+                currentFundIDs: { ["coinbase-btc", "fidelity-qqq"] }
+            ),
+            activity: activity
+        )
+
+        coordinator.pickerMode = .backupOrFolder
+        coordinator.handlePickedURL(tempDir)
+
+        for _ in 0..<1000 where coordinator.isCheckingBackup {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+
+        let prepareDirCalls = await recorder.prepareDirCalls
+        let commitCalls = await recorder.commitCalls
+        XCTAssertEqual(prepareDirCalls, 1)
+        XCTAssertEqual(commitCalls, 0, "Selecting a folder must not write any files before user confirmation")
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertTrue(coordinator.canConfirmRestore)
+        XCTAssertEqual(coordinator.restoreAlertTitle, "Import Folder")
+        XCTAssertEqual(coordinator.pendingImportSourceKind, .folder)
+        XCTAssertEqual(coordinator.pendingBackupFundCount, 2)
+        XCTAssertEqual(coordinator.pendingMatchingFundCount, 1)
+        XCTAssertEqual(coordinator.pendingSkippedItemCount, 1)
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("2 valid funds to import"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("1 existing fund will be overwritten"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("1 unreadable or invalid item will be skipped"))
+
+        // Tapping Cancel clears pending state and performs zero commits.
+        coordinator.cancelPendingBackupImport()
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        let commitCallsAfterCancel = await recorder.commitCalls
+        XCTAssertEqual(commitCallsAfterCancel, 0)
+    }
+
+    func testConfirmFolderImportMergeAndReplaceApplyChosenMode() async {
+        actor CommitRecorder {
+            var calls: [(sourceKind: ImportSourceKind, replacing: Bool)] = []
+            func record(sourceKind: ImportSourceKind, replacing: Bool) {
+                calls.append((sourceKind, replacing))
+            }
+        }
+
+        let recorder = CommitRecorder()
+        let folderURL = URL(filePath: "/tmp/escapemint-folder-mode", directoryHint: .isDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+                StagedBackupFund(id: "coinbase-eth", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: []) },
+                prepareDirectoryImport: { _ in staged },
+                importPreparedBackup: { prepared, replacing in
+                    await recorder.record(sourceKind: prepared.sourceKind, replacing: replacing)
+                    return PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                currentFundCount: { 1 },
+                currentFundIDs: { ["coinbase-btc"] }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        // Merge mode
+        let mergeDone = expectation(description: "folder merge completed")
+        coordinator.onImportCompleted = { mergeDone.fulfill() }
+        let mergeToken = coordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await coordinator.validateDirectoryImport(from: folderURL, token: mergeToken)
+        coordinator.confirmBackupImport(mode: .merge)
+        await fulfillment(of: [mergeDone], timeout: 2)
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Merged 2 funds from folder")
+
+        // Replace All mode
+        let replaceDone = expectation(description: "folder replace completed")
+        coordinator.onImportCompleted = { replaceDone.fulfill() }
+        let replaceToken = coordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await coordinator.validateDirectoryImport(from: folderURL, token: replaceToken)
+        coordinator.confirmBackupImport(mode: .replace)
+        await fulfillment(of: [replaceDone], timeout: 2)
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .success)
+        XCTAssertEqual(coordinator.bannerMessage?.message, "Replaced portfolio with 2 funds from folder")
+
+        let calls = await recorder.calls
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0].sourceKind, .folder)
+        XCTAssertEqual(calls[0].replacing, false)
+        XCTAssertEqual(calls[1].sourceKind, .folder)
+        XCTAssertEqual(calls[1].replacing, true)
+    }
+
+    func testPartialImportFailureEmitsPersistentWarningBannerWithSkippedIDsAndCopyableDetails() async {
+        let backupURL = URL(filePath: "/tmp/escapemint-partial-backup.json", directoryHint: .notDirectory)
+        let folderURL = URL(filePath: "/tmp/escapemint-partial-folder", directoryHint: .isDirectory)
+
+        let backupPrepared = PreparedBackupImport(
+            sourceURL: backupURL,
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+                StagedBackupFund(id: "coinbase-eth", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+        let folderPrepared = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ],
+            skippedItems: [
+                SkippedImportFund(id: "robinhood-bad", reason: "Corrupted TSV row"),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in backupPrepared },
+                prepareDirectoryImport: { _ in folderPrepared },
+                importPreparedBackup: { prepared, _ in
+                    if prepared.sourceKind == .backupJSON {
+                        return PortfolioImportResult(
+                            importedCount: 1,
+                            skippedFunds: [SkippedImportFund(id: "coinbase-eth", reason: "Disk write blocked")]
+                        )
+                    }
+                    return PortfolioImportResult(
+                        importedCount: prepared.fundCount,
+                        skippedFunds: prepared.skippedItems
+                    )
+                },
+                currentFundCount: { 1 }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        await coordinator.performBackupImport(backupPrepared, mode: .merge)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .warning)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Merged 1 fund from backup") == true)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("coinbase-eth") == true)
+        XCTAssertTrue(coordinator.bannerMessage?.copyText?.contains("coinbase-eth: Disk write blocked") == true)
+
+        await coordinator.performBackupImport(folderPrepared, mode: .replace)
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .warning)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Replaced portfolio with 1 fund from folder") == true)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("robinhood-bad") == true)
+        XCTAssertTrue(coordinator.bannerMessage?.copyText?.contains("robinhood-bad: Corrupted TSV row") == true)
+    }
+
+    func testFolderPreflightSuppressionHidesAlertWhenAppLocks() async {
+        let folderURL = URL(filePath: "/tmp/escapemint-locked-folder", directoryHint: .isDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8))]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: []) },
+                prepareDirectoryImport: { _ in staged },
+                importPreparedBackup: { prepared, _ in
+                    PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: [])
+                },
+                currentFundCount: { 0 }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let token = coordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await coordinator.validateDirectoryImport(from: folderURL, token: token)
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+
+        coordinator.setPresentationSuppressed(true)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.pendingPreparedBackup)
+        XCTAssertNil(coordinator.pendingBackupImportURL)
+    }
+
+    func testSettingsCanExportBackupRequiresRealFundsAndIdleState() {
+        XCTAssertFalse(SettingsView.canExportBackup(totalFundCount: 0, testFundCount: 0, isDataBusy: false))
+        XCTAssertFalse(SettingsView.canExportBackup(totalFundCount: 5, testFundCount: 5, isDataBusy: false))
+        XCTAssertTrue(SettingsView.canExportBackup(totalFundCount: 6, testFundCount: 5, isDataBusy: false))
+        XCTAssertTrue(SettingsView.canExportBackup(totalFundCount: 2, testFundCount: 0, isDataBusy: false))
+        XCTAssertFalse(SettingsView.canExportBackup(totalFundCount: 2, testFundCount: 0, isDataBusy: true))
+    }
+
+    func testMixedBackupJSONPreflightAndConfirmShowSkipWarningsForMergeAndReplace() async {
+        let backupURL = URL(filePath: "/tmp/escapemint-mixed-backup.json", directoryHint: .notDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: backupURL,
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ],
+            skippedItems: [
+                SkippedImportFund(id: "coinbase-btc", reason: "Duplicate fund identifier in backup"),
+                SkippedImportFund(id: "coinbasetest-eth", reason: "Test or demo platform funds cannot be restored"),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in staged },
+                prepareDirectoryImport: { url in PreparedBackupImport(sourceURL: url, sourceKind: .folder, funds: []) },
+                importPreparedBackup: { prepared, _ in
+                    PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                currentFundCount: { 2 },
+                currentFundIDs: { ["coinbase-btc", "fidelity-qqq"] }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let mergeToken = coordinator.beginBackupValidation(for: backupURL, sourceKind: .backupJSON)
+        await coordinator.validateBackupImport(from: backupURL, token: mergeToken)
+
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertEqual(coordinator.pendingSkippedItemCount, 2)
+        XCTAssertEqual(coordinator.pendingMatchingFundCount, 1)
+        XCTAssertEqual(coordinator.replaceAllActionTitle, "Replace All Anyway")
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("2 invalid, duplicate, or ineligible items will be skipped"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("coinbasetest-eth"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("does not preserve existing funds for skipped items"))
+
+        let mergeDone = expectation(description: "mixed JSON merge completed")
+        coordinator.onImportCompleted = { mergeDone.fulfill() }
+        coordinator.confirmBackupImport(mode: .merge)
+        await fulfillment(of: [mergeDone], timeout: 2)
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .warning)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertTrue(coordinator.bannerMessage?.copyText?.contains("Duplicate fund identifier in backup") == true)
+
+        let replaceToken = coordinator.beginBackupValidation(for: backupURL, sourceKind: .backupJSON)
+        await coordinator.validateBackupImport(from: backupURL, token: replaceToken)
+        let replaceDone = expectation(description: "mixed JSON replace completed")
+        coordinator.onImportCompleted = { replaceDone.fulfill() }
+        coordinator.confirmBackupImport(mode: .replace)
+        await fulfillment(of: [replaceDone], timeout: 2)
+        await Task.yield()
+
+        XCTAssertEqual(coordinator.bannerMessage?.severity, .warning)
+        XCTAssertEqual(coordinator.bannerMessage?.isPersistent, true)
+        XCTAssertTrue(coordinator.bannerMessage?.message.contains("Replaced portfolio with 1 fund from backup") == true)
+        XCTAssertTrue(coordinator.bannerMessage?.copyText?.contains("coinbasetest-eth") == true)
+    }
+
+    func testPartiallyStagedFolderPreflightWarnsReplaceAllDoesNotPreserveSkippedFunds() async {
+        let folderURL = URL(filePath: "/tmp/escapemint-partial-folder-warn", directoryHint: .isDirectory)
+        let partialStaged = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ],
+            skippedItems: [
+                SkippedImportFund(id: "broken-eth", reason: "Invalid TSV format"),
+            ]
+        )
+        let cleanStaged = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let partialCoordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: []) },
+                prepareDirectoryImport: { _ in partialStaged },
+                importPreparedBackup: { prepared, _ in
+                    PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                currentFundCount: { 2 },
+                currentFundIDs: { ["coinbase-btc", "broken-eth"] }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let partialToken = partialCoordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await partialCoordinator.validateDirectoryImport(from: folderURL, token: partialToken)
+        XCTAssertEqual(partialCoordinator.replaceAllActionTitle, "Replace All Anyway")
+        XCTAssertTrue(partialCoordinator.restoreBackupMessage.contains("broken-eth"))
+        XCTAssertTrue(partialCoordinator.restoreBackupMessage.contains("removes all current portfolio data and does not preserve existing funds for skipped items"))
+
+        let cleanCoordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: []) },
+                prepareDirectoryImport: { _ in cleanStaged },
+                importPreparedBackup: { prepared, _ in
+                    PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: [])
+                },
+                currentFundCount: { 1 },
+                currentFundIDs: { ["coinbase-btc"] }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let cleanToken = cleanCoordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await cleanCoordinator.validateDirectoryImport(from: folderURL, token: cleanToken)
+        XCTAssertEqual(cleanCoordinator.replaceAllActionTitle, "Replace All")
+        XCTAssertFalse(cleanCoordinator.restoreBackupMessage.contains("does not preserve existing funds"))
+    }
+
+    func testOverwriteEnumerationFailureShowsExplicitMessageInsteadOfZero() async {
+        let folderURL = URL(filePath: "/tmp/escapemint-overwrite-enum-fail", directoryHint: .isDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: folderURL,
+            sourceKind: .folder,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { url in PreparedBackupImport(sourceURL: url, funds: staged.funds) },
+                prepareDirectoryImport: { _ in staged },
+                importPreparedBackup: { prepared, _ in
+                    PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: [])
+                },
+                currentFundCount: { 2 },
+                currentFundIDs: { throw MockImportError.unreadableBackup }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let token = coordinator.beginBackupValidation(for: folderURL, sourceKind: .folder)
+        await coordinator.validateDirectoryImport(from: folderURL, token: token)
+
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertNil(coordinator.existingFundCount)
+        XCTAssertNil(coordinator.pendingMatchingFundCount)
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 0 now"))
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 2 now"))
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("0 existing funds will be overwritten"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Your current portfolio total is unknown"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Couldn’t check how many existing funds will be overwritten on Merge."))
+    }
+
+    func testEnumerationFailureWithZeroCountFallbackShowsUnknownTotalAndGatesReplaceAll() async {
+        actor EnumerationState {
+            var shouldThrow = true
+            var replaceCalls = 0
+            func setShouldThrow(_ value: Bool) { shouldThrow = value }
+            func readIDs() throws -> Set<String> {
+                if shouldThrow {
+                    throw MockImportError.unreadableBackup
+                }
+                return ["coinbase-btc", "fidelity-qqq"]
+            }
+            func recordReplace() { replaceCalls += 1 }
+        }
+
+        let state = EnumerationState()
+        let backupURL = URL(filePath: "/tmp/escapemint-enum-fail-zero-fallback.json", directoryHint: .notDirectory)
+        let staged = PreparedBackupImport(
+            sourceURL: backupURL,
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "coinbase-btc", configData: Data("{}".utf8), tsvData: Data("date\tvalue\n".utf8)),
+            ]
+        )
+
+        let coordinator = PortfolioImportCoordinator(
+            operations: .init(
+                prepareBackupImport: { _ in staged },
+                prepareDirectoryImport: { url in PreparedBackupImport(sourceURL: url, sourceKind: .folder, funds: []) },
+                importPreparedBackup: { prepared, replacing in
+                    if replacing {
+                        await state.recordReplace()
+                    }
+                    return PortfolioImportResult(importedCount: prepared.fundCount, skippedFunds: prepared.skippedItems)
+                },
+                // Simulates dataStats() returning 0 on enumeration error.
+                currentFundCount: { 0 },
+                currentFundIDs: { try await state.readIDs() }
+            ),
+            activity: DataActivityTracker()
+        )
+
+        let token = coordinator.beginBackupValidation(for: backupURL, sourceKind: .backupJSON)
+        await coordinator.validateBackupImport(from: backupURL, token: token)
+
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertNil(coordinator.existingFundCount)
+        XCTAssertNil(coordinator.pendingMatchingFundCount)
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        XCTAssertEqual(coordinator.replaceAllActionTitle, "Replace All…")
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("You have 0 now"))
+        XCTAssertFalse(coordinator.restoreBackupMessage.contains("0 existing funds will be overwritten"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Your current portfolio total is unknown"))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("Couldn’t check how many existing funds will be overwritten on Merge."))
+
+        // Tapping Replace All while portfolio total is unknown must NOT execute destructive replacement.
+        coordinator.confirmBackupImport(mode: .replace)
+        await Task.yield()
+        let replaceCallsBeforeExplicitConfirm = await state.replaceCalls
+        XCTAssertEqual(replaceCallsBeforeExplicitConfirm, 0)
+        XCTAssertFalse(coordinator.isShowingRestoreAlert)
+        XCTAssertTrue(coordinator.isConfirmingUnknownPortfolioReplace)
+        XCTAssertTrue(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertTrue(coordinator.unknownPortfolioReplaceMessage.contains("couldn’t read your current portfolio"))
+
+        // Retrying check after storage recovers resolves the real total and clears the unknown-replace gate.
+        await state.setShouldThrow(false)
+        await coordinator.refreshPendingImportPreflightAsync()
+        XCTAssertTrue(coordinator.isShowingRestoreAlert)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
+        XCTAssertFalse(coordinator.isExistingPortfolioUnknown)
+        XCTAssertEqual(coordinator.existingFundCount, 2)
+        XCTAssertEqual(coordinator.pendingMatchingFundCount, 1)
+        XCTAssertEqual(coordinator.replaceAllActionTitle, "Replace All")
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("You have 2 now."))
+        XCTAssertTrue(coordinator.restoreBackupMessage.contains("1 existing fund will be overwritten on Merge."))
+
+        // If enumeration fails again, explicit confirmation via confirmUnknownPortfolioReplace() permits Replace All.
+        await state.setShouldThrow(true)
+        await coordinator.refreshPendingImportPreflightAsync()
+        XCTAssertTrue(coordinator.isExistingPortfolioUnknown)
+        coordinator.confirmBackupImport(mode: .replace)
+        XCTAssertTrue(coordinator.isShowingUnknownPortfolioReplaceAlert)
+
+        let replaceDone = expectation(description: "explicit unknown portfolio replace completed")
+        coordinator.onImportCompleted = { replaceDone.fulfill() }
+        coordinator.confirmUnknownPortfolioReplace()
+        await fulfillment(of: [replaceDone], timeout: 2)
+        await Task.yield()
+
+        let finalReplaceCalls = await state.replaceCalls
+        XCTAssertEqual(finalReplaceCalls, 1)
+        XCTAssertFalse(coordinator.isConfirmingUnknownPortfolioReplace)
+        XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
+    }
 }

@@ -847,6 +847,16 @@ final class FundDataStore {
         return await store.dataStats().fundCount
     }
 
+    /// Current fund IDs for import preflight overwrite counts.
+    /// Throws when the on-disk portfolio directory cannot be enumerated so preflight does not
+    /// claim an authoritative zero overwrite count on I/O errors.
+    func currentFundIDs() async throws -> Set<String> {
+        if hasSettledHealthyState {
+            return Set(funds.map(\.id))
+        }
+        return try await store.existingFundIDs()
+    }
+
     /// Number of test/demo funds currently present (platforms matching `isTestPlatform`).
     /// Uses in-memory `funds` and `pendingFunds` once configs are cleanly loaded with no
     /// read error or in-flight persistence/reload, falling back to off-actor
@@ -868,12 +878,26 @@ final class FundDataStore {
         return testIds.count
     }
 
+    /// Scan and stage a folder of `.tsv` and `.json` fund files once during preflight
+    /// without modifying any live portfolio files.
+    func prepareDirectoryImport(_ url: URL) async throws -> PreparedBackupImport {
+        try await store.prepareDirectoryImport(from: url)
+    }
+
     /// Import funds from a TSV+JSON directory, reloading in-memory state when anything was imported.
     /// Returns the imported fund count.
     func importFromDirectory(_ url: URL) async throws -> Int {
-        let count = try await store.importFromDirectory(url)
-        if count > 0 { await reload() }
-        return count
+        try await importFromDirectoryWithResult(url).importedCount
+    }
+
+    /// Import funds from a TSV+JSON directory, returning both imported count and skipped/failed funds.
+    func importFromDirectoryWithResult(_ url: URL) async throws -> PortfolioImportResult {
+        let result = try await store.importFromDirectoryWithResult(url)
+        if result.importedCount > 0 {
+            ICloudSyncMonitor.shared.markLocalWrite()
+            await reload()
+        }
+        return result
     }
 
     /// Inspect and stage a backup JSON once during preflight so confirmation can
@@ -887,10 +911,12 @@ final class FundDataStore {
         try await store.backupJSONFundCount(url)
     }
 
-    private func commitBackupImport(_ operation: () async throws -> Int) async throws -> Int {
-        let count: Int
+    private func commitBackupImport(
+        _ operation: () async throws -> PortfolioImportResult
+    ) async throws -> PortfolioImportResult {
+        let result: PortfolioImportResult
         do {
-            count = try await operation()
+            result = try await operation()
         } catch {
             // A failed rollback can still change disk state; reconcile before the
             // caller reports the error rather than leaving a stale portfolio visible.
@@ -900,16 +926,24 @@ final class FundDataStore {
         }
         ICloudSyncMonitor.shared.markLocalWrite()
         await reload()
-        return count
+        return result
     }
 
-    /// Commit a previously staged backup payload, reloading in-memory state after disk writes.
+    /// Commit a previously staged import payload (backup JSON or folder), reloading in-memory state after disk writes.
     func importPreparedBackup(_ prepared: PreparedBackupImport, replacingExisting: Bool) async throws -> Int {
+        try await importPreparedBackupWithResult(prepared, replacingExisting: replacingExisting).importedCount
+    }
+
+    /// Commit a previously staged import payload (backup JSON or folder), returning structured partial-failure details.
+    func importPreparedBackupWithResult(
+        _ prepared: PreparedBackupImport,
+        replacingExisting: Bool
+    ) async throws -> PortfolioImportResult {
         try await commitBackupImport {
             if replacingExisting {
-                try await store.replaceAllFunds(from: prepared)
+                try await store.replaceAllFundsWithResult(from: prepared)
             } else {
-                try await store.importPreparedBackup(prepared)
+                try await store.importPreparedBackupWithResult(prepared)
             }
         }
     }
@@ -919,11 +953,19 @@ final class FundDataStore {
     /// current portfolio before its usable records are known.
     /// Returns the imported fund count.
     func importFromBackupJSON(_ url: URL, replacingExisting: Bool) async throws -> Int {
+        try await importFromBackupJSONWithResult(url, replacingExisting: replacingExisting).importedCount
+    }
+
+    /// Import funds from a backup JSON, returning structured partial-failure details.
+    func importFromBackupJSONWithResult(
+        _ url: URL,
+        replacingExisting: Bool
+    ) async throws -> PortfolioImportResult {
         try await commitBackupImport {
             if replacingExisting {
-                try await store.replaceAllFundsFromBackupJSON(url)
+                try await store.replaceAllFundsFromBackupJSONWithResult(url)
             } else {
-                try await store.importFromBackupJSON(url)
+                try await store.importFromBackupJSONWithResult(url)
             }
         }
     }
