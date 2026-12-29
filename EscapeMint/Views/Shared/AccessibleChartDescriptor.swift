@@ -366,18 +366,20 @@ extension AccessibleChartDescriptor {
 
         let dateLabels = sampled.map(dateLabel)
 
-        let builtSeries: [AccessibleChartSeries] = specs.map { spec in
+        let builtSeries: [AccessibleChartSeries] = specs.compactMap { spec in
             let fmt = spec.format ?? yFormat
             let axisIndex = spec.resolvedAdditionalAxisIndex(additionalAxesCount: additionalAxes.count)
-            let pts = sampled.indices.map { i in
+            let pts: [AccessibleChartPoint] = sampled.indices.compactMap { i in
                 let pt = sampled[i]
+                let xVal = xValues[i]
                 let val = spec.value(pt)
+                guard xVal.isFinite, val.isFinite else { return nil }
                 let label = "\(dateLabels[i]): \(fmt.format(val))"
                 if let axisIndex {
                     var extras = Array(repeating: 0.0, count: axisIndex + 1)
                     extras[axisIndex] = val
                     return AccessibleChartPoint(
-                        x: xValues[i],
+                        x: xVal,
                         y: nil,
                         additionalValues: extras,
                         label: label
@@ -385,18 +387,19 @@ extension AccessibleChartDescriptor {
                 }
                 if !spec.usesPrimaryYAxis {
                     return AccessibleChartPoint(
-                        x: xValues[i],
+                        x: xVal,
                         y: nil,
                         additionalValues: [],
                         label: label
                     )
                 }
                 return AccessibleChartPoint(
-                    x: xValues[i],
+                    x: xVal,
                     y: val,
                     label: label
                 )
             }
+            guard !pts.isEmpty else { return nil }
             return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
         }
 
@@ -501,17 +504,20 @@ extension AccessibleChartDescriptor {
 
         let xLabels = sampled.map(xLabel)
 
-        var builtSeries: [AccessibleChartSeries] = specs.map { spec in
+        var builtSeries: [AccessibleChartSeries] = specs.compactMap { spec in
             let fmt = spec.format ?? yFormat
-            let pts = sampled.indices.map { i in
+            let pts: [AccessibleChartPoint] = sampled.indices.compactMap { i in
                 let pt = sampled[i]
+                let xVal = sampledX[i]
                 let yVal = spec.value(pt)
+                guard xVal.isFinite, yVal.isFinite else { return nil }
                 return AccessibleChartPoint(
-                    x: sampledX[i],
+                    x: xVal,
                     y: yVal,
                     label: "\(xLabels[i]): \(fmt.format(yVal))"
                 )
             }
+            guard !pts.isEmpty else { return nil }
             return AccessibleChartSeries(name: spec.name, isContinuous: spec.isContinuous, points: pts)
         }
         builtSeries.append(contentsOf: discreteSeries.filter { !$0.points.isEmpty })
@@ -703,8 +709,13 @@ struct AccessibleChartContentHasher {
     }
 
     mutating func combine(_ value: Double) {
-        let canonical = value.isFinite ? (value == 0 ? 0.0 : value) : 0.0
-        combine(canonical.bitPattern)
+        if value.isFinite {
+            combine(true)
+            let canonical = value == 0 ? 0.0 : value
+            combine(canonical.bitPattern)
+        } else {
+            combine(false)
+        }
     }
 
     mutating func combine(_ value: String) {

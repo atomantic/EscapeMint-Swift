@@ -66,10 +66,12 @@ func formatCurrencyFull(_ value: Double, decimals: Int = 2) -> String {
 }
 
 func formatPercent(_ value: Double) -> String {
-    percentFormatter.string(from: NSNumber(value: value)) ?? "0%"
+    guard value.isFinite else { return "—" }
+    return percentFormatter.string(from: NSNumber(value: value)) ?? "0%"
 }
 
 func formatPercentCompact(_ value: Double) -> String {
+    guard value.isFinite else { return "—" }
     let pct = value * 100
     let absPct = abs(pct)
     let sign = pct < 0 ? "-" : ""
@@ -93,6 +95,7 @@ func formatCurrencyCompact(_ value: Double) -> String {
 }
 
 func formatPercentSigned(_ value: Double) -> String {
+    guard value.isFinite else { return "—" }
     let pct = value * 100
     if pct >= 10_000 { return "+10,000%+" }
     if pct <= -10_000 { return "-10,000%+" }
