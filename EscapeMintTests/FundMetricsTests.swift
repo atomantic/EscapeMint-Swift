@@ -1945,12 +1945,12 @@ final class FundMetricsTests: XCTestCase {
 
         // VoiceOver columns include Interest for cash interest rows and Fee for trade fee rows.
         let cashCols = AuditTrailView.auditRowColumns(for: cashInterestEntry)
-        let cashInterestCol = cashCols.first { $0.label == "Interest" }
+        let cashInterestCol = cashCols.first { $0.name == "Interest" }
         XCTAssertEqual(cashInterestCol?.value, formatCurrency(34))
-        XCTAssertNil(cashCols.first { $0.label == "Fee" }?.value)
+        XCTAssertEqual(cashCols.first { $0.name == "Fee" }?.value, "none")
 
         let tradeCols = AuditTrailView.auditRowColumns(for: tradeFeeEntry)
-        XCTAssertNil(tradeCols.first { $0.label == "Interest" }?.value)
-        XCTAssertEqual(tradeCols.first { $0.label == "Fee" }?.value, formatCurrency(1.75))
+        XCTAssertEqual(tradeCols.first { $0.name == "Interest" }?.value, "none")
+        XCTAssertEqual(tradeCols.first { $0.name == "Fee" }?.value, formatCurrency(1.75))
     }
 }
