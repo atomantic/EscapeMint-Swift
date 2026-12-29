@@ -119,6 +119,20 @@ struct FundCreationPreset: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Tracks an explicit Backtest simulated-cash opt-in by its intended destination so
+/// simulation-derived input can be cleared when reverting or changing cash destinations
+/// without disturbing genuinely user-typed balances.
+enum SimulatedCashDestination: Equatable, Sendable {
+    case directCash
+    case sharedPlatformCash(platform: String?)
+
+    func matchesSharedPlatform(_ normalizedPlatform: String) -> Bool {
+        guard case .sharedPlatformCash(let appliedPlatform) = self else { return false }
+        guard let appliedPlatform else { return true }
+        return appliedPlatform == normalizedPlatform
+    }
+}
+
 /// Visibility and action state for the inline Backtest starting cash handoff section in `CreateFundView`.
 enum SimulatedCashHandoffState: Equatable, Sendable {
     case hidden
@@ -150,6 +164,7 @@ struct CreateFundView: View {
     @State private var didAutoFillCashTicker = false
     @State private var fields: FundFormFields
     @State private var cashBalance: String
+    @State private var appliedSimulatedCash: SimulatedCashDestination? = nil
     @State private var platformCashApy: String
     @State private var selectedTab = 0
     @State private var isSaving = false
@@ -344,13 +359,17 @@ struct CreateFundView: View {
     private var platformCashExists: Bool { platformCashFundId != nil }
     private var showPlatformCashField: Bool { needsPlatformCash && !platformCashExists && !platform.isEmpty }
 
-    private var platformCashFundId: String? {
+    private func cashFundId(for platformName: String) -> String? {
         let store = activeStore
         // A cash fund still downloading from iCloud exists too; never recreate it empty.
         return existingCashFundId(
-            platform: platform.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
+            platform: platformName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines),
             funds: store.funds + store.pendingFunds.values
         )
+    }
+
+    private var platformCashFundId: String? {
+        cashFundId(for: platform)
     }
 
     private var inlineCashHandoffState: SimulatedCashHandoffState {
@@ -360,7 +379,8 @@ struct CreateFundView: View {
             manageCash: fields.manageCash,
             platform: platform,
             platformCashFundId: platformCashFundId,
-            cashBalance: cashBalance
+            cashBalance: cashBalance,
+            appliedSimulatedCash: appliedSimulatedCash
         )
     }
 
@@ -370,17 +390,20 @@ struct CreateFundView: View {
         manageCash: Bool,
         platform: String,
         platformCashFundId: String?,
-        cashBalance: String
+        cashBalance: String,
+        appliedSimulatedCash: SimulatedCashDestination? = nil
     ) -> SimulatedCashHandoffState {
         guard let amount = simulatedInitialCash, amount > 0 else { return .hidden }
         let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
-        let isApplied = cashBalance.trimmingCharacters(in: .whitespacesAndNewlines) == decimalInput
+        let matchesSimulationAmount = cashBalance.trimmingCharacters(in: .whitespacesAndNewlines) == decimalInput
 
         if fundType == .cash {
+            let isApplied = appliedSimulatedCash == .directCash && matchesSimulationAmount
             return .directCash(amount: amount, isApplied: isApplied)
         }
 
         let trimmedPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedPlatform = trimmedPlatform.lowercased()
         let platformDisplay = trimmedPlatform.isEmpty ? nil : trimmedPlatform.capitalized
 
         if let platformCashFundId, let platformDisplay {
@@ -396,7 +419,173 @@ struct CreateFundView: View {
             return .fundManagedAvailable(amount: amount)
         }
 
+        let isApplied = (appliedSimulatedCash?.matchesSharedPlatform(normalizedPlatform) ?? false) && matchesSimulationAmount
         return .sharedPlatformCash(amount: amount, isApplied: isApplied, platformDisplay: platformDisplay)
+    }
+
+    nonisolated static func applySimulatedCashToDirectCash(
+        simulatedInitialCash: Double?,
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        guard let amount = simulatedInitialCash, amount > 0 else { return }
+        cashBalance = formatTrimmedDecimal(amount, maxDecimals: 2)
+        appliedSimulatedCash = .directCash
+    }
+
+    nonisolated static func applySimulatedCashToSharedPlatform(
+        simulatedInitialCash: Double?,
+        platform: String,
+        platformCashFundId: String?,
+        manageCash: inout Bool,
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        guard let amount = simulatedInitialCash, amount > 0, platformCashFundId == nil else { return }
+        let normalized = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        manageCash = false
+        cashBalance = formatTrimmedDecimal(amount, maxDecimals: 2)
+        appliedSimulatedCash = .sharedPlatformCash(platform: normalized.isEmpty ? nil : normalized)
+    }
+
+    nonisolated static func clearSimulationDerivedCashIfNeeded(
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?,
+        simulatedInitialCash: Double?
+    ) {
+        guard appliedSimulatedCash != nil else { return }
+        if let amount = simulatedInitialCash, amount > 0 {
+            let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
+            if cashBalance.trimmingCharacters(in: .whitespacesAndNewlines) == decimalInput {
+                cashBalance = ""
+            }
+        }
+        appliedSimulatedCash = nil
+    }
+
+    nonisolated static func reconcileSimulatedCashAfterBalanceEdit(
+        simulatedInitialCash: Double?,
+        cashBalance: String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        guard appliedSimulatedCash != nil else { return }
+        guard let amount = simulatedInitialCash, amount > 0 else {
+            appliedSimulatedCash = nil
+            return
+        }
+        let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
+        if cashBalance.trimmingCharacters(in: .whitespacesAndNewlines) != decimalInput {
+            appliedSimulatedCash = nil
+        }
+    }
+
+    nonisolated static func reconcileSimulatedCashAfterManageCashChange(
+        simulatedInitialCash: Double?,
+        fundType: FundType,
+        manageCash: Bool,
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        guard fundType != .cash, manageCash else { return }
+        if case .sharedPlatformCash = appliedSimulatedCash {
+            clearSimulationDerivedCashIfNeeded(
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash,
+                simulatedInitialCash: simulatedInitialCash
+            )
+        }
+    }
+
+    nonisolated static func reconcileSimulatedCashAfterFundTypeChange(
+        simulatedInitialCash: Double?,
+        newType: FundType,
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        switch (newType, appliedSimulatedCash) {
+        case (.cash, .sharedPlatformCash):
+            clearSimulationDerivedCashIfNeeded(
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash,
+                simulatedInitialCash: simulatedInitialCash
+            )
+        case (let type, .directCash) where type != .cash:
+            clearSimulationDerivedCashIfNeeded(
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash,
+                simulatedInitialCash: simulatedInitialCash
+            )
+        default:
+            break
+        }
+    }
+
+    nonisolated static func reconcileSimulatedCashAfterPlatformChange(
+        simulatedInitialCash: Double?,
+        oldPlatform: String,
+        newPlatform: String,
+        platformCashFundId: String?,
+        isExplicitSelection: Bool = false,
+        cashBalance: inout String,
+        appliedSimulatedCash: inout SimulatedCashDestination?
+    ) {
+        guard case .sharedPlatformCash(let appliedPlatform) = appliedSimulatedCash else { return }
+        let normalizedOld = oldPlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedNew = newPlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Never retain simulation-derived cash once the destination platform has an existing cash fund.
+        if platformCashFundId != nil {
+            clearSimulationDerivedCashIfNeeded(
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash,
+                simulatedInitialCash: simulatedInitialCash
+            )
+            return
+        }
+
+        if let appliedPlatform {
+            if normalizedNew != appliedPlatform {
+                clearSimulationDerivedCashIfNeeded(
+                    cashBalance: &cashBalance,
+                    appliedSimulatedCash: &appliedSimulatedCash,
+                    simulatedInitialCash: simulatedInitialCash
+                )
+            }
+            return
+        }
+
+        // Simulated cash was applied while platform was blank.
+        if normalizedNew.isEmpty {
+            if !normalizedOld.isEmpty {
+                clearSimulationDerivedCashIfNeeded(
+                    cashBalance: &cashBalance,
+                    appliedSimulatedCash: &appliedSimulatedCash,
+                    simulatedInitialCash: simulatedInitialCash
+                )
+            }
+            return
+        }
+
+        if isExplicitSelection {
+            if normalizedOld.isEmpty || normalizedOld == normalizedNew {
+                appliedSimulatedCash = .sharedPlatformCash(platform: normalizedNew)
+            } else {
+                clearSimulationDerivedCashIfNeeded(
+                    cashBalance: &cashBalance,
+                    appliedSimulatedCash: &appliedSimulatedCash,
+                    simulatedInitialCash: simulatedInitialCash
+                )
+            }
+            return
+        }
+
+        if !normalizedOld.isEmpty && !normalizedNew.hasPrefix(normalizedOld) && !normalizedOld.hasPrefix(normalizedNew) {
+            clearSimulationDerivedCashIfNeeded(
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash,
+                simulatedInitialCash: simulatedInitialCash
+            )
+        }
     }
 
     var body: some View {
@@ -406,6 +595,34 @@ struct CreateFundView: View {
             #else
             NavigationStack { iosForm }
             #endif
+        }
+        .onChange(of: fields.manageCash) { _, newManageCash in
+            Self.reconcileSimulatedCashAfterManageCashChange(
+                simulatedInitialCash: preset?.simulatedInitialCash,
+                fundType: fundType,
+                manageCash: newManageCash,
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash
+            )
+        }
+        .onChange(of: cashBalance) { _, newBalance in
+            Self.reconcileSimulatedCashAfterBalanceEdit(
+                simulatedInitialCash: preset?.simulatedInitialCash,
+                cashBalance: newBalance,
+                appliedSimulatedCash: &appliedSimulatedCash
+            )
+        }
+        .onChange(of: platformCashFundId) { _, newCashFundId in
+            if newCashFundId != nil {
+                Self.reconcileSimulatedCashAfterPlatformChange(
+                    simulatedInitialCash: preset?.simulatedInitialCash,
+                    oldPlatform: platform,
+                    newPlatform: platform,
+                    platformCashFundId: newCashFundId,
+                    cashBalance: &cashBalance,
+                    appliedSimulatedCash: &appliedSimulatedCash
+                )
+            }
         }
         .debouncedErrorAnnouncement(creationConflict)
         .debouncedErrorAnnouncement(hasEditedIdentity ? identityError : nil)
@@ -536,8 +753,16 @@ struct CreateFundView: View {
         )
         .noAutoCapitalization()
         .autocorrectionDisabled()
-        .onChange(of: platform) { _, _ in
+        .onChange(of: platform) { oldPlatform, newPlatform in
             hasEditedIdentity = true
+            Self.reconcileSimulatedCashAfterPlatformChange(
+                simulatedInitialCash: preset?.simulatedInitialCash,
+                oldPlatform: oldPlatform,
+                newPlatform: newPlatform,
+                platformCashFundId: cashFundId(for: newPlatform),
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash
+            )
         }
         platformSuggestionChips(style: style)
         if style == .macCard { fundFormDivider }
@@ -606,6 +831,12 @@ struct CreateFundView: View {
         }
         .onChange(of: fundType) { oldType, newType in
             fields.adaptForFundTypeChange(from: oldType, to: newType, hasPreset: preset != nil)
+            Self.reconcileSimulatedCashAfterFundTypeChange(
+                simulatedInitialCash: preset?.simulatedInitialCash,
+                newType: newType,
+                cashBalance: &cashBalance,
+                appliedSimulatedCash: &appliedSimulatedCash
+            )
             let resolved = Self.resolvedTickerForFundTypeChange(
                 currentTicker: ticker,
                 newType: newType,
@@ -642,7 +873,6 @@ struct CreateFundView: View {
             EmptyView()
         case .directCash(let amount, let isApplied):
             let formatted = formatCurrency(amount)
-            let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
             VStack(alignment: .leading, spacing: 8) {
                 Label(
                     "Backtest simulated \(formatted) starting cash. Starting balance stays blank by default — enter your actual balance below or apply the simulated amount.",
@@ -653,7 +883,11 @@ struct CreateFundView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 Button(isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest") {
-                    cashBalance = decimalInput
+                    Self.applySimulatedCashToDirectCash(
+                        simulatedInitialCash: preset?.simulatedInitialCash,
+                        cashBalance: &cashBalance,
+                        appliedSimulatedCash: &appliedSimulatedCash
+                    )
                 }
                 .buttonStyle(.bordered)
                 .tint(.mint)
@@ -678,6 +912,13 @@ struct CreateFundView: View {
 
                 Button(manageCash ? "Use existing \(platformDisplay) cash fund" : "Manage cash in fund instead") {
                     fields.manageCash.toggle()
+                    Self.reconcileSimulatedCashAfterManageCashChange(
+                        simulatedInitialCash: preset?.simulatedInitialCash,
+                        fundType: fundType,
+                        manageCash: fields.manageCash,
+                        cashBalance: &cashBalance,
+                        appliedSimulatedCash: &appliedSimulatedCash
+                    )
                 }
                 .buttonStyle(.bordered)
                 .tint(.mint)
@@ -688,7 +929,6 @@ struct CreateFundView: View {
             .padding(.vertical, style == .macCard ? 2 : 0)
         case .fundManagedAvailable(let amount):
             let formatted = formatCurrency(amount)
-            let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
             VStack(alignment: .leading, spacing: 8) {
                 Label(
                     "Backtest simulated \(formatted) starting cash. This fund manages its own cash by default, or you can switch to shared platform cash with this starting balance.",
@@ -699,8 +939,14 @@ struct CreateFundView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
                 Button("Use \(formatted) in shared platform cash") {
-                    fields.manageCash = false
-                    cashBalance = decimalInput
+                    Self.applySimulatedCashToSharedPlatform(
+                        simulatedInitialCash: preset?.simulatedInitialCash,
+                        platform: platform,
+                        platformCashFundId: platformCashFundId,
+                        manageCash: &fields.manageCash,
+                        cashBalance: &cashBalance,
+                        appliedSimulatedCash: &appliedSimulatedCash
+                    )
                 }
                 .buttonStyle(.bordered)
                 .tint(.mint)
@@ -711,7 +957,6 @@ struct CreateFundView: View {
             .padding(.vertical, style == .macCard ? 2 : 0)
         case .sharedPlatformCash(let amount, let isApplied, let platformDisplay):
             let formatted = formatCurrency(amount)
-            let decimalInput = formatTrimmedDecimal(amount, maxDecimals: 2)
             let message: String = {
                 if isApplied {
                     if let platformDisplay {
@@ -730,7 +975,14 @@ struct CreateFundView: View {
 
                 FlowLayout(spacing: 8, lineSpacing: 6, alignment: .leading) {
                     Button(isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest") {
-                        cashBalance = decimalInput
+                        Self.applySimulatedCashToSharedPlatform(
+                            simulatedInitialCash: preset?.simulatedInitialCash,
+                            platform: platform,
+                            platformCashFundId: platformCashFundId,
+                            manageCash: &fields.manageCash,
+                            cashBalance: &cashBalance,
+                            appliedSimulatedCash: &appliedSimulatedCash
+                        )
                     }
                     .buttonStyle(.bordered)
                     .tint(.mint)
@@ -741,9 +993,11 @@ struct CreateFundView: View {
                     if isApplied {
                         Button("Keep fund-managed cash") {
                             fields.manageCash = true
-                            if cashBalance.trimmingCharacters(in: .whitespacesAndNewlines) == decimalInput {
-                                cashBalance = ""
-                            }
+                            Self.clearSimulationDerivedCashIfNeeded(
+                                cashBalance: &cashBalance,
+                                appliedSimulatedCash: &appliedSimulatedCash,
+                                simulatedInitialCash: preset?.simulatedInitialCash
+                            )
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -768,8 +1022,18 @@ struct CreateFundView: View {
                     ForEach(platforms, id: \.self) { existingPlatform in
                         let isSelected = normalizedCurrent == existingPlatform.lowercased()
                         Button {
+                            let previousPlatform = platform
                             platform = existingPlatform
                             hasEditedIdentity = true
+                            Self.reconcileSimulatedCashAfterPlatformChange(
+                                simulatedInitialCash: preset?.simulatedInitialCash,
+                                oldPlatform: previousPlatform,
+                                newPlatform: existingPlatform,
+                                platformCashFundId: cashFundId(for: existingPlatform),
+                                isExplicitSelection: true,
+                                cashBalance: &cashBalance,
+                                appliedSimulatedCash: &appliedSimulatedCash
+                            )
                         } label: {
                             HStack(spacing: 4) {
                                 if isSelected {

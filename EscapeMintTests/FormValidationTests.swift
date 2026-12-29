@@ -1663,9 +1663,35 @@ final class FormValidationTests: XCTestCase {
                 manageCash: false,
                 platform: "fidelity",
                 platformCashFundId: nil,
-                cashBalance: "25000"
+                cashBalance: "25000",
+                appliedSimulatedCash: .sharedPlatformCash(platform: "fidelity")
             ),
             .sharedPlatformCash(amount: 25000, isApplied: true, platformDisplay: "Fidelity")
+        )
+        // A simulated choice scoped to Fidelity is not treated as applied for Schwab or direct .cash.
+        XCTAssertEqual(
+            CreateFundView.simulatedCashHandoffState(
+                simulatedInitialCash: 25000,
+                fundType: .stock,
+                manageCash: false,
+                platform: "schwab",
+                platformCashFundId: nil,
+                cashBalance: "25000",
+                appliedSimulatedCash: .sharedPlatformCash(platform: "fidelity")
+            ),
+            .sharedPlatformCash(amount: 25000, isApplied: false, platformDisplay: "Schwab")
+        )
+        XCTAssertEqual(
+            CreateFundView.simulatedCashHandoffState(
+                simulatedInitialCash: 25000,
+                fundType: .cash,
+                manageCash: true,
+                platform: "ally",
+                platformCashFundId: nil,
+                cashBalance: "25000",
+                appliedSimulatedCash: .sharedPlatformCash(platform: "fidelity")
+            ),
+            .directCash(amount: 25000, isApplied: false)
         )
 
         // Existing (or pending iCloud) platform cash fund is protected in both cash management modes.
@@ -1687,7 +1713,8 @@ final class FormValidationTests: XCTestCase {
                 manageCash: false,
                 platform: "robinhood",
                 platformCashFundId: "robinhood-cash",
-                cashBalance: "25000"
+                cashBalance: "25000",
+                appliedSimulatedCash: .sharedPlatformCash(platform: "fidelity")
             ),
             .existingPlatformCash(amount: 25000, cashFundId: "robinhood-cash", platformDisplay: "Robinhood", manageCash: false)
         )
@@ -1711,10 +1738,224 @@ final class FormValidationTests: XCTestCase {
                 manageCash: true,
                 platform: "ally",
                 platformCashFundId: nil,
-                cashBalance: "15000"
+                cashBalance: "15000",
+                appliedSimulatedCash: .directCash
             ),
             .directCash(amount: 15000, isApplied: true)
         )
+    }
+
+    func testSimulatedCashHandoffClearsOnlySimulationDerivedInputOnRevertAndDestinationChange() {
+        let simulatedCash: Double = 25000
+        let existingRobinhoodCash = FundData(
+            platform: "robinhood",
+            ticker: "cash",
+            config: fundTypeDefaults[.cash] ?? FundConfig(),
+            entries: [FundEntry(date: "2026-01-01", value: 4200, cash: 4200, action: .DEPOSIT, amount: 4200, fund_size: 4200)]
+        )
+        let existingFunds = [existingRobinhoodCash]
+
+        var fields = FundFormFields(defaultsFor: .stock)
+        var platform = ""
+        var fundType: FundType = .stock
+        var cashBalance = ""
+        var appliedSimulatedCash: SimulatedCashDestination? = nil
+
+        // 1. Explicitly opt in to simulated starting cash for shared platform cash.
+        CreateFundView.applySimulatedCashToSharedPlatform(
+            simulatedInitialCash: simulatedCash,
+            platform: platform,
+            platformCashFundId: existingCashFundId(platform: platform, funds: existingFunds),
+            manageCash: &fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertFalse(fields.manageCash)
+        XCTAssertEqual(cashBalance, "25000")
+        XCTAssertEqual(appliedSimulatedCash, .sharedPlatformCash(platform: nil))
+
+        // 2. Choose a platform with an existing cash fund (robinhood-cash): protected from overwrite and clears simulation-derived balance.
+        let oldPlatform = platform
+        platform = "robinhood"
+        let robinhoodCashId = existingCashFundId(platform: platform, funds: existingFunds)
+        XCTAssertEqual(robinhoodCashId, "robinhood-cash")
+        CreateFundView.reconcileSimulatedCashAfterPlatformChange(
+            simulatedInitialCash: simulatedCash,
+            oldPlatform: oldPlatform,
+            newPlatform: platform,
+            platformCashFundId: robinhoodCashId,
+            isExplicitSelection: true,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "")
+        XCTAssertNil(appliedSimulatedCash)
+        XCTAssertEqual(
+            CreateFundView.simulatedCashHandoffState(
+                simulatedInitialCash: simulatedCash,
+                fundType: fundType,
+                manageCash: fields.manageCash,
+                platform: platform,
+                platformCashFundId: robinhoodCashId,
+                cashBalance: cashBalance,
+                appliedSimulatedCash: appliedSimulatedCash
+            ),
+            .existingPlatformCash(amount: simulatedCash, cashFundId: "robinhood-cash", platformDisplay: "Robinhood", manageCash: false)
+        )
+
+        // 3. Invoke "Manage cash in fund instead" to revert to fund-managed cash.
+        fields.manageCash = true
+        CreateFundView.reconcileSimulatedCashAfterManageCashChange(
+            simulatedInitialCash: simulatedCash,
+            fundType: fundType,
+            manageCash: fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "")
+        XCTAssertNil(appliedSimulatedCash)
+
+        // 4a. Switch to direct .cash: simulated amount is NOT reused and buildFundsToCreate writes no initial DEPOSIT.
+        fundType = .cash
+        CreateFundView.reconcileSimulatedCashAfterFundTypeChange(
+            simulatedInitialCash: simulatedCash,
+            newType: fundType,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(
+            CreateFundView.simulatedCashHandoffState(
+                simulatedInitialCash: simulatedCash,
+                fundType: fundType,
+                manageCash: fields.manageCash,
+                platform: "ally",
+                platformCashFundId: nil,
+                cashBalance: cashBalance,
+                appliedSimulatedCash: appliedSimulatedCash
+            ),
+            .directCash(amount: simulatedCash, isApplied: false)
+        )
+        let directCashCreated = CreateFundView.buildFundsToCreate(
+            platform: "ally",
+            ticker: "cash",
+            fundType: .cash,
+            category: .liquidity,
+            fields: fields,
+            cashBalance: cashBalance,
+            existingFunds: existingFunds,
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(directCashCreated.count, 1)
+        XCTAssertTrue(directCashCreated[0].entries.isEmpty)
+
+        // 4b. Switch back to trading and choose another platform without a cash fund (schwab): still requires explicit opt-in.
+        fundType = .stock
+        platform = "schwab"
+        fields.manageCash = false
+        XCTAssertEqual(
+            CreateFundView.simulatedCashHandoffState(
+                simulatedInitialCash: simulatedCash,
+                fundType: fundType,
+                manageCash: fields.manageCash,
+                platform: platform,
+                platformCashFundId: nil,
+                cashBalance: cashBalance,
+                appliedSimulatedCash: appliedSimulatedCash
+            ),
+            .sharedPlatformCash(amount: simulatedCash, isApplied: false, platformDisplay: "Schwab")
+        )
+        let schwabCreated = CreateFundView.buildFundsToCreate(
+            platform: platform,
+            ticker: "TQQQ",
+            fundType: fundType,
+            category: .volatility,
+            fields: fields,
+            cashBalance: cashBalance,
+            existingFunds: existingFunds,
+            today: "2026-12-27"
+        )
+        XCTAssertEqual(schwabCreated.count, 2)
+        XCTAssertEqual(schwabCreated[1].id, "schwab-cash")
+        XCTAssertTrue(schwabCreated[1].entries.isEmpty)
+
+        // 5. Applying on Fidelity then switching destination platform to Schwab clears the old simulated amount.
+        platform = "fidelity"
+        CreateFundView.applySimulatedCashToSharedPlatform(
+            simulatedInitialCash: simulatedCash,
+            platform: platform,
+            platformCashFundId: nil,
+            manageCash: &fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "25000")
+        XCTAssertEqual(appliedSimulatedCash, .sharedPlatformCash(platform: "fidelity"))
+
+        CreateFundView.reconcileSimulatedCashAfterPlatformChange(
+            simulatedInitialCash: simulatedCash,
+            oldPlatform: "fidelity",
+            newPlatform: "schwab",
+            platformCashFundId: nil,
+            isExplicitSelection: true,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "")
+        XCTAssertNil(appliedSimulatedCash)
+
+        // 6. Genuinely user-typed balances (even if matching the simulated amount or edited after applying) are preserved.
+        cashBalance = "25000"
+        appliedSimulatedCash = nil
+        CreateFundView.reconcileSimulatedCashAfterPlatformChange(
+            simulatedInitialCash: simulatedCash,
+            oldPlatform: "fidelity",
+            newPlatform: "robinhood",
+            platformCashFundId: robinhoodCashId,
+            isExplicitSelection: true,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        fields.manageCash = true
+        CreateFundView.reconcileSimulatedCashAfterManageCashChange(
+            simulatedInitialCash: simulatedCash,
+            fundType: .stock,
+            manageCash: fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        CreateFundView.reconcileSimulatedCashAfterFundTypeChange(
+            simulatedInitialCash: simulatedCash,
+            newType: .cash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "25000")
+
+        // Editing an applied simulated balance converts it into a genuinely typed balance that survives revert.
+        CreateFundView.applySimulatedCashToSharedPlatform(
+            simulatedInitialCash: simulatedCash,
+            platform: "fidelity",
+            platformCashFundId: nil,
+            manageCash: &fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        cashBalance = "18500"
+        CreateFundView.reconcileSimulatedCashAfterBalanceEdit(
+            simulatedInitialCash: simulatedCash,
+            cashBalance: cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertNil(appliedSimulatedCash)
+        fields.manageCash = true
+        CreateFundView.reconcileSimulatedCashAfterManageCashChange(
+            simulatedInitialCash: simulatedCash,
+            fundType: .stock,
+            manageCash: fields.manageCash,
+            cashBalance: &cashBalance,
+            appliedSimulatedCash: &appliedSimulatedCash
+        )
+        XCTAssertEqual(cashBalance, "18500")
     }
 
     func testNormalizedAllocationMenuItemsNormalizesUnnormalizedBlendsTo100Percent() {
