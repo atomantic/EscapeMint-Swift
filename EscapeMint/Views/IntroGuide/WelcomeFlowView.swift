@@ -21,8 +21,21 @@ enum WelcomeAction: Equatable, Sendable {
 /// 3. Direct action launchpad (Create First Fund, Import Backup or Folder, Explore Sample Data)
 struct WelcomeFlowView: View {
     @Binding var isPresented: Bool
+    var existingFundCount: Int = 0
     var onAction: ((WelcomeAction) -> Void)? = nil
     var onExploreSampleData: (@MainActor () async -> Void)? = nil
+
+    var hasExistingFunds: Bool {
+        existingFundCount > 0
+    }
+
+    nonisolated static let existingPortfolioTitle = "Continue with your portfolio"
+    nonisolated static let existingPortfolioCreateFundTitle = "Add New Fund"
+
+    nonisolated static func existingPortfolioSubtitle(fundCount: Int) -> String {
+        let noun = fundCount == 1 ? "fund" : "funds"
+        return "You already have \(fundCount) \(noun) tracked. Add another fund, import a backup, or load sample data."
+    }
 
     @State private var currentStep: WelcomeStep = .overview
     @State private var isLoadingSampleData = false
@@ -240,16 +253,93 @@ struct WelcomeFlowView: View {
 
     @ViewBuilder
     private var getStartedCard: some View {
-        PortfolioEmptyStateView(
-            isLoadingSampleData: isLoadingSampleData,
-            showsFooterDisclaimer: false,
-            usesCompactLayout: true,
-            titleFocus: $isStepTitleFocused,
-            onCreateFund: { trigger(.createFund) },
-            onImport: { trigger(.importBackup) },
-            onExploreSampleData: { handleExploreSampleData() },
-            onOpenStrategyGuide: { trigger(.openStrategyGuide) }
-        )
+        if hasExistingFunds {
+            existingPortfolioActionsCard
+        } else {
+            PortfolioEmptyStateView(
+                isLoadingSampleData: isLoadingSampleData,
+                showsFooterDisclaimer: false,
+                usesCompactLayout: true,
+                titleFocus: $isStepTitleFocused,
+                onCreateFund: { trigger(.createFund) },
+                onImport: { trigger(.importBackup) },
+                onExploreSampleData: { handleExploreSampleData() },
+                onOpenStrategyGuide: { trigger(.openStrategyGuide) }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var existingPortfolioActionsCard: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(Color.mint.opacity(0.18))
+                        .frame(width: 60, height: 60)
+                    Image(systemName: "leaf.fill")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(.mint)
+                }
+                .accessibilityHidden(true)
+
+                Text(Self.existingPortfolioTitle)
+                    .font(.title2).fontWeight(.bold)
+                    .foregroundStyle(.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .sectionHeading()
+                    .accessibilityFocused($isStepTitleFocused)
+
+                Text(Self.existingPortfolioSubtitle(fundCount: existingFundCount))
+                    .font(.subheadline)
+                    .foregroundStyle(.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 12) {
+                PortfolioActionCard(
+                    title: Self.existingPortfolioCreateFundTitle,
+                    subtitle: "Set up another fund with your target return and DCA rules",
+                    systemImage: "plus.circle",
+                    isPrimary: true,
+                    action: { trigger(.createFund) }
+                )
+                .disabled(isLoadingSampleData)
+
+                PortfolioActionCard(
+                    title: "Import Backup or Folder",
+                    subtitle: "Merge or restore a .json backup or folder of fund files",
+                    systemImage: "square.and.arrow.down",
+                    action: { trigger(.importBackup) }
+                )
+                .disabled(isLoadingSampleData)
+
+                PortfolioActionCard(
+                    title: isLoadingSampleData ? "Loading Sample Data…" : "Load Sample Data",
+                    subtitle: isLoadingSampleData
+                        ? "Creating 5 demo funds with 5 years of simulated history"
+                        : "Add 5 demo funds alongside your portfolio to test DCA behavior",
+                    systemImage: "flask",
+                    isLoading: isLoadingSampleData,
+                    action: { handleExploreSampleData() }
+                )
+            }
+            .frame(maxWidth: .infinity)
+
+            Button {
+                trigger(.openStrategyGuide)
+            } label: {
+                Label("Read the 14-step Strategy Guide", systemImage: "book")
+                    .font(.subheadline).fontWeight(.semibold)
+                    .foregroundStyle(.mint)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.accessiblePlain)
+            .disabled(isLoadingSampleData)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Subviews

@@ -283,18 +283,69 @@ struct ContentView: View {
         isAuthEnabled && !isUnlocked
     }
 
+    enum LaunchWelcomeDecision: Equatable, Sendable {
+        case deferUntilReady
+        case present
+        case skip(markIntroCompleted: Bool)
+    }
+
+    nonisolated static func launchWelcomeDecision(
+        isLocked: Bool,
+        hasHandledLaunchWelcome: Bool,
+        welcomeDismissedByLock: Bool = false,
+        isLoadingTestData: Bool,
+        isConfigLoaded: Bool,
+        isLoaded: Bool,
+        hasExistingFunds: Bool,
+        introCompleted: Bool,
+        showIntroOnLaunch: Bool
+    ) -> LaunchWelcomeDecision {
+        guard !isLocked else { return .deferUntilReady }
+        guard !isLoadingTestData else { return .skip(markIntroCompleted: false) }
+        if welcomeDismissedByLock { return .present }
+        guard !hasHandledLaunchWelcome else { return .skip(markIntroCompleted: false) }
+        guard isConfigLoaded else { return .deferUntilReady }
+        if showIntroOnLaunch {
+            guard isLoaded || hasExistingFunds else { return .deferUntilReady }
+            return .present
+        }
+        guard isLoaded else { return .deferUntilReady }
+        if hasExistingFunds {
+            return .skip(markIntroCompleted: !introCompleted)
+        }
+        return introCompleted ? .skip(markIntroCompleted: false) : .present
+    }
+
     nonisolated static func shouldAutoPresentWelcome(
         isLocked: Bool,
         hasHandledLaunchWelcome: Bool,
         welcomeDismissedByLock: Bool = false,
         isLoadingTestData: Bool,
         introCompleted: Bool,
-        showIntroOnLaunch: Bool
+        showIntroOnLaunch: Bool,
+        isConfigLoaded: Bool = true,
+        isLoaded: Bool = true,
+        hasExistingFunds: Bool = false
     ) -> Bool {
-        guard !isLocked, !isLoadingTestData else { return false }
-        if welcomeDismissedByLock { return true }
-        guard !hasHandledLaunchWelcome else { return false }
-        return !introCompleted || showIntroOnLaunch
+        launchWelcomeDecision(
+            isLocked: isLocked,
+            hasHandledLaunchWelcome: hasHandledLaunchWelcome,
+            welcomeDismissedByLock: welcomeDismissedByLock,
+            isLoadingTestData: isLoadingTestData,
+            isConfigLoaded: isConfigLoaded,
+            isLoaded: isLoaded,
+            hasExistingFunds: hasExistingFunds,
+            introCompleted: introCompleted,
+            showIntroOnLaunch: showIntroOnLaunch
+        ) == .present
+    }
+
+    private var existingFundCount: Int {
+        store.funds.count + store.pendingFundCount
+    }
+
+    private var hasExistingFunds: Bool {
+        existingFundCount > 0
     }
 
     private var isLocked: Bool {
@@ -359,6 +410,7 @@ struct ContentView: View {
         .sheet(isPresented: $showIntroGuide, onDismiss: handleWelcomeDismiss) {
             WelcomeFlowView(
                 isPresented: $showIntroGuide,
+                existingFundCount: existingFundCount,
                 onAction: { action in
                     pendingWelcomeAction = action
                 },
@@ -412,10 +464,16 @@ struct ContentView: View {
                 presentLaunchWelcomeIfNeeded()
             }
         }
+        .onChange(of: store.isConfigLoaded && store.isLoaded) { _, ready in
+            if ready {
+                presentLaunchWelcomeIfNeeded()
+            }
+        }
         .task {
             // -loadTestData is handled in EscapeMintApp.init() before views load
             BacktestCache.shared.startLoading(prioritizeGuide: false)
             await store.loadIfNeeded()
+            presentLaunchWelcomeIfNeeded()
             ICloudSyncMonitor.shared.startMonitoring()
             #if os(iOS)
             applyLaunchNavigationArguments()
@@ -450,17 +508,29 @@ struct ContentView: View {
     }
 
     private func presentLaunchWelcomeIfNeeded() {
-        guard Self.shouldAutoPresentWelcome(
+        switch Self.launchWelcomeDecision(
             isLocked: isLocked,
             hasHandledLaunchWelcome: hasHandledLaunchWelcome,
             welcomeDismissedByLock: welcomeDismissedByLock,
             isLoadingTestData: CommandLine.arguments.contains("-loadTestData"),
+            isConfigLoaded: store.isConfigLoaded,
+            isLoaded: store.isLoaded,
+            hasExistingFunds: hasExistingFunds,
             introCompleted: introCompleted,
             showIntroOnLaunch: showIntroOnLaunch
-        ) else { return }
-        welcomeDismissedByLock = false
-        hasHandledLaunchWelcome = true
-        showIntroGuide = true
+        ) {
+        case .deferUntilReady:
+            return
+        case .skip(let markIntroCompleted):
+            if markIntroCompleted {
+                introCompleted = true
+            }
+            hasHandledLaunchWelcome = true
+        case .present:
+            welcomeDismissedByLock = false
+            hasHandledLaunchWelcome = true
+            showIntroGuide = true
+        }
     }
 
     private func handleWelcomeDismiss() {
