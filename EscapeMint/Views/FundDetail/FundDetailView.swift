@@ -54,6 +54,16 @@ struct FundDetailView: View {
         return updated
     }
 
+    nonisolated static func shouldHandleExternalDeletion(
+        isLoaded: Bool,
+        wasDeleted: Bool,
+        hasFund: Bool,
+        hasSummary: Bool,
+        isRenaming: Bool
+    ) -> Bool {
+        !wasDeleted && !(hasFund && hasSummary) && isLoaded && !isRenaming
+    }
+
     private var fund: FundData? { store.fund(byId: activeFundId) }
     private var summary: FundSummary? { store.summary(byId: activeFundId) }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
@@ -68,7 +78,13 @@ struct FundDetailView: View {
                 Color.bg.ignoresSafeArea()
             } else if let fund, let summary {
                 fundContent(fund, summary: summary)
-            } else if store.isLoaded {
+            } else if Self.shouldHandleExternalDeletion(
+                isLoaded: store.isLoaded,
+                wasDeleted: wasDeleted,
+                hasFund: fund != nil,
+                hasSummary: summary != nil,
+                isRenaming: store.isRenaming(fundId: activeFundId)
+            ) {
                 // Fund doesn't exist (was deleted externally)
                 Color.bg.ignoresSafeArea()
                     .onAppear {

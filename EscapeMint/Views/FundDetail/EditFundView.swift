@@ -435,12 +435,16 @@ struct EditFundView: View {
             if identityChanged {
                 // Metadata only: the store applies it to the live fund's current entries.
                 ok = await store.renameFund(from: oldId, platform: cleanPlatform, ticker: cleanTicker, config: config)
-                if store.fund(byId: oldId) != nil {
-                    resultingId = oldId
-                } else if let renamed = store.funds.first(where: { $0.platform == cleanPlatform && $0.ticker == cleanTicker }) {
-                    resultingId = renamed.id
+                if ok {
+                    if store.fund(byId: oldId) != nil {
+                        resultingId = oldId
+                    } else if let renamed = store.funds.first(where: { $0.platform == cleanPlatform && $0.ticker == cleanTicker }) {
+                        resultingId = renamed.id
+                    } else {
+                        resultingId = normalizedNewId
+                    }
                 } else {
-                    resultingId = normalizedNewId
+                    resultingId = oldId
                 }
             } else {
                 ok = await store.updateConfig(fundId: oldId, config: config)

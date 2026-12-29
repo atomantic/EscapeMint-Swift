@@ -397,6 +397,47 @@ final class FundDetailViewModelTests: XCTestCase {
         ))
     }
 
+    func testShouldHandleExternalDeletionSkipsInFlightRenamesAndPreservesTrueDeletions() {
+        // Missing fund during an in-flight rename must NOT trigger external-deletion fallback.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: true
+        ))
+        // True external deletion (loaded, not locally deleted, missing fund, not renaming) must trigger fallback.
+        XCTAssertTrue(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        // Already marked locally deleted, still loading, or still present must NOT trigger fallback.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: true,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: false,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: true,
+            hasSummary: true,
+            isRenaming: false
+        ))
+    }
+
     // MARK: - Helpers
 
     private func derivativesUnrealizedEntries() -> [FundEntry] {
