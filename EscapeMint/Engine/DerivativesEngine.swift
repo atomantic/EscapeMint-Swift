@@ -221,7 +221,6 @@ func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metri
 // MARK: - Derivatives Per-Entry Computed Data
 
 func computeDerivativesEntryRows(entries: [FundEntry]) -> [ComputedEntryRow] {
-    let startDate = entries.first?.date ?? ""
     var acc = DerivativesAccumulator()
 
     return entries.map { entry in
@@ -233,8 +232,8 @@ func computeDerivativesEntryRows(entries: [FundEntry]) -> [ComputedEntryRow] {
         // Match fund metrics: liquidPL includes funding/interest/rebates but NOT fees
         let liquidPL = acc.liquidPL
 
-        // Compound APY (matches computeDerivativesFundMetrics)
-        let days = max(1, daysBetween(startDate, entry.date))
+        // Compound APY using the same trading-cycle active-day definition as computeDerivativesFundMetrics
+        let days = acc.daysActive(asOf: entry.date)
         let apy = acc.apy(days: days)
 
         return ComputedEntryRow(

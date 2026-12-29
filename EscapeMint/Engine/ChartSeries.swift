@@ -285,7 +285,6 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
     let imr = config.initial_margin_rate ?? 0.25
     let mmr = config.maintenance_margin_rate ?? 0.20
     let ordered = sortedChronologically(entries)
-    let startDate = ordered.first?.date ?? ""
     var acc = DerivativesAccumulator()
 
     let snapshots: [(entry: FundEntry, state: DerivativesAccumulator)] = ordered.map { entry in
@@ -333,7 +332,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         let capturedProfit = state.capturedProfit
         let liquidPL = state.liquidPL
 
-        let days = max(1, daysBetween(startDate, entry.date))
+        let days = state.daysActive(asOf: entry.date)
         let apy = state.apy(days: days)
         let realizedAPY = apy.realized
         let liquidAPY = apy.liquid

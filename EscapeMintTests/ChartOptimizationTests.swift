@@ -235,6 +235,37 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(autoBounds.yMax ?? 0, 1.0, accuracy: 1e-9)
     }
 
+    func testApyAutoBoundsAndChartYDomainIgnoreNonFiniteValues() throws {
+        // Only non-finite values produce nil auto-bounds and a safe 0...1 domain
+        XCTAssertNil(apyAutoBounds([.infinity, -.infinity, .nan]))
+        XCTAssertEqual(chartYDomain(nil, points: [.infinity, -.infinity, .nan]), 0.0...1.0)
+
+        // Finite values within -100%...+100% paired with .infinity must not trigger auto-clamping or corrupt domain
+        XCTAssertNil(apyAutoBounds([0.1, 0.2, .infinity]))
+        XCTAssertEqual(chartYDomain(nil, points: [0.1, 0.25, .infinity]), 0.1...0.25)
+
+        // Mixed finite outliers + non-finite values match finite-only bounds without NaN
+        let finiteOnly = [-0.2, 0.05, 0.1, 0.12, 0.15, 0.18, 0.2, 0.22, 0.25, 5.5]
+        let withNonFinite = finiteOnly + [.infinity, .nan]
+        XCTAssertEqual(apyAutoBounds(withNonFinite), apyAutoBounds(finiteOnly))
+
+        // DualSeriesChartMetadata with an overflowed point derives a finite domain from finite points
+        let points = [
+            makeDerivativesPoint(date: "2025-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 999, capturedProfit: 999, liquidAPY: .infinity, realizedAPY: .infinity),
+            makeDerivativesPoint(date: "2025-02-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 999, capturedProfit: 999, liquidAPY: 0.25, realizedAPY: 0.15),
+        ]
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: nil,
+            isPercent: true,
+            primary: \.liquidAPY,
+            secondary: \.realizedAPY
+        )
+        XCTAssertFalse(meta.hasNegative)
+        XCTAssertNil(meta.effectiveBounds)
+        XCTAssertEqual(meta.domain, 0.15...0.25)
+    }
+
     func testAPYChartMetadataMatchesInlineLogic() {
         let points = [
             APYPoint(id: "2024-01-01", date: "2024-01-01", realizedAPY: 0.0, liquidAPY: 0.10),

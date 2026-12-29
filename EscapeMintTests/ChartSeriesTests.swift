@@ -59,9 +59,10 @@ final class ChartSeriesTests: XCTestCase {
         // Unrealized = (lastTradePrice 60 - avgCost 50) × 6 = 60.
         // liquidPL = captured 68 + unrealized 60 = 128.
         XCTAssertEqual(last.liquidPL, 128, accuracy: 0.01)
-        // Compound APY over 7 days with capitalBase = 961 - 128 = 833.
-        XCTAssertEqual(last.realizedAPY, computeCompoundAPY(68.0 / 833.0, 7), accuracy: 1e-6)
-        XCTAssertEqual(last.liquidAPY, computeCompoundAPY(128.0 / 833.0, 7), accuracy: 1e-6)
+        // Compound APY over 4 active cycle days (BUY 2025-01-02 → SELL 2025-01-06)
+        // with capitalBase = 961 - 128 = 833, matching DerivativesEngine.
+        XCTAssertEqual(last.realizedAPY, computeCompoundAPY(68.0 / 833.0, 4), accuracy: 1e-6)
+        XCTAssertEqual(last.liquidAPY, computeCompoundAPY(128.0 / 833.0, 4), accuracy: 1e-6)
         // Leverage = currentNotional (6 × 60 = 360) / marginLocked (6 × 50 × 0.25 = 75) = 4.8.
         XCTAssertEqual(last.currentNotional, 360, accuracy: 0.01)
         XCTAssertEqual(last.leverage, 4.8, accuracy: 0.001)
@@ -181,6 +182,8 @@ final class ChartSeriesTests: XCTestCase {
 
         let points = computeDerivativesChartData(entries: entries, config: config)
         let rows = computeDerivativesEntryRows(entries: entries)
+        let fund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: config, entries: entries)
+        let (metrics, _) = computeDerivativesFundMetrics(fund, asOfDate: "2025-04-01")
         let last = try XCTUnwrap(points.last)
         let lastRow = try XCTUnwrap(rows.last)
 
@@ -189,13 +192,118 @@ final class ChartSeriesTests: XCTestCase {
         XCTAssertEqual(last.liquidPL, 1000, accuracy: 0.01)
         XCTAssertGreaterThanOrEqual(last.liquidPL, last.marginBalance)
 
-        let expectedAPY = computeCompoundAPY(1000.0 / 795.0, 90)
+        // Active cycle ran 2025-01-02 → 2025-03-01 (58 days), idle through 2025-04-01.
+        let expectedAPY = computeCompoundAPY(1000.0 / 795.0, 58)
+        XCTAssertEqual(metrics.daysActive, 58)
         XCTAssertEqual(last.realizedAPY, expectedAPY, accuracy: 1e-6)
         XCTAssertEqual(last.liquidAPY, expectedAPY, accuracy: 1e-6)
         XCTAssertEqual(last.realizedAPY, lastRow.realizedApy, accuracy: 1e-9)
         XCTAssertEqual(last.liquidAPY, lastRow.liquidApy, accuracy: 1e-9)
+        XCTAssertEqual(last.realizedAPY, metrics.realizedAPY, accuracy: 1e-9)
+        XCTAssertEqual(last.liquidAPY, metrics.liquidAPY, accuracy: 1e-9)
         // Old `max(1.0, ...)` linear formula would have produced ~4055 (405,500% APY).
-        XCTAssertLessThan(last.liquidAPY, 100, "Fallback denominator must prevent million-percent APY spikes")
+        XCTAssertLessThan(last.liquidAPY, 500, "Fallback denominator must prevent million-percent APY spikes")
+    }
+
+    /// Regression for delayed opening and closed/reopened cycles with an idle gap:
+    /// `computeDerivativesChartData`, `computeDerivativesEntryRows`, and
+    /// `computeDerivativesFundMetrics` must use the exact same trading-cycle `daysActive`
+    /// definition at every accumulated prefix (including zero-day start).
+    func testDerivativesChartDataParityWithDelayedOpeningAndIdleGap() throws {
+        let config = derivativesConfig()
+        let entries: [FundEntry] = [
+            // Day 0 (zero-day prefix before any open cycle → daysActive == 1)
+            FundEntry(date: "2025-01-01", value: 2000, action: .DEPOSIT, amount: 2000),
+            // Delayed opening: 15 calendar days after deposit → cycle starts here (daysActive == 1)
+            FundEntry(date: "2025-01-16", value: 2000, action: .BUY, amount: 500,
+                      price: 50, contracts: 10, fee: 2),
+            // 10 active days into cycle 1 (vs 25 calendar days)
+            FundEntry(date: "2025-01-26", value: 2000, action: .FUNDING, amount: 25),
+            // Close cycle 1 at 20 active days (vs 35 calendar days)
+            FundEntry(date: "2025-02-05", value: 2000, action: .SELL, amount: 600,
+                      price: 60, contracts: 10, fee: 2),
+            // 30-day idle gap while flat → still 20 active days (vs 65 calendar days)
+            FundEntry(date: "2025-03-07", value: 2000, action: .FUNDING, amount: 15),
+            // Reopen cycle 2 after 40-day idle gap → still 20 active days (vs 75 calendar days)
+            FundEntry(date: "2025-03-17", value: 2000, action: .BUY, amount: 600,
+                      price: 60, contracts: 10, fee: 2),
+            // 10 days into cycle 2 → 30 active days total (vs 85 calendar days)
+            FundEntry(date: "2025-03-27", value: 2000, action: .FUNDING, amount: 20),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: config)
+        let rows = computeDerivativesEntryRows(entries: entries)
+        XCTAssertEqual(points.count, entries.count)
+        XCTAssertEqual(rows.count, entries.count)
+
+        let expectedActiveDays = [1, 1, 10, 20, 20, 20, 30]
+        for idx in entries.indices {
+            let prefix = Array(entries.prefix(idx + 1))
+            let prefixFund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: config, entries: prefix)
+            let (prefixMetrics, prefixState) = computeDerivativesFundMetrics(prefixFund, asOfDate: entries[idx].date)
+
+            XCTAssertEqual(prefixMetrics.daysActive, expectedActiveDays[idx], "Unexpected daysActive on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].liquidPL, rows[idx].liquidPnl, accuracy: 1e-9, "Chart vs row liquidPL on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].liquidPL, prefixState.gainUsd, accuracy: 1e-9, "Chart vs card liquidPL on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].realizedAPY, rows[idx].realizedApy, accuracy: 1e-9, "Chart vs row realizedAPY on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].liquidAPY, rows[idx].liquidApy, accuracy: 1e-9, "Chart vs row liquidAPY on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].realizedAPY, prefixMetrics.realizedAPY, accuracy: 1e-9, "Chart vs card realizedAPY on \(entries[idx].date)")
+            XCTAssertEqual(points[idx].liquidAPY, prefixMetrics.liquidAPY, accuracy: 1e-9, "Chart vs card liquidAPY on \(entries[idx].date)")
+        }
+    }
+
+    /// Short history with near-zero positive capitalBase (`deposit 100, funding 999, withdraw 99.99`
+    /// leaves `marginBalance = 999.01` and `capitalBase = 0.01 > 0` over 1 day) overflows compound APY
+    /// to `+infinity`. Engine outputs must preserve non-finite representability honestly (not cap to a
+    /// fabricated return) while formatting/trend helpers render `"—"` / `.neutral`.
+    func testDerivativesChartDataUnrepresentableCompoundAPYOverflowHandledHonestly() throws {
+        let config = derivativesConfig()
+        let day1Entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 100, action: .DEPOSIT, amount: 100),
+            FundEntry(date: "2025-01-01", value: 1099, action: .FUNDING, amount: 999),
+            FundEntry(date: "2025-01-01", value: 999.01, action: .WITHDRAW, amount: 99.99),
+        ]
+        let allEntries = day1Entries + [
+            FundEntry(date: "2025-02-01", value: 1999.01, action: .DEPOSIT, amount: 1000),
+        ]
+
+        let points = computeDerivativesChartData(entries: allEntries, config: config)
+        let rows = computeDerivativesEntryRows(entries: allEntries)
+        let day1Fund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: config, entries: day1Entries)
+        let (day1Metrics, _) = computeDerivativesFundMetrics(day1Fund, asOfDate: "2025-01-01")
+        let fullFund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: config, entries: allEntries)
+        let (fullMetrics, _) = computeDerivativesFundMetrics(fullFund, asOfDate: "2025-02-01")
+
+        XCTAssertEqual(points.count, 2)
+
+        // Day 1: marginBalance = 999.01, liquidPL = 999, capitalBase = 0.01 > 0 → compound APY overflows.
+        let overflowPoint = points[0]
+        XCTAssertEqual(overflowPoint.marginBalance, 999.01, accuracy: 1e-6)
+        XCTAssertEqual(overflowPoint.liquidPL, 999.0, accuracy: 1e-6)
+        XCTAssertTrue(overflowPoint.realizedAPY.isInfinite)
+        XCTAssertTrue(overflowPoint.liquidAPY.isInfinite)
+        XCTAssertTrue(rows[2].realizedApy.isInfinite)
+        XCTAssertTrue(rows[2].liquidApy.isInfinite)
+        XCTAssertTrue(day1Metrics.realizedAPY.isInfinite)
+        XCTAssertTrue(day1Metrics.liquidAPY.isInfinite)
+
+        // Honest UI formatting and trend semantics for unrepresentable values.
+        XCTAssertEqual(formatPercent(overflowPoint.liquidAPY), "—")
+        XCTAssertEqual(formatPercentCompact(overflowPoint.liquidAPY), "—")
+        XCTAssertEqual(formatPercentSigned(overflowPoint.liquidAPY), "—")
+        XCTAssertEqual(formatPercent(.nan), "—")
+        XCTAssertEqual(formatPercentSigned(.nan), "—")
+        XCTAssertEqual(MetricTrend.forValue(overflowPoint.liquidAPY), .neutral)
+        XCTAssertEqual(MetricTrend.forValue(.nan), .neutral)
+
+        // Day 2: additional capital and elapsed days make compound APY finite and matching across all views.
+        let finitePoint = points[1]
+        XCTAssertTrue(finitePoint.realizedAPY.isFinite)
+        XCTAssertTrue(finitePoint.liquidAPY.isFinite)
+        XCTAssertEqual(finitePoint.realizedAPY, rows[3].realizedApy, accuracy: 1e-9)
+        XCTAssertEqual(finitePoint.liquidAPY, rows[3].liquidApy, accuracy: 1e-9)
+        XCTAssertEqual(finitePoint.realizedAPY, fullMetrics.realizedAPY, accuracy: 1e-9)
+        XCTAssertEqual(finitePoint.liquidAPY, fullMetrics.liquidAPY, accuracy: 1e-9)
     }
 
     /// When `effectiveMarginBalance <= 0` or `days <= 0`, both `realizedAPY` and `liquidAPY`

@@ -13,6 +13,7 @@ enum MetricTrend: Equatable, Sendable {
 
     /// Derives `.gain`, `.loss`, or `.neutral` from a signed numeric value.
     static func forValue(_ value: Double) -> MetricTrend {
+        guard value.isFinite else { return .neutral }
         if value > 0 { return .gain }
         if value < 0 { return .loss }
         return .neutral
