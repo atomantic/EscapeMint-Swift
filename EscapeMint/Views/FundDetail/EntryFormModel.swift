@@ -298,7 +298,7 @@ final class EntryFormModel {
     private var isActualSharesActive: Bool {
         guard isSharesActive else { return false }
         if !isEditing && layout == .guided {
-            return equityInput == .shares_price && action != .HOLD
+            return action != .HOLD
         }
         return true
     }
