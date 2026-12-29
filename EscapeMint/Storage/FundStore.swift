@@ -2791,6 +2791,26 @@ actor FundStore {
                    persistedID != baseName || !Self.isSafeFundID(persistedID) {
                     throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
                 }
+                // `readFundConfig` requires persisted __platform and __ticker; reject missing or
+                // blank metadata during preflight rather than deriving from filename (persisted IDs
+                // can survive rename) or replacing a readable live fund with an unreadable pair.
+                let hasPlatform = !(config.platform?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let hasTicker = !(config.ticker?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                if !hasPlatform || !hasTicker {
+                    let missing: String
+                    if !hasPlatform && !hasTicker {
+                        missing = "platform and ticker"
+                    } else if !hasPlatform {
+                        missing = "platform"
+                    } else {
+                        missing = "ticker"
+                    }
+                    throw NSError(
+                        domain: "FundStore",
+                        code: 6,
+                        userInfo: [NSLocalizedDescriptionKey: "Directory import config is missing required \(missing) metadata"]
+                    )
+                }
                 try validateTSVData(tsvData)
                 staged.append(StagedBackupFund(id: baseName, configData: configData, tsvData: tsvData))
             } catch {
