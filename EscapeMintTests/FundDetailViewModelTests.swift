@@ -350,6 +350,8 @@ final class FundDetailViewModelTests: XCTestCase {
 
         XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .closed))
         XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: false, status: .active))
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .active, isEditorActive: true))
+        XCTAssertFalse(FundDetailView.shouldAutoShowAddEntry(pending: true, status: nil, isEditorActive: true))
         XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: .active))
         XCTAssertTrue(FundDetailView.shouldAutoShowAddEntry(pending: true, status: nil))
     }
