@@ -314,7 +314,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         let leverage = marginLocked > 0 ? currentNotional / marginLocked : 0
 
         // Unrealized P&L: use TSV if available, else estimate from last trade price
-        let unrealized = entry.unrealized_pnl ?? ((lastTradePrice - avgCostPerContract) * position)
+        let unrealized = state.unrealized
         let positionValue = costBasis + unrealized
 
         // Liquidation price: use TSV if available, else compute
@@ -326,15 +326,17 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         }()
 
         // Margin balance: prefer TSV cash if available
-        let effectiveMarginBalance = entry.cash ?? state.marginBalance
+        let effectiveMarginBalance = state.effectiveMarginBalance
 
-        let capturedProfit = state.cumRealized + state.cumFunding + state.cumInterest + state.cumRebates - state.cumFees
-        let liquidPL = capturedProfit + unrealized
+        // Match DerivativesEngine: exclude fees from capturedProfit and liquidPL
+        // (sumFees remains populated separately on DerivativesChartPoint).
+        let capturedProfit = state.capturedProfit
+        let liquidPL = state.liquidPL
 
-        let days = Double(max(1, daysBetween(startDate, entry.date)))
-        let capitalBase = max(1.0, effectiveMarginBalance - liquidPL)
-        let realizedAPY = capturedProfit / capitalBase * (FundMath.daysPerYear / days)
-        let liquidAPY = liquidPL / capitalBase * (FundMath.daysPerYear / days)
+        let days = max(1, daysBetween(startDate, entry.date))
+        let apy = state.apy(days: days)
+        let realizedAPY = apy.realized
+        let liquidAPY = apy.liquid
 
         return DerivativesChartPoint(
             id: entry.id,

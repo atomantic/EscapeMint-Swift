@@ -45,19 +45,23 @@ final class ChartSeriesTests: XCTestCase {
         XCTAssertEqual(last.position, 6, accuracy: 0.0001)
         // Realized P&L from the SELL: sold 4 contracts at avg cost 50 each (200) for 250 → +50.
         XCTAssertEqual(last.sumRealized, 50, accuracy: 0.01)
-        // Captured profit = realized 50 + funding 10 + interest 5 + rebates 3 - fees 7 = 61.
+        // Captured profit excludes fees: realized 50 + funding 10 + interest 5 + rebates 3 = 68.
+        // Fees remain tracked separately in sumFees.
         XCTAssertEqual(last.sumFunding, 10, accuracy: 0.01)
         XCTAssertEqual(last.sumInterest, 5, accuracy: 0.01)
         XCTAssertEqual(last.sumRebates, 3, accuracy: 0.01)
         XCTAssertEqual(last.sumFees, 7, accuracy: 0.01, "2 (buy) + 1 (sell) + 4 (FEE) = 7")
-        XCTAssertEqual(last.capturedProfit, 61, accuracy: 0.01)
+        XCTAssertEqual(last.capturedProfit, 68, accuracy: 0.01)
         // marginBalance walk: 1000 -2 +10 +5 +3 +50 -1 -4 -100 = 961.
         XCTAssertEqual(last.marginBalance, 961, accuracy: 0.01)
         // Cost basis = remaining buy cost = 300 (6 contracts × 50).
         XCTAssertEqual(last.costBasis, 300, accuracy: 0.01)
         // Unrealized = (lastTradePrice 60 - avgCost 50) × 6 = 60.
-        // liquidPL = captured 61 + unrealized 60 = 121.
-        XCTAssertEqual(last.liquidPL, 121, accuracy: 0.01)
+        // liquidPL = captured 68 + unrealized 60 = 128.
+        XCTAssertEqual(last.liquidPL, 128, accuracy: 0.01)
+        // Compound APY over 7 days with capitalBase = 961 - 128 = 833.
+        XCTAssertEqual(last.realizedAPY, computeCompoundAPY(68.0 / 833.0, 7), accuracy: 1e-6)
+        XCTAssertEqual(last.liquidAPY, computeCompoundAPY(128.0 / 833.0, 7), accuracy: 1e-6)
         // Leverage = currentNotional (6 × 60 = 360) / marginLocked (6 × 50 × 0.25 = 75) = 4.8.
         XCTAssertEqual(last.currentNotional, 360, accuracy: 0.01)
         XCTAssertEqual(last.leverage, 4.8, accuracy: 0.001)
@@ -111,6 +115,129 @@ final class ChartSeriesTests: XCTestCase {
         XCTAssertEqual(first.position, 0, accuracy: 0.0001)
         XCTAssertEqual(first.sumRealized, 0, accuracy: 0.01)
         XCTAssertEqual(first.leverage, 0, accuracy: 0.001, "No position → no leverage")
+    }
+
+    /// `computeDerivativesChartData` must report the exact same P&L and compound APY values
+    /// as `computeDerivativesEntryRows` (per entry) and `computeDerivativesFundMetrics`
+    /// (for the final state when active days match calendar span).
+    func testDerivativesChartDataMatchesEntryRowsAndFundMetrics() throws {
+        let config = derivativesConfig()
+        // Open cycle starting on day 1 so cycle-based daysActive equals calendar span
+        // from the first entry to the last entry.
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 2000, action: .DEPOSIT, amount: 2000),
+            FundEntry(date: "2025-01-01", value: 2000, action: .BUY, amount: 500,
+                      price: 50, contracts: 10, fee: 3),
+            FundEntry(date: "2025-02-01", value: 2000, action: .FUNDING, amount: 25),
+            FundEntry(date: "2025-03-01", value: 2000, action: .INTEREST, amount: 12),
+            FundEntry(date: "2025-04-01", value: 2000, action: .REBATE, amount: 8),
+            FundEntry(date: "2025-05-01", value: 2000, action: .FEE, amount: 6),
+            FundEntry(date: "2025-06-01", value: 2000, action: .BUY, amount: 650,
+                      price: 65, contracts: 10, fee: 4),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: config)
+        let rows = computeDerivativesEntryRows(entries: entries)
+        let fund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: config, entries: entries)
+        let (metrics, state) = computeDerivativesFundMetrics(fund, asOfDate: "2025-06-01")
+
+        // Same-date collapse merges the two 2025-01-01 entries into 1 point → 6 distinct dates.
+        XCTAssertEqual(points.count, 6)
+
+        // Compare every end-of-day chart point against its corresponding entry row.
+        let endOfDayRowIndices = [1, 2, 3, 4, 5, 6]
+        for (point, rowIdx) in zip(points, endOfDayRowIndices) {
+            let row = rows[rowIdx]
+            XCTAssertEqual(point.liquidPL, row.liquidPnl, accuracy: 1e-9, "liquidPL mismatch on \(point.date)")
+            XCTAssertEqual(point.realizedAPY, row.realizedApy, accuracy: 1e-9, "realizedAPY mismatch on \(point.date)")
+            XCTAssertEqual(point.liquidAPY, row.liquidApy, accuracy: 1e-9, "liquidAPY mismatch on \(point.date)")
+            XCTAssertEqual(point.sumFees, row.sumExpenses, accuracy: 1e-9, "sumFees mismatch on \(point.date)")
+        }
+
+        // Compare final chart point against fund metrics & state.
+        let last = try XCTUnwrap(points.last)
+        XCTAssertEqual(last.liquidPL, state.gainUsd, accuracy: 1e-9)
+        XCTAssertEqual(last.sumRealized, metrics.realizedGains, accuracy: 1e-9)
+        XCTAssertEqual(last.sumFees, metrics.totalExpenses, accuracy: 1e-9)
+        XCTAssertEqual(last.realizedAPY, metrics.realizedAPY, accuracy: 1e-9)
+        XCTAssertEqual(last.liquidAPY, metrics.liquidAPY, accuracy: 1e-9)
+    }
+
+    /// When `liquidPL >= effectiveMarginBalance` (e.g. principal withdrawn after large gains),
+    /// `capitalBase = effectiveMarginBalance - liquidPL <= 0` must fall back to
+    /// `effectiveMarginBalance` instead of clamping to `1.0`, preventing APY chart spikes.
+    func testDerivativesChartDataAPYFallbackWhenLiquidPLExceedsMarginBalance() throws {
+        let config = derivativesConfig()
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 1000, action: .BUY, amount: 500,
+                      price: 50, contracts: 10, fee: 2),
+            FundEntry(date: "2025-03-01", value: 2000, action: .SELL, amount: 1500,
+                      price: 150, contracts: 10, fee: 3),
+            // Withdraw principal: marginBalance = 1000 - 2 + 1000 - 3 - 1200 = 795,
+            // while capturedProfit = liquidPL = 1000 → capitalBase = -205 <= 0.
+            FundEntry(date: "2025-04-01", value: 795, action: .WITHDRAW, amount: 1200),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: config)
+        let rows = computeDerivativesEntryRows(entries: entries)
+        let last = try XCTUnwrap(points.last)
+        let lastRow = try XCTUnwrap(rows.last)
+
+        XCTAssertEqual(last.marginBalance, 795, accuracy: 0.01)
+        XCTAssertEqual(last.capturedProfit, 1000, accuracy: 0.01)
+        XCTAssertEqual(last.liquidPL, 1000, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(last.liquidPL, last.marginBalance)
+
+        let expectedAPY = computeCompoundAPY(1000.0 / 795.0, 90)
+        XCTAssertEqual(last.realizedAPY, expectedAPY, accuracy: 1e-6)
+        XCTAssertEqual(last.liquidAPY, expectedAPY, accuracy: 1e-6)
+        XCTAssertEqual(last.realizedAPY, lastRow.realizedApy, accuracy: 1e-9)
+        XCTAssertEqual(last.liquidAPY, lastRow.liquidApy, accuracy: 1e-9)
+        // Old `max(1.0, ...)` linear formula would have produced ~4055 (405,500% APY).
+        XCTAssertLessThan(last.liquidAPY, 100, "Fallback denominator must prevent million-percent APY spikes")
+    }
+
+    /// When `effectiveMarginBalance <= 0` or `days <= 0`, both `realizedAPY` and `liquidAPY`
+    /// must return `0.0` cleanly without dividing by zero or producing NaN/Inf.
+    func testDerivativesChartDataZeroOrNegativeMarginBalanceReturnsZeroAPY() throws {
+        let config = derivativesConfig()
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 500, action: .DEPOSIT, amount: 500),
+            FundEntry(date: "2025-01-10", value: 550, action: .FUNDING, amount: 50),
+            // Full withdrawal: effectiveMarginBalance = 0, liquidPL = 50 → denominator = 0.
+            FundEntry(date: "2025-01-20", value: 0, action: .WITHDRAW, amount: 550),
+            // Additional fee pushes marginBalance negative (-10) while liquidPL = 50 → denominator = -10.
+            FundEntry(date: "2025-01-30", value: 0, action: .FEE, amount: 10),
+        ]
+
+        let points = computeDerivativesChartData(entries: entries, config: config)
+        XCTAssertEqual(points.count, 4)
+
+        let zeroBalancePoint = points[2]
+        XCTAssertEqual(zeroBalancePoint.marginBalance, 0, accuracy: 1e-9)
+        XCTAssertEqual(zeroBalancePoint.realizedAPY, 0, accuracy: 1e-9)
+        XCTAssertEqual(zeroBalancePoint.liquidAPY, 0, accuracy: 1e-9)
+        XCTAssertTrue(zeroBalancePoint.realizedAPY.isFinite)
+        XCTAssertTrue(zeroBalancePoint.liquidAPY.isFinite)
+
+        let negativeBalancePoint = points[3]
+        XCTAssertEqual(negativeBalancePoint.marginBalance, -10, accuracy: 1e-9)
+        XCTAssertEqual(negativeBalancePoint.realizedAPY, 0, accuracy: 1e-9)
+        XCTAssertEqual(negativeBalancePoint.liquidAPY, 0, accuracy: 1e-9)
+        XCTAssertTrue(negativeBalancePoint.realizedAPY.isFinite)
+        XCTAssertTrue(negativeBalancePoint.liquidAPY.isFinite)
+
+        // Direct guard check for days <= 0 on shared helper.
+        var acc = DerivativesAccumulator()
+        acc.apply(entries[0])
+        acc.apply(entries[1])
+        let zeroDayAPY = acc.apy(days: 0)
+        XCTAssertEqual(zeroDayAPY.realized, 0, accuracy: 1e-9)
+        XCTAssertEqual(zeroDayAPY.liquid, 0, accuracy: 1e-9)
+        let negativeDayAPY = acc.apy(days: -5)
+        XCTAssertEqual(negativeDayAPY.realized, 0, accuracy: 1e-9)
+        XCTAssertEqual(negativeDayAPY.liquid, 0, accuracy: 1e-9)
     }
 
     // MARK: - APY points (non-cash, single buy, fixed gain)

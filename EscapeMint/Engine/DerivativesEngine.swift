@@ -100,6 +100,32 @@ struct DerivativesAccumulator {
         latestEntry?.unrealized_pnl ?? ((lastTradePrice - avgCostPerContract) * position)
     }
 
+    /// Cumulative captured profit (realized trade P&L + funding + interest + rebates), excluding fees.
+    var capturedProfit: Double {
+        cumRealized + cumFunding + cumInterest + cumRebates
+    }
+
+    /// Liquid P&L (captured profit + unrealized P&L), excluding fees.
+    var liquidPL: Double {
+        capturedProfit + unrealized
+    }
+
+    /// Compound realized and liquid APY over `days`, falling back to `effectiveMarginBalance`
+    /// when `effectiveMarginBalance - liquidPL <= 0`. Returns `(0, 0)` when `days <= 0` or
+    /// the resulting denominator `<= 0`.
+    func apy(days: Int) -> (realized: Double, liquid: Double) {
+        let effectiveMB = effectiveMarginBalance
+        let captured = capturedProfit
+        let liquid = captured + unrealized
+        let capitalBase = effectiveMB - liquid
+        let denominator = capitalBase > 0 ? capitalBase : effectiveMB
+        guard days > 0 && denominator > 0 else { return (0.0, 0.0) }
+        return (
+            realized: computeCompoundAPY(captured / denominator, days),
+            liquid: computeCompoundAPY(liquid / denominator, days)
+        )
+    }
+
     /// Days active across closed and currently open trade cycles, or calendar span before the first buy.
     func daysActive(asOf asOfDate: String) -> Int {
         let endDate = latestEntry?.date ?? asOfDate
@@ -147,20 +173,14 @@ func computeDerivativesFundMetrics(_ fund: FundData, asOfDate: String) -> (metri
     // Web app: realized = trade P&L only; funding/interest/rebates are separate
     let realized = pos.realized
     // Web app: liquidPnl includes funding/interest/rebates but NOT fees
-    let liquidPL = realized + unrealized + acc.cumFunding + acc.cumInterest + acc.cumRebates
+    let liquidPL = acc.liquidPL
     let equity = effectiveMarginBalance + unrealized
     let costBasis = pos.startInput
 
     // APY from capital base — matches web app fund-metrics.ts derivatives branch
-    let capitalBase = effectiveMarginBalance - liquidPL
-    let denominator = capitalBase > 0 ? capitalBase : effectiveMarginBalance
-    var realizedAPY = 0.0
-    var liquidAPY = 0.0
-    if daysActive > 0 && denominator > 0 {
-        let realizedPlusFunding = realized + acc.cumFunding + acc.cumInterest + acc.cumRebates
-        realizedAPY = computeCompoundAPY(realizedPlusFunding / denominator, daysActive)
-        liquidAPY = computeCompoundAPY(liquidPL / denominator, daysActive)
-    }
+    let apy = acc.apy(days: daysActive)
+    let realizedAPY = apy.realized
+    let liquidAPY = apy.liquid
 
     let freeCollateral = effectiveMarginBalance - costBasis
     let projAnnual = computeProjectedAnnualReturn(pos.currentValue, realizedAPY)
@@ -207,28 +227,19 @@ func computeDerivativesEntryRows(entries: [FundEntry]) -> [ComputedEntryRow] {
     return entries.map { entry in
         acc.apply(entry)
 
-        let effectiveMB = entry.cash ?? acc.marginBalance
-        let unrealized = entry.unrealized_pnl ?? ((acc.lastTradePrice - acc.avgCostPerContract) * acc.position)
+        let unrealized = acc.unrealized
         // Match fund metrics: realized = trade P&L only
         let realized = acc.cumRealized
         // Match fund metrics: liquidPL includes funding/interest/rebates but NOT fees
-        let liquidPL = realized + unrealized + acc.cumFunding + acc.cumInterest + acc.cumRebates
+        let liquidPL = acc.liquidPL
 
         // Compound APY (matches computeDerivativesFundMetrics)
-        let days = Double(max(1, daysBetween(startDate, entry.date)))
-        let capitalBase = effectiveMB - liquidPL
-        let denom = capitalBase > 0 ? capitalBase : effectiveMB
-        var realizedAPY = 0.0
-        var liquidAPY = 0.0
-        if days > 0 && denom > 0 {
-            let realizedPlusFunding = realized + acc.cumFunding + acc.cumInterest + acc.cumRebates
-            realizedAPY = computeCompoundAPY(realizedPlusFunding / denom, Int(days))
-            liquidAPY = computeCompoundAPY(liquidPL / denom, Int(days))
-        }
+        let days = max(1, daysBetween(startDate, entry.date))
+        let apy = acc.apy(days: days)
 
         return ComputedEntryRow(
             extracted: 0, realized: realized, liquidPnl: liquidPL,
-            realizedApy: realizedAPY, liquidApy: liquidAPY,
+            realizedApy: apy.realized, liquidApy: apy.liquid,
             isClosingEntry: false, invested: acc.totalBuyCost, unrealized: unrealized,
             sumShares: acc.position, sumExtracted: acc.cumRealized,
             sumExpenses: acc.cumFees, sumCashInterest: acc.cumInterest, sumDividends: 0
