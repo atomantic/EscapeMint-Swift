@@ -14,8 +14,40 @@ struct AuditEntry: Identifiable, Sendable {
     let action: FundAction?
     let amount: Double?
     let dividend: Double?
+    let cashInterest: Double?
     let expense: Double?
+    let fee: Double?
     let notes: String?
+
+    init(
+        id: String,
+        date: String,
+        ticker: String,
+        platform: String,
+        fundId: String,
+        value: Double,
+        action: FundAction?,
+        amount: Double?,
+        dividend: Double?,
+        expense: Double?,
+        notes: String?,
+        cashInterest: Double? = nil,
+        fee: Double? = nil
+    ) {
+        self.id = id
+        self.date = date
+        self.ticker = ticker
+        self.platform = platform
+        self.fundId = fundId
+        self.value = value
+        self.action = action
+        self.amount = amount
+        self.dividend = dividend
+        self.cashInterest = cashInterest
+        self.expense = expense
+        self.fee = fee
+        self.notes = notes
+    }
 }
 
 struct AuditTrailView: View {
@@ -60,14 +92,16 @@ struct AuditTrailView: View {
         case action = "Action"
         case amount = "Amount"
         case dividend = "Dividend"
+        case interest = "Interest"
         case expense = "Expense"
+        case fee = "Fee"
 
         var id: String { rawValue }
 
         /// Default sort direction when switching to this column.
         var defaultDirection: SortDirection {
             switch self {
-            case .date, .value, .amount, .dividend, .expense:
+            case .date, .value, .amount, .dividend, .interest, .expense, .fee:
                 return .descending
             case .fund, .platform, .action:
                 return .ascending
@@ -233,8 +267,23 @@ struct AuditTrailView: View {
         var entries: [AuditEntry] = []
         var buys = 0.0
         var sells = 0.0
+        var deposits = 0.0
+        var withdrawals = 0.0
+        var funding = 0.0
+        var fundingInflows = 0.0
+        var fundingOutflows = 0.0
+        var interest = 0.0
+        var rebates = 0.0
         var dividends = 0.0
+        var cashInterest = 0.0
         var expenses = 0.0
+        var fees = 0.0
+
+        var inflows: Double { buys + deposits + fundingInflows }
+        var outflows: Double { sells + withdrawals + fundingOutflows }
+        var netFlow: Double { inflows - outflows }
+        var totalIncome: Double { dividends + cashInterest + interest + rebates }
+        var totalCosts: Double { expenses + fees }
 
         init(
             _ source: [AuditEntry],
@@ -257,10 +306,36 @@ struct AuditTrailView: View {
                 if let from, entry.date < from { continue }
                 if let to, entry.date > to { continue }
                 entries.append(entry)
-                if entry.action == .BUY { buys += entry.amount ?? 0 }
-                if entry.action == .SELL { sells += entry.amount ?? 0 }
+                let amt = entry.amount ?? 0
+                switch entry.action {
+                case .BUY:
+                    buys += amt
+                case .SELL:
+                    sells += amt
+                case .DEPOSIT:
+                    deposits += abs(amt)
+                case .WITHDRAW:
+                    withdrawals += abs(amt)
+                case .FUNDING:
+                    funding += amt
+                    if amt >= 0 {
+                        fundingInflows += amt
+                    } else {
+                        fundingOutflows += -amt
+                    }
+                case .INTEREST:
+                    interest += amt
+                case .REBATE:
+                    rebates += amt
+                case .FEE:
+                    fees += abs(amt)
+                case .HOLD, .MARGIN, nil:
+                    break
+                }
                 dividends += entry.dividend ?? 0
+                cashInterest += entry.cashInterest ?? 0
                 expenses += entry.expense ?? 0
+                fees += abs(entry.fee ?? 0)
             }
             entries.sort { lhs, rhs in
                 Self.compareEntries(lhs, rhs, by: sortColumn, direction: sortDirection)
@@ -268,8 +343,8 @@ struct AuditTrailView: View {
         }
 
         /// Deterministic comparator across all sortable audit columns.
-        /// Optional numeric columns (`amount`, `dividend`, `expense`) place `nil`
-        /// entries last regardless of direction; ties break by date descending then `id`.
+        /// Optional numeric columns (`amount`, `dividend`, `interest`, `expense`, `fee`)
+        /// place `nil` entries last regardless of direction; ties break by date descending then `id`.
         static func compareEntries(
             _ lhs: AuditEntry,
             _ rhs: AuditEntry,
@@ -311,8 +386,16 @@ struct AuditTrailView: View {
                 if let ordered = compareOptionalDouble(lhs.dividend, rhs.dividend, ascending: ascending) {
                     return ordered
                 }
+            case .interest:
+                if let ordered = compareOptionalDouble(lhs.cashInterest, rhs.cashInterest, ascending: ascending) {
+                    return ordered
+                }
             case .expense:
                 if let ordered = compareOptionalDouble(lhs.expense, rhs.expense, ascending: ascending) {
+                    return ordered
+                }
+            case .fee:
+                if let ordered = compareOptionalDouble(lhs.fee, rhs.fee, ascending: ascending) {
                     return ordered
                 }
             }
@@ -439,7 +522,7 @@ struct AuditTrailView: View {
 
     nonisolated static let csvHeaders = [
         "Date", "Fund", "Platform", "Value", "Action",
-        "Amount", "Dividend", "Expense", "Notes",
+        "Amount", "Dividend", "Expense", "Notes", "Interest", "Fee",
     ]
 
     /// Serializes the displayed (filtered and sorted) audit entries as RFC 4180 CSV
@@ -460,6 +543,8 @@ struct AuditTrailView: View {
                 entry.dividend.map(formatCSVNumber) ?? "",
                 entry.expense.map(formatCSVNumber) ?? "",
                 csvEscapeTextCell(entry.notes ?? ""),
+                entry.cashInterest.map(formatCSVNumber) ?? "",
+                entry.fee.map(formatCSVNumber) ?? "",
             ]
             lines.append(fields.joined(separator: ","))
         }
@@ -578,8 +663,8 @@ struct AuditTrailView: View {
                 }
                 #endif
 
-                if showInstruments, let report = displayedReport, report.buys > 0 || report.sells > 0 {
-                    ValueComparison(label: "Buys", amount: report.buys, referenceLabel: "Sells", reference: report.sells, showAmounts: false)
+                if showInstruments, let report = displayedReport, report.inflows > 0 || report.outflows > 0 {
+                    ValueComparison(label: "Inflows", amount: report.inflows, referenceLabel: "Outflows", reference: report.outflows, showAmounts: false)
                         .padding(.horizontal, 6)
                 }
 
@@ -708,21 +793,58 @@ struct AuditTrailView: View {
     @ViewBuilder
     private func statsCards(_ s: Report?) -> some View {
         if let s {
-            let netFlow = s.buys - s.sells
+            let inflows = s.inflows
+            let outflows = s.outflows
+            let netFlow = s.netFlow
+            let income = s.totalIncome
+            let costs = s.totalCosts
+            let incomeValue = income < 0 ? formatCurrencySigned(income) : formatCurrency(income)
+            let incomeColor: Color = income > 0 ? .mint : (income < 0 ? .destructiveText : .textMuted)
+            let incomeTrend: MetricTrend = income > 0 ? .inflow : (income < 0 ? .outflow : .neutral)
             MetricCard(label: "Entries", value: "\(s.entries.count)")
-            MetricCard(label: "Buys", value: formatCurrency(s.buys), color: .mint, trend: s.buys > 0 ? .inflow : .neutral)
-            MetricCard(label: "Sells", value: formatCurrency(s.sells), color: .destructiveText, trend: s.sells > 0 ? .outflow : .neutral)
-            MetricCard(label: "Net Flow", value: formatCurrencySigned(netFlow), color: Color.gain(netFlow), trend: MetricTrend.forValue(netFlow))
-            MetricCard(label: "Dividends", value: formatCurrency(s.dividends), color: .mint, trend: s.dividends > 0 ? .inflow : .neutral)
-            MetricCard(label: "Expenses", value: formatCurrency(s.expenses), color: s.expenses > 0 ? .destructiveText : .textMuted, trend: s.expenses > 0 ? .outflow : .neutral)
+            MetricCard(
+                label: "Inflows",
+                value: formatCurrency(inflows),
+                color: inflows > 0 ? .mint : .textMuted,
+                tooltip: "Buys, deposits, and positive funding",
+                trend: inflows > 0 ? .inflow : .neutral
+            )
+            MetricCard(
+                label: "Outflows",
+                value: formatCurrency(outflows),
+                color: outflows > 0 ? .destructiveText : .textMuted,
+                tooltip: "Sells, withdrawals, and negative funding",
+                trend: outflows > 0 ? .outflow : .neutral
+            )
+            MetricCard(
+                label: "Net Flow",
+                value: formatCurrencySigned(netFlow),
+                color: Color.gain(netFlow),
+                tooltip: "Inflows minus outflows",
+                trend: MetricTrend.forValue(netFlow)
+            )
+            MetricCard(
+                label: "Income",
+                value: incomeValue,
+                color: incomeColor,
+                tooltip: "Dividends, cash interest, interest, and rebates",
+                trend: incomeTrend
+            )
+            MetricCard(
+                label: "Costs",
+                value: formatCurrency(costs),
+                color: costs > 0 ? .destructiveText : .textMuted,
+                tooltip: "Expenses and fees",
+                trend: costs > 0 ? .outflow : .neutral
+            )
         } else {
             let statusText = reportState.hasCompletedOnce ? "Updating" : "Loading"
             MetricCard(label: "Entries", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
-            MetricCard(label: "Buys", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
-            MetricCard(label: "Sells", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Inflows", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Outflows", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
             MetricCard(label: "Net Flow", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
-            MetricCard(label: "Dividends", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
-            MetricCard(label: "Expenses", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Income", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
+            MetricCard(label: "Costs", value: "\u{2014}", color: .textMuted, accessibilityDirection: statusText)
         }
     }
 
@@ -1005,9 +1127,11 @@ struct AuditTrailView: View {
         let actionW = scaledColumnWidth(80)
         let amountW = scaledColumnWidth(100)
         let dividendW = scaledColumnWidth(90)
+        let interestW = scaledColumnWidth(90)
         let expenseW = scaledColumnWidth(90)
+        let feeW = scaledColumnWidth(80)
         let notesMinW = scaledColumnWidth(140)
-        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + expenseW + notesMinW + 24
+        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + interestW + expenseW + feeW + notesMinW + 24
 
         return ScrollView(.horizontal, showsIndicators: true) {
             LazyVStack(spacing: 0) {
@@ -1019,7 +1143,9 @@ struct AuditTrailView: View {
                     sortableHeaderCell(.action, width: actionW)
                     sortableHeaderCell(.amount, width: amountW, alignment: .trailing)
                     sortableHeaderCell(.dividend, width: dividendW, alignment: .trailing)
+                    sortableHeaderCell(.interest, width: interestW, alignment: .trailing)
                     sortableHeaderCell(.expense, width: expenseW, alignment: .trailing)
+                    sortableHeaderCell(.fee, width: feeW, alignment: .trailing)
                     headerCell("Notes", width: nil, minWidth: notesMinW)
                         .accessibilityHidden(true)
                 }
@@ -1041,7 +1167,9 @@ struct AuditTrailView: View {
                             actionCell(entry.action, width: actionW)
                             textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
                             textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
+                            textCell(entry.cashInterest.map { formatCurrency($0) } ?? "-", width: interestW, alignment: .trailing, color: entry.cashInterest.map { $0 < 0 ? .destructiveText : .mint } ?? .textMuted)
                             textCell(entry.expense.map { formatCurrency($0) } ?? "-", width: expenseW, alignment: .trailing, color: entry.expense != nil ? .destructiveText : .textMuted)
+                            textCell(entry.fee.map { formatCurrency($0) } ?? "-", width: feeW, alignment: .trailing, color: entry.fee != nil ? .destructiveText : .textMuted)
                             textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
                         }
                         .padding(.vertical, 6)
@@ -1049,7 +1177,7 @@ struct AuditTrailView: View {
                         .background(Color.bgCard)
                     }
                     .buttonStyle(.plain) // Full-row audit table button
-                    .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+                    .accessibleTableRow(columns: Self.auditRowColumns(for: entry), isButton: true)
 
                     Divider().opacity(0.5)
                 }
@@ -1061,7 +1189,7 @@ struct AuditTrailView: View {
         .clipShape(.rect(cornerRadius: 8))
     }
 
-    private func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
+    nonisolated static func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
         var columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Date", value: entry.date),
             AccessibleTableColumn("Fund", value: entry.ticker.uppercased()),
@@ -1070,7 +1198,9 @@ struct AuditTrailView: View {
             AccessibleTableColumn("Action", value: (entry.action ?? .HOLD).rawValue),
             AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
             AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) }),
+            AccessibleTableColumn("Interest", value: entry.cashInterest.map { formatCurrency($0) }),
             AccessibleTableColumn("Expense", value: entry.expense.map { formatCurrency($0) }),
+            AccessibleTableColumn("Fee", value: entry.fee.map { formatCurrency($0) }),
         ]
         if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             columns.append(AccessibleTableColumn("Notes", value: notes))
@@ -1111,8 +1241,16 @@ struct AuditTrailView: View {
                                 Text("+\(formatCurrency(div))")
                                     .font(.caption).foregroundStyle(.mint)
                             }
+                            if let ci = entry.cashInterest {
+                                Text("Int \(formatCurrency(ci))")
+                                    .font(.caption).foregroundStyle(ci < 0 ? .destructiveText : .mint)
+                            }
                             if let exp = entry.expense {
                                 Text("Exp \(formatCurrency(exp))")
+                                    .font(.caption).foregroundStyle(.destructiveText)
+                            }
+                            if let fee = entry.fee {
+                                Text("Fee \(formatCurrency(fee))")
                                     .font(.caption).foregroundStyle(.destructiveText)
                             }
                         }
@@ -1129,7 +1267,7 @@ struct AuditTrailView: View {
                     .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain) // Full-surface audit card button
-                .accessibleTableRow(columns: auditRowColumns(for: entry), isButton: true)
+                .accessibleTableRow(columns: Self.auditRowColumns(for: entry), isButton: true)
             }
         }
     }

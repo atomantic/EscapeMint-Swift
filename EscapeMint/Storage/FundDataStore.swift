@@ -1998,7 +1998,9 @@ final class FundDataStore {
                     amount: entry.amount,
                     dividend: entry.dividend,
                     expense: entry.expense,
-                    notes: entry.notes
+                    notes: entry.notes,
+                    cashInterest: entry.cash_interest,
+                    fee: entry.fee
                 ))
             }
         }

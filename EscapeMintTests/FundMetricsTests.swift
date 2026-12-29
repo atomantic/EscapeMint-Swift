@@ -1540,10 +1540,10 @@ final class FundMetricsTests: XCTestCase {
 
         let csv = AuditTrailView.serializeCSV(entries)
         let expected = [
-            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes",
-            "2025-01-15,BTC,Coinbase,1234.5,BUY,500,12.34,3.5,\"Bought \"\"dip\"\", Q1\nline2\"",
-            "2025-01-10,AAPL,Robinhood,-42.1,HOLD,,,,'=SUM(A1:A2)",
-            "2025-01-09,ETH,Kraken,800,SELL,200,,1.25,\"'  +1+1\r\nnext\"",
+            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee",
+            "2025-01-15,BTC,Coinbase,1234.5,BUY,500,12.34,3.5,\"Bought \"\"dip\"\", Q1\nline2\",,",
+            "2025-01-10,AAPL,Robinhood,-42.1,HOLD,,,,'=SUM(A1:A2),,",
+            "2025-01-09,ETH,Kraken,800,SELL,200,,1.25,\"'  +1+1\r\nnext\",,",
         ].joined(separator: "\r\n") + "\r\n"
 
         XCTAssertEqual(csv, expected)
@@ -1575,12 +1575,14 @@ final class FundMetricsTests: XCTestCase {
             amount: 0.00000001,
             dividend: 0.005,
             expense: 0.0001,
-            notes: nil
+            notes: nil,
+            cashInterest: 0.00025,
+            fee: 0.0000005
         )
         let csv = AuditTrailView.serializeCSV([microEntry])
         let expected = [
-            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes",
-            "2025-01-20,SHIB,Coinbase,0.00012345,BUY,0.00000001,0.005,0.0001,",
+            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee",
+            "2025-01-20,SHIB,Coinbase,0.00012345,BUY,0.00000001,0.005,0.0001,,0.00025,0.0000005",
         ].joined(separator: "\r\n") + "\r\n"
         XCTAssertEqual(csv, expected)
     }
@@ -1803,5 +1805,190 @@ final class FundMetricsTests: XCTestCase {
         shareCoordinator.setPresentationSuppressed(true)
         XCTAssertNil(shareCoordinator.activeShareItem)
         XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
+    }
+
+    @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
+        let cashFund = FundData(
+            platform: "robinhood",
+            ticker: "CASH",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 10000, action: .DEPOSIT, amount: 10000),
+                FundEntry(date: "2025-02-01", value: 10034, action: .HOLD, cash_interest: 34),
+            ]
+        )
+        let derivFund = FundData(
+            platform: "coinbase",
+            ticker: "BTC-PERP",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-02-05", value: 5000, action: .BUY, amount: 1000, fee: 2.75),
+            ]
+        )
+
+        let entries = FundDataStore.buildAuditEntries(from: [cashFund, derivFund])
+        XCTAssertEqual(entries.count, 3)
+
+        // Reverse chronological: 2025-02-05 (deriv), 2025-02-01 (cash interest), 2025-01-01 (deposit).
+        XCTAssertEqual(entries[0].ticker, "BTC-PERP")
+        XCTAssertNil(entries[0].cashInterest)
+        XCTAssertEqual(entries[0].fee ?? -1, 2.75, accuracy: 0.0001)
+
+        XCTAssertEqual(entries[1].ticker, "CASH")
+        XCTAssertEqual(entries[1].action, .HOLD)
+        XCTAssertEqual(entries[1].cashInterest ?? -1, 34, accuracy: 0.0001)
+        XCTAssertNil(entries[1].fee)
+
+        XCTAssertEqual(entries[2].ticker, "CASH")
+        XCTAssertEqual(entries[2].action, .DEPOSIT)
+        XCTAssertNil(entries[2].cashInterest)
+        XCTAssertNil(entries[2].fee)
+    }
+
+    @MainActor func testAuditReportAggregatesAllFundActionsAndEntryFlows() {
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "MULTI",
+            config: FundConfig(),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 10000, action: .DEPOSIT, amount: 10000),
+                FundEntry(date: "2025-01-02", value: 10500, action: .BUY, amount: 500, dividend: 10, expense: 3, fee: 1.5),
+                FundEntry(date: "2025-01-03", value: 10300, action: .SELL, amount: 200, fee: 0.75),
+                FundEntry(date: "2025-01-04", value: 9300, action: .WITHDRAW, amount: 1000),
+                FundEntry(date: "2025-01-05", value: 9334, action: .HOLD, cash_interest: 34),
+                FundEntry(date: "2025-01-06", value: 9349, action: .FUNDING, amount: 15),
+                FundEntry(date: "2025-01-07", value: 9324, action: .FUNDING, amount: -25),
+                FundEntry(date: "2025-01-08", value: 9336, action: .INTEREST, amount: 12),
+                FundEntry(date: "2025-01-09", value: 9344, action: .REBATE, amount: 8),
+                FundEntry(date: "2025-01-10", value: 9339, action: .FEE, amount: 5),
+                FundEntry(date: "2025-01-11", value: 9339, action: .MARGIN, amount: 250),
+            ]
+        )
+        let rows = FundDataStore.buildAuditEntries(from: [fund])
+
+        // Full unfiltered report aggregates every flow type.
+        let all = AuditTrailView.Report(rows)
+        XCTAssertEqual(all.entries.count, 11)
+        XCTAssertEqual(all.buys, 500, accuracy: 0.001)
+        XCTAssertEqual(all.sells, 200, accuracy: 0.001)
+        XCTAssertEqual(all.deposits, 10000, accuracy: 0.001)
+        XCTAssertEqual(all.withdrawals, 1000, accuracy: 0.001)
+        XCTAssertEqual(all.funding, -10, accuracy: 0.001)
+        XCTAssertEqual(all.fundingInflows, 15, accuracy: 0.001)
+        XCTAssertEqual(all.fundingOutflows, 25, accuracy: 0.001)
+        XCTAssertEqual(all.interest, 12, accuracy: 0.001)
+        XCTAssertEqual(all.rebates, 8, accuracy: 0.001)
+        XCTAssertEqual(all.dividends, 10, accuracy: 0.001)
+        XCTAssertEqual(all.cashInterest, 34, accuracy: 0.001)
+        XCTAssertEqual(all.expenses, 3, accuracy: 0.001)
+        XCTAssertEqual(all.fees, 7.25, accuracy: 0.001) // 1.5 + 0.75 + 5.0
+        XCTAssertEqual(all.inflows, 10515, accuracy: 0.001) // 500 + 10000 + 15
+        XCTAssertEqual(all.outflows, 1225, accuracy: 0.001) // 200 + 1000 + 25
+        XCTAssertEqual(all.netFlow, 9290, accuracy: 0.001) // 10515 - 1225
+        XCTAssertEqual(all.totalIncome, 64, accuracy: 0.001) // 10 + 34 + 12 + 8
+        XCTAssertEqual(all.totalCosts, 10.25, accuracy: 0.001) // 3 + 7.25
+
+        // Individual action filters produce accurate non-zero summary totals.
+        let depositReport = AuditTrailView.Report(rows, action: .DEPOSIT)
+        XCTAssertEqual(depositReport.inflows, 10000, accuracy: 0.001)
+        XCTAssertEqual(depositReport.netFlow, 10000, accuracy: 0.001)
+
+        let withdrawReport = AuditTrailView.Report(rows, action: .WITHDRAW)
+        XCTAssertEqual(withdrawReport.outflows, 1000, accuracy: 0.001)
+        XCTAssertEqual(withdrawReport.netFlow, -1000, accuracy: 0.001)
+
+        let fundingReport = AuditTrailView.Report(rows, action: .FUNDING)
+        XCTAssertEqual(fundingReport.inflows, 15, accuracy: 0.001)
+        XCTAssertEqual(fundingReport.outflows, 25, accuracy: 0.001)
+        XCTAssertEqual(fundingReport.netFlow, -10, accuracy: 0.001)
+
+        let interestReport = AuditTrailView.Report(rows, action: .INTEREST)
+        XCTAssertEqual(interestReport.totalIncome, 12, accuracy: 0.001)
+
+        let rebateReport = AuditTrailView.Report(rows, action: .REBATE)
+        XCTAssertEqual(rebateReport.totalIncome, 8, accuracy: 0.001)
+
+        let feeReport = AuditTrailView.Report(rows, action: .FEE)
+        XCTAssertEqual(feeReport.totalCosts, 5, accuracy: 0.001)
+
+        let holdReport = AuditTrailView.Report(rows, action: .HOLD)
+        XCTAssertEqual(holdReport.cashInterest, 34, accuracy: 0.001)
+        XCTAssertEqual(holdReport.totalIncome, 34, accuracy: 0.001)
+    }
+
+    @MainActor func testAuditReportSortsByInterestAndFeeWithNilLast() {
+        let rows: [AuditEntry] = [
+            AuditEntry(id: "e1", date: "2025-01-02", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10034, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 34, fee: nil),
+            AuditEntry(id: "e2", date: "2025-01-03", ticker: "BTC", platform: "coinbase", fundId: "coinbase-btc", value: 5000, action: .BUY, amount: 1000, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 2.5),
+            AuditEntry(id: "e3", date: "2025-01-01", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10010, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 10, fee: 0.5),
+            AuditEntry(id: "e4", date: "2025-01-04", ticker: "ETH", platform: "coinbase", fundId: "coinbase-eth", value: 3000, action: .SELL, amount: 500, dividend: nil, expense: nil, notes: nil, cashInterest: 34, fee: 10.0),
+        ]
+
+        // Interest descending: tie on 34 breaks by date descending (e4 then e1), then 10 (e3), nil last (e2).
+        let interestDesc = AuditTrailView.Report(rows, sortColumn: .interest, sortDirection: .descending)
+        XCTAssertEqual(interestDesc.entries.map(\.id), ["e4", "e1", "e3", "e2"])
+
+        // Interest ascending: 10 (e3), then tie on 34 (e4 then e1), nil still last (e2).
+        let interestAsc = AuditTrailView.Report(rows, sortColumn: .interest, sortDirection: .ascending)
+        XCTAssertEqual(interestAsc.entries.map(\.id), ["e3", "e4", "e1", "e2"])
+
+        // Fee descending: 10.0 (e4), 2.5 (e2), 0.5 (e3), nil last (e1).
+        let feeDesc = AuditTrailView.Report(rows, sortColumn: .fee, sortDirection: .descending)
+        XCTAssertEqual(feeDesc.entries.map(\.id), ["e4", "e2", "e3", "e1"])
+
+        // Fee ascending: 0.5 (e3), 2.5 (e2), 10.0 (e4), nil still last (e1).
+        let feeAsc = AuditTrailView.Report(rows, sortColumn: .fee, sortDirection: .ascending)
+        XCTAssertEqual(feeAsc.entries.map(\.id), ["e3", "e2", "e4", "e1"])
+    }
+
+    func testAuditCSVAndAccessibilityColumnsIncludeInterestAndFee() {
+        let cashInterestEntry = AuditEntry(
+            id: "cash-1",
+            date: "2025-02-01",
+            ticker: "cash",
+            platform: "robinhood",
+            fundId: "robinhood-cash",
+            value: 10034,
+            action: .HOLD,
+            amount: nil,
+            dividend: nil,
+            expense: nil,
+            notes: "Monthly yield",
+            cashInterest: 34,
+            fee: nil
+        )
+        let tradeFeeEntry = AuditEntry(
+            id: "perp-1",
+            date: "2025-02-02",
+            ticker: "btc-perp",
+            platform: "coinbase",
+            fundId: "coinbase-btc-perp",
+            value: 5000,
+            action: .BUY,
+            amount: 1000,
+            dividend: nil,
+            expense: nil,
+            notes: nil,
+            cashInterest: nil,
+            fee: 1.75
+        )
+
+        let csv = AuditTrailView.serializeCSV([cashInterestEntry, tradeFeeEntry])
+        let expected = [
+            "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee",
+            "2025-02-01,CASH,Robinhood,10034,HOLD,,,,Monthly yield,34,",
+            "2025-02-02,BTC-PERP,Coinbase,5000,BUY,1000,,,,,1.75",
+        ].joined(separator: "\r\n") + "\r\n"
+        XCTAssertEqual(csv, expected)
+
+        // VoiceOver columns include Interest for cash interest rows and Fee for trade fee rows.
+        let cashCols = AuditTrailView.auditRowColumns(for: cashInterestEntry)
+        let cashInterestCol = cashCols.first { $0.name == "Interest" }
+        XCTAssertEqual(cashInterestCol?.value, formatCurrency(34))
+        XCTAssertEqual(cashCols.first { $0.name == "Fee" }?.value, "none")
+
+        let tradeCols = AuditTrailView.auditRowColumns(for: tradeFeeEntry)
+        XCTAssertEqual(tradeCols.first { $0.name == "Interest" }?.value, "none")
+        XCTAssertEqual(tradeCols.first { $0.name == "Fee" }?.value, formatCurrency(1.75))
     }
 }
