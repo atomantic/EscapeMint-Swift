@@ -295,7 +295,7 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertTrue(points[2].liquidAPY.isFinite)
 
         let primary = DualSeriesSpec<DerivativesChartPoint>(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidAPY)
-        let secondary = DualSeriesSpec<DerivativesChartPoint>(label: "Realized", color: .mint, style: .dashed, value: \.realizedAPY)
+        let secondary = DualSeriesSpec<DerivativesChartPoint>(label: "Realized", color: .brandMint, style: .dashed, value: \.realizedAPY)
         let meta = DualSeriesChartMetadata(
             points: points,
             bounds: nil,
