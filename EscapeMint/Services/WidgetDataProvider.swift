@@ -371,6 +371,7 @@ final class WidgetDataProvider {
     /// be injected to verify startup behavior without touching the App Group.
     func updateSnapshot(
         store: FundDataStore = .shared,
+        dismissedAlerts: DismissedAlertsStore = .shared,
         containerURL: URL? = nil,
         externalAccessIsLocked: Bool = WidgetSnapshotTransport.externalPortfolioAccessIsLocked
     ) {
@@ -384,6 +385,12 @@ final class WidgetDataProvider {
         // Preserve the last complete snapshot until entries and derived metrics
         // are ready, including when disabling protection during progressive load.
         guard store.isLoaded, store.loadingPhase == .ready else { return }
+
+        let dismissedIds = dismissedAlerts.dismissedIds
+        let activeActionable = store.actionableFunds.filter {
+            !isTestPlatform($0.fund.platform) && !dismissedIds.contains($0.id)
+        }
+        let actionableIds = Set(activeActionable.map(\.id))
 
         var totalValue = 0.0
         var totalStartInput = 0.0
@@ -411,7 +418,7 @@ final class WidgetDataProvider {
                         platform: summary.fund.platform.capitalized,
                         value: summary.currentValue,
                         gainPct: fm.gainPct * 100,
-                        isDueForAction: summary.isDueForAction,
+                        isDueForAction: actionableIds.contains(summary.fund.id),
                         recommendedAction: summary.recommendation?.action.rawValue,
                         recommendedAmount: summary.recommendation?.amount
                     )
@@ -421,7 +428,6 @@ final class WidgetDataProvider {
 
         let totalGainUsd = totalRealizedGains + totalUnrealizedGains
         let totalGainPct = totalStartInput > 0 ? (totalValue / totalStartInput - 1.0) * 100 : 0
-        let actionableCount = store.actionableFunds.filter { !isTestPlatform($0.fund.platform) }.count
 
         let topPerformer = activeFundSnapshots.max { lhs, rhs in
             if lhs.gainPct == rhs.gainPct { return lhs.value < rhs.value }
@@ -440,7 +446,7 @@ final class WidgetDataProvider {
             totalGainPct: totalGainPct,
             activeFunds: activeFunds,
             totalFunds: activeFunds + closedFunds,
-            actionableCount: actionableCount,
+            actionableCount: activeActionable.count,
             topFunds: topFunds,
             topPerformer: topPerformer,
             updatedAt: Date()

@@ -166,13 +166,13 @@ struct BacktestView: View, SizeClassAware {
 
     // MARK: - Header
 
-    private var activeAllocations: [(ticker: String, pct: Double)] {
-        FundCreationPreset.orderedAllocations(for: config)
+    private var activeAllocationMenuItems: [FundCreationPreset.AllocationMenuItem] {
+        FundCreationPreset.normalizedAllocationMenuItems(for: config)
     }
 
     @ViewBuilder
     private func createFundHeaderAction(compact: Bool) -> some View {
-        let allocations = activeAllocations
+        let allocations = activeAllocationMenuItems
         if allocations.count > 1 {
             Menu {
                 Section("Each real fund tracks one ticker") {
@@ -180,7 +180,7 @@ struct BacktestView: View, SizeClassAware {
                         Button {
                             fundCreationPreset = FundCreationPreset(from: config, ticker: allocation.ticker)
                         } label: {
-                            Text("\(allocation.ticker) (\(Int((allocation.pct * 100).rounded()))%)")
+                            Text(allocation.menuLabel)
                         }
                     }
                 }

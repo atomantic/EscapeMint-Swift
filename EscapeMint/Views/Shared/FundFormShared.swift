@@ -73,6 +73,25 @@ extension FundFormFields {
         marginEnabled = defaults.margin_enabled ?? false
     }
 
+    /// Adapts form fields when switching `fundType` without wiping strategy parameters.
+    /// Updates type-specific capabilities (such as disabling margin on types that do not support it)
+    /// and updates `cashApy` only when it still matches the previous type's default and is not preset-backed.
+    mutating func adaptForFundTypeChange(
+        from oldType: FundType,
+        to newType: FundType,
+        hasPreset: Bool
+    ) {
+        if !getFeatures(newType).supportsMargin {
+            marginEnabled = false
+        }
+        if !hasPreset {
+            let previousDefaultCashApy = cashApyDisplay(stored: fundTypeDefaults[oldType]?.cash_apy)
+            if cashApy == previousDefaultCashApy {
+                cashApy = cashApyDisplay(stored: fundTypeDefaults[newType]?.cash_apy)
+            }
+        }
+    }
+
     struct NumericCheck: Equatable, Sendable {
         let label: String
         let value: String
