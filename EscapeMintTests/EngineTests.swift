@@ -2656,10 +2656,12 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(dippingResult.entries[2].dividend, 30.0, accuracy: 1e-6)
         XCTAssertEqual(dippingResult.sumDividends, 30.0, accuracy: 1e-6)
 
-        // Multi-asset weighted allocation (50% VTI rising, 50% GLD dipping):
-        //   VTI: ($50 / $100) + ($50 / $200) = 0.75 shares -> $7.50 dividend
-        //   GLD: ($50 / $100) + ($50 / $50)  = 1.50 shares -> $15.00 dividend
-        //   Total dividend = $22.50
+        // Multi-asset fixed-basket allocation (50% VTI rising 100->200, 50% GLD dipping 100->50):
+        //   1 index unit holds 0.5 VTI + 0.5 GLD (base prices 100 each).
+        //   Week 0 blended price = 100 -> $100 buys 1.0 index unit (0.5 VTI, 0.5 GLD).
+        //   Week 1 blended price = 125 -> $100 buys 0.8 index unit (0.4 VTI, 0.4 GLD).
+        //   Total = 1.8 index units = 0.9 VTI + 0.9 GLD; equity = 0.9*200 + 0.9*50 = $225.
+        //   Week 2 dividends ($10/share each): 0.9*$10 + 0.9*$10 = $18.0.
         var blendedConfig = config
         blendedConfig.vtiPct = 0.5
         blendedConfig.gldPct = 0.5
@@ -2667,8 +2669,125 @@ final class EngineTests: XCTestCase {
             config: blendedConfig,
             historicalData: ["VTI": risingHist, "GLD": dippingHist]
         ).get()
-        XCTAssertEqual(blendedResult.entries[2].dividend, 22.5, accuracy: 1e-6)
-        XCTAssertEqual(blendedResult.sumDividends, 22.5, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.entries[0].equity, 100.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.entries[1].equity, 225.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.entries[2].dividend, 18.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.sumDividends, 18.0, accuracy: 1e-6)
+    }
+
+    func testRunBacktestDivergentMultiAssetConsistency() throws {
+        // Divergent 60/40 basket with unequal base prices (VTI base 200, GLD base 50):
+        //   1 synthetic index unit holds:
+        //     qVTI = 100 * 0.6 / 200 = 0.3 shares of VTI
+        //     qGLD = 100 * 0.4 / 50  = 0.8 shares of GLD
+        // Verify buys, dividends, equity valuation, partial sell, and post-sell dividend/equity
+        // all remain mutually consistent with the fixed-basket constituent holdings.
+        let weeks = (0..<5).map { dateByAddingWeeks($0, from: "2024-01-01") }
+        let vtiPriceValues = [200.0, 400.0, 400.0, 800.0, 800.0]
+        let gldPriceValues = [50.0, 25.0, 25.0, 50.0, 50.0]
+        let vtiDivPerShare = 12.0
+        let gldDivPerShare = 6.0
+
+        let vtiHist = HistoricalData(
+            ticker: "VTI", name: "VTI Divergent", type: "stock",
+            startDate: weeks.first!, endDate: weeks.last!,
+            dataPoints: weeks.count,
+            prices: zip(weeks, vtiPriceValues).map { HistoricalData.PricePoint(date: $0, value: $1) },
+            dividends: [
+                HistoricalData.DividendPoint(exDate: weeks[2], amount: vtiDivPerShare),
+                HistoricalData.DividendPoint(exDate: weeks[4], amount: vtiDivPerShare),
+            ]
+        )
+        let gldHist = HistoricalData(
+            ticker: "GLD", name: "GLD Divergent", type: "commodity",
+            startDate: weeks.first!, endDate: weeks.last!,
+            dataPoints: weeks.count,
+            prices: zip(weeks, gldPriceValues).map { HistoricalData.PricePoint(date: $0, value: $1) },
+            dividends: [
+                HistoricalData.DividendPoint(exDate: weeks[2], amount: gldDivPerShare),
+                HistoricalData.DividendPoint(exDate: weeks[4], amount: gldDivPerShare),
+            ]
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0.6; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0.4; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 10_000
+        config.inputMin = 100
+        config.inputMid = 100
+        config.inputMax = 100
+        config.targetAPY = 0.10
+        config.minProfitUSD = 50
+        config.cashAPY = 0
+        config.accumulate = true
+
+        let result = try runBacktestResult(
+            config: config,
+            historicalData: ["VTI": vtiHist, "GLD": gldHist]
+        ).get()
+
+        let qVTI = (100.0 * 0.6) / 200.0 // 0.3
+        let qGLD = (100.0 * 0.4) / 50.0  // 0.8
+        let blended = zip(vtiPriceValues, gldPriceValues).map { vti, gld in
+            qVTI * vti + qGLD * gld
+        }
+        // Blended prices: [100, 140, 140, 280, 280]
+        XCTAssertEqual(blended[0], 100.0, accuracy: 1e-9)
+        XCTAssertEqual(blended[1], 140.0, accuracy: 1e-9)
+        XCTAssertEqual(blended[3], 280.0, accuracy: 1e-9)
+
+        // Week 0: BUY $100 at blended 100 -> 1.0 unit
+        XCTAssertEqual(result.entries[0].action, .BUY)
+        XCTAssertEqual(result.entries[0].amount, 100.0, accuracy: 1e-6)
+        let units0 = 100.0 / blended[0]
+        XCTAssertEqual(
+            result.entries[0].equity,
+            (units0 * qVTI) * vtiPriceValues[0] + (units0 * qGLD) * gldPriceValues[0],
+            accuracy: 1e-6
+        )
+
+        // Week 1: equity before buy = 140 (gain $40 < minProfit $50), so BUY $100 at blended 140
+        XCTAssertEqual(result.entries[1].action, .BUY)
+        XCTAssertEqual(result.entries[1].amount, 100.0, accuracy: 1e-6)
+        let units1 = units0 + (100.0 / blended[1])
+        XCTAssertEqual(
+            result.entries[1].equity,
+            (units1 * qVTI) * vtiPriceValues[1] + (units1 * qGLD) * gldPriceValues[1],
+            accuracy: 1e-6
+        )
+
+        // Week 2: dividends paid on units1 constituent holdings before week-2 buy
+        let expectedDiv2 = (units1 * qVTI) * vtiDivPerShare + (units1 * qGLD) * gldDivPerShare
+        XCTAssertEqual(result.entries[2].dividend, expectedDiv2, accuracy: 1e-6)
+        XCTAssertEqual(result.entries[2].action, .BUY)
+        let units2 = units1 + (result.entries[2].amount / blended[2])
+        XCTAssertEqual(
+            result.entries[2].equity,
+            (units2 * qVTI) * vtiPriceValues[2] + (units2 * qGLD) * gldPriceValues[2],
+            accuracy: 1e-6
+        )
+
+        // Week 3: rally to blended 280 triggers partial SELL in Accumulate mode
+        XCTAssertEqual(result.entries[3].action, .SELL)
+        let sellAmount = result.entries[3].amount
+        XCTAssertGreaterThan(sellAmount, 0)
+        let preSellEquity = units2 * blended[3]
+        XCTAssertLessThan(sellAmount, preSellEquity)
+        let units3 = units2 - (sellAmount / blended[3])
+        XCTAssertEqual(
+            result.entries[3].equity,
+            (units3 * qVTI) * vtiPriceValues[3] + (units3 * qGLD) * gldPriceValues[3],
+            accuracy: 1e-6
+        )
+        XCTAssertEqual(result.entries[3].equity, preSellEquity - sellAmount, accuracy: 1e-6)
+
+        // Week 4: post-sell dividends match reduced constituent holdings
+        let expectedDiv4 = (units3 * qVTI) * vtiDivPerShare + (units3 * qGLD) * gldDivPerShare
+        XCTAssertEqual(result.entries[4].dividend, expectedDiv4, accuracy: 1e-6)
+        XCTAssertEqual(result.sumDividends, expectedDiv2 + expectedDiv4, accuracy: 1e-6)
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
     }
 
     // MARK: - Performance Benchmarks

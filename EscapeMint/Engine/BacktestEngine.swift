@@ -544,10 +544,11 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
                 totalInvested += buyAmount
                 costBasis += buyAmount
 
-                // Track equivalent shares per asset for dividends using buy-date prices
+                // Track equivalent shares per constituent in the synthetic fixed-basket index
+                // (1 index unit = 100 * weight / basePrice shares of each constituent)
                 for (ticker, weight) in normalizedAllocations {
-                    guard let buyPrice = priceLookups[ticker]?[pp.date], buyPrice > 0 else { continue }
-                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyAmount * weight) / buyPrice
+                    guard let basePrice = basePrices[ticker], basePrice > 0 else { continue }
+                    equivShares[ticker] = (equivShares[ticker] ?? 0) + (buyShares * 100.0 * weight) / basePrice
                 }
 
                 // Add this buy to the discount-factor accumulator
