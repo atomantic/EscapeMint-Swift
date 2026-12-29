@@ -2450,6 +2450,346 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(first.dateValue, parseISODate(first.date, fallback: .distantPast))
     }
 
+    // MARK: - BacktestEngine: Accounting & Liquidation Rules
+
+    func testRunBacktestAccumulateRetainsPositionAfterDollarRecovery() throws {
+        // Strong bull market where cumulative partial sells exceed totalInvested
+        // while substantial equity remains in the position.
+        let prices = (0..<80).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2022-01-01"),
+                value: 100.0 * pow(1.045, Double(i))
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "BTC", name: "BTC Bull", type: "crypto",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: []
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.10
+        config.inputMin = 100
+        config.inputMid = 150
+        config.inputMax = 200
+        config.minProfitUSD = 50
+        config.cashAPY = 0
+        config.accumulate = true
+
+        let result = try runBacktestResult(config: config, historicalData: ["BTC": hist]).get()
+
+        let recoveryEntry = try XCTUnwrap(
+            result.entries.first { $0.totalInvested > 0 && $0.totalExtracted >= $0.totalInvested },
+            "Expected Accumulate partial sells to eventually exceed totalInvested"
+        )
+        XCTAssertGreaterThan(
+            recoveryEntry.equity, 0,
+            "Remaining shares and equity must not be wiped out on dollar recovery"
+        )
+        XCTAssertGreaterThan(
+            recoveryEntry.invested, 0,
+            "Accumulate partial sell must retain active cost basis after dollar recovery"
+        )
+
+        let lastEntry = try XCTUnwrap(result.entries.last)
+        XCTAssertGreaterThan(lastEntry.equity, 0, "Position should remain open through end of bull run")
+        XCTAssertGreaterThan(lastEntry.invested, 0, "Cost basis should remain non-zero")
+
+        // Verify total portfolio value (equity + cash) never drops on a sell step in a rising market
+        for i in 1..<result.entries.count where result.entries[i].action == .SELL {
+            let prevTotal = result.entries[i - 1].equity + result.entries[i - 1].cash
+            let currTotal = result.entries[i].equity + result.entries[i].cash
+            XCTAssertGreaterThanOrEqual(
+                currTotal, prevTotal - FundMath.currencyTolerance,
+                "Sell on \(result.entries[i].date) must not wipe out equity without crediting cash"
+            )
+        }
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
+    func testRunBacktestNonReinvestCashCapAndPrincipalRecycling() throws {
+        // Part 1: Verify cashAvailable starts at initialCash (not 2x), and dividends/interest
+        // cannot be reinvested once initialCash is fully deployed.
+        let flatPrices = (0..<12).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0
+            )
+        }
+        let dividends = [2, 4, 6, 8].map { i in
+            HistoricalData.DividendPoint(exDate: dateByAddingWeeks(i, from: "2024-01-01"), amount: 20.0)
+        }
+        let flatHist = HistoricalData(
+            ticker: "VTI", name: "VTI Flat", type: "stock",
+            startDate: flatPrices.first!.date, endDate: flatPrices.last!.date,
+            dataPoints: flatPrices.count, prices: flatPrices, dividends: dividends
+        )
+
+        var flatConfig = BacktestConfig()
+        flatConfig.spxlPct = 0; flatConfig.vtiPct = 1.0; flatConfig.brgnxPct = 0
+        flatConfig.tqqqPct = 0; flatConfig.btcPct = 0; flatConfig.gldPct = 0; flatConfig.slvPct = 0
+        flatConfig.qqqPct = 0; flatConfig.soxxPct = 0; flatConfig.soxlPct = 0
+        flatConfig.initialCash = 300
+        flatConfig.inputMin = 100
+        flatConfig.inputMid = 150
+        flatConfig.inputMax = 200
+        flatConfig.targetAPY = 0.25
+        flatConfig.minProfitUSD = 500
+        flatConfig.cashAPY = 0.20
+        flatConfig.accumulate = true
+        flatConfig.reinvest = false
+
+        let flatResult = try runBacktestResult(config: flatConfig, historicalData: ["VTI": flatHist]).get()
+        XCTAssertEqual(flatResult.totalBuys, 3, "Should only deploy initialCash (3 x $100), not double-count or reinvest")
+        XCTAssertEqual(flatResult.totalInvested, 300, accuracy: 0.01)
+        XCTAssertGreaterThan(flatResult.sumDividends + flatResult.sumCashInterest, 0)
+        let flatLast = try XCTUnwrap(flatResult.entries.last)
+        XCTAssertEqual(flatLast.invested, 300, accuracy: 0.01)
+        XCTAssertGreaterThan(flatLast.cash, 0, "Dividends and interest remain in cash uninvested")
+
+        // Part 2: In Harvest mode with reinvest = false, profitable full liquidation sets costBasis = 0,
+        // recycling principal up to initialCash while keeping harvested profits out of future buys.
+        let cyclePrices = (0..<24).map { i -> HistoricalData.PricePoint in
+            let price: Double
+            if i < 6 {
+                price = 100.0 * pow(1.25, Double(i))
+            } else {
+                price = 250.0 // Flat after initial rally so subsequent buys stay below target
+            }
+            return HistoricalData.PricePoint(date: dateByAddingWeeks(i, from: "2024-01-01"), value: price)
+        }
+        let cycleHist = HistoricalData(
+            ticker: "VTI", name: "VTI Cycle", type: "stock",
+            startDate: cyclePrices.first!.date, endDate: cyclePrices.last!.date,
+            dataPoints: cyclePrices.count, prices: cyclePrices, dividends: []
+        )
+
+        var cycleConfig = flatConfig
+        cycleConfig.initialCash = 300
+        cycleConfig.inputMin = 100
+        cycleConfig.targetAPY = 0.10
+        cycleConfig.minProfitUSD = 50
+        cycleConfig.cashAPY = 0
+        cycleConfig.accumulate = false
+        cycleConfig.reinvest = false
+
+        let cycleResult = try runBacktestResult(config: cycleConfig, historicalData: ["VTI": cycleHist]).get()
+        let firstSellIndex = try XCTUnwrap(
+            cycleResult.entries.firstIndex { $0.action == .SELL },
+            "Expected a harvest sell during initial rally"
+        )
+        XCTAssertEqual(cycleResult.entries[firstSellIndex].invested, 0, accuracy: 0.01)
+        XCTAssertGreaterThan(
+            cycleResult.entries[firstSellIndex].cash, cycleConfig.initialCash,
+            "Harvest sell should realize profit above initialCash"
+        )
+
+        let postSellBuys = cycleResult.entries[(firstSellIndex + 1)...].filter { $0.action == .BUY }
+        XCTAssertGreaterThan(postSellBuys.count, 0, "Recycled principal must allow buying again after harvest")
+        for entry in cycleResult.entries {
+            XCTAssertLessThanOrEqual(
+                entry.invested, cycleConfig.initialCash + FundMath.currencyTolerance,
+                "Active cost basis on \(entry.date) must never exceed initialCash when reinvest is false"
+            )
+        }
+    }
+
+    func testRunBacktestDividendsUseBuyDatePrices() throws {
+        // Appreciating asset: week 0 price = 100, week 1 price = 200, week 2 price = 200.
+        // With inputMin = 100 and high target/minProfit so weeks 0 and 1 both buy $100:
+        //   Week 0 buy: $100 / $100 = 1.0 equiv share
+        //   Week 1 buy: $100 / $200 = 0.5 equiv share (less than week 0!)
+        //   Week 2 dividend of $10/share -> 1.5 * $10 = $15.0 (not 2.0 * $10 = $20.0).
+        let risingPrices = [
+            HistoricalData.PricePoint(date: dateByAddingWeeks(0, from: "2024-01-01"), value: 100.0),
+            HistoricalData.PricePoint(date: dateByAddingWeeks(1, from: "2024-01-01"), value: 200.0),
+            HistoricalData.PricePoint(date: dateByAddingWeeks(2, from: "2024-01-01"), value: 200.0),
+        ]
+        let exDate = risingPrices[2].date
+        let risingHist = HistoricalData(
+            ticker: "VTI", name: "VTI Rising", type: "stock",
+            startDate: risingPrices.first!.date, endDate: risingPrices.last!.date,
+            dataPoints: risingPrices.count, prices: risingPrices,
+            dividends: [HistoricalData.DividendPoint(exDate: exDate, amount: 10.0)]
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 1.0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 10_000
+        config.inputMin = 100
+        config.inputMid = 100
+        config.inputMax = 100
+        config.targetAPY = 5.0
+        config.minProfitUSD = 10_000
+        config.cashAPY = 0
+        config.accumulate = true
+
+        let risingResult = try runBacktestResult(config: config, historicalData: ["VTI": risingHist]).get()
+        XCTAssertEqual(risingResult.entries[0].action, .BUY)
+        XCTAssertEqual(risingResult.entries[1].action, .BUY)
+        XCTAssertEqual(risingResult.entries[2].dividend, 15.0, accuracy: 1e-6)
+        XCTAssertEqual(risingResult.sumDividends, 15.0, accuracy: 1e-6)
+
+        // Declining asset: week 0 price = 100 (1.0 share), week 1 price = 50 (2.0 shares) -> 3.0 * $10 = $30.0.
+        let dippingPrices = [
+            HistoricalData.PricePoint(date: dateByAddingWeeks(0, from: "2024-01-01"), value: 100.0),
+            HistoricalData.PricePoint(date: dateByAddingWeeks(1, from: "2024-01-01"), value: 50.0),
+            HistoricalData.PricePoint(date: dateByAddingWeeks(2, from: "2024-01-01"), value: 50.0),
+        ]
+        let dippingHist = HistoricalData(
+            ticker: "VTI", name: "VTI Dipping", type: "stock",
+            startDate: dippingPrices.first!.date, endDate: dippingPrices.last!.date,
+            dataPoints: dippingPrices.count, prices: dippingPrices,
+            dividends: [HistoricalData.DividendPoint(exDate: exDate, amount: 10.0)]
+        )
+
+        let dippingResult = try runBacktestResult(config: config, historicalData: ["VTI": dippingHist]).get()
+        XCTAssertEqual(dippingResult.entries[0].action, .BUY)
+        XCTAssertEqual(dippingResult.entries[1].action, .BUY)
+        XCTAssertEqual(dippingResult.entries[2].dividend, 30.0, accuracy: 1e-6)
+        XCTAssertEqual(dippingResult.sumDividends, 30.0, accuracy: 1e-6)
+
+        // Multi-asset fixed-basket allocation (50% VTI rising 100->200, 50% GLD dipping 100->50):
+        //   1 index unit holds 0.5 VTI + 0.5 GLD (base prices 100 each).
+        //   Week 0 blended price = 100 -> $100 buys 1.0 index unit (0.5 VTI, 0.5 GLD).
+        //   Week 1 blended price = 125 -> $100 buys 0.8 index unit (0.4 VTI, 0.4 GLD).
+        //   Total = 1.8 index units = 0.9 VTI + 0.9 GLD; equity = 0.9*200 + 0.9*50 = $225.
+        //   Week 2 dividends ($10/share each): 0.9*$10 + 0.9*$10 = $18.0.
+        var blendedConfig = config
+        blendedConfig.vtiPct = 0.5
+        blendedConfig.gldPct = 0.5
+        let blendedResult = try runBacktestResult(
+            config: blendedConfig,
+            historicalData: ["VTI": risingHist, "GLD": dippingHist]
+        ).get()
+        XCTAssertEqual(blendedResult.entries[0].equity, 100.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.entries[1].equity, 225.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.entries[2].dividend, 18.0, accuracy: 1e-6)
+        XCTAssertEqual(blendedResult.sumDividends, 18.0, accuracy: 1e-6)
+    }
+
+    func testRunBacktestDivergentMultiAssetConsistency() throws {
+        // Divergent 60/40 basket with unequal base prices (VTI base 200, GLD base 50):
+        //   1 synthetic index unit holds:
+        //     qVTI = 100 * 0.6 / 200 = 0.3 shares of VTI
+        //     qGLD = 100 * 0.4 / 50  = 0.8 shares of GLD
+        // Verify buys, dividends, equity valuation, partial sell, and post-sell dividend/equity
+        // all remain mutually consistent with the fixed-basket constituent holdings.
+        let weeks = (0..<5).map { dateByAddingWeeks($0, from: "2024-01-01") }
+        let vtiPriceValues = [200.0, 400.0, 400.0, 800.0, 800.0]
+        let gldPriceValues = [50.0, 25.0, 25.0, 50.0, 50.0]
+        let vtiDivPerShare = 12.0
+        let gldDivPerShare = 6.0
+
+        let vtiHist = HistoricalData(
+            ticker: "VTI", name: "VTI Divergent", type: "stock",
+            startDate: weeks.first!, endDate: weeks.last!,
+            dataPoints: weeks.count,
+            prices: zip(weeks, vtiPriceValues).map { HistoricalData.PricePoint(date: $0, value: $1) },
+            dividends: [
+                HistoricalData.DividendPoint(exDate: weeks[2], amount: vtiDivPerShare),
+                HistoricalData.DividendPoint(exDate: weeks[4], amount: vtiDivPerShare),
+            ]
+        )
+        let gldHist = HistoricalData(
+            ticker: "GLD", name: "GLD Divergent", type: "commodity",
+            startDate: weeks.first!, endDate: weeks.last!,
+            dataPoints: weeks.count,
+            prices: zip(weeks, gldPriceValues).map { HistoricalData.PricePoint(date: $0, value: $1) },
+            dividends: [
+                HistoricalData.DividendPoint(exDate: weeks[2], amount: gldDivPerShare),
+                HistoricalData.DividendPoint(exDate: weeks[4], amount: gldDivPerShare),
+            ]
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0.6; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0.4; config.slvPct = 0
+        config.qqqPct = 0; config.soxxPct = 0; config.soxlPct = 0
+        config.initialCash = 10_000
+        config.inputMin = 100
+        config.inputMid = 100
+        config.inputMax = 100
+        config.targetAPY = 0.10
+        config.minProfitUSD = 50
+        config.cashAPY = 0
+        config.accumulate = true
+
+        let result = try runBacktestResult(
+            config: config,
+            historicalData: ["VTI": vtiHist, "GLD": gldHist]
+        ).get()
+
+        let qVTI = (100.0 * 0.6) / 200.0 // 0.3
+        let qGLD = (100.0 * 0.4) / 50.0  // 0.8
+        let blended = zip(vtiPriceValues, gldPriceValues).map { vti, gld in
+            qVTI * vti + qGLD * gld
+        }
+        // Blended prices: [100, 140, 140, 280, 280]
+        XCTAssertEqual(blended[0], 100.0, accuracy: 1e-9)
+        XCTAssertEqual(blended[1], 140.0, accuracy: 1e-9)
+        XCTAssertEqual(blended[3], 280.0, accuracy: 1e-9)
+
+        // Week 0: BUY $100 at blended 100 -> 1.0 unit
+        XCTAssertEqual(result.entries[0].action, .BUY)
+        XCTAssertEqual(result.entries[0].amount, 100.0, accuracy: 1e-6)
+        let units0 = 100.0 / blended[0]
+        XCTAssertEqual(
+            result.entries[0].equity,
+            (units0 * qVTI) * vtiPriceValues[0] + (units0 * qGLD) * gldPriceValues[0],
+            accuracy: 1e-6
+        )
+
+        // Week 1: equity before buy = 140 (gain $40 < minProfit $50), so BUY $100 at blended 140
+        XCTAssertEqual(result.entries[1].action, .BUY)
+        XCTAssertEqual(result.entries[1].amount, 100.0, accuracy: 1e-6)
+        let units1 = units0 + (100.0 / blended[1])
+        XCTAssertEqual(
+            result.entries[1].equity,
+            (units1 * qVTI) * vtiPriceValues[1] + (units1 * qGLD) * gldPriceValues[1],
+            accuracy: 1e-6
+        )
+
+        // Week 2: dividends paid on units1 constituent holdings before week-2 buy
+        let expectedDiv2 = (units1 * qVTI) * vtiDivPerShare + (units1 * qGLD) * gldDivPerShare
+        XCTAssertEqual(result.entries[2].dividend, expectedDiv2, accuracy: 1e-6)
+        XCTAssertEqual(result.entries[2].action, .BUY)
+        let units2 = units1 + (result.entries[2].amount / blended[2])
+        XCTAssertEqual(
+            result.entries[2].equity,
+            (units2 * qVTI) * vtiPriceValues[2] + (units2 * qGLD) * gldPriceValues[2],
+            accuracy: 1e-6
+        )
+
+        // Week 3: rally to blended 280 triggers partial SELL in Accumulate mode
+        XCTAssertEqual(result.entries[3].action, .SELL)
+        let sellAmount = result.entries[3].amount
+        XCTAssertGreaterThan(sellAmount, 0)
+        let preSellEquity = units2 * blended[3]
+        XCTAssertLessThan(sellAmount, preSellEquity)
+        let units3 = units2 - (sellAmount / blended[3])
+        XCTAssertEqual(
+            result.entries[3].equity,
+            (units3 * qVTI) * vtiPriceValues[3] + (units3 * qGLD) * gldPriceValues[3],
+            accuracy: 1e-6
+        )
+        XCTAssertEqual(result.entries[3].equity, preSellEquity - sellAmount, accuracy: 1e-6)
+
+        // Week 4: post-sell dividends match reduced constituent holdings
+        let expectedDiv4 = (units3 * qVTI) * vtiDivPerShare + (units3 * qGLD) * gldDivPerShare
+        XCTAssertEqual(result.entries[4].dividend, expectedDiv4, accuracy: 1e-6)
+        XCTAssertEqual(result.sumDividends, expectedDiv2 + expectedDiv4, accuracy: 1e-6)
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
     // MARK: - Performance Benchmarks
 
     func testBenchmarkDaysBetween10k() {
