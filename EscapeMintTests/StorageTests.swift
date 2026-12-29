@@ -1599,6 +1599,109 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(diskFiles.count, fundCount * 2)
         XCTAssertTrue(diskFiles.filter { $0.hasSuffix(".stage") }.isEmpty)
     }
+
+    func testPrepareDirectoryImportStagesWithoutMutatingLiveFilesAndReportsSkippedItems() async throws {
+        let liveDir = tempDir.appending(path: "dir-preflight-live", directoryHint: .isDirectory)
+        let sourceDir = tempDir.appending(path: "dir-preflight-source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: liveDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+        let store = FundStore(fundsDirectory: liveDir)
+        let existing = FundData(
+            platform: "broker",
+            ticker: "existing",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        )
+        try await store.writeFund(existing)
+
+        // Write a valid update for existing, a valid new fund, an invalid TSV pair, and an orphan JSON.
+        let updatedCfg = FundConfig(fund_id: existing.id, fund_type: .stock, status: .active, target_apy: 0.25)
+        try JSONEncoder.pretty.encode(updatedCfg)
+            .write(to: sourceDir.appending(path: "\(existing.id).json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 500)]).utf8)
+            .write(to: sourceDir.appending(path: "\(existing.id).tsv", directoryHint: .notDirectory))
+
+        let newCfg = FundConfig(fund_id: "broker-new", fund_type: .stock, status: .active, target_apy: 0.15)
+        try JSONEncoder.pretty.encode(newCfg)
+            .write(to: sourceDir.appending(path: "broker-new.json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 250)]).utf8)
+            .write(to: sourceDir.appending(path: "broker-new.tsv", directoryHint: .notDirectory))
+
+        let badCfg = FundConfig(fund_id: "broker-bad", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(badCfg)
+            .write(to: sourceDir.appending(path: "broker-bad.json", directoryHint: .notDirectory))
+        try Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8)
+            .write(to: sourceDir.appending(path: "broker-bad.tsv", directoryHint: .notDirectory))
+
+        let orphanCfg = FundConfig(fund_id: "broker-orphan", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(orphanCfg)
+            .write(to: sourceDir.appending(path: "broker-orphan.json", directoryHint: .notDirectory))
+
+        // Preflight scan must not modify live files.
+        let prepared = try await store.prepareDirectoryImport(from: sourceDir)
+        XCTAssertEqual(prepared.sourceKind, .folder)
+        XCTAssertEqual(prepared.fundCount, 2)
+        XCTAssertEqual(prepared.skippedCount, 2)
+        XCTAssertEqual(Set(prepared.skippedItems.map(\.id)), ["broker-bad", "broker-orphan"])
+
+        let liveBeforeConfirm = await store.readFundById(existing.id)
+        XCTAssertEqual(liveBeforeConfirm?.entries.first?.value, 100, "Preflight scan must not overwrite live funds")
+        let newBeforeConfirm = await store.readFundById("broker-new")
+        XCTAssertNil(newBeforeConfirm)
+
+        // Merge commit writes valid pairs and preserves skipped items in result.
+        let mergeResult = try await store.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(mergeResult.importedCount, 2)
+        XCTAssertTrue(mergeResult.hasPartialFailures)
+        XCTAssertEqual(Set(mergeResult.skippedFundIDs), ["broker-bad", "broker-orphan"])
+
+        let liveAfterMerge = await store.readFundById(existing.id)
+        XCTAssertEqual(liveAfterMerge?.entries.first?.value, 500)
+        let newAfterMerge = await store.readFundById("broker-new")
+        XCTAssertEqual(newAfterMerge?.entries.first?.value, 250)
+
+        // Replace All commit removes funds not in the prepared folder and still reports skipped items.
+        try await store.writeFund(FundData(
+            platform: "broker",
+            ticker: "obsolete",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 999)]
+        ))
+        let replaceResult = try await store.replaceAllFundsWithResult(from: prepared)
+        XCTAssertEqual(replaceResult.importedCount, 2)
+        XCTAssertEqual(Set(replaceResult.skippedFundIDs), ["broker-bad", "broker-orphan"])
+        let obsoleteAfterReplace = await store.readFundById("broker-obsolete")
+        XCTAssertNil(obsoleteAfterReplace)
+    }
+
+    func testImportPreparedBackupWithResultReportsPartialWriteFailures() async throws {
+        let dir = tempDir.appending(path: "partial-write-target", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Block writing the second fund's TSV by creating a directory at that path.
+        let blockedTSV = dir.appending(path: "broker-second.tsv", directoryHint: .notDirectory)
+        try FileManager.default.createDirectory(at: blockedTSV, withIntermediateDirectories: true)
+
+        let cfg1 = try JSONEncoder.pretty.encode(FundConfig(fund_id: "broker-first", fund_type: .stock, status: .active))
+        let cfg2 = try JSONEncoder.pretty.encode(FundConfig(fund_id: "broker-second", fund_type: .stock, status: .active))
+        let tsv = Data(buildTSV([FundEntry(date: "2025-01-01", value: 100)]).utf8)
+        let prepared = PreparedBackupImport(
+            sourceURL: tempDir.appending(path: "backup.json", directoryHint: .notDirectory),
+            sourceKind: .backupJSON,
+            funds: [
+                StagedBackupFund(id: "broker-first", configData: cfg1, tsvData: tsv),
+                StagedBackupFund(id: "broker-second", configData: cfg2, tsvData: tsv),
+            ]
+        )
+
+        let store = FundStore(fundsDirectory: dir)
+        let result = try await store.importPreparedBackupWithResult(prepared)
+        XCTAssertEqual(result.importedCount, 1)
+        XCTAssertTrue(result.hasPartialFailures)
+        XCTAssertEqual(result.skippedFundIDs, ["broker-second"])
+        XCTAssertFalse(result.skippedFunds[0].reason.isEmpty)
+    }
 }
 
 // MARK: - Test Helpers

@@ -379,12 +379,12 @@ struct SettingsView: View {
             }
         }
 
-        Section("Import / Export") {
+        Section {
             Button {
                 importCoordinator.pickImport(mode: Self.dataImportPickerMode)
             } label: {
                 if importCoordinator.isCheckingBackup {
-                    dataActionProgressLabel("Checking backup…")
+                    dataActionProgressLabel(importCoordinator.checkingProgressTitle)
                 } else {
                     dataActionRowLabel(
                         title: Self.dataImportButtonTitle,
@@ -405,7 +405,17 @@ struct SettingsView: View {
                     isActive: activity.activeOperation == .exportBackup
                 )
             }
-            .disabled(isDataBusy)
+            .disabled(!Self.canExportBackup(
+                totalFundCount: statsRefresher.fundCount,
+                testFundCount: statsRefresher.testFundCount,
+                isDataBusy: isDataBusy
+            ))
+        } header: {
+            Text("Import / Export")
+        } footer: {
+            if statsRefresher.fundCount <= statsRefresher.testFundCount {
+                Text("At least one real fund is required to export a backup. Test funds are not included in backups.")
+            }
         }
 
         Section("Actions") {
@@ -499,6 +509,15 @@ struct SettingsView: View {
 
     static let dataImportPickerMode: PortfolioImportPickerMode = .backupOrFolder
     static let dataImportButtonTitle = "Import Backup or Folder"
+
+    /// Export requires at least one non-test fund so exported backups always pass restore validation.
+    nonisolated static func canExportBackup(
+        totalFundCount: Int,
+        testFundCount: Int,
+        isDataBusy: Bool
+    ) -> Bool {
+        !isDataBusy && max(0, totalFundCount - testFundCount) > 0
+    }
 
     /// Returns `true` when an error represents explicit user cancellation of a file picker.
     nonisolated static func isUserCancellation(_ error: Error) -> Bool {
