@@ -775,6 +775,13 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .accessibilityIdentifier("btn-reinvest")
             }
 
+            Text(draftConfig.reinvest
+                 ? "Re-invest harvested gains, dividends, and interest into future buys."
+                 : "Cap buys at initial cash minus invested cost; keep gains, dividends, and interest aside.")
+                .font(.caption2)
+                .foregroundStyle(.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+
             // Presets
             HStack(spacing: 6) {
                 Text("Presets").font(.caption2).foregroundStyle(.textMuted)
