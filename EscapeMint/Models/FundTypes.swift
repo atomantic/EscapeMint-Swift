@@ -253,7 +253,9 @@ struct FundSummary {
     var daysActive: Int { metrics.daysActive }
     var twfs: Double { metrics.timeWeightedFundSize }
     var realizedAPY: Double { metrics.realizedAPY }
-    var liquidGain: Double { metrics.unrealizedGains + metrics.realizedGains }
+    var liquidGain: Double {
+        fund.config.fund_type == .derivatives ? state.gainUsd : metrics.unrealizedGains + metrics.realizedGains
+    }
     var liquidAPY: Double { metrics.liquidAPY }
     var unrealizedGains: Double { metrics.unrealizedGains }
     var projectedAnnualReturn: Double { metrics.projectedAnnualReturn }

@@ -55,27 +55,61 @@ struct ActiveFundStateCard: View {
     let summary: FundSummary
     var dollarDecimals: Int = 2
 
-    var body: some View {
-        let d = dollarDecimals
+    struct DisplayLabels: Equatable, Sendable {
+        let basisLabel: String
+        let valueLabel: String
+        let cashLabel: String
+    }
+
+    nonisolated static func labels(for fundType: FundType?) -> DisplayLabels {
+        if fundType == .derivatives {
+            return DisplayLabels(
+                basisLabel: "Cost Basis",
+                valueLabel: "Equity",
+                cashLabel: "Margin Balance"
+            )
+        }
+        return DisplayLabels(
+            basisLabel: "Invested",
+            valueLabel: "Asset Value",
+            cashLabel: "Cash"
+        )
+    }
+
+    nonisolated static func cashAmount(for summary: FundSummary) -> Double? {
+        if summary.fund.config.fund_type == .derivatives {
+            return summary.metrics.fundSize
+        }
         // In-fund cash only. For manage_cash=false funds the fund holds no cash —
         // platform cash is shown in the header chip, not here.
-        let manageCash = summary.fund.config.managesOwnCash
+        guard summary.fund.config.managesOwnCash else { return nil }
+        return summary.metrics.cash
+    }
+
+    nonisolated static func realizedColor(for realizedGainsUsd: Double) -> Color {
+        realizedGainsUsd == 0 ? .textPrimary : Color.gain(realizedGainsUsd)
+    }
+
+    var body: some View {
+        let d = dollarDecimals
+        let labels = Self.labels(for: summary.fund.config.fund_type)
+        let cashAmount = Self.cashAmount(for: summary)
         StateCardContainer {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
                 GridRow {
-                    StatBox(label: "Invested", value: formatCurrencyFull(state.startInputUsd, decimals: d), showCard: false)
+                    StatBox(label: labels.basisLabel, value: formatCurrencyFull(state.startInputUsd, decimals: d), showCard: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    StatBox(label: "Asset Value", value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
+                    StatBox(label: labels.valueLabel, value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 GridRow {
                     StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false, trend: MetricTrend.forValue(summary.unrealizedGains))
-                    if manageCash {
-                        StatBox(label: "Cash", value: formatCurrencyFull(summary.metrics.cash, decimals: d), showCard: false)
+                    if let cashAmount {
+                        StatBox(label: labels.cashLabel, value: formatCurrencyFull(cashAmount, decimals: d), showCard: false)
                     }
                 }
                 GridRow {
-                    StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: state.realizedGainsUsd > 0 ? .mint : .textPrimary, showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
+                    StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: Self.realizedColor(for: state.realizedGainsUsd), showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
                     StatBox(label: "Realized APY", value: formatPercentSigned(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.realizedAPY))
                 }
                 GridRow {
@@ -394,6 +428,9 @@ struct DerivativesPLChart: View {
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
 
+    nonisolated static let primarySeriesLabel = "Liquid"
+    nonisolated static let secondarySeriesLabel = "Captured"
+
     var body: some View {
         let dd = dollarDecimals
         DualSeriesChartCard(
@@ -408,8 +445,8 @@ struct DerivativesPLChart: View {
             dataVersion: dataVersion,
             bounds: bounds,
             points: points,
-            primary: DualSeriesSpec(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidPL),
-            secondary: DualSeriesSpec(label: "Realized", color: .mint, style: .dashed, value: \.capturedProfit),
+            primary: DualSeriesSpec(label: Self.primarySeriesLabel, color: .chartOrange, style: .solid, value: \.liquidPL),
+            secondary: DualSeriesSpec(label: Self.secondarySeriesLabel, color: .mint, style: .dashed, value: \.capturedProfit),
             formatValue: { formatCurrency($0, decimals: dd) }
         )
     }
