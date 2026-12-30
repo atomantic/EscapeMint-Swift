@@ -127,7 +127,7 @@ struct FundCardView: View {
 
             if showInstruments, fund.config.status != .closed {
                 if fund.config.fund_type != .derivatives, fund.entries.count >= 2 {
-                    HStack(spacing: 12) {
+                    AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 12, verticalSpacing: 4) {
                         Text("\(summary.isCash ? "Balance" : "Value") · last \(min(24, fund.entries.count)) entries")
                             .font(.caption2).foregroundStyle(.textSecondary)
                             .accessibilityHidden(true)

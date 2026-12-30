@@ -269,6 +269,7 @@ struct DashboardView: View, SizeClassAware {
     #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var tableColumnScaleMetric: CGFloat = 100
+    @ScaledMetric(relativeTo: .callout) private var chartsToggleMinWidth: CGFloat = 110
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -739,7 +740,7 @@ struct DashboardView: View, SizeClassAware {
     private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
-            if isWide {
+            if isWide && !typeSize.isAccessibilitySize {
                 // iPad: pie charts in a row (only when there are active funds)
                 if hasActive {
                     HStack(alignment: .top, spacing: 8) {
@@ -829,7 +830,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 .toggleStyle(.switch)
                 .tint(.mint)
-                .frame(width: compact ? nil : 110)
+                .frame(minWidth: compact ? nil : chartsToggleMinWidth)
                 .help("Show charts")
                 .accessibilityLabel("Show charts")
             }
@@ -875,7 +876,7 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private var metricsGrid: some View {
         let descriptors = dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
-        CardGrid(minimumWidth: 148, spacing: 10, maxColumns: typeSize.isAccessibilitySize ? 1 : .max) {
+        CardGrid(minimumWidth: 148, spacing: 10) {
             ForEach(descriptors.dropFirst(showInstruments ? 2 : 0)) { metric in
                 MetricCard(
                     label: metric.label,
@@ -1043,7 +1044,7 @@ struct DashboardView: View, SizeClassAware {
                             }
                         }
                         #else
-                        if isWide {
+                        if isWide && !typeSize.isAccessibilitySize {
                             LazyVGrid(columns: [.init(.flexible(), spacing: 10), .init(.flexible(), spacing: 10)], spacing: 10) {
                                 ForEach(platformFunds, id: \.fund.id) { summary in
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {

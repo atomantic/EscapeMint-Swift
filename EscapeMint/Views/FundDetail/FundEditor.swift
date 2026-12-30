@@ -80,6 +80,9 @@ struct FundEditorForm<Content: View>: View {
     let canSave: Bool
     let isDirty: Bool
     @State private var showDiscardConfirm = false
+    #if os(macOS)
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
     private var dismiss = DismissFundEditor()
     let save: () -> Void
     @ViewBuilder let content: () -> Content
@@ -110,7 +113,7 @@ struct FundEditorForm<Content: View>: View {
             HStack(spacing: 12) {
                 Text(title)
                     .font(.title3.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 cancelButton.keyboardShortcut(.cancelAction)

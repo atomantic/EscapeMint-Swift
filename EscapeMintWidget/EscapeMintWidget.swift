@@ -320,6 +320,7 @@ struct MediumWidgetView: View {
 
 struct LargeWidgetView: View {
     let entry: PortfolioEntry
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -359,7 +360,8 @@ struct LargeWidgetView: View {
 
                     Divider()
 
-                    ForEach(Array(entry.topFunds.prefix(7).enumerated()), id: \.offset) { _, fund in
+                    let rowLimit = WidgetLayoutBudget.largeRowLimit(for: dynamicTypeSize)
+                    ForEach(Array(entry.topFunds.prefix(rowLimit).enumerated()), id: \.offset) { _, fund in
                         widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 1) {

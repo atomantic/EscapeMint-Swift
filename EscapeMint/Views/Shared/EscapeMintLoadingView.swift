@@ -299,6 +299,7 @@ private struct LoadingStatusPanel: View {
 
 private struct MarketLoadingGraphic: View {
     let time: TimeInterval
+    @ScaledMetric(relativeTo: .caption2) private var tickerTapeHeight: CGFloat = 24
 
     var body: some View {
         ZStack {
@@ -311,16 +312,16 @@ private struct MarketLoadingGraphic: View {
 
             GeometryReader { proxy in
                 let size = proxy.size
-                let chartHeight = size.height - 62
+                let chartHeight = max(20, size.height - (tickerTapeHeight + 38))
                 ZStack(alignment: .bottomLeading) {
                     gridLines
                     candleStrip(height: chartHeight)
                         .frame(height: chartHeight, alignment: .bottom)
                         .padding(.horizontal, 22)
-                        .padding(.bottom, 36)
+                        .padding(.bottom, tickerTapeHeight + 12)
                     signalPath(size: size)
                     tickerTape(time: time)
-                        .frame(height: 24)
+                        .frame(height: tickerTapeHeight)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
