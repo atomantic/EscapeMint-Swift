@@ -1953,6 +1953,56 @@ final class OnboardingAndImportTests: XCTestCase {
 
         let outcome = try await exportTask.value
         XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "locked export must not publish sensitive backup file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportCancellationDuringBackgroundWritePreventsDestinationWriteAndCleansUp() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-cancel-write-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-cancel-write.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[\"secret\"]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "cancel-during-write.json", directoryHint: .notDirectory)
+
+        let writeStarted = ImportGate()
+        let writeRelease = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    await writeStarted.open()
+                    await writeRelease.wait()
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await writeStarted.wait()
+        exportTask.cancel()
+        await writeRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "cancelled export must not publish sensitive backup file at destinationURL"
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 

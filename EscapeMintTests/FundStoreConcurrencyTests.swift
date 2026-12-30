@@ -625,4 +625,273 @@ final class FundStoreConcurrencyTests: XCTestCase {
             XCTContext.runActivity(named: summary) { _ in }
         }
     }
+
+    /// Holds `exportToBackupJSON()` during its off-actor snapshot scan (between config
+    /// listing and history reading) and proves concurrent actor reads complete without
+    /// blocking on the scan.
+    func testExportToBackupJSONHoldsSnapshotScanWithoutBlockingConcurrentActorReads() async throws {
+        actor ScanGate {
+            private var entered = false
+            private var released = false
+            private var enteredWaiter: CheckedContinuation<Void, Never>?
+            private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+            func pause() async {
+                entered = true
+                enteredWaiter?.resume()
+                enteredWaiter = nil
+                guard !released else { return }
+                await withCheckedContinuation { releaseWaiter = $0 }
+            }
+
+            func waitUntilEntered() async {
+                guard !entered else { return }
+                await withCheckedContinuation { enteredWaiter = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+        }
+
+        let fundCount = 8
+        var fundIds: [String] = []
+        for i in 0..<fundCount {
+            let id = try await makeFund(tag: "scanhold\(i)")
+            try await store.appendEntry(fundId: id, entry: Self.makeEntry(i))
+            fundIds.append(id)
+        }
+
+        let gate = ScanGate()
+        let storeRef = store
+        await store.setOnBackupExportScan {
+            await gate.pause()
+        }
+        defer {
+            Task {
+                await gate.release()
+                await storeRef.setOnBackupExportScan(nil)
+            }
+        }
+
+        let exportTask = Task {
+            try await storeRef.exportToBackupJSON()
+        }
+
+        await gate.waitUntilEntered()
+        // While the off-actor snapshot scan is held between listing configs and reading
+        // histories, actor-isolated reads must complete immediately without blocking.
+        let loaded = await store.readFundById(fundIds[0])
+        XCTAssertEqual(loaded?.entries.count, 1)
+
+        await gate.release()
+        let backupURL = try await exportTask.value
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await store.setOnBackupExportScan(nil)
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(decoded.funds.count, fundCount)
+    }
+
+    /// Holds `exportToBackupJSON()` during its snapshot scan while an actor mutation
+    /// updates both config and history, proving the mutation-generation fence retries
+    /// rather than exporting a mixed snapshot (earlier config + later history).
+    func testExportToBackupJSONRetriesOnConcurrentMutationDuringSnapshotScanWithoutMixedSnapshot() async throws {
+        let platform = "scanmut-\(UUID().uuidString.prefix(8).lowercased())"
+        let fund = FundData(
+            platform: platform,
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.15),
+            entries: [Self.makeEntry(1)]
+        )
+        try await store.writeFund(fund)
+        let fundId = fund.id
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            try? await storeRef.deleteFund(id: fundId)
+        }
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await store.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            let updatedConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.45)
+            _ = try? await storeRef.updateConfig(fundId: fundId, config: updatedConfig)
+            try? await storeRef.appendEntry(fundId: fundId, entry: Self.makeEntry(2))
+        }
+        defer {
+            Task { await storeRef.setOnBackupExportScan(nil) }
+        }
+
+        let backupURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await store.setOnBackupExportScan(nil)
+
+        XCTAssertGreaterThanOrEqual(
+            scanAttempts.withLock { $0 },
+            2,
+            "exportToBackupJSON must retry its scan when a concurrent mutation bumps the fence"
+        )
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        let exported = try XCTUnwrap(decoded.funds.first { $0.id == fundId })
+        XCTAssertEqual(exported.config.target_apy, 0.45, "exported config must match post-mutation state")
+        XCTAssertEqual(exported.entries.count, 2, "exported entries must match post-mutation state")
+    }
+
+    /// Holds `exportToBackupJSON()` during its snapshot scan while `renameFund` moves
+    /// a fund to a new ID, proving the fence retries and exports the renamed fund
+    /// without omitting it or throwing a spurious `incompletePortfolio` error.
+    func testExportToBackupJSONRetriesOnConcurrentRenameDuringSnapshotScanWithoutOmittingFund() async throws {
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let fundA = FundData(
+            platform: "scanrena\(suffix)",
+            ticker: "vti",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(10)]
+        )
+        let fundB = FundData(
+            platform: "scanrenb\(suffix)",
+            ticker: "vxus",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(20)]
+        )
+        let renamedFundA = FundData(
+            platform: "scanrenc\(suffix)",
+            ticker: "vti",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(10)]
+        )
+        try await store.writeFunds([fundA, fundB])
+        let oldId = fundA.id
+        let keepId = fundB.id
+        let newId = renamedFundA.id
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            try? await storeRef.deleteFund(id: oldId)
+            try? await storeRef.deleteFund(id: keepId)
+            try? await storeRef.deleteFund(id: newId)
+        }
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await store.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            try? await storeRef.renameFund(from: oldId, to: renamedFundA)
+        }
+        defer {
+            Task { await storeRef.setOnBackupExportScan(nil) }
+        }
+
+        let backupURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await store.setOnBackupExportScan(nil)
+
+        XCTAssertGreaterThanOrEqual(scanAttempts.withLock { $0 }, 2)
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(Set(decoded.funds.map(\.id)), Set([keepId, newId]))
+        XCTAssertTrue(decoded.funds.allSatisfy { $0.entries.count == 1 })
+    }
+
+    /// Holds `exportToBackupJSON()` during its snapshot scan while `retryICloudIfNeeded()`
+    /// switches `fundsDirectory` from local fallback to iCloud, proving the scan pins the
+    /// root and retries cleanly against the new iCloud directory without mixing roots.
+    func testExportToBackupJSONRetriesOnICloudRootSwitchDuringSnapshotScan() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-icloud-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let localDocuments = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
+        let localFundsDir = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let iCloudRoot = root.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let iCloudFundsDir = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: localFundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: iCloudFundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localSeedStore = FundStore(fundsDirectory: localFundsDir)
+        try await localSeedStore.writeFund(FundData(
+            platform: "localonly",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(1)]
+        ))
+
+        let cloudSeedStore = FundStore(fundsDirectory: iCloudFundsDir)
+        try await cloudSeedStore.writeFunds([
+            FundData(
+                platform: "cloudone",
+                ticker: "btc",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [Self.makeEntry(2)]
+            ),
+            FundData(
+                platform: "cloudtwo",
+                ticker: "eth",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [Self.makeEntry(3)]
+            ),
+        ])
+
+        let cloudURLBox = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let switchingStore = FundStore(
+            fileManager: BackupScanICloudFileManager(localDocuments: localDocuments),
+            skipICloud: false,
+            ubiquityURLProvider: { cloudURLBox.withLock { $0 } }
+        )
+        await switchingStore.resolveStorageLocation()
+        XCTAssertFalse(switchingStore.isICloud)
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await switchingStore.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            cloudURLBox.withLock { $0 = iCloudRoot }
+            _ = await switchingStore.retryICloudIfNeeded(maxAttempts: 1, delay: .zero)
+        }
+        defer {
+            Task { await switchingStore.setOnBackupExportScan(nil) }
+        }
+
+        let backupURL = try await switchingStore.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await switchingStore.setOnBackupExportScan(nil)
+
+        XCTAssertTrue(switchingStore.isICloud)
+        XCTAssertGreaterThanOrEqual(scanAttempts.withLock { $0 }, 2)
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(Set(decoded.funds.map(\.id)), Set(["cloudone-btc", "cloudtwo-eth"]))
+    }
+}
+
+private final class BackupScanICloudFileManager: FileManager {
+    private let localDocuments: URL
+
+    init(localDocuments: URL) {
+        self.localDocuments = localDocuments
+        super.init()
+        try? FileManager.default.createDirectory(at: localDocuments, withIntermediateDirectories: true)
+    }
+
+    override var ubiquityIdentityToken: (any NSCoding & NSCopying & NSObjectProtocol)? {
+        NSString(string: "test-icloud-token")
+    }
+
+    override func urls(
+        for directory: FileManager.SearchPathDirectory,
+        in domainMask: FileManager.SearchPathDomainMask
+    ) -> [URL] {
+        if directory == .documentDirectory {
+            return [localDocuments]
+        }
+        return super.urls(for: directory, in: domainMask)
+    }
 }

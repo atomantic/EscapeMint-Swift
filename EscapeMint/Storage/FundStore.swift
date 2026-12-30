@@ -494,6 +494,12 @@ actor FundStore {
     struct DirectoryState: Sendable {
         var fundsDirectory: URL
         var isICloud: Bool
+        var mutationGeneration: UInt64 = 0
+        var activeMutations: Int = 0
+    }
+    private struct ScanFence: Equatable, Sendable {
+        let fundsDirectory: URL
+        let mutationGeneration: UInt64
     }
     private nonisolated let stateLock: OSAllocatedUnfairLock<DirectoryState>
 
@@ -502,6 +508,42 @@ actor FundStore {
     }
     nonisolated var isICloud: Bool {
         stateLock.withLock { $0.isICloud }
+    }
+
+    private func withStorageMutation<T>(_ body: () throws -> T) rethrows -> T {
+        stateLock.withLock {
+            $0.activeMutations += 1
+            $0.mutationGeneration &+= 1
+        }
+        defer {
+            stateLock.withLock {
+                $0.activeMutations -= 1
+                $0.mutationGeneration &+= 1
+            }
+        }
+        return try body()
+    }
+
+    private func captureStableScanFence() -> ScanFence {
+        resolveStorageLocation()
+        return stateLock.withLock {
+            ScanFence(fundsDirectory: $0.fundsDirectory, mutationGeneration: $0.mutationGeneration)
+        }
+    }
+
+    private nonisolated func currentScanFenceIfQuiescent() -> ScanFence? {
+        stateLock.withLock { state in
+            guard state.activeMutations == 0 else { return nil }
+            return ScanFence(fundsDirectory: state.fundsDirectory, mutationGeneration: state.mutationGeneration)
+        }
+    }
+
+    private nonisolated func isScanFenceValid(_ fence: ScanFence) -> Bool {
+        stateLock.withLock { state in
+            state.activeMutations == 0
+                && state.fundsDirectory == fence.fundsDirectory
+                && state.mutationGeneration == fence.mutationGeneration
+        }
     }
     nonisolated static var shouldUseLocalStorageOnly: Bool {
         let args = CommandLine.arguments
@@ -688,7 +730,11 @@ actor FundStore {
             skipICloud: skipICloud,
             ubiquityURLProvider: ubiquityURLProvider
         )
-        stateLock.withLock { $0 = state }
+        stateLock.withLock { current in
+            current.fundsDirectory = state.fundsDirectory
+            current.isICloud = state.isICloud
+            current.mutationGeneration &+= 1
+        }
         hasResolvedStorage = true
     }
 
@@ -724,7 +770,9 @@ actor FundStore {
             }
             Self.logger.info("☁️ iCloud recovered on attempt \(attempt)")
             stateLock.withLock { state in
-                state = DirectoryState(fundsDirectory: funds, isICloud: true)
+                state.fundsDirectory = funds
+                state.isICloud = true
+                state.mutationGeneration &+= 1
             }
             return true
         }
@@ -779,6 +827,16 @@ actor FundStore {
 
     func setOnStatsScanSuspend(_ hook: (@Sendable () async -> Void)?) {
         statsScanSuspendHookLock.withLock { $0 = hook }
+    }
+
+    /// Test-only async hook invoked during the off-actor snapshot scan of
+    /// `exportToBackupJSON()` (after listing configs, before reading histories) so
+    /// concurrency tests can deterministically hold the scan while verifying
+    /// concurrent actor responsiveness, mutations, renames, or iCloud root switches.
+    private nonisolated let backupExportScanHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnBackupExportScan(_ hook: (@Sendable () async -> Void)?) {
+        backupExportScanHookLock.withLock { $0 = hook }
     }
 
     /// Test-only synchronous hook invoked inside the detached encode/write phase of
@@ -1844,13 +1902,14 @@ actor FundStore {
     /// so concurrent actor writes do not block behind a full directory scan.
     nonisolated func readFundDirectory() async throws -> FundDirectorySnapshot {
         await resolveStorageLocation()
+        let dir = fundsDirectory
         let listing = try await Task.detached(priority: .userInitiated) {
-            try self.readAllFundConfigs()
+            try self.readAllFundConfigs(in: dir)
         }.value
         return await Self.scanDirectory(
             listing,
             maxConcurrency: Self.maxConcurrentDirectoryReads,
-            readEntries: { self.readFundEntries(id: $0) }
+            readEntries: { self.readFundEntries(id: $0, in: dir) }
         )
     }
 
@@ -1971,6 +2030,16 @@ actor FundStore {
             }
             return (jsonURL, tsvURL)
         }
+        stateLock.withLock {
+            $0.activeMutations += 1
+            $0.mutationGeneration &+= 1
+        }
+        defer {
+            stateLock.withLock {
+                $0.activeMutations -= 1
+                $0.mutationGeneration &+= 1
+            }
+        }
         // Delete all existing funds.
         if fm.fileExists(atPath: dir.path(percentEncoded: false)) {
             for file in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
@@ -1991,8 +2060,12 @@ actor FundStore {
     /// not downloaded yet) or can't be decoded, so callers never mistake an unreadable
     /// history for an empty one (#157). `[]` means a readable header-only file.
     nonisolated func readFundEntries(id: String) -> [FundEntry]? {
+        readFundEntries(id: id, in: fundsDirectory)
+    }
+
+    private nonisolated func readFundEntries(id: String, in dir: URL) -> [FundEntry]? {
         guard Self.isSafeFundID(id) else { return nil }
-        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+        let tsvURL = dir.appending(path: "\(id).tsv", directoryHint: .notDirectory)
         guard let content = try? String(contentsOf: tsvURL, encoding: .utf8) else { return nil }
         return readableTSV(content)
     }
@@ -2093,50 +2166,52 @@ actor FundStore {
     /// intermediate temporary files inside `fundsDirectory`. Preserves iCloud placeholder
     /// checks, prior-bytes capture, atomic live writes, rollback, and file protection.
     private func replaceValidatedFundPair(id: String, configData: Data, tsvData: Data) throws {
-        try requireSafeFundID(id)
-        let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
-        let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
-        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
-            throw Self.incompletePortfolio
-        }
-        // Absence is a valid "new pair" state; unreadable existing data is not.
-        // Capture both prior files before touching either live member.
-        let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
-            try Data(contentsOf: configURL)
-        } else {
-            nil
-        }
-        let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
-            try Data(contentsOf: tsvURL)
-        } else {
-            nil
-        }
-
-        defer {
-            // Rollback writes also replace file objects and must retain protection.
-            applyCompleteProtection(to: configURL)
-            applyCompleteProtection(to: tsvURL)
-        }
-
-        pairCommitStats.livePairCommits += 1
-        do {
-            try configData.write(to: configURL, options: .atomic)
-            pairCommitStats.liveFileWrites += 1
-            try tsvData.write(to: tsvURL, options: .atomic)
-            pairCommitStats.liveFileWrites += 1
-        } catch {
-            // Best-effort rollback is still preferable to leaving a known partial
-            // update. If rollback itself fails, report that explicitly rather than
-            // pretending the prior pair survived.
-            do {
-                if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
-                if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
-                else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
-            } catch {
-                throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
+        try withStorageMutation {
+            try requireSafeFundID(id)
+            let configURL = fundsDirectory.appending(path: "\(id).json", directoryHint: .notDirectory)
+            let tsvURL = fundsDirectory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+            guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
+                throw Self.incompletePortfolio
             }
-            throw error
+            // Absence is a valid "new pair" state; unreadable existing data is not.
+            // Capture both prior files before touching either live member.
+            let oldConfig: Data? = if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
+                try Data(contentsOf: configURL)
+            } else {
+                nil
+            }
+            let oldTSV: Data? = if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
+                try Data(contentsOf: tsvURL)
+            } else {
+                nil
+            }
+
+            defer {
+                // Rollback writes also replace file objects and must retain protection.
+                applyCompleteProtection(to: configURL)
+                applyCompleteProtection(to: tsvURL)
+            }
+
+            pairCommitStats.livePairCommits += 1
+            do {
+                try configData.write(to: configURL, options: .atomic)
+                pairCommitStats.liveFileWrites += 1
+                try tsvData.write(to: tsvURL, options: .atomic)
+                pairCommitStats.liveFileWrites += 1
+            } catch {
+                // Best-effort rollback is still preferable to leaving a known partial
+                // update. If rollback itself fails, report that explicitly rather than
+                // pretending the prior pair survived.
+                do {
+                    if let oldConfig { try oldConfig.write(to: configURL, options: .atomic) }
+                    else if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) { try fileManager.removeItem(at: configURL) }
+                    if let oldTSV { try oldTSV.write(to: tsvURL, options: .atomic) }
+                    else if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) { try fileManager.removeItem(at: tsvURL) }
+                } catch {
+                    throw NSError(domain: "FundStore", code: 4, userInfo: [NSLocalizedDescriptionKey: "Fund update failed and rollback could not be completed: \(error.localizedDescription)"])
+                }
+                throw error
+            }
         }
     }
 
@@ -2166,17 +2241,19 @@ actor FundStore {
     /// just the asset while its cash fund has yet to be persisted.
     func writeFunds(_ funds: [FundData]) throws {
         resolveStorageLocation()
-        // A synced pair can arrive after creation was validated in the UI.
-        // Check every destination before writing either the asset or its cash fund.
-        for fund in funds {
-            try requireNoFundFiles(id: fund.id)
+        try withStorageMutation {
+            // A synced pair can arrive after creation was validated in the UI.
+            // Check every destination before writing either the asset or its cash fund.
+            for fund in funds {
+                try requireNoFundFiles(id: fund.id)
+            }
+            var firstError: (any Error)?
+            for fund in funds {
+                do { try writeFund(fund, allowClearingEntries: false) }
+                catch { if firstError == nil { firstError = error } }
+            }
+            if let firstError { throw firstError }
         }
-        var firstError: (any Error)?
-        for fund in funds {
-            do { try writeFund(fund, allowClearingEntries: false) }
-            catch { if firstError == nil { firstError = error } }
-        }
-        if let firstError { throw firstError }
     }
 
     /// Refuse an ID whose pair, or an iCloud placeholder for it, is already there.
@@ -2203,19 +2280,21 @@ actor FundStore {
         removeSyncedCopy shouldRemoveSyncedCopy: Bool
     ) throws {
         resolveStorageLocation()
-        try requireSafeFundID(oldId)
-        if oldId != newFund.id {
-            try requireNoFundFiles(id: newFund.id)
-        }
-        // A rename never clears history: the empty-entries guard in `writeFund`
-        // refuses to replace a non-empty or unreadable TSV with a header-only file.
-        try writeFund(newFund, allowClearingEntries: false)
-        if oldId != newFund.id {
-            try deleteFund(
-                id: oldId,
-                removeLocalCopy: shouldRemoveLocalCopy,
-                removeSyncedCopy: shouldRemoveSyncedCopy
-            )
+        try withStorageMutation {
+            try requireSafeFundID(oldId)
+            if oldId != newFund.id {
+                try requireNoFundFiles(id: newFund.id)
+            }
+            // A rename never clears history: the empty-entries guard in `writeFund`
+            // refuses to replace a non-empty or unreadable TSV with a header-only file.
+            try writeFund(newFund, allowClearingEntries: false)
+            if oldId != newFund.id {
+                try deleteFund(
+                    id: oldId,
+                    removeLocalCopy: shouldRemoveLocalCopy,
+                    removeSyncedCopy: shouldRemoveSyncedCopy
+                )
+            }
         }
     }
 
@@ -2225,42 +2304,44 @@ actor FundStore {
     /// can be retried instead of leaving the platform split across two names.
     func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
         resolveStorageLocation()
-        // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
-        var originals: [URL: Data?] = [:]
-        var removedIds: [String] = []
-        do {
-            for edit in edits {
-                for id in [edit.oldId, edit.newFund.id] {
-                    try requireSafeFundID(id)
-                    for ext in ["json", "tsv"] {
-                        let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
-                        guard originals[url] == nil else { continue }
-                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
-                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+        try withStorageMutation {
+            // Captured pair by pair, so a rollback never touches a fund the batch didn't reach.
+            var originals: [URL: Data?] = [:]
+            var removedIds: [String] = []
+            do {
+                for edit in edits {
+                    for id in [edit.oldId, edit.newFund.id] {
+                        try requireSafeFundID(id)
+                        for ext in ["json", "tsv"] {
+                            let url = fundsDirectory.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                            guard originals[url] == nil else { continue }
+                            let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                            originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                        }
+                    }
+                    try renameFund(from: edit.oldId, to: edit.newFund, removeLocalCopy: false, removeSyncedCopy: false)
+                    if edit.oldId != edit.newFund.id {
+                        removedIds.append(edit.oldId)
                     }
                 }
-                try renameFund(from: edit.oldId, to: edit.newFund, removeLocalCopy: false, removeSyncedCopy: false)
-                if edit.oldId != edit.newFund.id {
-                    removedIds.append(edit.oldId)
+                if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+                    for id in removedIds {
+                        for ext in ["json", "tsv"] {
+                            let url = localFunds.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
+                            guard originals[url] == nil else { continue }
+                            let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
+                            originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
+                        }
+                        try deleteFundFiles(id: id, in: localFunds)
+                    }
                 }
+            } catch {
+                restoreFiles(originals)
+                throw error
             }
             if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-                for id in removedIds {
-                    for ext in ["json", "tsv"] {
-                        let url = localFunds.appending(path: "\(id).\(ext)", directoryHint: .notDirectory)
-                        guard originals[url] == nil else { continue }
-                        let exists = fileManager.fileExists(atPath: url.path(percentEncoded: false))
-                        originals[url] = .some(exists ? try Data(contentsOf: url) : nil)
-                    }
-                    try deleteFundFiles(id: id, in: localFunds)
-                }
+                removeSyncedCopies(ids: removedIds)
             }
-        } catch {
-            restoreFiles(originals)
-            throw error
-        }
-        if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-            removeSyncedCopies(ids: removedIds)
         }
     }
 
@@ -2346,43 +2427,45 @@ actor FundStore {
 
     func appendEntry(fundId: String, entry: FundEntry) throws {
         resolveStorageLocation()
-        try requireSafeFundID(fundId)
-        let tsvURL = try existingTSVURL(fundId: fundId)
-        // `readableTSV` maps rows through the file's own header, so the fast in-place
-        // append is only valid when that header is the canonical one. Legacy headers
-        // (older web exports, bundled fixtures) are normalized by a full rewrite.
-        // A backdated entry also takes the rewrite so the file stays in date order (#161).
-        let header = try Self.firstLine(of: tsvURL)
-        let includesFormulas = header == formulaHeader
-        guard includesFormulas || (header == standardHeader && entry.formulas == nil),
-              try Self.canAppendInPlace(to: tsvURL, date: entry.date) else {
-            guard var entries = readFundEntries(id: fundId) else { throw Self.incompletePortfolio }
-            insertChronologically(entry, into: &entries)
-            try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
-            applyCompleteProtection(to: tsvURL)
-            return
-        }
-        let line = serializeRow(entry, includesFormulas: includesFormulas) + "\n"
-        guard let lineData = line.data(using: .utf8) else {
-            throw NSError(domain: "FundStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode entry as UTF-8"])
-        }
-        let handle = try FileHandle(forWritingTo: tsvURL)
-        defer { try? handle.close() }
-        try handle.seekToEnd()
-        try handle.write(contentsOf: lineData)
+        try withStorageMutation {
+            try requireSafeFundID(fundId)
+            let tsvURL = try existingTSVURL(fundId: fundId)
+            // `readableTSV` maps rows through the file's own header, so the fast in-place
+            // append is only valid when that header is the canonical one. Legacy headers
+            // (older web exports, bundled fixtures) are normalized by a full rewrite.
+            // A backdated entry also takes the rewrite so the file stays in date order (#161).
+            let header = try Self.firstLine(of: tsvURL)
+            let includesFormulas = header == formulaHeader
+            guard includesFormulas || (header == standardHeader && entry.formulas == nil),
+                  try Self.canAppendInPlace(to: tsvURL, date: entry.date) else {
+                guard var entries = readFundEntries(id: fundId) else { throw Self.incompletePortfolio }
+                insertChronologically(entry, into: &entries)
+                try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
+                applyCompleteProtection(to: tsvURL)
+                return
+            }
+            let line = serializeRow(entry, includesFormulas: includesFormulas) + "\n"
+            guard let lineData = line.data(using: .utf8) else {
+                throw NSError(domain: "FundStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode entry as UTF-8"])
+            }
+            let handle = try FileHandle(forWritingTo: tsvURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: lineData)
 
-        // Atomicity trade-off: this is an in-place FileHandle append, not an atomic
-        // rewrite. A crash mid-write could leave a truncated final line. We accept that
-        // because a full atomic rewrite (read all + serialize + atomic replace) per
-        // single-entry append is too costly for hot paths. The risk is bounded: a
-        // truncated final row loses its trailing columns (the leading `date` column is
-        // written first), and `parseEntryRow` defensively drops any row whose `date`
-        // column is empty — so a partial line cannot poison APY/gain math as a zeroed
-        // entry. Worst case is the silent loss of the single in-flight append.
-        // Re-apply complete file protection like the sibling atomic write paths
-        // (writeFund/replaceEntries). An in-place append does not create a new file,
-        // but re-applying keeps the attribute consistent across all TSV write paths.
-        applyCompleteProtection(to: tsvURL)
+            // Atomicity trade-off: this is an in-place FileHandle append, not an atomic
+            // rewrite. A crash mid-write could leave a truncated final line. We accept that
+            // because a full atomic rewrite (read all + serialize + atomic replace) per
+            // single-entry append is too costly for hot paths. The risk is bounded: a
+            // truncated final row loses its trailing columns (the leading `date` column is
+            // written first), and `parseEntryRow` defensively drops any row whose `date`
+            // column is empty — so a partial line cannot poison APY/gain math as a zeroed
+            // entry. Worst case is the silent loss of the single in-flight append.
+            // Re-apply complete file protection like the sibling atomic write paths
+            // (writeFund/replaceEntries). An in-place append does not create a new file,
+            // but re-applying keeps the attribute consistent across all TSV write paths.
+            applyCompleteProtection(to: tsvURL)
+        }
     }
 
     /// Append a logical multi-fund transaction (for example, a primary entry and
@@ -2391,11 +2474,13 @@ actor FundStore {
     /// interleave between members of the batch.
     func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) throws {
         resolveStorageLocation()
-        for write in writes {
-            _ = try existingTSVURL(fundId: write.fundId)
-        }
-        for write in writes {
-            try appendEntry(fundId: write.fundId, entry: write.entry)
+        try withStorageMutation {
+            for write in writes {
+                _ = try existingTSVURL(fundId: write.fundId)
+            }
+            for write in writes {
+                try appendEntry(fundId: write.fundId, entry: write.entry)
+            }
         }
     }
 
@@ -2408,21 +2493,23 @@ actor FundStore {
     /// operation. Pre-validate every destination before writing the first file.
     func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) throws {
         resolveStorageLocation()
-        var targets: [(tsvURL: URL, entries: [FundEntry])] = []
-        targets.reserveCapacity(writes.count)
-        for write in writes {
-            try requireSafeFundID(write.fundId)
-            let tsvURL = try existingTSVURL(fundId: write.fundId)
-            if write.entries.isEmpty, !write.allowClearingEntries {
-                try requireNoEntriesToClear(fundId: write.fundId)
+        try withStorageMutation {
+            var targets: [(tsvURL: URL, entries: [FundEntry])] = []
+            targets.reserveCapacity(writes.count)
+            for write in writes {
+                try requireSafeFundID(write.fundId)
+                let tsvURL = try existingTSVURL(fundId: write.fundId)
+                if write.entries.isEmpty, !write.allowClearingEntries {
+                    try requireNoEntriesToClear(fundId: write.fundId)
+                }
+                targets.append((tsvURL: tsvURL, entries: write.entries))
             }
-            targets.append((tsvURL: tsvURL, entries: write.entries))
-        }
-        for target in targets {
-            let tsv = buildTSV(target.entries)
-            try tsv.write(to: target.tsvURL, atomically: true, encoding: .utf8)
-            // Re-apply file protection after atomic write (atomic creates a new file via rename)
-            applyCompleteProtection(to: target.tsvURL)
+            for target in targets {
+                let tsv = buildTSV(target.entries)
+                try tsv.write(to: target.tsvURL, atomically: true, encoding: .utf8)
+                // Re-apply file protection after atomic write (atomic creates a new file via rename)
+                applyCompleteProtection(to: target.tsvURL)
+            }
         }
     }
 
@@ -2462,10 +2549,12 @@ actor FundStore {
         updated.ticker = existingConfig.ticker
         updated.fund_id = existingConfig.fund_id
         let data = try JSONEncoder.pretty.encode(updated)
-        try data.write(to: configURL, options: .atomic)
-        // Re-apply file protection after atomic write — non-atomic in-place overwrites
-        // on older iOS can strip the protection attribute.
-        applyCompleteProtection(to: configURL)
+        try withStorageMutation {
+            try data.write(to: configURL, options: .atomic)
+            // Re-apply file protection after atomic write — non-atomic in-place overwrites
+            // on older iOS can strip the protection attribute.
+            applyCompleteProtection(to: configURL)
+        }
         return true
     }
 
@@ -2502,8 +2591,10 @@ actor FundStore {
 
         existingConfig.status = status
         let data = try JSONEncoder.pretty.encode(existingConfig)
-        try data.write(to: configURL, options: .atomic)
-        applyCompleteProtection(to: configURL)
+        try withStorageMutation {
+            try data.write(to: configURL, options: .atomic)
+            applyCompleteProtection(to: configURL)
+        }
         return .updated(existingConfig)
     }
 
@@ -2568,8 +2659,10 @@ actor FundStore {
         var existingConfig = try decoder.decode(FundConfig.self, from: existing)
         existingConfig.history_cache = cache
         let data = try encoder.encode(existingConfig)
-        try data.write(to: configURL, options: .atomic)
-        applyCompleteProtection(to: configURL)
+        try withStorageMutation {
+            try data.write(to: configURL, options: .atomic)
+            applyCompleteProtection(to: configURL)
+        }
         return true
     }
 
@@ -2607,11 +2700,13 @@ actor FundStore {
             }
         }
         let dirs = deletionDirectories()
-        for dir in dirs {
-            let ids = fundIds(onPlatform: cleanPlatform, in: dir)
-            for id in ids {
-                try deleteFundFiles(id: id, in: dir)
-                deletedIds.insert(id)
+        try withStorageMutation {
+            for dir in dirs {
+                let ids = fundIds(onPlatform: cleanPlatform, in: dir)
+                for id in ids {
+                    try deleteFundFiles(id: id, in: dir)
+                    deletedIds.insert(id)
+                }
             }
         }
         return deletedIds.count
@@ -2653,14 +2748,16 @@ actor FundStore {
     }
 
     private func deleteFundFiles(id: String, in directory: URL) throws {
-        try requireSafeFundID(id)
-        let tsvURL = directory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
-        let configURL = directory.appending(path: "\(id).json", directoryHint: .notDirectory)
-        if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
-            try fileManager.removeItem(at: tsvURL)
-        }
-        if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
-            try fileManager.removeItem(at: configURL)
+        try withStorageMutation {
+            try requireSafeFundID(id)
+            let tsvURL = directory.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+            let configURL = directory.appending(path: "\(id).json", directoryHint: .notDirectory)
+            if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false)) {
+                try fileManager.removeItem(at: tsvURL)
+            }
+            if fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) {
+                try fileManager.removeItem(at: configURL)
+            }
         }
     }
 
@@ -2741,26 +2838,28 @@ actor FundStore {
         ]
 
         // Remove existing test funds first
-        _ = try deleteTestFunds()
+        return try withStorageMutation {
+            _ = try deleteTestFunds()
 
-        var loaded = 0
-        for fundId in testFundIds {
-            guard let jsonURL = Bundle.main.url(forResource: fundId, withExtension: "json"),
-                  let tsvURL = Bundle.main.url(forResource: fundId, withExtension: "tsv") else {
-                continue
+            var loaded = 0
+            for fundId in testFundIds {
+                guard let jsonURL = Bundle.main.url(forResource: fundId, withExtension: "json"),
+                      let tsvURL = Bundle.main.url(forResource: fundId, withExtension: "tsv") else {
+                    continue
+                }
+
+                let destJSON = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+                let destTSV = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+
+                try? fileManager.removeItem(at: destJSON)
+                try? fileManager.removeItem(at: destTSV)
+
+                try fileManager.copyItem(at: jsonURL, to: destJSON)
+                try fileManager.copyItem(at: tsvURL, to: destTSV)
+                loaded += 1
             }
-
-            let destJSON = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
-            let destTSV = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
-
-            try? fileManager.removeItem(at: destJSON)
-            try? fileManager.removeItem(at: destTSV)
-
-            try fileManager.copyItem(at: jsonURL, to: destJSON)
-            try fileManager.copyItem(at: tsvURL, to: destTSV)
-            loaded += 1
+            return loaded
         }
-        return loaded
     }
 
     // MARK: - Import
@@ -3015,13 +3114,15 @@ actor FundStore {
         }
         var imported = 0
         var writeFailures: [SkippedImportFund] = []
-        for fund in prepared.funds {
-            do {
-                try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
-                imported += 1
-            } catch {
-                Self.logger.warning("skipping imported fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
-                writeFailures.append(SkippedImportFund(id: fund.id, reason: error.localizedDescription))
+        withStorageMutation {
+            for fund in prepared.funds {
+                do {
+                    try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
+                    imported += 1
+                } catch {
+                    Self.logger.warning("skipping imported fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
+                    writeFailures.append(SkippedImportFund(id: fund.id, reason: error.localizedDescription))
+                }
             }
         }
         guard imported > 0 else {
@@ -3099,37 +3200,39 @@ actor FundStore {
 
         var movedOriginals = Set<URL>()
         var installed = Set<URL>()
-        do {
-            for replacement in replacements {
-                if fileManager.fileExists(atPath: replacement.live.path(percentEncoded: false)) {
-                    try fileManager.moveItem(at: replacement.live, to: replacement.rollback)
-                    movedOriginals.insert(replacement.live)
-                }
-                try fileManager.moveItem(at: replacement.staging, to: replacement.live)
-                installed.insert(replacement.live)
-            }
-        } catch let commitError {
-            var restorationErrors: [String] = []
-            // Continue restoring other roots even if one restoration fails. Never
-            // delete a rollback directory in this path: it may be the only copy.
-            for replacement in replacements.reversed() {
-                do {
-                    if installed.contains(replacement.live) {
-                        try fileManager.removeItem(at: replacement.live)
+        try withStorageMutation {
+            do {
+                for replacement in replacements {
+                    if fileManager.fileExists(atPath: replacement.live.path(percentEncoded: false)) {
+                        try fileManager.moveItem(at: replacement.live, to: replacement.rollback)
+                        movedOriginals.insert(replacement.live)
                     }
-                    if movedOriginals.contains(replacement.live) {
-                        try fileManager.moveItem(at: replacement.rollback, to: replacement.live)
-                    }
-                } catch {
-                    restorationErrors.append("\(replacement.rollback.path(percentEncoded: false)): \(error.localizedDescription)")
+                    try fileManager.moveItem(at: replacement.staging, to: replacement.live)
+                    installed.insert(replacement.live)
                 }
+            } catch let commitError {
+                var restorationErrors: [String] = []
+                // Continue restoring other roots even if one restoration fails. Never
+                // delete a rollback directory in this path: it may be the only copy.
+                for replacement in replacements.reversed() {
+                    do {
+                        if installed.contains(replacement.live) {
+                            try fileManager.removeItem(at: replacement.live)
+                        }
+                        if movedOriginals.contains(replacement.live) {
+                            try fileManager.moveItem(at: replacement.rollback, to: replacement.live)
+                        }
+                    } catch {
+                        restorationErrors.append("\(replacement.rollback.path(percentEncoded: false)): \(error.localizedDescription)")
+                    }
+                }
+                if !restorationErrors.isEmpty {
+                    throw NSError(domain: "FundStore", code: 9, userInfo: [NSLocalizedDescriptionKey:
+                        "Fund replacement failed (\(commitError.localizedDescription)). Recovery data remains at \(restorationErrors.joined(separator: "; "))"
+                    ])
+                }
+                throw commitError
             }
-            if !restorationErrors.isEmpty {
-                throw NSError(domain: "FundStore", code: 9, userInfo: [NSLocalizedDescriptionKey:
-                    "Fund replacement failed (\(commitError.localizedDescription)). Recovery data remains at \(restorationErrors.joined(separator: "; "))"
-                ])
-            }
-            throw commitError
         }
         // Both roots now contain the replacement. Only now are originals obsolete.
         for replacement in replacements where movedOriginals.contains(replacement.live) {
@@ -3157,19 +3260,89 @@ actor FundStore {
         ])
     }
 
-    private func fundsForBackup() throws -> [FundData] {
+    private nonisolated static let maxBackupExportScanAttempts = 4
+
+    private func readFundDirectoryForBackupSynchronously() throws -> FundDirectorySnapshot {
         let directory = try readFundDirectorySynchronously()
         guard directory.pending.isEmpty, directory.unavailableIDs.isEmpty else {
             throw Self.incompletePortfolio
         }
-        return directory.funds
+        return directory
+    }
+
+    private func fundsForBackup() throws -> [FundData] {
+        try readFundDirectoryForBackupSynchronously().funds
+    }
+
+    private nonisolated func readConsistentDirectoryForBackup() async throws -> FundDirectorySnapshot {
+        for _ in 0..<Self.maxBackupExportScanAttempts {
+            try Task.checkCancellation()
+            let fence: ScanFence
+            if let quiescent = currentScanFenceIfQuiescent() {
+                fence = quiescent
+            } else {
+                fence = await captureStableScanFence()
+            }
+
+            let dir = fence.fundsDirectory
+            let listing: FundConfigListing
+            do {
+                let listTask = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try self.readAllFundConfigs(in: dir)
+                }
+                listing = try await withTaskCancellationHandler {
+                    try await listTask.value
+                } onCancel: {
+                    listTask.cancel()
+                }
+            } catch {
+                try Task.checkCancellation()
+                if !isScanFenceValid(fence) {
+                    continue
+                }
+                throw error
+            }
+
+            if let scanHook = backupExportScanHookLock.withLock({ $0 }) {
+                await scanHook()
+            }
+            try Task.checkCancellation()
+
+            let snapshot = await Self.scanDirectory(
+                listing,
+                maxConcurrency: Self.maxConcurrentDirectoryReads,
+                readEntries: { self.readFundEntries(id: $0, in: dir) }
+            )
+            try Task.checkCancellation()
+
+            guard isScanFenceValid(fence) else {
+                // A fund write, rename, delete, import, or iCloud root switch occurred
+                // while this off-actor scan was in flight. Retry against the new root
+                // and generation rather than exporting a mixed or torn snapshot.
+                continue
+            }
+
+            guard snapshot.pending.isEmpty, snapshot.unavailableIDs.isEmpty else {
+                throw Self.incompletePortfolio
+            }
+            return snapshot
+        }
+
+        // Sustained concurrent writes exhausted off-actor retries; fall back to an
+        // actor-serialized snapshot so backup export always makes forward progress.
+        try Task.checkCancellation()
+        return try await readFundDirectoryForBackupSynchronously()
     }
 
     nonisolated func exportToBackupJSON() async throws -> URL {
-        let directory = try await readFundDirectory()
-        guard directory.pending.isEmpty, directory.unavailableIDs.isEmpty else {
-            throw Self.incompletePortfolio
-        }
+        try Task.checkCancellation()
+        await resolveStorageLocation()
+        try Task.checkCancellation()
+
+        let directory = try await readConsistentDirectoryForBackup()
+        try Task.checkCancellation()
+
         let exportableFunds = directory.funds.filter {
             Self.isRestorableBackupFund(id: $0.id, platform: $0.platform, ticker: $0.ticker)
         }
@@ -3179,8 +3352,10 @@ actor FundStore {
             ])
         }
         let writeHook = backupExportWriteHookLock.withLock { $0 }
-        return try await Task.detached(priority: .userInitiated) {
+        let writeTask = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             writeHook?()
+            try Task.checkCancellation()
             let fm = FileManager.default
             let exportDir = fm.temporaryDirectory.appending(path: "escapemint-export", directoryHint: .isDirectory)
             // Avoid deleting the file an active share sheet is still using.
@@ -3192,8 +3367,14 @@ actor FundStore {
                     }
                 }
             }
+            try Task.checkCancellation()
             return try Self.writeBackupDocument(exportableFunds, in: exportDir, fileManager: fm)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await writeTask.value
+        } onCancel: {
+            writeTask.cancel()
+        }
     }
 
     private func saveBackup(_ funds: [FundData], in directory: URL) throws -> URL {

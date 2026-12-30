@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -1416,7 +1417,7 @@ struct AuditTrailView: View {
                     entries: entries,
                     suggestedFilename: suggestedFilename
                 )
-                if case .saved = outcome {
+                if case .saved = outcome, !isAppLocked {
                     presentBanner("Audit trail exported", severity: .success)
                 }
                 #else
@@ -1426,7 +1427,7 @@ struct AuditTrailView: View {
                 )
                 #endif
             } catch {
-                guard !isAppLocked else { return }
+                guard !isAppLocked, !(error is CancellationError) else { return }
                 let message = "CSV export failed. \(error.localizedDescription)"
                 presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
             }
@@ -1461,9 +1462,16 @@ final class AuditCSVExportCoordinator {
 
         static func makeLive(
             writeTemporaryCSV: @escaping @Sendable ([AuditEntry], String) async throws -> URL = { entries, filename in
-                try await Task.detached(priority: .userInitiated) {
-                    try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
-                }.value
+                try Task.checkCancellation()
+                let writeTask = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
+                }
+                return try await withTaskCancellationHandler {
+                    try await writeTask.value
+                } onCancel: {
+                    writeTask.cancel()
+                }
             },
             writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try AuditTrailView.writeCSVAtomically(from: sourceURL, to: destinationURL)
@@ -1475,9 +1483,16 @@ final class AuditCSVExportCoordinator {
             Operations(
                 writeTemporaryCSV: writeTemporaryCSV,
                 writeCSVAtomically: { sourceURL, destinationURL in
-                    try await Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    let writeTask = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
                         try writeFile(sourceURL, destinationURL)
-                    }.value
+                    }
+                    try await withTaskCancellationHandler {
+                        try await writeTask.value
+                    } onCancel: {
+                        writeTask.cancel()
+                    }
                 },
                 removeTemporaryFile: { url in
                     Task.detached(priority: .utility) {
@@ -1501,6 +1516,11 @@ final class AuditCSVExportCoordinator {
         case blockedByLock
     }
 
+    private struct WriteFenceState: Sendable {
+        var generation: Int = 0
+        var isPresentationSuppressed = false
+    }
+
     typealias SavePanelPresenter = @MainActor (
         _ suggestedFilename: String,
         _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
@@ -1520,6 +1540,8 @@ final class AuditCSVExportCoordinator {
     private let operations: Operations
     private let isUnlocked: @MainActor () -> Bool
     private let savePanelPresenterOverride: SavePanelPresenter?
+    private let pendingShareFile: PendingShareFileBox
+    private let writeFenceLock = OSAllocatedUnfairLock(initialState: WriteFenceState())
 
     init(
         operations: Operations = .live,
@@ -1529,10 +1551,21 @@ final class AuditCSVExportCoordinator {
         self.operations = operations
         self.isUnlocked = isUnlocked
         self.savePanelPresenterOverride = presentSavePanel
+        self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: operations.removeTemporaryFile)
+    }
+
+    private func syncWriteFence() {
+        let generation = exportGeneration
+        let suppressed = isPresentationSuppressed
+        writeFenceLock.withLock { state in
+            state.generation = generation
+            state.isPresentationSuppressed = suppressed
+        }
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
         isPresentationSuppressed = suppressed
+        syncWriteFence()
         if suppressed {
             invalidateActiveExport()
         }
@@ -1542,6 +1575,7 @@ final class AuditCSVExportCoordinator {
     /// and bumps the generation token to invalidate in-flight export operations.
     func invalidateActiveExport() {
         exportGeneration &+= 1
+        syncWriteFence()
         activeExportGeneration = nil
         #if os(macOS)
         if let panel = activeSavePanel {
@@ -1563,7 +1597,7 @@ final class AuditCSVExportCoordinator {
         guard let item = activeShareItem else { return }
         if let id, item.id != id { return }
         activeShareItem = nil
-        operations.removeTemporaryFile(item.url)
+        pendingShareFile.clearAndRemove()
     }
 
     func shouldAcceptExport(generation: Int) -> Bool {
@@ -1574,9 +1608,13 @@ final class AuditCSVExportCoordinator {
         guard !isPresentationSuppressed && isUnlocked() else {
             return .blockedByLock
         }
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
 
         exportGeneration &+= 1
         let generation = exportGeneration
+        syncWriteFence()
         activeExportGeneration = generation
         defer {
             if activeExportGeneration == generation {
@@ -1591,6 +1629,9 @@ final class AuditCSVExportCoordinator {
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
             }
+            if Task.isCancelled || error is CancellationError {
+                return .cancelled
+            }
             throw error
         }
         defer {
@@ -1599,6 +1640,9 @@ final class AuditCSVExportCoordinator {
 
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            return .cancelled
         }
 
         let destinationURL: URL?
@@ -1624,22 +1668,106 @@ final class AuditCSVExportCoordinator {
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        guard let destinationURL else {
+        guard !Task.isCancelled, let destinationURL else {
             return .cancelled
         }
 
+        // Stage the detached write into a sandbox-approved item-replacement directory so
+        // a lock or cancellation during background I/O never exposes sensitive bytes at
+        // `destinationURL`. Only the fenced atomic replace publishes to `destinationURL`.
+        let stagingDir: URL
         do {
-            try await operations.writeCSVAtomically(tempURL, destinationURL)
+            let createStagingTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try FileManager.default.url(
+                    for: .itemReplacementDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: destinationURL,
+                    create: true
+                )
+            }
+            stagingDir = try await withTaskCancellationHandler {
+                try await createStagingTask.value
+            } onCancel: {
+                createStagingTask.cancel()
+            }
         } catch {
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
             }
+            if Task.isCancelled || error is CancellationError {
+                return .cancelled
+            }
             throw error
+        }
+        let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
+        let cleanupStaging: @Sendable () async -> Void = {
+            await Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: stagingDir)
+            }.value
+        }
+
+        do {
+            try await operations.writeCSVAtomically(tempURL, stagedURL)
+        } catch {
+            await cleanupStaging()
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || error is CancellationError {
+                return .cancelled
+            }
+            throw error
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            await cleanupStaging()
+            return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            await cleanupStaging()
+            return .cancelled
+        }
+
+        let fenceLock = writeFenceLock
+        let committed: Bool
+        do {
+            let commitTask = Task.detached(priority: .userInitiated) {
+                defer { try? FileManager.default.removeItem(at: stagingDir) }
+                return try fenceLock.withLock { state -> Bool in
+                    guard !Task.isCancelled,
+                          !state.isPresentationSuppressed,
+                          state.generation == generation else {
+                        return false
+                    }
+                    if FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)) {
+                        _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+                    }
+                    return true
+                }
+            }
+            committed = try await withTaskCancellationHandler {
+                try await commitTask.value
+            } onCancel: {
+                commitTask.cancel()
+            }
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || error is CancellationError {
+                return .cancelled
+            }
+            throw error
+        }
+
+        if committed {
+            return .saved(destinationURL)
         }
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        return .saved(destinationURL)
+        return .cancelled
     }
 
     /// Prepares a temporary CSV file for iOS share-sheet presentation under the same
@@ -1648,10 +1776,12 @@ final class AuditCSVExportCoordinator {
         guard !isPresentationSuppressed && isUnlocked() else {
             return .blockedByLock
         }
+        try Task.checkCancellation()
 
         clearActiveShareItem()
         exportGeneration &+= 1
         let generation = exportGeneration
+        syncWriteFence()
         activeExportGeneration = generation
         defer {
             if activeExportGeneration == generation {
@@ -1673,9 +1803,14 @@ final class AuditCSVExportCoordinator {
             operations.removeTemporaryFile(tempURL)
             return .blockedByLock
         }
+        guard !Task.isCancelled else {
+            operations.removeTemporaryFile(tempURL)
+            throw CancellationError()
+        }
 
         clearActiveShareItem()
         let item = AuditCSVShareItem(url: tempURL, generation: generation)
+        pendingShareFile.replace(with: tempURL)
         activeShareItem = item
         return .ready(item)
     }

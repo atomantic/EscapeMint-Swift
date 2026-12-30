@@ -819,14 +819,14 @@ struct SettingsView: View {
             do {
                 #if os(macOS)
                 let outcome = try await exportCoordinator.exportBackup()
-                if case .saved = outcome {
+                if case .saved = outcome, !isAppLocked {
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else
                 _ = try await exportCoordinator.prepareShareBackup()
                 #endif
             } catch {
-                guard !isAppLocked else { return }
+                guard !isAppLocked, !SettingsView.isUserCancellation(error) else { return }
                 let message = "Export failed. \(error.localizedDescription)"
                 presentBanner(
                     message,
@@ -1014,10 +1014,10 @@ struct BackupShareItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Owns the single temporary backup file created for an active iOS share sheet
+/// Owns the single temporary export file created for an active iOS share sheet
 /// so it is removed deterministically on lock, view disappearance, completion,
 /// replacement, or coordinator deallocation without touching unrelated exports.
-private final class PendingShareFileBox: Sendable {
+final class PendingShareFileBox: Sendable {
     private let urlLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
     private let removeTemporaryFile: @Sendable (URL) -> Void
 
@@ -1072,9 +1072,16 @@ final class BackupExportCoordinator {
             Operations(
                 exportToBackupJSON: exportToBackupJSON,
                 writeBackupAtomically: { sourceURL, destinationURL in
-                    try await Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    let writeTask = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
                         try writeFile(sourceURL, destinationURL)
-                    }.value
+                    }
+                    try await withTaskCancellationHandler {
+                        try await writeTask.value
+                    } onCancel: {
+                        writeTask.cancel()
+                    }
                 },
                 removeTemporaryFile: { url in
                     Task.detached(priority: .utility) {
@@ -1105,6 +1112,11 @@ final class BackupExportCoordinator {
         let generation: Int
     }
 
+    private struct WriteFenceState: Sendable {
+        var generation: Int = 0
+        var isPresentationSuppressed = false
+    }
+
     typealias SavePanelPresenter = @MainActor (
         _ suggestedFilename: String,
         _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
@@ -1123,6 +1135,7 @@ final class BackupExportCoordinator {
     private let isUnlocked: @MainActor () -> Bool
     private let savePanelPresenterOverride: SavePanelPresenter?
     private let pendingShareFile: PendingShareFileBox
+    private let writeFenceLock = OSAllocatedUnfairLock(initialState: WriteFenceState())
 
     init(
         operations: Operations = .live,
@@ -1135,17 +1148,28 @@ final class BackupExportCoordinator {
         self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: operations.removeTemporaryFile)
     }
 
+    private func syncWriteFence() {
+        let generation = exportGeneration
+        let suppressed = isPresentationSuppressed
+        writeFenceLock.withLock { state in
+            state.generation = generation
+            state.isPresentationSuppressed = suppressed
+        }
+    }
+
     func setPresentationSuppressed(_ suppressed: Bool) {
         isPresentationSuppressed = suppressed
+        syncWriteFence()
         if suppressed {
             invalidateActiveExport()
         }
     }
 
     /// Cancels any active save panel, clears any presented iOS share item and its
-    /// owned temporary file, and invalidates in-flight export generations.
+    /// owned temporary file, and bumps the generation token to invalidate in-flight exports.
     func invalidateActiveExport() {
         exportGeneration &+= 1
+        syncWriteFence()
         activeShareItem = nil
         presentedShareIdentity = nil
         pendingShareFile.clearAndRemove()
@@ -1179,9 +1203,13 @@ final class BackupExportCoordinator {
         guard !isPresentationSuppressed && isUnlocked() else {
             return nil
         }
+        guard !Task.isCancelled else {
+            return nil
+        }
 
         exportGeneration &+= 1
         let generation = exportGeneration
+        syncWriteFence()
         activeShareItem = nil
         presentedShareIdentity = nil
         pendingShareFile.clearAndRemove()
@@ -1193,10 +1221,13 @@ final class BackupExportCoordinator {
             guard shouldAcceptExport(generation: generation) else {
                 return nil
             }
+            if Task.isCancelled || SettingsView.isUserCancellation(error) {
+                return nil
+            }
             throw error
         }
 
-        guard shouldAcceptExport(generation: generation) else {
+        guard shouldAcceptExport(generation: generation), !Task.isCancelled else {
             operations.removeTemporaryFile(url)
             return nil
         }
@@ -1244,9 +1275,13 @@ final class BackupExportCoordinator {
         guard !isPresentationSuppressed && isUnlocked() else {
             return .blockedByLock
         }
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
 
         exportGeneration &+= 1
         let generation = exportGeneration
+        syncWriteFence()
 
         let url: URL
         do {
@@ -1254,6 +1289,9 @@ final class BackupExportCoordinator {
         } catch {
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
+            }
+            if Task.isCancelled || SettingsView.isUserCancellation(error) {
+                return .cancelled
             }
             throw error
         }
@@ -1263,6 +1301,9 @@ final class BackupExportCoordinator {
 
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            return .cancelled
         }
 
         let destinationURL: URL?
@@ -1288,22 +1329,106 @@ final class BackupExportCoordinator {
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        guard let destinationURL else {
+        guard !Task.isCancelled, let destinationURL else {
             return .cancelled
         }
 
+        // Stage the detached write into a sandbox-approved item-replacement directory so
+        // a lock or cancellation during background I/O never exposes sensitive bytes at
+        // `destinationURL`. Only the fenced atomic replace publishes to `destinationURL`.
+        let stagingDir: URL
         do {
-            try await operations.writeBackupAtomically(url, destinationURL)
+            let createStagingTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try FileManager.default.url(
+                    for: .itemReplacementDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: destinationURL,
+                    create: true
+                )
+            }
+            stagingDir = try await withTaskCancellationHandler {
+                try await createStagingTask.value
+            } onCancel: {
+                createStagingTask.cancel()
+            }
         } catch {
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
             }
+            if Task.isCancelled || SettingsView.isUserCancellation(error) {
+                return .cancelled
+            }
             throw error
+        }
+        let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
+        let cleanupStaging: @Sendable () async -> Void = {
+            await Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: stagingDir)
+            }.value
+        }
+
+        do {
+            try await operations.writeBackupAtomically(url, stagedURL)
+        } catch {
+            await cleanupStaging()
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || SettingsView.isUserCancellation(error) {
+                return .cancelled
+            }
+            throw error
+        }
+
+        guard shouldAcceptExport(generation: generation) else {
+            await cleanupStaging()
+            return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            await cleanupStaging()
+            return .cancelled
+        }
+
+        let fenceLock = writeFenceLock
+        let committed: Bool
+        do {
+            let commitTask = Task.detached(priority: .userInitiated) {
+                defer { try? FileManager.default.removeItem(at: stagingDir) }
+                return try fenceLock.withLock { state -> Bool in
+                    guard !Task.isCancelled,
+                          !state.isPresentationSuppressed,
+                          state.generation == generation else {
+                        return false
+                    }
+                    if FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)) {
+                        _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+                    }
+                    return true
+                }
+            }
+            committed = try await withTaskCancellationHandler {
+                try await commitTask.value
+            } onCancel: {
+                commitTask.cancel()
+            }
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || SettingsView.isUserCancellation(error) {
+                return .cancelled
+            }
+            throw error
+        }
+
+        if committed {
+            return .saved(destinationURL)
         }
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        return .saved(destinationURL)
+        return .cancelled
     }
 
     #if os(macOS)

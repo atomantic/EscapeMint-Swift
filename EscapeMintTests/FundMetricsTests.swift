@@ -1958,7 +1958,142 @@ final class FundMetricsTests: XCTestCase {
 
         let outcome = try await exportTask.value
         XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "locked CSV export must not publish sensitive file at destinationURL"
+        )
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportCancellationDuringBackgroundWritePreventsDestinationWriteAndCleansUp() async throws {
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "cancel during write"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-cancel-write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-cancel-write.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-cancel-write.csv")
+        let writeGate = WriteGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    await writeGate.waitForRelease()
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task { @MainActor in
+            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "cancel-write.csv")
+        }
+
+        await writeGate.waitUntilStarted()
+        exportTask.cancel()
+        await writeGate.release()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "cancelled CSV export must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "deinit cleanup"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-deinit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ownedURL = tempDir.appendingPathComponent("owned-audit.csv")
+        let unrelatedURL = tempDir.appendingPathComponent("unrelated-audit.csv")
+        try "keep".write(to: unrelatedURL, atomically: true, encoding: .utf8)
+
+        do {
+            let coordinator = AuditCSVExportCoordinator(
+                operations: .init(
+                    writeTemporaryCSV: { entries, _ in
+                        try AuditTrailView.serializeCSV(entries).write(to: ownedURL, atomically: true, encoding: .utf8)
+                        return ownedURL
+                    },
+                    writeCSVAtomically: { _, _ in },
+                    removeTemporaryFile: { url in
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                ),
+                isUnlocked: { true }
+            )
+            let outcome = try await coordinator.prepareShareCSV(
+                entries: sampleEntries,
+                suggestedFilename: "owned-audit.csv"
+            )
+            guard case .ready(let item) = outcome else {
+                XCTFail("Expected .ready share outcome")
+                return
+            }
+            XCTAssertEqual(item.url, ownedURL)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ownedURL.path))
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownedURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedURL.path))
     }
 
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
