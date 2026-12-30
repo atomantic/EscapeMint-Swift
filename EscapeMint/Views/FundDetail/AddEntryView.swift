@@ -265,76 +265,7 @@ struct QuickEntryFormContent: View {
             }
         }
 
-        Section {
-            DatePicker("Date", selection: $model.date, displayedComponents: .date)
-            Picker("Action", selection: $model.action) {
-                Text("BUY").tag(FundAction.BUY)
-                Text("SELL").tag(FundAction.SELL)
-                Text("HOLD").tag(FundAction.HOLD)
-            }
-        }
-
-        Section {
-            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $model.equity, allowNegative: false)
-                .onChange(of: model.equity) { _, _ in
-                    model.markEquityEdited()
-                }
-            NumericFieldRow(label: "Amount ($)", placeholder: model.action == .HOLD ? "N/A" : "Buy/sell amount", text: $model.amount, allowNegative: model.action == .HOLD)
-                .disabled(model.action == .HOLD)
-                .opacity(model.action == .HOLD ? 0.5 : 1)
-            if model.action == .SELL {
-                Toggle(isOn: Binding(
-                    get: { model.exitedPosition },
-                    set: { model.setExitedPosition($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Exited position")
-                            .font(.subheadline).fontWeight(.medium)
-                        Text("Zero out remaining equity and close the cycle.")
-                            .font(.caption)
-                            .foregroundStyle(.textMuted)
-                    }
-                }
-                .tint(.mint)
-            }
-        } header: {
-            Text("Action")
-        }
-
-        Section(isExpanded: $showOptional) {
-            if model.features.supportsShares {
-                NumericFieldRow(label: "Shares/Units", text: $model.shares, quantity: true)
-                NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price, quantity: true)
-                Button("Calc Price/Equity") { model.calcPriceEquity() }
-                    .font(.callout)
-                    .foregroundStyle(model.canCalcPriceEquity ? .mint : .textMuted)
-                    .disabled(!model.canCalcPriceEquity)
-                    .accessibilityHint(model.canCalcPriceEquity ? "" : calcPriceAndEquityDisabledHint)
-            }
-            if model.features.supportsDividends {
-                NumericFieldRow(label: "Dividend ($)", text: $model.dividend)
-            }
-            NumericFieldRow(label: "Fee ($)", text: $model.fee, sign: "-")
-            if model.features.supportsMargin {
-                NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
-                NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
-            }
-            NumericFieldRow(label: "Deposit ($)", text: $model.deposit)
-            NumericFieldRow(label: "Withdrawal ($)", text: $model.withdrawal, sign: "-")
-            LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: $model.notes)
-        } header: {
-            CollapsibleSectionHeader(isExpanded: showOptional) {
-                showOptional.toggle()
-            } label: {
-                HStack {
-                    Text("Optional")
-                    Spacer()
-                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
-                        .font(.caption2).foregroundStyle(.textMuted)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
+        TradingEntryFormSection(model: model, showOptional: $showOptional)
     }
 
     private func recommendationDiffers(_ rec: Recommendation) -> Bool {

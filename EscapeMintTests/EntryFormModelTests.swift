@@ -723,6 +723,62 @@ final class EntryFormModelTests: XCTestCase {
         XCTAssertEqual(model.equity, "1000.00")
     }
 
+    func testCalcPriceEquityInCreateModeTriggersMarkEquityEditedAndRefreshesRecommendation() throws {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: true)
+        model.date = parseISODate("2026-01-10")
+
+        // Initial seeded equity (1000) yields a BUY recommendation.
+        let initialRec = try XCTUnwrap(model.liveRecommendation)
+        XCTAssertEqual(initialRec.action, .BUY)
+
+        // Prior 10 shares * calculated price ($140) => equity $1400, which refreshes recommendation to SELL.
+        model.action = .BUY
+        model.amount = "280"
+        model.shares = "2"
+        model.calcPriceEquity()
+
+        XCTAssertEqual(model.price, "140.00")
+        XCTAssertEqual(model.equity, "1400.00")
+        let updatedRec = try XCTUnwrap(model.liveRecommendation)
+        XCTAssertEqual(updatedRec.action, .SELL)
+    }
+
+    func testCalcPriceEquityInEditModeUpdatesFieldsAndDirtyStateWithoutRecommendation() {
+        let fund = stockFund()
+        let editedEntry = FundEntry(
+            date: "2026-01-10",
+            value: 1000,
+            action: .BUY,
+            amount: 280,
+            shares: 2,
+            price: 100,
+            fund_size: 1500
+        )
+        let model = EntryFormModel.forEdit(
+            entry: editedEntry,
+            entryIndex: fund.entries.count,
+            fundId: fund.id,
+            fundType: .stock,
+            fundConfig: fund.config,
+            existingEntries: fund.entries + [editedEntry],
+            platform: fund.platform,
+            ticker: fund.ticker
+        )
+
+        XCTAssertTrue(model.isEditing)
+        XCTAssertNil(model.liveRecommendation)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertTrue(model.canCalcPriceEquity)
+
+        model.calcPriceEquity()
+
+        XCTAssertEqual(model.price, "140.00")
+        XCTAssertEqual(model.equity, "1400.00")
+        XCTAssertTrue(model.isDirty, "Editing price/equity via calcPriceEquity must mark the form dirty")
+        XCTAssertNil(model.liveRecommendation, "Edit mode must not compute live recommendations on calcPriceEquity")
+    }
+
     // MARK: - Derivatives Entry Form Mode
 
     private func derivativesFund(entries: [FundEntry] = []) -> FundData {

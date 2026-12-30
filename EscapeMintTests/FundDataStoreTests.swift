@@ -896,14 +896,18 @@ final class FundDataStoreTests: XCTestCase {
         let fund = makeTradingFund(ticker: "ppp", entries: sampleEntries())
         track(fund)
         await store.addFund(fund)
+        XCTAssertFalse(store.hasCachedAuditEntries, "addFund should not eagerly populate audit cache")
 
         let countBefore = store.auditEntries.filter { $0.fundId == fund.id }.count
         XCTAssertEqual(countBefore, 3)
+        XCTAssertTrue(store.hasCachedAuditEntries)
 
         await store.appendEntry(fundId: fund.id, entry: FundEntry(date: "2025-01-22", value: 1500, action: .HOLD))
+        XCTAssertFalse(store.hasCachedAuditEntries, "appendEntry should invalidate audit cache without eager rebuild")
 
         let countAfter = store.auditEntries.filter { $0.fundId == fund.id }.count
         XCTAssertEqual(countAfter, 4, "audit cache should be rebuilt after a mutation adds an entry")
+        XCTAssertTrue(store.hasCachedAuditEntries)
     }
 
     // MARK: - Error-toast surfacing (lastDiskWriteError)

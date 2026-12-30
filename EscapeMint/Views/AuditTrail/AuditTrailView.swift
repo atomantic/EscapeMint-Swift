@@ -69,7 +69,6 @@ struct AuditTrailView: View {
     @State private var activeBanner: BannerMessage? = nil
     @State private var auth = AuthManager.shared
 
-    private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
     private var isAppLocked: Bool { auth.isEnabled && !auth.isUnlocked }
 
@@ -231,9 +230,32 @@ struct AuditTrailView: View {
         }
     }
 
-    private var visibleFilterKey: FilterKey {
+    @MainActor
+    static func makeFilterKey(
+        store: FundDataStore,
+        platform: String? = nil,
+        action: FundAction? = nil,
+        ticker: String = "",
+        dateFrom: Date? = nil,
+        dateTo: Date? = nil,
+        sortColumn: SortColumn = .date,
+        sortDirection: SortDirection = .descending
+    ) -> FilterKey {
         FilterKey(
-            revision: store.revision,
+            revision: store.auditContentVersion,
+            platform: platform,
+            action: action,
+            ticker: ticker,
+            dateFrom: dateFrom,
+            dateTo: dateTo,
+            sortColumn: sortColumn,
+            sortDirection: sortDirection
+        )
+    }
+
+    private var visibleFilterKey: FilterKey {
+        Self.makeFilterKey(
+            store: store,
             platform: platformFilter,
             action: actionFilter,
             ticker: tickerSearch,
@@ -245,8 +267,8 @@ struct AuditTrailView: View {
     }
 
     private var computeFilterKey: FilterKey {
-        FilterKey(
-            revision: store.revision,
+        Self.makeFilterKey(
+            store: store,
             platform: platformFilter,
             action: actionFilter,
             ticker: debouncedTickerSearch,
@@ -435,6 +457,45 @@ struct AuditTrailView: View {
         Self.isDateRangeInverted(from: dateFrom, to: dateTo)
     }
 
+    /// Default `From` date from an already-resolved earliest entry date (or `nil` when
+    /// no valid entry dates exist), falling back to 30 days before `dateTo` (or
+    /// `referenceDate`) and clamped to `dateTo` when set.
+    static func defaultFromDate(
+        earliestEntryDate: Date?,
+        dateTo: Date? = nil,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date {
+        let anchor = dateTo ?? referenceDate
+        let fallback = calendar.date(byAdding: .day, value: -30, to: anchor) ?? anchor
+        return clampedFromDate(earliestEntryDate ?? fallback, dateTo: dateTo)
+    }
+
+    /// True while the store has not finished initial loading so enabling the `From`
+    /// filter cannot silently fall back to 30 days before fund entries are loaded.
+    @MainActor
+    static func isFromDateFilterDisabled(for store: FundDataStore) -> Bool {
+        !store.isLoaded
+    }
+
+    /// Default `From` date using exact current store earliest-date metadata keyed by
+    /// `auditContentVersion`, without materializing `[AuditEntry]` or consulting a
+    /// stale/filtered report.
+    @MainActor
+    static func defaultFromDate(
+        for store: FundDataStore,
+        dateTo: Date? = nil,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Date {
+        defaultFromDate(
+            earliestEntryDate: store.earliestAuditEntryDate,
+            dateTo: dateTo,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
+    }
+
     /// Default `From` date when the user enables the start-date filter: earliest valid
     /// ISO date in `entries`, falling back to 30 days before `dateTo` (or `referenceDate`),
     /// and clamped to `dateTo` when set.
@@ -448,9 +509,12 @@ struct AuditTrailView: View {
             .map { parseISODate($0.date, fallback: .distantFuture) }
             .filter { $0 != .distantFuture }
             .min()
-        let anchor = dateTo ?? referenceDate
-        let fallback = calendar.date(byAdding: .day, value: -30, to: anchor) ?? anchor
-        return clampedFromDate(earliest ?? fallback, dateTo: dateTo)
+        return defaultFromDate(
+            earliestEntryDate: earliest,
+            dateTo: dateTo,
+            referenceDate: referenceDate,
+            calendar: calendar
+        )
     }
 
     /// Default `To` date when the user enables the end-date filter, clamped so it never
@@ -515,6 +579,42 @@ struct AuditTrailView: View {
             )
         }.value
         guard !Task.isCancelled else { return nil }
+        return computed
+    }
+
+    /// Loads a version-bound audit entry snapshot from `store` and computes a report
+    /// for `capturedKey`. Returns `nil` if cancelled or if `auditContentVersion` advanced
+    /// away from `capturedKey.revision` before or during computation, preventing newer
+    /// entries from publishing under an older key.
+    @MainActor
+    static func loadAndComputeReport(
+        from store: FundDataStore,
+        for capturedKey: FilterKey
+    ) async -> Report? {
+        guard let snapshot = await store.loadAuditEntriesSnapshot(),
+              !Task.isCancelled,
+              snapshot.version == capturedKey.revision,
+              store.auditContentVersion == capturedKey.revision else {
+            return nil
+        }
+        let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
+        let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
+        guard let computed = await computeReportOffMain(
+            entries: snapshot.entries,
+            platform: capturedKey.platform,
+            action: capturedKey.action,
+            ticker: capturedKey.ticker,
+            from: fromStr,
+            to: toStr,
+            sortColumn: capturedKey.sortColumn,
+            sortDirection: capturedKey.sortDirection
+        ) else {
+            return nil
+        }
+        guard !Task.isCancelled,
+              store.auditContentVersion == capturedKey.revision else {
+            return nil
+        }
         return computed
     }
 
@@ -632,7 +732,7 @@ struct AuditTrailView: View {
                         Text("Audit Trail")
                             .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                             .sectionHeading()
-                        Text("\(allEntries.count) total entries")
+                        Text("\(store.totalAuditEntryCount) total entries")
                             .font(.subheadline).foregroundStyle(.textSecondary)
                     }
                     Spacer()
@@ -718,25 +818,14 @@ struct AuditTrailView: View {
         }
         .task(id: computeTaskID) {
             let capturedKey = computeFilterKey
-            let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
-            let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
-            if let computed = await Self.computeReportOffMain(
-                entries: allEntries,
-                platform: capturedKey.platform,
-                action: capturedKey.action,
-                ticker: capturedKey.ticker,
-                from: fromStr,
-                to: toStr,
-                sortColumn: capturedKey.sortColumn,
-                sortDirection: capturedKey.sortDirection
-            ) {
+            if let computed = await Self.loadAndComputeReport(from: store, for: capturedKey) {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
                    let previousKey,
                    !previousKey.hasSameFilters(as: capturedKey) {
                     filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
                         matching: computed.entries.count,
-                        total: allEntries.count,
+                        total: store.totalAuditEntryCount,
                         singular: "entry",
                         plural: "entries",
                         hasActiveFilters: hasActiveFilters
@@ -1016,7 +1105,7 @@ struct AuditTrailView: View {
     @ViewBuilder
     private var emptyStateCard: some View {
         VStack(spacing: 12) {
-            if allEntries.isEmpty {
+            if store.totalAuditEntryCount == 0 {
                 Image(systemName: "list.clipboard")
                     .font(.largeTitle).foregroundStyle(.mint)
                     .accessibilityHidden(true)
@@ -1059,8 +1148,13 @@ struct AuditTrailView: View {
 
     @ViewBuilder
     private var fromDateFilter: some View {
-        dateFilter("From", selection: $dateFrom, maxDate: dateTo) {
-            Self.defaultFromDate(for: allEntries, dateTo: dateTo)
+        dateFilter(
+            "From",
+            selection: $dateFrom,
+            maxDate: dateTo,
+            isDisabled: Self.isFromDateFilterDisabled(for: store)
+        ) {
+            Self.defaultFromDate(for: store, dateTo: dateTo)
         }
     }
 
@@ -1077,6 +1171,7 @@ struct AuditTrailView: View {
         selection: Binding<Date?>,
         minDate: Date? = nil,
         maxDate: Date? = nil,
+        isDisabled: Bool = false,
         defaultDate: @escaping () -> Date
     ) -> some View {
         if let date = selection.wrappedValue {
@@ -1114,6 +1209,7 @@ struct AuditTrailView: View {
                 Label("\(label) date", systemImage: "calendar")
             }
             .buttonStyle(.bordered)
+            .disabled(isDisabled)
         }
     }
 
