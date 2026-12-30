@@ -155,13 +155,25 @@ final class ChartSeriesTests: XCTestCase {
             XCTAssertEqual(point.sumFees, row.sumExpenses, accuracy: 1e-9, "sumFees mismatch on \(point.date)")
         }
 
-        // Compare final chart point against fund metrics & state.
+        // Compare final chart point against fund metrics, state, and FundSummary.
         let last = try XCTUnwrap(points.last)
+        let lastRow = try XCTUnwrap(rows.last)
+        let summary = FundSummary(fund, asOfDate: "2025-06-01")
         XCTAssertEqual(last.liquidPL, state.gainUsd, accuracy: 1e-9)
+        XCTAssertEqual(summary.liquidGain, last.liquidPL, accuracy: 1e-9)
+        XCTAssertEqual(summary.liquidGain, lastRow.liquidPnl, accuracy: 1e-9)
+        // Funding (25) + interest (12) + rebates (8) = 45 must be included in liquidGain
+        // while metrics.realizedGains remains trade-only.
+        XCTAssertEqual(summary.liquidGain - (metrics.unrealizedGains + metrics.realizedGains), 45, accuracy: 1e-9)
         XCTAssertEqual(last.sumRealized, metrics.realizedGains, accuracy: 1e-9)
         XCTAssertEqual(last.sumFees, metrics.totalExpenses, accuracy: 1e-9)
         XCTAssertEqual(last.realizedAPY, metrics.realizedAPY, accuracy: 1e-9)
         XCTAssertEqual(last.liquidAPY, metrics.liquidAPY, accuracy: 1e-9)
+    }
+
+    func testDerivativesPLChartLabelsCapturedProfitSeries() {
+        XCTAssertEqual(DerivativesPLChart.primarySeriesLabel, "Liquid")
+        XCTAssertEqual(DerivativesPLChart.secondarySeriesLabel, "Captured")
     }
 
     /// When `liquidPL >= effectiveMarginBalance` (e.g. principal withdrawn after large gains),
