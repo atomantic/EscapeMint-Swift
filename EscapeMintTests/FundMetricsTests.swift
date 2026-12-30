@@ -2270,29 +2270,44 @@ final class FundMetricsTests: XCTestCase {
     }
 
     @MainActor func testAuditReportAggregatesAllFundActionsAndEntryFlows() {
-        let fund = FundData(
-            platform: "coinbase",
-            ticker: "MULTI",
-            config: FundConfig(),
+        let cashFund = FundData(
+            platform: "robinhood",
+            ticker: "CASH",
+            config: FundConfig(fund_type: .cash),
             entries: [
                 FundEntry(date: "2025-01-01", value: 10000, action: .DEPOSIT, amount: 10000),
-                FundEntry(date: "2025-01-02", value: 10500, action: .BUY, amount: 500, dividend: 10, expense: 3, fee: 1.5),
-                FundEntry(date: "2025-01-03", value: 10300, action: .SELL, amount: 200, fee: 0.75),
-                FundEntry(date: "2025-01-04", value: 9300, action: .WITHDRAW, amount: 1000),
-                FundEntry(date: "2025-01-05", value: 9334, action: .HOLD, cash_interest: 34),
-                FundEntry(date: "2025-01-06", value: 9349, action: .FUNDING, amount: 15),
-                FundEntry(date: "2025-01-07", value: 9324, action: .FUNDING, amount: -25),
-                FundEntry(date: "2025-01-08", value: 9336, action: .INTEREST, amount: 12),
-                FundEntry(date: "2025-01-09", value: 9344, action: .REBATE, amount: 8),
-                FundEntry(date: "2025-01-10", value: 9339, action: .FEE, amount: 5),
-                FundEntry(date: "2025-01-11", value: 9339, action: .MARGIN, amount: 250),
+                FundEntry(date: "2025-01-04", value: 9000, action: .WITHDRAW, amount: 1000),
+                FundEntry(date: "2025-01-05", value: 9034, action: .HOLD, cash_interest: 34),
             ]
         )
-        let rows = FundDataStore.buildAuditEntries(from: [fund])
+        let spotFund = FundData(
+            platform: "fidelity",
+            ticker: "VTI",
+            config: FundConfig(fund_type: .stock),
+            entries: [
+                FundEntry(date: "2025-01-02", value: 10500, action: .BUY, amount: 200, dividend: 10, expense: 3),
+            ]
+        )
+        let derivFund = FundData(
+            platform: "coinbase",
+            ticker: "BTC-PERP",
+            config: FundConfig(fund_type: .derivatives),
+            entries: [
+                FundEntry(date: "2025-01-02", value: 5300, action: .BUY, amount: 300, fee: 1.5),
+                FundEntry(date: "2025-01-03", value: 5100, action: .SELL, amount: 200, fee: 0.75),
+                FundEntry(date: "2025-01-06", value: 5115, action: .FUNDING, amount: 15),
+                FundEntry(date: "2025-01-07", value: 5090, action: .FUNDING, amount: -25),
+                FundEntry(date: "2025-01-08", value: 5102, action: .INTEREST, amount: 12),
+                FundEntry(date: "2025-01-09", value: 5110, action: .REBATE, amount: 8),
+                FundEntry(date: "2025-01-10", value: 5105, action: .FEE, amount: 5),
+                FundEntry(date: "2025-01-11", value: 5105, action: .MARGIN, amount: 250),
+            ]
+        )
+        let rows = FundDataStore.buildAuditEntries(from: [cashFund, spotFund, derivFund])
 
-        // Full unfiltered report aggregates every flow type.
+        // Full unfiltered report aggregates every flow type across spot/cash and derivatives funds.
         let all = AuditTrailView.Report(rows)
-        XCTAssertEqual(all.entries.count, 11)
+        XCTAssertEqual(all.entries.count, 12)
         XCTAssertEqual(all.buys, 500, accuracy: 0.001)
         XCTAssertEqual(all.sells, 200, accuracy: 0.001)
         XCTAssertEqual(all.deposits, 10000, accuracy: 0.001)
@@ -2870,8 +2885,8 @@ final class FundMetricsTests: XCTestCase {
             "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee",
             "2025-03-01,BTC-PERP,Coinbase,5000,INTEREST,12.5,,,Staking interest,,",
             "2025-03-02,BTC-PERP,Coinbase,4995.75,INTEREST,-4.25,,,Margin interest,,",
-            "2025-03-03,BTC-PERP,Coinbase,4987.25,FEE,-8.5,,,,,,",
-            "2025-03-04,BTC-PERP,Coinbase,4984,FEE,3.25,,,,,,",
+            "2025-03-03,BTC-PERP,Coinbase,4987.25,FEE,-8.5,,,,,",
+            "2025-03-04,BTC-PERP,Coinbase,4984,FEE,3.25,,,,,",
             "2025-03-05,BTC-PERP,Coinbase,5000,INTEREST,10,,,,5,",
             "2025-03-06,BTC-PERP,Coinbase,4994.5,FEE,-4,,,,,1.5",
             "2025-03-07,BTC-PERP,Coinbase,4994.5,INTEREST,,,,,5,",
