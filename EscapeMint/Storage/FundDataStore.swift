@@ -2075,6 +2075,7 @@ final class FundDataStore {
             }
         }
         await recomputeCommittedState(generation: generation)
+        return wrote
     }
 
     /// Retries a full-TSV replacement only when every affected fund still exists at
@@ -2088,6 +2089,7 @@ final class FundDataStore {
         guard !writes.isEmpty else { return }
         for write in writes {
             guard !isRenaming(fundId: write.fundId),
+                  !isDeleting(fundId: write.fundId),
                   funds.contains(where: { $0.id == write.fundId }),
                   expectedTokens[write.fundId] == fundRevisionToken(for: write.fundId) else {
                 return
@@ -2108,7 +2110,6 @@ final class FundDataStore {
             }
         }
         await recomputeCommittedState(generation: generation)
-        return wrote
     }
 
     /// Replaces `original` with `updated`, re-resolving the target by identity so a reload
@@ -2274,6 +2275,7 @@ final class FundDataStore {
         expectedConfigToken: Int
     ) async {
         guard !isRenaming(fundId: fundId),
+              !isDeleting(fundId: fundId),
               fundRevisionToken(for: fundId) == expectedRevisionToken,
               latestConfigMutationToken[fundId] == expectedConfigToken,
               funds.contains(where: { $0.id == fundId }) else {
@@ -2811,7 +2813,7 @@ final class FundDataStore {
         var updates: [(fundId: String, cache: FundHistoryCache?)] = []
         var cacheById: [String: FundHistoryCache] = [:]
         var expectedTokens: [String: Int] = [:]
-        for summary in summaries where summary.fund.config.status == .closed {
+        for summary in summaries where summary.fund.config.status == .closed && !isDeleting(fundId: summary.fund.id) {
             // Reuse the fingerprint computed during FundSummary.buildClosedMetrics — recomputing
             // it here would double the O(n) hashing per recompute and partially offset the cache.
             guard let fingerprint = summary.closedHistoryFingerprint else { continue }
@@ -2867,6 +2869,7 @@ final class FundDataStore {
         expectedConfigToken: Int
     ) async {
         guard !isRenaming(fundId: fundId),
+              !isDeleting(fundId: fundId),
               fundRevisionToken(for: fundId) == expectedRevisionToken,
               latestConfigMutationToken[fundId] == expectedConfigToken,
               funds.contains(where: { $0.id == fundId }) else {
@@ -2882,6 +2885,7 @@ final class FundDataStore {
     ) async {
         let eligibleUpdates = updates.filter { update in
             !isRenaming(fundId: update.fundId)
+                && !isDeleting(fundId: update.fundId)
                 && funds.contains(where: { $0.id == update.fundId })
                 && expectedTokens[update.fundId] == fundRevisionToken(for: update.fundId)
         }
@@ -2903,7 +2907,8 @@ final class FundDataStore {
             }
         }
         let writtenCaches = cacheById.filter { fundId, _ in
-            result.writtenFundIds.contains(fundId)
+            !isDeleting(fundId: fundId)
+                && result.writtenFundIds.contains(fundId)
                 && expectedTokens[fundId] == fundRevisionToken(for: fundId)
         }
         patchHistoryCaches(writtenCaches)
