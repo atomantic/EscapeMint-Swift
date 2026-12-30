@@ -1,9 +1,6 @@
 import os
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(macOS)
-import AppKit
-#endif
 
 struct AuditEntry: Identifiable, Sendable {
     let id: String
@@ -360,9 +357,98 @@ struct AuditTrailView: View {
                 expenses += entry.expense ?? 0
                 fees += abs(entry.fee ?? 0)
             }
-            entries.sort { lhs, rhs in
-                Self.compareEntries(lhs, rhs, by: sortColumn, direction: sortDirection)
+            Self.sortEntries(&entries, by: sortColumn, direction: sortDirection)
+        }
+
+        /// Returns a copy of this report with `entries` re-ordered for `column` and
+        /// `direction` without re-filtering or re-aggregating totals.
+        func resorted(by column: SortColumn, direction: SortDirection) -> Report {
+            var copy = self
+            Self.sortEntries(&copy.entries, by: column, direction: direction)
+            return copy
+        }
+
+        /// Sorts `entries` in place using deduplicated localized collation ranks for string
+        /// columns (preserving exact `localizedCaseInsensitiveCompare` ordering and tie-breaks)
+        /// and skipping `O(N log N)` work when the array already satisfies the target order.
+        static func sortEntries(
+            _ entries: inout [AuditEntry],
+            by column: SortColumn,
+            direction: SortDirection
+        ) {
+            guard entries.count > 1 else { return }
+
+            var alreadySorted = true
+            for index in 1..<entries.count where Self.compareEntries(
+                entries[index],
+                entries[index - 1],
+                by: column,
+                direction: direction
+            ) {
+                alreadySorted = false
+                break
             }
+            guard !alreadySorted else { return }
+
+            let ascending = direction == .ascending
+            switch column {
+            case .fund, .platform:
+                let snapshot = entries
+                let keyPath: KeyPath<AuditEntry, String> = column == .fund ? \.ticker : \.platform
+                let rankMap = Self.localizedCollationRanks(for: snapshot, keyPath: keyPath)
+                let ranks = snapshot.map { rankMap[$0[keyPath: keyPath]] ?? 0 }
+                var indices = Array(snapshot.indices)
+                indices.sort { lhsIndex, rhsIndex in
+                    let lhsRank = ranks[lhsIndex]
+                    let rhsRank = ranks[rhsIndex]
+                    if lhsRank != rhsRank {
+                        return ascending ? lhsRank < rhsRank : lhsRank > rhsRank
+                    }
+                    let lhs = snapshot[lhsIndex]
+                    let rhs = snapshot[rhsIndex]
+                    if lhs.date != rhs.date {
+                        return lhs.date > rhs.date
+                    }
+                    return lhs.id < rhs.id
+                }
+                entries = indices.map { snapshot[$0] }
+
+            case .date, .value, .action, .amount, .dividend, .interest, .expense, .fee:
+                entries.sort { lhs, rhs in
+                    Self.compareEntries(lhs, rhs, by: column, direction: direction)
+                }
+            }
+        }
+
+        /// Computes locale-aware, case-insensitive collation equivalence-class ranks for
+        /// the unique strings at `keyPath`. Strings that compare `.orderedSame` under
+        /// `localizedCaseInsensitiveCompare` receive identical ranks, preserving exact
+        /// localized collation order and deterministic `date`/`id` tie-breaks while
+        /// reducing ICU comparisons from `O(N log N)` to `O(K log K)` over unique values.
+        private static func localizedCollationRanks(
+            for entries: [AuditEntry],
+            keyPath: KeyPath<AuditEntry, String>
+        ) -> [String: Int] {
+            var unique: [String] = []
+            var seen: Set<String> = []
+            for entry in entries {
+                let value = entry[keyPath: keyPath]
+                if seen.insert(value).inserted {
+                    unique.append(value)
+                }
+            }
+            guard !unique.isEmpty else { return [:] }
+            unique.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            var ranks: [String: Int] = Dictionary(minimumCapacity: unique.count)
+            var currentRank = 0
+            ranks[unique[0]] = currentRank
+            for index in 1..<unique.count {
+                if unique[index - 1].localizedCaseInsensitiveCompare(unique[index]) != .orderedSame {
+                    currentRank += 1
+                }
+                ranks[unique[index]] = currentRank
+            }
+            return ranks
         }
 
         /// Deterministic comparator across all sortable audit columns.
@@ -381,14 +467,18 @@ struct AuditTrailView: View {
                     return ascending ? lhs.date < rhs.date : lhs.date > rhs.date
                 }
             case .fund:
-                let order = lhs.ticker.localizedCaseInsensitiveCompare(rhs.ticker)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                if lhs.ticker != rhs.ticker {
+                    let order = lhs.ticker.localizedCaseInsensitiveCompare(rhs.ticker)
+                    if order != .orderedSame {
+                        return ascending ? order == .orderedAscending : order == .orderedDescending
+                    }
                 }
             case .platform:
-                let order = lhs.platform.localizedCaseInsensitiveCompare(rhs.platform)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                if lhs.platform != rhs.platform {
+                    let order = lhs.platform.localizedCaseInsensitiveCompare(rhs.platform)
+                    if order != .orderedSame {
+                        return ascending ? order == .orderedAscending : order == .orderedDescending
+                    }
                 }
             case .value:
                 if lhs.value != rhs.value {
@@ -397,9 +487,8 @@ struct AuditTrailView: View {
             case .action:
                 let lhsAction = (lhs.action ?? .HOLD).rawValue
                 let rhsAction = (rhs.action ?? .HOLD).rawValue
-                let order = lhsAction.localizedCaseInsensitiveCompare(rhsAction)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                if lhsAction != rhsAction {
+                    return ascending ? lhsAction < rhsAction : lhsAction > rhsAction
                 }
             case .amount:
                 if let ordered = compareOptionalDouble(lhs.amount, rhs.amount, ascending: ascending) {
@@ -506,10 +595,48 @@ struct AuditTrailView: View {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Date {
-        let earliest = entries
-            .map { parseISODate($0.date, fallback: .distantFuture) }
-            .filter { $0 != .distantFuture }
-            .min()
+        var earliestCanonical: String?
+        var earliestNonCanonical: Date?
+
+        for entry in entries {
+            if parseISODateComponents(entry.date) != nil {
+                if let current = earliestCanonical {
+                    if entry.date < current {
+                        earliestCanonical = entry.date
+                    }
+                } else {
+                    earliestCanonical = entry.date
+                }
+            } else {
+                let parsed = parseISODate(entry.date, fallback: .distantFuture)
+                if parsed != .distantFuture {
+                    if let current = earliestNonCanonical {
+                        if parsed < current {
+                            earliestNonCanonical = parsed
+                        }
+                    } else {
+                        earliestNonCanonical = parsed
+                    }
+                }
+            }
+        }
+
+        let earliest: Date?
+        if let earliestCanonical {
+            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
+            if canonicalDate != .distantFuture {
+                if let earliestNonCanonical {
+                    earliest = min(canonicalDate, earliestNonCanonical)
+                } else {
+                    earliest = canonicalDate
+                }
+            } else {
+                earliest = earliestNonCanonical
+            }
+        } else {
+            earliest = earliestNonCanonical
+        }
+
         return defaultFromDate(
             earliestEntryDate: earliest,
             dateTo: dateTo,
@@ -583,6 +710,20 @@ struct AuditTrailView: View {
         return computed
     }
 
+    /// Re-sorts an already-filtered audit report off the main actor without re-running
+    /// filtering or total aggregation, discarding stale results if cancelled.
+    static func resortReportOffMain(
+        _ report: Report,
+        sortColumn: SortColumn,
+        sortDirection: SortDirection
+    ) async -> Report? {
+        let resorted = await Task.detached(priority: .userInitiated) {
+            report.resorted(by: sortColumn, direction: sortDirection)
+        }.value
+        guard !Task.isCancelled else { return nil }
+        return resorted
+    }
+
     /// Loads a version-bound audit entry snapshot from `store` and computes a report
     /// for `capturedKey`. Returns `nil` if cancelled or if `auditContentVersion` advanced
     /// away from `capturedKey.revision` before or during computation, preventing newer
@@ -619,7 +760,44 @@ struct AuditTrailView: View {
         return computed
     }
 
+    /// Reuses `reportState.completedReport` when only sort order changed for the current
+    /// `auditContentVersion` and filter set; otherwise loads a version-bound audit entry
+    /// snapshot from `store` and recomputes filtering, aggregation, and sorting off-main.
+    /// Returns `nil` if cancelled or if `store.auditContentVersion` advances away from
+    /// `capturedKey.revision` before or during off-main work.
+    @MainActor
+    static func computeOrResortReport(
+        from store: FundDataStore,
+        reportState: ReportState,
+        for capturedKey: FilterKey
+    ) async -> Report? {
+        guard !Task.isCancelled,
+              store.auditContentVersion == capturedKey.revision else {
+            return nil
+        }
+        if let completedKey = reportState.completedKey,
+           let completedReport = reportState.completedReport,
+           completedKey.revision == capturedKey.revision,
+           completedKey.hasSameFilters(as: capturedKey) {
+            guard let resorted = await resortReportOffMain(
+                completedReport,
+                sortColumn: capturedKey.sortColumn,
+                sortDirection: capturedKey.sortDirection
+            ) else {
+                return nil
+            }
+            guard !Task.isCancelled,
+                  store.auditContentVersion == capturedKey.revision else {
+                return nil
+            }
+            return resorted
+        }
+        return await loadAndComputeReport(from: store, for: capturedKey)
+    }
+
     // MARK: - CSV Serialization
+
+    private nonisolated static let csvPOSIXLocale = Locale(identifier: "en_US_POSIX")
 
     nonisolated static let csvHeaders = [
         "Date", "Fund", "Platform", "Value", "Action",
@@ -658,9 +836,11 @@ struct AuditTrailView: View {
     nonisolated static func csvEscapeTextCell(_ value: String) -> String {
         var sanitized = value
         if let firstNonSpace = sanitized.unicodeScalars.first(where: { $0 != " " }) {
-            let formulaTriggers: Set<UInt32> = [0x3D, 0x2B, 0x2D, 0x40, 0x09, 0x0D]
-            if formulaTriggers.contains(firstNonSpace.value) {
+            switch firstNonSpace.value {
+            case 0x3D, 0x2B, 0x2D, 0x40, 0x09, 0x0D:
                 sanitized = "'" + sanitized
+            default:
+                break
             }
         }
         let needsQuotes = sanitized.unicodeScalars.contains { scalar in
@@ -680,7 +860,7 @@ struct AuditTrailView: View {
     nonisolated static func formatCSVNumber(_ value: Double) -> String {
         guard value.isFinite else { return "" }
         let normalized = value == 0 ? 0.0 : value
-        var formatted = String(format: "%.8f", locale: Locale(identifier: "en_US_POSIX"), normalized)
+        var formatted = String(format: "%.8f", locale: csvPOSIXLocale, normalized)
         if formatted.contains(".") {
             while formatted.last == "0" {
                 formatted.removeLast()
@@ -695,7 +875,7 @@ struct AuditTrailView: View {
     nonisolated static func defaultCSVFilename(referenceDate: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.locale = csvPOSIXLocale
         return "escapemint-audit-trail-\(formatter.string(from: referenceDate)).csv"
     }
 
@@ -714,8 +894,7 @@ struct AuditTrailView: View {
     }
 
     nonisolated static func writeCSVAtomically(from sourceURL: URL, to destinationURL: URL) throws {
-        let data = try Data(contentsOf: sourceURL)
-        try data.write(to: destinationURL, options: .atomic)
+        try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
     }
 
     var body: some View {
@@ -819,7 +998,11 @@ struct AuditTrailView: View {
         }
         .task(id: computeTaskID) {
             let capturedKey = computeFilterKey
-            if let computed = await Self.loadAndComputeReport(from: store, for: capturedKey) {
+            if let computed = await Self.computeOrResortReport(
+                from: store,
+                reportState: reportState,
+                for: capturedKey
+            ) {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
                    let previousKey,
@@ -1532,22 +1715,11 @@ struct AuditTrailView: View {
 
 }
 
-struct AuditCSVShareItem: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let url: URL
-    let generation: Int
-
-    init(id: UUID = UUID(), url: URL, generation: Int = 0) {
-        self.id = id
-        self.url = url
-        self.generation = generation
-    }
-}
+typealias AuditCSVShareItem = ExportShareItem
 
 /// Lock-aware coordinator for Audit Trail CSV export across macOS (`NSSavePanel`)
-/// and iOS (`ShareSheetView`). Tracks active export generation and share-item identity,
-/// bumps generation on lock or view disappearance so lock→unlock or teardown invalidates
-/// any in-flight detached write, and cleans up temporary CSV files deterministically.
+/// and iOS (`ShareSheetView`). Delegates state, lock gating, generation invalidation,
+/// save-panel presentation, and deterministic temporary file cleanup to `FileExportCoordinator`.
 @MainActor
 @Observable
 final class AuditCSVExportCoordinator {
@@ -1601,43 +1773,22 @@ final class AuditCSVExportCoordinator {
         static let live = makeLive()
     }
 
-    enum ExportOutcome: Equatable, Sendable {
-        case saved(URL)
-        case cancelled
-        case blockedByLock
-    }
+    typealias ExportOutcome = FileExportOutcome
 
     enum ShareOutcome: Equatable, Sendable {
         case ready(AuditCSVShareItem)
         case blockedByLock
     }
 
-    private struct WriteFenceState: Sendable {
-        var generation: Int = 0
-        var isPresentationSuppressed = false
-    }
+    typealias SavePanelPresenter = FileExportCoordinator.SavePanelPresenter
 
-    typealias SavePanelPresenter = @MainActor (
-        _ suggestedFilename: String,
-        _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
-    ) async -> URL?
-
-    private(set) var isPresentationSuppressed = false
-    private(set) var exportGeneration = 0
-    private(set) var activeShareItem: AuditCSVShareItem?
-    private var activeExportGeneration: Int?
-    #if os(macOS)
-    private weak var activeSavePanel: NSSavePanel?
-    #endif
-    private var activeCancelHandler: (@MainActor () -> Void)?
-
-    var isExporting: Bool { activeExportGeneration != nil }
+    var isPresentationSuppressed: Bool { coordinator.isPresentationSuppressed }
+    var exportGeneration: Int { coordinator.exportGeneration }
+    var activeShareItem: AuditCSVShareItem? { coordinator.activeShareItem }
+    var isExporting: Bool { coordinator.isExporting }
 
     private let operations: Operations
-    private let isUnlocked: @MainActor () -> Bool
-    private let savePanelPresenterOverride: SavePanelPresenter?
-    private let pendingShareFile: PendingShareFileBox
-    private let writeFenceLock = OSAllocatedUnfairLock(initialState: WriteFenceState())
+    private let coordinator: FileExportCoordinator
 
     init(
         operations: Operations = .live,
@@ -1645,306 +1796,48 @@ final class AuditCSVExportCoordinator {
         presentSavePanel: SavePanelPresenter? = nil
     ) {
         self.operations = operations
-        self.isUnlocked = isUnlocked
-        self.savePanelPresenterOverride = presentSavePanel
-        self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: operations.removeTemporaryFile)
-    }
-
-    private func syncWriteFence() {
-        let generation = exportGeneration
-        let suppressed = isPresentationSuppressed
-        writeFenceLock.withLock { state in
-            state.generation = generation
-            state.isPresentationSuppressed = suppressed
-        }
+        self.coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: operations.writeCSVAtomically,
+            removeTemporaryFile: operations.removeTemporaryFile,
+            isUnlocked: isUnlocked,
+            presentSavePanel: presentSavePanel
+        )
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
-        isPresentationSuppressed = suppressed
-        syncWriteFence()
-        if suppressed {
-            invalidateActiveExport()
-        }
+        coordinator.setPresentationSuppressed(suppressed)
     }
 
-    /// Cancels any active save panel, clears any active share item (removing its temp file),
-    /// and bumps the generation token to invalidate in-flight export operations.
     func invalidateActiveExport() {
-        exportGeneration &+= 1
-        syncWriteFence()
-        activeExportGeneration = nil
-        #if os(macOS)
-        if let panel = activeSavePanel {
-            activeSavePanel = nil
-            panel.cancel(nil)
-        }
-        #endif
-        if let cancel = activeCancelHandler {
-            activeCancelHandler = nil
-            cancel()
-        }
-        clearActiveShareItem()
+        coordinator.invalidateActiveExport()
     }
 
-    /// Clears the active iOS share item and removes its temporary CSV file.
-    /// When `id` is provided, only clears if the current item matches `id` so stale
-    /// dismissal callbacks cannot remove a newer share item's file.
     func clearActiveShareItem(matching id: UUID? = nil) {
-        guard let item = activeShareItem else { return }
-        if let id, item.id != id { return }
-        activeShareItem = nil
-        pendingShareFile.clearAndRemove()
+        coordinator.clearActiveShareItem(matching: id)
     }
 
     func shouldAcceptExport(generation: Int) -> Bool {
-        !isPresentationSuppressed && isUnlocked() && exportGeneration == generation
+        coordinator.shouldAcceptExport(generation: generation)
     }
 
     func exportCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ExportOutcome {
-        guard !isPresentationSuppressed && isUnlocked() else {
-            return .blockedByLock
+        try await coordinator.exportFile(suggestedFilename: suggestedFilename) { [operations] in
+            try await operations.writeTemporaryCSV(entries, suggestedFilename)
         }
-        guard !Task.isCancelled else {
-            return .cancelled
-        }
-
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        syncWriteFence()
-        activeExportGeneration = generation
-        defer {
-            if activeExportGeneration == generation {
-                activeExportGeneration = nil
-            }
-        }
-
-        let tempURL: URL
-        do {
-            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || error is CancellationError {
-                return .cancelled
-            }
-            throw error
-        }
-        defer {
-            operations.removeTemporaryFile(tempURL)
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            return .cancelled
-        }
-
-        let destinationURL: URL?
-        if let presenter = savePanelPresenterOverride {
-            destinationURL = await presenter(suggestedFilename) { [weak self] cancel in
-                guard let self, self.shouldAcceptExport(generation: generation) else {
-                    cancel()
-                    return
-                }
-                self.activeCancelHandler = cancel
-            }
-            if exportGeneration == generation {
-                activeCancelHandler = nil
-            }
-        } else {
-            #if os(macOS)
-            destinationURL = await presentLiveSavePanel(suggestedFilename: suggestedFilename)
-            #else
-            destinationURL = nil
-            #endif
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        guard !Task.isCancelled, let destinationURL else {
-            return .cancelled
-        }
-
-        // Stage the detached write into a sandbox-approved item-replacement directory so
-        // a lock or cancellation during background I/O never exposes sensitive bytes at
-        // `destinationURL`. Only the fenced atomic replace publishes to `destinationURL`.
-        let stagingDir: URL
-        do {
-            let createStagingTask = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                return try FileManager.default.url(
-                    for: .itemReplacementDirectory,
-                    in: .userDomainMask,
-                    appropriateFor: destinationURL,
-                    create: true
-                )
-            }
-            stagingDir = try await withTaskCancellationHandler {
-                try await createStagingTask.value
-            } onCancel: {
-                createStagingTask.cancel()
-            }
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || error is CancellationError {
-                return .cancelled
-            }
-            throw error
-        }
-        let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
-        let cleanupStaging: @Sendable () async -> Void = {
-            await Task.detached(priority: .utility) {
-                try? FileManager.default.removeItem(at: stagingDir)
-            }.value
-        }
-
-        do {
-            try await operations.writeCSVAtomically(tempURL, stagedURL)
-        } catch {
-            await cleanupStaging()
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || error is CancellationError {
-                return .cancelled
-            }
-            throw error
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            await cleanupStaging()
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            await cleanupStaging()
-            return .cancelled
-        }
-
-        let fenceLock = writeFenceLock
-        let committed: Bool
-        do {
-            let commitTask = Task.detached(priority: .userInitiated) {
-                defer { try? FileManager.default.removeItem(at: stagingDir) }
-                return try fenceLock.withLock { state -> Bool in
-                    guard !Task.isCancelled,
-                          !state.isPresentationSuppressed,
-                          state.generation == generation else {
-                        return false
-                    }
-                    let stagedPath = stagedURL.path(percentEncoded: false)
-                    guard FileManager.default.fileExists(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    guard FileManager.default.isReadableFile(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
-                    return true
-                }
-            }
-            committed = try await withTaskCancellationHandler {
-                try await commitTask.value
-            } onCancel: {
-                commitTask.cancel()
-            }
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || error is CancellationError {
-                return .cancelled
-            }
-            throw error
-        }
-
-        if committed {
-            return .saved(destinationURL)
-        }
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        return .cancelled
     }
 
-    /// Prepares a temporary CSV file for iOS share-sheet presentation under the same
-    /// generation and lock/suppression ownership rules as `exportCSV`.
     func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
-        guard !isPresentationSuppressed && isUnlocked() else {
-            return .blockedByLock
-        }
         try Task.checkCancellation()
-
-        clearActiveShareItem()
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        syncWriteFence()
-        activeExportGeneration = generation
-        defer {
-            if activeExportGeneration == generation {
-                activeExportGeneration = nil
-            }
-        }
-
-        let tempURL: URL
-        do {
-            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            throw error
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            operations.removeTemporaryFile(tempURL)
+        guard let item = try await coordinator.prepareShare(produceTemporaryFile: { [operations] in
+            try await operations.writeTemporaryCSV(entries, suggestedFilename)
+        }) else {
+            try Task.checkCancellation()
             return .blockedByLock
         }
-        guard !Task.isCancelled else {
-            operations.removeTemporaryFile(tempURL)
-            throw CancellationError()
-        }
-
-        clearActiveShareItem()
-        let item = AuditCSVShareItem(url: tempURL, generation: generation)
-        pendingShareFile.replace(with: tempURL)
-        activeShareItem = item
         return .ready(item)
     }
-
-    #if os(macOS)
-    private func presentLiveSavePanel(suggestedFilename: String) async -> URL? {
-        await withCheckedContinuation { continuation in
-            let panel = NSSavePanel()
-            panel.title = "Export Audit Trail"
-            panel.nameFieldStringValue = suggestedFilename
-            panel.allowedContentTypes = [.commaSeparatedText]
-
-            activeSavePanel = panel
-
-            let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-                if let self, self.activeSavePanel === panel {
-                    self.activeSavePanel = nil
-                }
-                if response == .OK, let dest = panel.url {
-                    continuation.resume(returning: dest)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-
-            if let window = NSApp.keyWindow {
-                panel.beginSheetModal(for: window, completionHandler: handleResponse)
-            } else {
-                panel.begin(completionHandler: handleResponse)
-            }
-        }
-    }
-    #endif
 }
 
 #if DEBUG

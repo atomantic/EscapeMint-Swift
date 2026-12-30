@@ -1,4 +1,3 @@
-import os
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -344,6 +343,7 @@ struct SettingsView: View {
                         Label(DCANotificationManager.openSettingsButtonTitle(), systemImage: "gear")
                     }
                     .font(.footnote)
+                    .minAccessibleTarget(alignment: .leading)
                 }
             }
         } header: {
@@ -394,6 +394,7 @@ struct SettingsView: View {
                             ICloudSyncMonitor.shared.retryMonitoring()
                         }
                         .font(.footnote)
+                        .minAccessibleTarget(alignment: .leading)
                     }
                 }
                 Button {
@@ -553,16 +554,13 @@ struct SettingsView: View {
 
     /// Returns `true` when an error represents explicit user cancellation of a file picker.
     nonisolated static func isUserCancellation(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
-        let nsError = error as NSError
-        return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
+        FileExportCoordinator.isUserCancellation(error)
     }
 
     /// Replaces `destinationURL` atomically with the contents of `sourceURL` so an existing
     /// backup file remains intact if reading or writing fails.
     nonisolated static func writeBackupAtomically(from sourceURL: URL, to destinationURL: URL) throws {
-        let data = try Data(contentsOf: sourceURL)
-        try data.write(to: destinationURL, options: .atomic)
+        try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
     }
 
     private static func openNotificationSettings() {
@@ -1002,54 +1000,12 @@ private struct SettingsAppIcon: View {
     #endif
 }
 
-struct BackupShareItem: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let url: URL
-    let generation: Int
-
-    init(id: UUID = UUID(), url: URL, generation: Int = 0) {
-        self.id = id
-        self.url = url
-        self.generation = generation
-    }
-}
-
-/// Owns the single temporary export file created for an active iOS share sheet
-/// so it is removed deterministically on lock, view disappearance, completion,
-/// replacement, or coordinator deallocation without touching unrelated exports.
-final class PendingShareFileBox: Sendable {
-    private let urlLock = OSAllocatedUnfairLock<URL?>(initialState: nil)
-    private let removeTemporaryFile: @Sendable (URL) -> Void
-
-    init(removeTemporaryFile: @escaping @Sendable (URL) -> Void) {
-        self.removeTemporaryFile = removeTemporaryFile
-    }
-
-    func replace(with newURL: URL?) {
-        let previous = urlLock.withLock { current -> URL? in
-            let old = current
-            current = newURL
-            return old
-        }
-        if let previous, previous != newURL {
-            removeTemporaryFile(previous)
-        }
-    }
-
-    func clearAndRemove() {
-        replace(with: nil)
-    }
-
-    deinit {
-        clearAndRemove()
-    }
-}
+typealias BackupShareItem = ExportShareItem
 
 /// Lock-aware coordinator for macOS save-panel and iOS share-sheet backup exports.
-/// Tracks the active `NSSavePanel` weakly and owns the active iOS `BackupShareItem`
-/// and its temporary file, bumps a generation token on lock or view disappearance,
-/// verifies unlocked state before presenting/writing/completing, and cleans up only
-/// its owned temporary export file on invalidation, completion, or teardown.
+/// Delegates state, lock gating, generation invalidation, save-panel presentation,
+/// identity-scoped share completion, and deterministic temporary file cleanup to
+/// `FileExportCoordinator`.
 @MainActor
 @Observable
 final class BackupExportCoordinator {
@@ -1094,48 +1050,16 @@ final class BackupExportCoordinator {
         static let live = makeLive()
     }
 
-    enum ExportOutcome: Equatable, Sendable {
-        case saved(URL)
-        case cancelled
-        case blockedByLock
-    }
+    typealias ExportOutcome = FileExportOutcome
+    typealias ShareCompletionOutcome = FileExportCoordinator.ShareCompletionOutcome
+    typealias SavePanelPresenter = FileExportCoordinator.SavePanelPresenter
 
-    enum ShareCompletionOutcome: Equatable, Sendable {
-        case saved
-        case failed(String)
-        case cancelled
-        case ignored
-    }
-
-    private struct ShareIdentity: Equatable {
-        let id: UUID
-        let generation: Int
-    }
-
-    private struct WriteFenceState: Sendable {
-        var generation: Int = 0
-        var isPresentationSuppressed = false
-    }
-
-    typealias SavePanelPresenter = @MainActor (
-        _ suggestedFilename: String,
-        _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
-    ) async -> URL?
-
-    private(set) var isPresentationSuppressed = false
-    private(set) var exportGeneration = 0
-    private(set) var activeShareItem: BackupShareItem?
-    private var presentedShareIdentity: ShareIdentity?
-    #if os(macOS)
-    private weak var activeSavePanel: NSSavePanel?
-    #endif
-    private var activeCancelHandler: (@MainActor () -> Void)?
+    var isPresentationSuppressed: Bool { coordinator.isPresentationSuppressed }
+    var exportGeneration: Int { coordinator.exportGeneration }
+    var activeShareItem: BackupShareItem? { coordinator.activeShareItem }
 
     private let operations: Operations
-    private let isUnlocked: @MainActor () -> Bool
-    private let savePanelPresenterOverride: SavePanelPresenter?
-    private let pendingShareFile: PendingShareFileBox
-    private let writeFenceLock = OSAllocatedUnfairLock(initialState: WriteFenceState())
+    private let coordinator: FileExportCoordinator
 
     init(
         operations: Operations = .live,
@@ -1143,328 +1067,52 @@ final class BackupExportCoordinator {
         presentSavePanel: SavePanelPresenter? = nil
     ) {
         self.operations = operations
-        self.isUnlocked = isUnlocked
-        self.savePanelPresenterOverride = presentSavePanel
-        self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: operations.removeTemporaryFile)
-    }
-
-    private func syncWriteFence() {
-        let generation = exportGeneration
-        let suppressed = isPresentationSuppressed
-        writeFenceLock.withLock { state in
-            state.generation = generation
-            state.isPresentationSuppressed = suppressed
-        }
+        self.coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: operations.writeBackupAtomically,
+            removeTemporaryFile: operations.removeTemporaryFile,
+            isUnlocked: isUnlocked,
+            presentSavePanel: presentSavePanel
+        )
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
-        isPresentationSuppressed = suppressed
-        syncWriteFence()
-        if suppressed {
-            invalidateActiveExport()
-        }
+        coordinator.setPresentationSuppressed(suppressed)
     }
 
-    /// Cancels any active save panel, clears any presented iOS share item and its
-    /// owned temporary file, and bumps the generation token to invalidate in-flight exports.
     func invalidateActiveExport() {
-        exportGeneration &+= 1
-        syncWriteFence()
-        activeShareItem = nil
-        presentedShareIdentity = nil
-        pendingShareFile.clearAndRemove()
-        #if os(macOS)
-        if let panel = activeSavePanel {
-            activeSavePanel = nil
-            panel.cancel(nil)
-        }
-        #endif
-        if let cancel = activeCancelHandler {
-            activeCancelHandler = nil
-            cancel()
-        }
+        coordinator.invalidateActiveExport()
     }
 
-    /// Clears the SwiftUI `.sheet(item:)` presentation without invalidating the
-    /// pending share completion callback that UIKit may still deliver asynchronously.
     func dismissActiveSharePresentation() {
-        activeShareItem = nil
+        coordinator.dismissActiveSharePresentation()
     }
 
     func shouldAcceptExport(generation: Int) -> Bool {
-        !isPresentationSuppressed && isUnlocked() && exportGeneration == generation
+        coordinator.shouldAcceptExport(generation: generation)
     }
 
-    /// Exports a temporary backup JSON file for the iOS share sheet, storing it as
-    /// `activeShareItem` for presentation or removing it and returning `nil` if the
-    /// app locks or invalidates before completion.
     @discardableResult
     func prepareShareBackup() async throws -> BackupShareItem? {
-        guard !isPresentationSuppressed && isUnlocked() else {
-            return nil
+        try await coordinator.prepareShare { [operations] in
+            try await operations.exportToBackupJSON()
         }
-        guard !Task.isCancelled else {
-            return nil
-        }
-
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        syncWriteFence()
-        activeShareItem = nil
-        presentedShareIdentity = nil
-        pendingShareFile.clearAndRemove()
-
-        let url: URL
-        do {
-            url = try await operations.exportToBackupJSON()
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return nil
-            }
-            if Task.isCancelled || SettingsView.isUserCancellation(error) {
-                return nil
-            }
-            throw error
-        }
-
-        guard shouldAcceptExport(generation: generation), !Task.isCancelled else {
-            operations.removeTemporaryFile(url)
-            return nil
-        }
-
-        let item = BackupShareItem(url: url, generation: generation)
-        pendingShareFile.replace(with: url)
-        activeShareItem = item
-        presentedShareIdentity = ShareIdentity(id: item.id, generation: generation)
-        return item
     }
 
-    /// Completes a presented iOS share sheet scoped to its item identity and export
-    /// generation. Stale completions (e.g. after lock -> unlock or a newer export)
-    /// are ignored so they cannot surface stale success or error banners.
     func completeShare(
         for item: BackupShareItem,
         completed: Bool,
         error: Error?
     ) -> ShareCompletionOutcome {
-        guard let expected = presentedShareIdentity,
-              expected.id == item.id,
-              expected.generation == item.generation else {
-            return .ignored
-        }
-
-        presentedShareIdentity = nil
-        if activeShareItem?.id == item.id {
-            activeShareItem = nil
-        }
-        pendingShareFile.clearAndRemove()
-
-        guard shouldAcceptExport(generation: item.generation) else {
-            return .ignored
-        }
-        if let error {
-            if SettingsView.isUserCancellation(error) {
-                return .cancelled
-            }
-            return .failed(error.localizedDescription)
-        }
-        return completed ? .saved : .cancelled
+        coordinator.completeShare(for: item, completed: completed, error: error)
     }
 
     func exportBackup() async throws -> ExportOutcome {
-        guard !isPresentationSuppressed && isUnlocked() else {
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            return .cancelled
-        }
-
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        syncWriteFence()
-
-        let url: URL
-        do {
-            url = try await operations.exportToBackupJSON()
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || SettingsView.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
-        }
-        defer {
-            operations.removeTemporaryFile(url)
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            return .cancelled
-        }
-
-        let destinationURL: URL?
-        if let presenter = savePanelPresenterOverride {
-            destinationURL = await presenter(url.lastPathComponent) { [weak self] cancel in
-                guard let self, self.shouldAcceptExport(generation: generation) else {
-                    cancel()
-                    return
-                }
-                self.activeCancelHandler = cancel
-            }
-            if exportGeneration == generation {
-                activeCancelHandler = nil
-            }
-        } else {
-            #if os(macOS)
-            destinationURL = await presentLiveSavePanel(suggestedFilename: url.lastPathComponent)
-            #else
-            destinationURL = nil
-            #endif
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        guard !Task.isCancelled, let destinationURL else {
-            return .cancelled
-        }
-
-        // Stage the detached write into a sandbox-approved item-replacement directory so
-        // a lock or cancellation during background I/O never exposes sensitive bytes at
-        // `destinationURL`. Only the fenced atomic replace publishes to `destinationURL`.
-        let stagingDir: URL
-        do {
-            let createStagingTask = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                return try FileManager.default.url(
-                    for: .itemReplacementDirectory,
-                    in: .userDomainMask,
-                    appropriateFor: destinationURL,
-                    create: true
-                )
-            }
-            stagingDir = try await withTaskCancellationHandler {
-                try await createStagingTask.value
-            } onCancel: {
-                createStagingTask.cancel()
-            }
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || SettingsView.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
-        }
-        let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
-        let cleanupStaging: @Sendable () async -> Void = {
-            await Task.detached(priority: .utility) {
-                try? FileManager.default.removeItem(at: stagingDir)
-            }.value
-        }
-
-        do {
-            try await operations.writeBackupAtomically(url, stagedURL)
-        } catch {
-            await cleanupStaging()
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || SettingsView.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            await cleanupStaging()
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            await cleanupStaging()
-            return .cancelled
-        }
-
-        let fenceLock = writeFenceLock
-        let committed: Bool
-        do {
-            let commitTask = Task.detached(priority: .userInitiated) {
-                defer { try? FileManager.default.removeItem(at: stagingDir) }
-                return try fenceLock.withLock { state -> Bool in
-                    guard !Task.isCancelled,
-                          !state.isPresentationSuppressed,
-                          state.generation == generation else {
-                        return false
-                    }
-                    let stagedPath = stagedURL.path(percentEncoded: false)
-                    guard FileManager.default.fileExists(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    guard FileManager.default.isReadableFile(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
-                    return true
-                }
-            }
-            committed = try await withTaskCancellationHandler {
-                try await commitTask.value
-            } onCancel: {
-                commitTask.cancel()
-            }
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || SettingsView.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
-        }
-
-        if committed {
-            return .saved(destinationURL)
-        }
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        return .cancelled
-    }
-
-    #if os(macOS)
-    private func presentLiveSavePanel(suggestedFilename: String) async -> URL? {
-        await withCheckedContinuation { continuation in
-            let panel = NSSavePanel()
-            panel.title = "Save Backup"
-            panel.nameFieldStringValue = suggestedFilename
-            panel.allowedContentTypes = [.json]
-
-            activeSavePanel = panel
-
-            let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-                if let self, self.activeSavePanel === panel {
-                    self.activeSavePanel = nil
-                }
-                if response == .OK, let dest = panel.url {
-                    continuation.resume(returning: dest)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-
-            if let window = NSApp.keyWindow {
-                panel.beginSheetModal(for: window, completionHandler: handleResponse)
-            } else {
-                panel.begin(completionHandler: handleResponse)
-            }
+        try await coordinator.exportFile { [operations] in
+            try await operations.exportToBackupJSON()
         }
     }
-    #endif
 }
 
 #if os(iOS)
