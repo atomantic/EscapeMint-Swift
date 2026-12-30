@@ -2213,6 +2213,45 @@ extension FormValidationTests {
         )
     }
 
+    func testContentViewNewFundRequestWaitsForLaunchWelcomeDecision() {
+        // Store ready, but launch-welcome decision not yet handled -> wait
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                hasHandledLaunchWelcome: false,
+                showIntroGuide: false,
+                isEditorActive: false
+            ),
+            .wait
+        )
+        // Launch-welcome decision handled and welcome sheet is visible -> wait
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                hasHandledLaunchWelcome: true,
+                showIntroGuide: true,
+                isEditorActive: false
+            ),
+            .wait
+        )
+        // Launch-welcome decision handled and welcome sheet dismissed/skipped -> present
+        XCTAssertEqual(
+            ContentView.resolveNewFundRequest(
+                newFundRequested: true,
+                appearsActive: true,
+                isStoreLoaded: true,
+                hasHandledLaunchWelcome: true,
+                showIntroGuide: false,
+                isEditorActive: false
+            ),
+            .present
+        )
+    }
+
     func testMacContentViewNotificationGateDefersWhileEditorIsActiveAndFlushesOnClose() {
         var gate = MacContentView.NotificationGate()
 

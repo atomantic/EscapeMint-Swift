@@ -61,6 +61,30 @@ struct SettingsView: View {
         auth.isEnabled && !auth.isUnlocked
     }
 
+    private var existingFundCount: Int {
+        store.funds.count + store.pendingFundCount
+    }
+
+    private var hasExistingTestFunds: Bool {
+        Self.hasExistingTestFunds(
+            refresherTestFundCount: statsRefresher.testFundCount,
+            funds: store.funds,
+            pendingFunds: Array(store.pendingFunds.values)
+        )
+    }
+
+    nonisolated static func hasExistingTestFunds(
+        refresherTestFundCount: Int,
+        funds: [FundData],
+        pendingFunds: [FundData]
+    ) -> Bool {
+        SampleDataBanner.hasExistingTestFunds(
+            refresherTestFundCount: refresherTestFundCount,
+            funds: funds,
+            pendingFunds: pendingFunds
+        )
+    }
+
     var body: some View {
         tabContainer
             .task { await notifications.checkAuthorization() }
@@ -115,11 +139,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showWelcomeFlow, onDismiss: handleWelcomeDismiss) {
                 WelcomeFlowView(
                     isPresented: $showWelcomeFlow,
+                    existingFundCount: existingFundCount,
                     onAction: { action in
                         pendingWelcomeAction = action
-                    },
-                    onExploreSampleData: {
-                        await loadTestDataFromWelcome()
                     }
                 )
             }
@@ -147,11 +169,11 @@ struct SettingsView: View {
             } message: {
                 Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use \(Self.dataImportButtonTitle).")
             }
-            .alert("Load Test Data", isPresented: $showLoadTestConfirm) {
+            .alert(SampleDataBanner.loadConfirmationTitle, isPresented: $showLoadTestConfirm) {
                 Button("Cancel", role: .cancel) {}
-                Button("Load Test Data") { loadTestData() }
+                Button(SampleDataBanner.loadConfirmationActionTitle) { loadTestData() }
             } message: {
-                Text("This will create 5 demo funds simulating DCA investing over 5 years:\n\n\u{2022} coinbasetest-btc (Bitcoin)\n\u{2022} robinhoodtest-tqqq (3x Nasdaq ETF)\n\u{2022} robinhoodtest-spxl (3x S&P 500 ETF)\n\u{2022} Plus cash funds for each platform\(statsRefresher.testFundCount > 0 ? "\n\nExisting test funds will be replaced." : "")")
+                Text(SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: hasExistingTestFunds))
             }
             .alert("Remove Test Data?", isPresented: $showRemoveTestConfirm) {
                 Button("Cancel", role: .cancel) {}
@@ -688,19 +710,60 @@ struct SettingsView: View {
         await statsRefresher.refresh(from: store, isDataTabVisible: shouldRefreshDataStats)
     }
 
+    enum WelcomeDismissOutcome: Equatable, Sendable {
+        case createFund
+        case importBackup
+        case confirmLoadTestData
+        case openStrategyGuide
+        case ignored
+    }
+
+    nonisolated static func welcomeDismissOutcome(
+        for action: WelcomeAction,
+        isDataBusy: Bool
+    ) -> WelcomeDismissOutcome {
+        switch action {
+        case .createFund:
+            return .createFund
+        case .importBackup:
+            return isDataBusy ? .ignored : .importBackup
+        case .exploreSampleData:
+            return isDataBusy ? .ignored : .confirmLoadTestData
+        case .openStrategyGuide:
+            return .openStrategyGuide
+        }
+    }
+
+    @MainActor
+    static func navigateToDashboard(
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectDashboard: @MainActor () -> Void = { NotificationCenter.default.postSelectDashboard() }
+    ) {
+        showMainWindow()
+        postSelectDashboard()
+    }
+
+    @MainActor
+    private static func defaultShowMainWindow() {
+        #if os(macOS)
+        AppDelegate.showOrCreateMainWindow()
+        #endif
+    }
+
     private func handleWelcomeDismiss() {
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
-        switch action {
+        switch Self.welcomeDismissOutcome(for: action, isDataBusy: isDataBusy) {
         case .createFund:
             showCreateFund = true
         case .importBackup:
-            guard !isDataBusy else { return }
             importCoordinator.pickImport(mode: .backupOrFolder)
-        case .exploreSampleData:
-            loadTestData()
+        case .confirmLoadTestData:
+            showLoadTestConfirm = true
         case .openStrategyGuide:
             showStrategyGuide = true
+        case .ignored:
+            break
         }
     }
 
@@ -783,12 +846,6 @@ struct SettingsView: View {
         }
     }
 
-    private func loadTestDataFromWelcome() async {
-        guard !activity.isCheckingBackup, activity.begin(.loadTestData) else { return }
-        defer { activity.end() }
-        await executeLoadTestData()
-    }
-
     private func executeLoadTestData() async {
         do {
             let keyBefore = statsRefreshKey
@@ -798,6 +855,7 @@ struct SettingsView: View {
                 await refreshStats()
             }
             presentBanner("Created \(count) test \(count == 1 ? "fund" : "funds") with simulated DCA history", severity: .success)
+            Self.navigateToDashboard()
         } catch {
             presentBanner(
                 "Failed to load test data",

@@ -175,6 +175,326 @@ final class OnboardingAndImportTests: XCTestCase {
         ))
     }
 
+    func testLaunchWelcomeDecisionWaitsForStoreLoadAndSkipsWhenFundsExist() {
+        // Must defer while configs have not loaded yet.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: false,
+                isLoaded: false,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .deferUntilReady
+        )
+
+        // Must defer while configs are loaded but initial fund loading is still in progress.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: false,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .deferUntilReady
+        )
+
+        // Returning iCloud user on a new device: skip welcome and mark introCompleted locally.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: true,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .skip(markIntroCompleted: true)
+        )
+
+        // Already completed onboarding with existing funds: skip without redundant write.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: true,
+                introCompleted: true,
+                showIntroOnLaunch: false
+            ),
+            .skip(markIntroCompleted: false)
+        )
+
+        // Explicit showIntroOnLaunch override still presents even when funds exist.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: true,
+                introCompleted: true,
+                showIntroOnLaunch: true
+            ),
+            .present
+        )
+
+        // Brand-new device with zero loaded funds presents welcome once loading completes.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .present
+        )
+
+        // Locked device defers even when store finished loading in the background.
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: true,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .deferUntilReady
+        )
+    }
+
+    func testWelcomeFlowViewAdaptsPortfolioContext() {
+        let emptyView = WelcomeFlowView(isPresented: .constant(true))
+        XCTAssertEqual(emptyView.existingFundCount, 0)
+        XCTAssertFalse(emptyView.hasExistingFunds)
+        _ = emptyView.body
+
+        let populatedView = WelcomeFlowView(
+            isPresented: .constant(true),
+            existingFundCount: 3
+        )
+        XCTAssertEqual(populatedView.existingFundCount, 3)
+        XCTAssertTrue(populatedView.hasExistingFunds)
+        XCTAssertEqual(
+            WelcomeFlowView.existingPortfolioSubtitle(fundCount: 1),
+            "You already have 1 fund tracked. Add another fund, import a backup, or load sample data."
+        )
+        XCTAssertEqual(
+            WelcomeFlowView.existingPortfolioSubtitle(fundCount: 3),
+            "You already have 3 funds tracked. Add another fund, import a backup, or load sample data."
+        )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("replaces")
+        )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("demo funds")
+        )
+        XCTAssertTrue(
+            WelcomeFlowView.existingPortfolioSampleDataSubtitle.localizedCaseInsensitiveContains("real funds")
+        )
+        XCTAssertTrue(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: false, hasInlineHandler: true))
+        XCTAssertFalse(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: true, hasInlineHandler: true))
+        XCTAssertFalse(WelcomeFlowView.shouldRunInlineSampleData(hasExistingFunds: false, hasInlineHandler: false))
+        _ = populatedView.body
+    }
+
+    func testRootLaunchWelcomeSampleDataRequiresConfirmationWhenPopulatedAndKeepsEmptyOneClick() {
+        // Empty first-run preserves one-click inline sample data loading.
+        XCTAssertTrue(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: false))
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: false,
+                isDataBusy: false
+            ),
+            .loadSampleData
+        )
+
+        // Populated launch welcome (e.g. showIntroOnLaunch) must route through replacement confirmation.
+        XCTAssertFalse(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: true))
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: true,
+                isDataBusy: false
+            ),
+            .confirmLoadSampleData
+        )
+
+        // Busy data operations ignore duplicate sample-data and import triggers.
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                hasExistingFunds: false,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .importBackup,
+                hasExistingFunds: true,
+                isDataBusy: false
+            ),
+            .importBackup
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .importBackup,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .ignored
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .createFund,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .createFund
+        )
+        XCTAssertEqual(
+            ContentView.welcomeDismissOutcome(
+                for: .openStrategyGuide,
+                hasExistingFunds: true,
+                isDataBusy: true
+            ),
+            .openStrategyGuide
+        )
+
+        // Shared replacement confirmation copy warns when test funds exist.
+        XCTAssertFalse(
+            SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: false)
+                .contains("Existing test funds will be replaced.")
+        )
+        XCTAssertTrue(
+            SampleDataBanner.loadConfirmationMessage(hasExistingTestFunds: true)
+                .contains("Existing test funds will be replaced.")
+        )
+
+        let realFund = FundData(platform: "robinhood", ticker: "spy", config: FundConfig(), entries: [])
+        let testFund = FundData(platform: "coinbasetest", ticker: "btc", config: FundConfig(), entries: [])
+        XCTAssertFalse(SampleDataBanner.hasExistingTestFunds(funds: [realFund], pendingFunds: []))
+        XCTAssertTrue(SampleDataBanner.hasExistingTestFunds(funds: [realFund, testFund], pendingFunds: []))
+        XCTAssertTrue(SampleDataBanner.hasExistingTestFunds(funds: [realFund], pendingFunds: [testFund]))
+    }
+
+    func testSettingsViewWelcomeDismissRoutesSampleDataThroughConfirmationAndDetectsTestFunds() {
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .exploreSampleData, isDataBusy: false),
+            .confirmLoadTestData
+        )
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .exploreSampleData, isDataBusy: true),
+            .ignored
+        )
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .importBackup, isDataBusy: false),
+            .importBackup
+        )
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .importBackup, isDataBusy: true),
+            .ignored
+        )
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .createFund, isDataBusy: true),
+            .createFund
+        )
+        XCTAssertEqual(
+            SettingsView.welcomeDismissOutcome(for: .openStrategyGuide, isDataBusy: true),
+            .openStrategyGuide
+        )
+
+        let realFund = FundData(
+            platform: "robinhood",
+            ticker: "spy",
+            config: FundConfig(),
+            entries: []
+        )
+        let testFund = FundData(
+            platform: "coinbasetest",
+            ticker: "btc",
+            config: FundConfig(),
+            entries: []
+        )
+
+        XCTAssertFalse(SettingsView.hasExistingTestFunds(
+            refresherTestFundCount: 0,
+            funds: [realFund],
+            pendingFunds: []
+        ))
+        XCTAssertTrue(SettingsView.hasExistingTestFunds(
+            refresherTestFundCount: 1,
+            funds: [realFund],
+            pendingFunds: []
+        ))
+        XCTAssertTrue(SettingsView.hasExistingTestFunds(
+            refresherTestFundCount: 0,
+            funds: [realFund, testFund],
+            pendingFunds: []
+        ))
+        XCTAssertTrue(SettingsView.hasExistingTestFunds(
+            refresherTestFundCount: 0,
+            funds: [realFund],
+            pendingFunds: [testFund]
+        ))
+    }
+
+    func testSettingsAndIntroGuideNavigationFocusMainWindowBeforePosting() {
+        var settingsEvents: [String] = []
+        SettingsView.navigateToDashboard(
+            showMainWindow: { settingsEvents.append("showMainWindow") },
+            postSelectDashboard: { settingsEvents.append("selectDashboard") }
+        )
+        XCTAssertEqual(settingsEvents, ["showMainWindow", "selectDashboard"])
+
+        var backtestEvents: [String] = []
+        IntroGuideView.navigate(
+            to: .backtest,
+            showMainWindow: { backtestEvents.append("showMainWindow") },
+            postSelectBacktest: { backtestEvents.append("selectBacktest") },
+            postSelectDashboard: { backtestEvents.append("selectDashboard") }
+        )
+        XCTAssertEqual(backtestEvents, ["showMainWindow", "selectBacktest"])
+
+        var dashboardEvents: [String] = []
+        IntroGuideView.navigate(
+            to: .dashboard,
+            showMainWindow: { dashboardEvents.append("showMainWindow") },
+            postSelectBacktest: { dashboardEvents.append("selectBacktest") },
+            postSelectDashboard: { dashboardEvents.append("selectDashboard") }
+        )
+        XCTAssertEqual(dashboardEvents, ["showMainWindow", "selectDashboard"])
+    }
+
     func testModeComparisonPreloaderRecoversWhenHistoricalDataLoadsLater() async {
         let testCache = BacktestCache.makeForTesting()
         let preloader = ModeComparisonPreloader(cache: testCache)

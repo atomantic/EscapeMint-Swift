@@ -188,6 +188,34 @@ struct SampleDataBanner: View {
 }
 
 extension SampleDataBanner {
+    nonisolated static let loadConfirmationTitle = "Load Test Data"
+    nonisolated static let loadConfirmationActionTitle = "Load Test Data"
+
+    nonisolated static func hasExistingTestFunds(
+        refresherTestFundCount: Int = 0,
+        funds: [FundData],
+        pendingFunds: [FundData]
+    ) -> Bool {
+        refresherTestFundCount > 0
+            || funds.contains { isTestPlatform($0.platform) }
+            || pendingFunds.contains { isTestPlatform($0.platform) }
+    }
+
+    nonisolated static func loadConfirmationMessage(hasExistingTestFunds: Bool) -> String {
+        let base = """
+        This will create 5 demo funds simulating DCA investing over 5 years:
+
+        \u{2022} coinbasetest-btc (Bitcoin)
+        \u{2022} robinhoodtest-tqqq (3x Nasdaq ETF)
+        \u{2022} robinhoodtest-spxl (3x S&P 500 ETF)
+        \u{2022} Plus cash funds for each platform
+        """
+        if hasExistingTestFunds {
+            return "\(base)\n\nExisting test funds will be replaced."
+        }
+        return base
+    }
+
     /// Convenience initializer that maps sample-data removal outcomes to standard
     /// success and retryable error `BannerMessage` values.
     init(

@@ -317,7 +317,7 @@ struct IntroGuideView: View {
                     Button {
                         introCompleted = true
                         isPresented = false
-                        NotificationCenter.default.postSelectBacktest()
+                        Self.navigate(to: .backtest)
                     } label: {
                         Text("Open Backtest")
                             .font(.callout).fontWeight(.medium)
@@ -329,7 +329,7 @@ struct IntroGuideView: View {
                     Button {
                         introCompleted = true
                         isPresented = false
-                        NotificationCenter.default.postSelectDashboard()
+                        Self.navigate(to: .dashboard)
                     } label: {
                         Text("Go to Dashboard \u{2192}")
                             .font(.callout).fontWeight(.medium)
@@ -345,6 +345,34 @@ struct IntroGuideView: View {
                 .padding(.bottom, 8)
         }
         .background(Color.bgCard.opacity(0.5))
+    }
+
+    enum Destination: Equatable, Sendable {
+        case backtest
+        case dashboard
+    }
+
+    @MainActor
+    static func navigate(
+        to destination: Destination,
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectBacktest: @MainActor () -> Void = { NotificationCenter.default.postSelectBacktest() },
+        postSelectDashboard: @MainActor () -> Void = { NotificationCenter.default.postSelectDashboard() }
+    ) {
+        showMainWindow()
+        switch destination {
+        case .backtest:
+            postSelectBacktest()
+        case .dashboard:
+            postSelectDashboard()
+        }
+    }
+
+    @MainActor
+    private static func defaultShowMainWindow() {
+        #if os(macOS)
+        AppDelegate.showOrCreateMainWindow()
+        #endif
     }
 }
 
