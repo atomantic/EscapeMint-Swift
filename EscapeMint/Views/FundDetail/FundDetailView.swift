@@ -68,12 +68,6 @@ struct FundDetailView: View {
         #endif
     }
 
-    nonisolated static func reopenedConfig(from config: FundConfig) -> FundConfig {
-        var updated = config
-        updated.status = .active
-        return updated
-    }
-
     nonisolated static func canReopen(isReopening: Bool, isRenaming: Bool) -> Bool {
         !isReopening && !isRenaming
     }
