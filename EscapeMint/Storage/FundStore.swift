@@ -3303,17 +3303,136 @@ func readableTSV(_ content: String) -> [FundEntry]? {
     parseHistory(content, requireComplete: true)
 }
 
+private enum TSVColumn {
+    case date
+    case value
+    case cash
+    case action
+    case amount
+    case shares
+    case price
+    case dividend
+    case expense
+    case cashInterest
+    case fundSize
+    case marginAvailable
+    case marginBorrowed
+    case marginExpense
+    case notes
+    case contracts
+    case entryPrice
+    case liquidationPrice
+    case unrealizedPnl
+    case marginLocked
+    case fee
+    case margin
+    case formulas
+    case unknown
+
+    init(header: Substring) {
+        switch header {
+        case "date": self = .date
+        case "value": self = .value
+        case "cash": self = .cash
+        case "action": self = .action
+        case "amount": self = .amount
+        case "shares": self = .shares
+        case "price": self = .price
+        case "dividend": self = .dividend
+        case "expense": self = .expense
+        case "cash_interest": self = .cashInterest
+        case "fund_size": self = .fundSize
+        case "margin_available": self = .marginAvailable
+        case "margin_borrowed": self = .marginBorrowed
+        case "margin_expense": self = .marginExpense
+        case "notes": self = .notes
+        case "contracts": self = .contracts
+        case "entry_price": self = .entryPrice
+        case "liquidation_price": self = .liquidationPrice
+        case "unrealized_pnl": self = .unrealizedPnl
+        case "margin_locked": self = .marginLocked
+        case "fee": self = .fee
+        case "margin": self = .margin
+        case "formulas": self = .formulas
+        default: self = .unknown
+        }
+    }
+}
+
+private struct TSVHeaderLayout {
+    let columns: [TSVColumn]
+    let valueIndex: Int?
+    let formulasIndex: Int?
+    let hasDate: Bool
+
+    init(headerLine: Substring) {
+        self.init(rawHeaders: headerLine.split(separator: "\t", omittingEmptySubsequences: false))
+    }
+
+    init(headers: [String]) {
+        self.init(rawHeaders: headers.map { $0[...] })
+    }
+
+    private init(rawHeaders: [Substring]) {
+        var columns: [TSVColumn] = []
+        columns.reserveCapacity(rawHeaders.count)
+        var valueIndex: Int?
+        var formulasIndex: Int?
+        var hasDate = false
+
+        for (index, raw) in rawHeaders.enumerated() {
+            let column = TSVColumn(header: raw)
+            columns.append(column)
+            switch column {
+            case .date:
+                hasDate = true
+            case .value:
+                if valueIndex == nil { valueIndex = index }
+            case .formulas:
+                if formulasIndex == nil { formulasIndex = index }
+            default:
+                break
+            }
+        }
+
+        self.columns = columns
+        self.valueIndex = valueIndex
+        self.formulasIndex = formulasIndex
+        self.hasDate = hasDate
+    }
+}
+
+private let decimalPowersOfTen: [Double] = [
+    1.0,
+    10.0,
+    100.0,
+    1_000.0,
+    10_000.0,
+    100_000.0,
+    1_000_000.0,
+    10_000_000.0,
+    100_000_000.0,
+]
+
+private let maxFastCurrencyMagnitude: Double = 9e13
+
 private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntry]? {
-    let lines = content.replacingOccurrences(of: "\r\n", with: "\n")
-        .split(separator: "\n", omittingEmptySubsequences: true)
+    let lines = content.split(omittingEmptySubsequences: true, whereSeparator: { $0 == "\n" || $0 == "\r\n" })
     guard let first = lines.first else { return nil }
-    let headers = first.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-    if requireComplete && (!headers.contains("date") || !headers.contains("value")) { return nil }
+    let layout = TSVHeaderLayout(headerLine: first)
+    if requireComplete && (!layout.hasDate || layout.valueIndex == nil) { return nil }
 
     var entries: [FundEntry] = []
     entries.reserveCapacity(lines.count - 1)
+    var jsonDecoder: JSONDecoder?
     for (index, line) in lines.dropFirst().enumerated() {
-        if let entry = parseEntryRow(String(line), headers: headers, rowIndex: index + 1, requireComplete: requireComplete) {
+        if let entry = parseEntryRow(
+            line,
+            layout: layout,
+            rowIndex: index + 1,
+            requireComplete: requireComplete,
+            jsonDecoder: &jsonDecoder
+        ) {
             entries.append(entry)
         } else if requireComplete {
             return nil
@@ -3333,28 +3452,54 @@ private func parseHistory(_ content: String, requireComplete: Bool) -> [FundEntr
 /// Rejecting those rows hid the whole fund. Exports pad every row to the header's width,
 /// so a blank `value` in a shorter row means the row was cut short.
 func parseEntryRow(_ line: String, headers: [String], rowIndex: Int, requireComplete: Bool = false) -> FundEntry? {
-    var entry = parseEntry(line, headers: headers, missingValue: requireComplete ? .nan : 0)
+    let layout = TSVHeaderLayout(headers: headers)
+    var jsonDecoder: JSONDecoder?
+    return parseEntryRow(
+        line[...],
+        layout: layout,
+        rowIndex: rowIndex,
+        requireComplete: requireComplete,
+        jsonDecoder: &jsonDecoder
+    )
+}
+
+private func parseEntryRow(
+    _ line: Substring,
+    layout: TSVHeaderLayout,
+    rowIndex: Int,
+    requireComplete: Bool = false,
+    jsonDecoder: inout JSONDecoder?
+) -> FundEntry? {
+    let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+    var entry = parseEntry(
+        fields: fields,
+        layout: layout,
+        missingValue: requireComplete ? .nan : 0,
+        jsonDecoder: &jsonDecoder
+    )
     if requireComplete && !entry.value.isFinite {
-        guard hasIntentionallyBlankValue(line, headers: headers) else { return nil }
+        guard hasIntentionallyBlankValue(fields: fields, layout: layout) else { return nil }
         entry.value = 0
     }
-    guard !entry.date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    guard !entry.date.allSatisfy(\.isWhitespace) else {
         tsvLogger.warning("dropping malformed TSV row \(rowIndex): missing/empty date column")
         return nil
     }
     return entry
 }
 
-private func hasIntentionallyBlankValue(_ line: String, headers: [String]) -> Bool {
-    let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-    guard fields.count >= headers.count,
-          let index = headers.firstIndex(of: "value"), fields[index].isEmpty else { return false }
+private func hasIntentionallyBlankValue(fields: [Substring], layout: TSVHeaderLayout) -> Bool {
+    guard fields.count >= layout.columns.count,
+          let index = layout.valueIndex,
+          fields[index].isEmpty else { return false }
     return fields[(index + 1)...].contains { !$0.isEmpty }
 }
 
 /// Rounds to `decimals` places to avoid IEEE 754 artifacts (e.g. 45.55000000000001).
 private func roundTo(_ val: Double, decimals: Int) -> Double {
-    let factor = pow(10.0, Double(decimals))
+    let factor = (0..<decimalPowersOfTen.count).contains(decimals)
+        ? decimalPowersOfTen[decimals]
+        : pow(10.0, Double(decimals))
     return (val * factor).rounded() / factor
 }
 
@@ -3365,44 +3510,82 @@ private func roundCurrency(_ val: Double?) -> Double? { val.map { roundCurrency(
 private func roundQuantity(_ val: Double?) -> Double? { val.map { roundTo($0, decimals: 8) } }
 private func roundPrice(_ val: Double?) -> Double? { roundQuantity(val) }
 
+private func unescapeTSVNote(_ val: Substring) -> String {
+    guard val.utf8.contains(UInt8(ascii: "\\")) else { return String(val) }
+    return val
+        .replacingOccurrences(of: "\\t", with: "\t")
+        .replacingOccurrences(of: "\\n", with: "\n")
+}
+
+private func escapeTSVNote(_ note: String?) -> String {
+    guard let note, !note.isEmpty else { return "" }
+    guard note.utf8.contains(where: { $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\n") }) else {
+        return note
+    }
+    return note
+        .replacingOccurrences(of: "\t", with: "\\t")
+        .replacingOccurrences(of: "\n", with: "\\n")
+}
+
 func parseEntry(_ line: String, headers: [String], missingValue: Double = 0) -> FundEntry {
-    let values = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+    let layout = TSVHeaderLayout(headers: headers)
+    let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+    var jsonDecoder: JSONDecoder?
+    return parseEntry(fields: fields, layout: layout, missingValue: missingValue, jsonDecoder: &jsonDecoder)
+}
+
+private func parseEntry(
+    fields: [Substring],
+    layout: TSVHeaderLayout,
+    missingValue: Double = 0,
+    jsonDecoder: inout JSONDecoder?
+) -> FundEntry {
     var entry = FundEntry(date: "", value: missingValue)
 
     // Formula totals have already been rounded to the fund's configured precision.
     // Preserve up to eight decimals for these rows, including after a backup restore.
-    let hasFormulas = headers.firstIndex(of: "formulas").map { $0 < values.count && !values[$0].isEmpty } ?? false
+    let hasFormulas = layout.formulasIndex.map { $0 < fields.count && !fields[$0].isEmpty } ?? false
     func currency(_ value: Double?) -> Double? { hasFormulas ? roundQuantity(value) : roundCurrency(value) }
-    for (i, header) in headers.enumerated() {
-        let val = i < values.count ? values[i] : ""
+    let count = min(layout.columns.count, fields.count)
+    for i in 0..<count {
+        let val = fields[i]
         if val.isEmpty { continue }
 
-        switch header {
-        case "date": entry.date = val
-        case "value": entry.value = currency(Double(val)) ?? missingValue
-        case "cash": entry.cash = currency(Double(val))
-        case "action": entry.action = FundAction(rawValue: val)
-        case "amount": entry.amount = currency(Double(val))
-        case "shares": entry.shares = roundQuantity(Double(val))
-        case "price": entry.price = roundPrice(Double(val))
-        case "dividend": entry.dividend = currency(Double(val))
-        case "expense": entry.expense = currency(Double(val))
-        case "cash_interest": entry.cash_interest = currency(Double(val))
-        case "fund_size": entry.fund_size = currency(Double(val))
-        case "margin_available": entry.margin_available = currency(Double(val))
-        case "margin_borrowed": entry.margin_borrowed = currency(Double(val))
-        case "margin_expense": entry.margin_expense = currency(Double(val))
-        case "notes": entry.notes = val.replacingOccurrences(of: "\\t", with: "\t").replacingOccurrences(of: "\\n", with: "\n")
-        case "contracts": entry.contracts = roundQuantity(Double(val))
-        case "entry_price": entry.entry_price = roundPrice(Double(val))
-        case "liquidation_price": entry.liquidation_price = roundPrice(Double(val))
-        case "unrealized_pnl": entry.unrealized_pnl = currency(Double(val))
-        case "margin_locked": entry.margin_locked = currency(Double(val))
-        case "fee": entry.fee = currency(Double(val))
-        case "margin": entry.margin = currency(Double(val))
-        case "formulas":
-            entry.formulas = try? JSONDecoder().decode([String: String].self, from: Data(val.utf8))
-        default: break
+        switch layout.columns[i] {
+        case .date: entry.date = String(val)
+        case .value: entry.value = currency(Double(val)) ?? missingValue
+        case .cash: entry.cash = currency(Double(val))
+        case .action: entry.action = FundAction(rawValue: String(val))
+        case .amount: entry.amount = currency(Double(val))
+        case .shares: entry.shares = roundQuantity(Double(val))
+        case .price: entry.price = roundPrice(Double(val))
+        case .dividend: entry.dividend = currency(Double(val))
+        case .expense: entry.expense = currency(Double(val))
+        case .cashInterest: entry.cash_interest = currency(Double(val))
+        case .fundSize: entry.fund_size = currency(Double(val))
+        case .marginAvailable: entry.margin_available = currency(Double(val))
+        case .marginBorrowed: entry.margin_borrowed = currency(Double(val))
+        case .marginExpense: entry.margin_expense = currency(Double(val))
+        case .notes: entry.notes = unescapeTSVNote(val)
+        case .contracts: entry.contracts = roundQuantity(Double(val))
+        case .entryPrice: entry.entry_price = roundPrice(Double(val))
+        case .liquidationPrice: entry.liquidation_price = roundPrice(Double(val))
+        case .unrealizedPnl: entry.unrealized_pnl = currency(Double(val))
+        case .marginLocked: entry.margin_locked = currency(Double(val))
+        case .fee: entry.fee = currency(Double(val))
+        case .margin: entry.margin = currency(Double(val))
+        case .formulas:
+            let decoder: JSONDecoder
+            if let existing = jsonDecoder {
+                decoder = existing
+            } else {
+                let created = JSONDecoder()
+                jsonDecoder = created
+                decoder = created
+            }
+            entry.formulas = try? decoder.decode([String: String].self, from: Data(val.utf8))
+        case .unknown:
+            break
         }
     }
     return entry
@@ -3410,6 +3593,21 @@ func parseEntry(_ line: String, headers: [String], missingValue: Double = 0) -> 
 
 /// Format a Double for TSV output, stripping trailing zeros (e.g. 245.55 not 245.55000000000001)
 private func fmtCurrency(_ val: Double) -> String {
+    if val.isFinite && abs(val) <= maxFastCurrencyMagnitude {
+        let cents = Int64((val * 100.0).rounded())
+        if cents == 0 { return "0" }
+        let isNegative = cents < 0
+        let absCents = cents.magnitude
+        let whole = absCents / 100
+        let frac = absCents % 100
+        if frac == 0 {
+            return isNegative ? "-\(whole)" : "\(whole)"
+        }
+        if frac < 10 {
+            return isNegative ? "-\(whole).0\(frac)" : "\(whole).0\(frac)"
+        }
+        return isNegative ? "-\(whole).\(frac)" : "\(whole).\(frac)"
+    }
     let rounded = roundCurrency(val)
     return rounded == rounded.rounded(.down) ? String(format: "%.0f", rounded) : String(format: "%.2f", rounded)
 }
@@ -3428,6 +3626,7 @@ func serializeEntry(_ entry: FundEntry) -> String {
 private func serializeRow(_ entry: FundEntry, includesFormulas: Bool) -> String {
     func currency(_ value: Double?) -> String { entry.formulas == nil ? fmtCurrency(value) : fmtQuantity(value) }
     var parts: [String] = []
+    parts.reserveCapacity(entryHeaders.count + (includesFormulas ? 1 : 0))
     parts.append(entry.date)
     parts.append(currency(entry.value))
     parts.append(currency(entry.cash))
@@ -3442,8 +3641,7 @@ private func serializeRow(_ entry: FundEntry, includesFormulas: Bool) -> String 
     parts.append(currency(entry.margin_available))
     parts.append(currency(entry.margin_borrowed))
     parts.append(currency(entry.margin_expense))
-    let notes = (entry.notes ?? "").replacingOccurrences(of: "\t", with: "\\t").replacingOccurrences(of: "\n", with: "\\n")
-    parts.append(notes)
+    parts.append(escapeTSVNote(entry.notes))
     parts.append(fmtQuantity(entry.contracts))
     parts.append(fmtPrice(entry.entry_price))
     parts.append(fmtPrice(entry.liquidation_price))
@@ -3455,9 +3653,7 @@ private func serializeRow(_ entry: FundEntry, includesFormulas: Bool) -> String 
         // The sync merge compares serialized rows. JSON must be deterministic and
         // must escape tabs/newlines so a calculation always occupies a single cell.
         if let formulas = entry.formulas {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let data = try? encoder.encode(formulas)
+            let data = try? JSONEncoder.tsvFormulas.encode(formulas)
             parts.append(data.map { String(decoding: $0, as: UTF8.self) } ?? "")
         } else {
             parts.append("")
@@ -3468,7 +3664,9 @@ private func serializeRow(_ entry: FundEntry, includesFormulas: Bool) -> String 
 
 func buildTSV(_ entries: [FundEntry]) -> String {
     let includesFormulas = entries.contains { $0.formulas != nil }
-    var lines = [includesFormulas ? formulaHeader : standardHeader]
+    var lines: [String] = []
+    lines.reserveCapacity(entries.count + 1)
+    lines.append(includesFormulas ? formulaHeader : standardHeader)
     for entry in entries {
         lines.append(serializeRow(entry, includesFormulas: includesFormulas))
     }
@@ -3485,6 +3683,12 @@ extension JSONEncoder {
     static let pretty: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }()
+
+    static let tsvFormulas: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return e
     }()
 }

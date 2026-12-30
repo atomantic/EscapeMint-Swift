@@ -20,7 +20,14 @@ extension Array where Element == FundEntry {
 /// Entries sorted by date, stable: same-date entries keep the order they were added.
 /// Stored histories hold this order so `entries.last` is the newest entry (#161).
 func sortedChronologically(_ entries: [FundEntry]) -> [FundEntry] {
-    entries.enumerated()
+    if entries.count <= 1 { return entries }
+    var isSorted = true
+    for i in 1..<entries.count where entries[i - 1].date > entries[i].date {
+        isSorted = false
+        break
+    }
+    if isSorted { return entries }
+    return entries.enumerated()
         .sorted {
             if $0.element.date != $1.element.date {
                 return $0.element.date < $1.element.date

@@ -51,6 +51,31 @@ final class EntryOrderTests: XCTestCase {
         XCTAssertEqual(sortedChronologically(entries).map(\.notes), ["b", "d", "a", "c"])
     }
 
+    func testSortedChronologicallyAlreadySortedFastPathAndEdgeCases() {
+        XCTAssertTrue(sortedChronologically([]).isEmpty)
+
+        let single = [FundEntry(date: "2025-01-01", value: 1, notes: "only")]
+        XCTAssertEqual(sortedChronologically(single).map(\.notes), ["only"])
+
+        let alreadySortedWithTies = [
+            FundEntry(date: "2025-01-01", value: 1, notes: "a"),
+            FundEntry(date: "2025-01-01", value: 2, notes: "b"),
+            FundEntry(date: "2025-01-08", value: 3, notes: "c"),
+            FundEntry(date: "2025-01-08", value: 4, notes: "d"),
+            FundEntry(date: "2025-01-15", value: 5, notes: "e"),
+        ]
+        XCTAssertEqual(sortedChronologically(alreadySortedWithTies).map(\.notes), ["a", "b", "c", "d", "e"])
+
+        // Single inversion at the tail triggers stable sort without disturbing earlier ties.
+        let tailInversion = [
+            FundEntry(date: "2025-01-01", value: 1, notes: "a"),
+            FundEntry(date: "2025-01-08", value: 2, notes: "b"),
+            FundEntry(date: "2025-01-08", value: 3, notes: "c"),
+            FundEntry(date: "2025-01-05", value: 4, notes: "backfill"),
+        ]
+        XCTAssertEqual(sortedChronologically(tailInversion).map(\.notes), ["a", "backfill", "b", "c"])
+    }
+
     // MARK: - Disk
 
     func testOutOfOrderTSVLoadsSorted() throws {
