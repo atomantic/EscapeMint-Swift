@@ -190,6 +190,7 @@ struct BacktestView: View, SizeClassAware {
             }
             .prominentMintButton()
             .controlSize(compact ? .small : .regular)
+            .minAccessibleTarget()
             .accessibilityLabel("Create Fund from Backtest")
             .accessibilityIdentifier("btn-backtest-create-fund")
         } else {
@@ -201,6 +202,7 @@ struct BacktestView: View, SizeClassAware {
             }
             .prominentMintButton()
             .controlSize(compact ? .small : .regular)
+            .minAccessibleTarget()
             .disabled(config.allocations.isEmpty)
             .accessibilityLabel("Create Fund from Backtest")
             .accessibilityIdentifier("btn-backtest-create-fund")
@@ -254,6 +256,7 @@ struct BacktestView: View, SizeClassAware {
                     }
                     .buttonStyle(.bordered).tint(.mint)
                     .controlSize(.small)
+                    .minAccessibleTarget()
                 }
             }
             if isWide && !typeSize.isAccessibilitySize {
@@ -304,30 +307,7 @@ struct BacktestView: View, SizeClassAware {
                 }
             )
 
-            #if os(macOS)
-            HStack(spacing: 8) {
-                dateRangePickersRow(
-                    startBinding: startBinding,
-                    endBinding: endBinding,
-                    lowerBound: lowerBound,
-                    upperBound: upperBound,
-                    currentStart: currentStart,
-                    currentEnd: currentEnd,
-                    spacerBeforeDuration: false
-                )
-                HStack(spacing: 4) {
-                    ForEach(DatePreset.allCases) { preset in
-                        datePresetButton(
-                            preset,
-                            isSelected: activePreset == preset,
-                            available: avail,
-                            isCompactPill: false
-                        )
-                    }
-                }
-            }
-            #else
-            if isWide && !typeSize.isAccessibilitySize {
+            if useHorizontalDateRangeBar {
                 HStack(spacing: 8) {
                     dateRangePickersRow(
                         startBinding: startBinding,
@@ -387,8 +367,15 @@ struct BacktestView: View, SizeClassAware {
                     }
                 }
             }
-            #endif
         }
+    }
+
+    private var useHorizontalDateRangeBar: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return isWide && !typeSize.isAccessibilitySize
+        #endif
     }
 
     @ViewBuilder

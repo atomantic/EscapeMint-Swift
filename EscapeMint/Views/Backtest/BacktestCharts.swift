@@ -73,11 +73,14 @@ struct BacktestPreparedData: Sendable {
     }
 }
 
-// MARK: - Charts Grid
+// MARK: - Responsive 2x2 Chart Layout
 
-struct BacktestChartsGrid: View, SizeClassAware {
-    @State private var chartCursor = ChartCursor()
-    let prepared: BacktestPreparedData
+private struct BacktestChartQuadLayout<
+    TopLeading: View,
+    TopTrailing: View,
+    BottomLeading: View,
+    BottomTrailing: View
+>: View, SizeClassAware {
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -98,43 +101,72 @@ struct BacktestChartsGrid: View, SizeClassAware {
         #endif
     }
 
-    var body: some View {
-        chartGrid.environment(\.chartCursor, chartCursor)
+    @ViewBuilder let topLeading: (CGFloat) -> TopLeading
+    @ViewBuilder let topTrailing: (CGFloat) -> TopTrailing
+    @ViewBuilder let bottomLeading: (CGFloat) -> BottomLeading
+    @ViewBuilder let bottomTrailing: (CGFloat) -> BottomTrailing
+
+    init(
+        @ViewBuilder topLeading: @escaping (CGFloat) -> TopLeading,
+        @ViewBuilder topTrailing: @escaping (CGFloat) -> TopTrailing,
+        @ViewBuilder bottomLeading: @escaping (CGFloat) -> BottomLeading,
+        @ViewBuilder bottomTrailing: @escaping (CGFloat) -> BottomTrailing
+    ) {
+        self.topLeading = topLeading
+        self.topTrailing = topTrailing
+        self.bottomLeading = bottomLeading
+        self.bottomTrailing = bottomTrailing
     }
 
-    @ViewBuilder private var chartGrid: some View {
-        let sampled = prepared.sampledEntries
-
+    var body: some View {
+        let height = plotMinHeight
         if useTwoColumns {
             HStack(alignment: .top, spacing: 8) {
-                valueAllocationChart(sampled)
-                    .accessibilityIdentifier("chart-value-allocation")
-                capturedProfitChart(sampled)
-                    .accessibilityIdentifier("chart-captured-profit")
+                topLeading(height)
+                topTrailing(height)
             }
 
             HStack(alignment: .top, spacing: 8) {
-                gainBreakdownChart(sampled)
-                    .accessibilityIdentifier("chart-gain-breakdown")
-                apyBreakdownChart(prepared.apyEntries)
-                    .accessibilityIdentifier("chart-apy-breakdown")
+                bottomLeading(height)
+                bottomTrailing(height)
             }
         } else {
-            valueAllocationChart(sampled)
+            topLeading(height)
+            topTrailing(height)
+            bottomLeading(height)
+            bottomTrailing(height)
+        }
+    }
+}
+
+// MARK: - Charts Grid
+
+struct BacktestChartsGrid: View {
+    @State private var chartCursor = ChartCursor()
+    let prepared: BacktestPreparedData
+
+    var body: some View {
+        let sampled = prepared.sampledEntries
+        BacktestChartQuadLayout { plotMinHeight in
+            valueAllocationChart(sampled, plotMinHeight: plotMinHeight)
                 .accessibilityIdentifier("chart-value-allocation")
-            capturedProfitChart(sampled)
+        } topTrailing: { plotMinHeight in
+            capturedProfitChart(sampled, plotMinHeight: plotMinHeight)
                 .accessibilityIdentifier("chart-captured-profit")
-            gainBreakdownChart(sampled)
+        } bottomLeading: { plotMinHeight in
+            gainBreakdownChart(sampled, plotMinHeight: plotMinHeight)
                 .accessibilityIdentifier("chart-gain-breakdown")
-            apyBreakdownChart(prepared.apyEntries)
+        } bottomTrailing: { plotMinHeight in
+            apyBreakdownChart(prepared.apyEntries, plotMinHeight: plotMinHeight)
                 .accessibilityIdentifier("chart-apy-breakdown")
         }
+        .environment(\.chartCursor, chartCursor)
     }
 
     // MARK: - Value & Allocation Chart
 
     @ViewBuilder
-    private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+    private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry], plotMinHeight: CGFloat) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
@@ -159,7 +191,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
         EMChartCard(title: "Value & Allocation") {
             LegendLine(color: .chartOrange, style: .solid, label: "Value \(formatCurrencyCompact(entries.last?.equity ?? 0))")
-            LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
+            LegendLine(color: .chartPurple, style: .dotted, label: "Invested \(formatCurrencyCompact(entries.last?.invested ?? 0))")
             LegendLine(color: .chartGreen, style: .dashDot, label: "Cash \(formatCurrencyCompact(entries.last?.cash ?? 0))")
             LegendLine(color: .chartCyan, style: .dashed, label: "Target \(formatCurrencyCompact(entries.last?.expectedTarget ?? 0))")
         } chart: {
@@ -172,7 +204,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                         .foregroundStyle(by: .value("Fill", "Cash"))
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("InvestedTop", entry.invested), series: .value("Series", "InvestedBoundary"))
-                        .foregroundStyle(Color.purple)
+                        .foregroundStyle(Color.chartPurple)
                         .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", entry.dateValue), y: .value("CashTop", entry.invested + entry.cash), series: .value("Series", "CashBoundary"))
@@ -189,7 +221,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                         .interpolationMethod(.monotone)
                 }
             }
-            .chartForegroundStyleScale(["Invested": Color.purple, "Cash": Color.chartGreen.opacity(0.6)])
+            .chartForegroundStyleScale(["Invested": Color.chartPurpleAreaFill, "Cash": Color.chartGreenAreaFill])
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { emCurrencyAxis() }
             .chartLegend(.hidden)
@@ -201,7 +233,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             ) { entry in
                 [
                     ChartReadoutLine(label: "Value", value: formatCurrency(entry.equity), color: Color.chartOrange, style: .solid),
-                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.purple, style: .dotted),
+                    ChartReadoutLine(label: "Invested", value: formatCurrency(entry.invested), color: Color.chartPurple, style: .dotted),
                     ChartReadoutLine(label: "Cash", value: formatCurrency(entry.cash), color: Color.chartGreen, style: .dashDot),
                     ChartReadoutLine(label: "Target", value: formatCurrency(entry.expectedTarget), color: Color.chartCyan, style: .dashed),
                 ]
@@ -212,7 +244,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
     // MARK: - Captured Profit Chart
 
     @ViewBuilder
-    private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+    private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry], plotMinHeight: CGFloat) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard let first = entries.first, let last = entries.last else { return nil }
             let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
@@ -233,16 +265,16 @@ struct BacktestChartsGrid: View, SizeClassAware {
         }()
 
         EMChartCard(title: "Captured Profit") {
-            LegendLine(color: .blue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
+            LegendLine(color: .chartBlue, style: .solid, label: "Extracted \(formatCurrencyCompact(entries.last?.totalExtracted ?? 0))")
             LegendLine(color: .chartCyan, style: .dashed, label: "Interest \(formatCurrencyCompact(entries.last?.sumCashInterest ?? 0))")
             LegendLine(color: .mint, style: .dotted, label: "Dividends \(formatCurrencyCompact(entries.last?.sumDividends ?? 0))")
         } chart: {
             Chart(entries) { entry in
                 AreaMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted))
-                    .foregroundStyle(Color.blue.opacity(0.15))
+                    .foregroundStyle(Color.chartBlue.opacity(0.15))
                     .interpolationMethod(.linear)
                 LineMark(x: .value("Date", entry.dateValue), y: .value("Extracted", entry.totalExtracted), series: .value("Series", "Extracted"))
-                    .foregroundStyle(Color.blue)
+                    .foregroundStyle(Color.chartBlue)
                     .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                     .interpolationMethod(.monotone)
                 LineMark(x: .value("Date", entry.dateValue), y: .value("Interest", entry.sumCashInterest), series: .value("Series", "Interest"))
@@ -264,7 +296,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.blue, style: .solid),
+                    ChartReadoutLine(label: "Extracted", value: formatCurrency(entry.totalExtracted), color: Color.chartBlue, style: .solid),
                     ChartReadoutLine(label: "Interest", value: formatCurrency(entry.sumCashInterest), color: Color.chartCyan, style: .dashed),
                     ChartReadoutLine(label: "Dividends", value: formatCurrency(entry.sumDividends), color: Color.mint, style: .dotted),
                 ]
@@ -275,7 +307,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
     // MARK: - Gain & APY Breakdown Charts
 
     @ViewBuilder
-    private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
+    private func gainBreakdownChart(_ entries: [BacktestResult.BacktestEntry], plotMinHeight: CGFloat) -> some View {
         breakdownChart(
             title: "Gain Breakdown",
             yAxisTitle: "Gain",
@@ -283,6 +315,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             isPercent: false,
             hasNegative: prepared.hasNegativeGain,
             seriesSuffix: "",
+            plotMinHeight: plotMinHeight,
             liquid: \.liquidPnL,
             unrealized: \.unrealized,
             realized: \.realized,
@@ -291,7 +324,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry]) -> some View {
+    private func apyBreakdownChart(_ apyEntries: [BacktestAPYEntry], plotMinHeight: CGFloat) -> some View {
         breakdownChart(
             title: "APY Breakdown",
             yAxisTitle: "APY",
@@ -299,6 +332,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
             isPercent: true,
             hasNegative: prepared.hasNegativeAPY,
             seriesSuffix: " APY",
+            plotMinHeight: plotMinHeight,
             liquid: \.liquidAPY,
             unrealized: \.unrealizedAPY,
             realized: \.realizedAPY,
@@ -314,6 +348,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
         isPercent: Bool,
         hasNegative: Bool,
         seriesSuffix: String,
+        plotMinHeight: CGFloat,
         liquid: @escaping @Sendable (Entry) -> Double,
         unrealized: @escaping @Sendable (Entry) -> Double,
         realized: @escaping @Sendable (Entry) -> Double,
@@ -340,7 +375,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
         }()
 
         EMChartCard(title: title) {
-            LegendLine(color: .purple, style: .solid, label: "Liquid")
+            LegendLine(color: .chartPurple, style: .solid, label: "Liquid")
             LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized")
             LegendLine(color: .mint, style: .dotted, label: "Realized")
         } chart: {
@@ -361,7 +396,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 }
                 if hasNegative { emZeroLine() }
             }
-            .chartForegroundStyleScale(["Liquid": Color.purple, "Unrealized": Color.chartOrange, "Realized": Color.mint])
+            .chartForegroundStyleScale(["Liquid": Color.chartPurple, "Unrealized": Color.chartOrange, "Realized": Color.mint])
             .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
             .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
             .chartLegend(.hidden)
@@ -372,7 +407,7 @@ struct BacktestChartsGrid: View, SizeClassAware {
                 lazyDescriptor: descriptor
             ) { entry in
                 [
-                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.purple, style: .solid),
+                    ChartReadoutLine(label: "Liquid", value: formatValue(liquid(entry)), color: Color.chartPurple, style: .solid),
                     ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(entry)), color: Color.chartOrange, style: .dashed),
                     ChartReadoutLine(label: "Realized", value: formatValue(realized(entry)), color: Color.mint, style: .dotted),
                 ]
@@ -383,47 +418,20 @@ struct BacktestChartsGrid: View, SizeClassAware {
 
 // MARK: - Charts Placeholder
 
-struct BacktestChartsPlaceholder: View, SizeClassAware {
-    @Environment(\.horizontalSizeClass) var horizontalSizeClass
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    #if os(macOS)
-    @ScaledMetric(relativeTo: .body) private var plotMinHeight: CGFloat = 120
-    #else
-    @ScaledMetric(relativeTo: .body) private var widePlotMinHeight: CGFloat = 140
-    @ScaledMetric(relativeTo: .body) private var compactPlotMinHeight: CGFloat = 160
-    private var plotMinHeight: CGFloat { isWide ? widePlotMinHeight : compactPlotMinHeight }
-    #endif
-
-    private var useTwoColumns: Bool {
-        guard !dynamicTypeSize.isAccessibilitySize else { return false }
-        #if os(macOS)
-        return true
-        #else
-        return isWide
-        #endif
-    }
-
+struct BacktestChartsPlaceholder: View {
     var body: some View {
-        if useTwoColumns {
-            HStack(alignment: .top, spacing: 8) {
-                chartPlaceholderCard("Value & Allocation")
-                chartPlaceholderCard("Captured Profit")
-            }
-
-            HStack(alignment: .top, spacing: 8) {
-                chartPlaceholderCard("Gain Breakdown")
-                chartPlaceholderCard("APY Breakdown")
-            }
-        } else {
-            chartPlaceholderCard("Value & Allocation")
-            chartPlaceholderCard("Captured Profit")
-            chartPlaceholderCard("Gain Breakdown")
-            chartPlaceholderCard("APY Breakdown")
+        BacktestChartQuadLayout { plotMinHeight in
+            chartPlaceholderCard("Value & Allocation", plotMinHeight: plotMinHeight)
+        } topTrailing: { plotMinHeight in
+            chartPlaceholderCard("Captured Profit", plotMinHeight: plotMinHeight)
+        } bottomLeading: { plotMinHeight in
+            chartPlaceholderCard("Gain Breakdown", plotMinHeight: plotMinHeight)
+        } bottomTrailing: { plotMinHeight in
+            chartPlaceholderCard("APY Breakdown", plotMinHeight: plotMinHeight)
         }
     }
 
-    private func chartPlaceholderCard(_ title: String) -> some View {
+    private func chartPlaceholderCard(_ title: String, plotMinHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption).fontWeight(.medium).foregroundStyle(.textSecondary)

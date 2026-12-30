@@ -247,20 +247,28 @@ struct ReviewInterval: Equatable {
 struct ReviewMeter: View {
     let interval: ReviewInterval
     let due: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let color: Color = due ? (interval.elapsed > interval.days ? .destructiveText : .warningText) : .chartBlue
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 2) {
                 Text("\(interval.days)-day interval")
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
                 Text(interval.status(due: due)).monospacedDigit().fontWeight(.semibold)
                     .foregroundStyle(due ? color : Color.textSecondary)
             }
             .font(.caption).foregroundStyle(.textSecondary)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.controlBorder.opacity(0.28))
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.bgInput)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 2)
+                                .strokeBorder(Color.controlBorder, lineWidth: 1)
+                        }
                     Rectangle().fill(color).frame(width: proxy.size.width * interval.progress)
                     if interval.days <= 14 {
                         ForEach(1..<interval.days, id: \.self) { day in
@@ -306,7 +314,13 @@ struct ValueComparison: View {
                 GeometryReader { proxy in
                     let scale = proxy.size.width * 0.94
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.controlBorder.opacity(0.23)).frame(height: 6)
+                        Capsule()
+                            .fill(Color.bgInput)
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(Color.controlBorder, lineWidth: 1)
+                            }
+                            .frame(height: 6)
                         Capsule().fill(Color.mint).frame(width: scale * (amount / ceiling), height: 6)
                         RoundedRectangle(cornerRadius: 1).fill(Color.textPrimary)
                             .frame(width: 2, height: 14)

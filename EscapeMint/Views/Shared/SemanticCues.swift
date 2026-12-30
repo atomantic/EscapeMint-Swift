@@ -344,7 +344,7 @@ struct StepProgressIndicator: View {
         case .current:
             Capsule()
                 .fill(Color.mint)
-                .overlay { Capsule().stroke(Color.textPrimary.opacity(0.45), lineWidth: 1) }
+                .overlay { Capsule().stroke(Color.controlBorder, lineWidth: 1) }
                 .frame(width: currentWidth, height: 8)
         case .completed:
             Image(systemName: "checkmark.circle.fill")

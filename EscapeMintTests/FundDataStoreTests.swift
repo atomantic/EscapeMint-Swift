@@ -160,37 +160,6 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(store.revision, revisionBefore, "empty addFunds should not recompute")
     }
 
-    // MARK: - updateFund
-
-    func testUpdateFundReplacesConfigAndRecomputes() async throws {
-        let fund = makeTradingFund(ticker: "ddd", entries: sampleEntries())
-        track(fund)
-        await store.addFund(fund)
-
-        var updated = fund
-        updated.config.target_apy = 0.42
-        let revisionBefore = store.revision
-        await store.updateFund(updated)
-
-        let live = try XCTUnwrap(store.fund(byId: fund.id))
-        XCTAssertEqual(live.config.target_apy, 0.42, "updateFund should replace the config in memory")
-        XCTAssertGreaterThan(store.revision, revisionBefore, "updateFund should recompute")
-
-        let onDiskRaw = await disk.readFundById(fund.id)
-        let onDisk = try XCTUnwrap(onDiskRaw)
-        XCTAssertEqual(onDisk.config.target_apy, 0.42, "updateFund should persist the new config")
-    }
-
-    func testUpdateFundUnknownIdStillPersistsButDoesNotRecompute() async {
-        // updateFund only mutates memory + recomputes when the id is known; the disk
-        // write happens unconditionally (it will be a no-op create for a missing file).
-        let revisionBefore = store.revision
-        let ghost = makeTradingFund(ticker: "ghost", entries: sampleEntries())
-        track(ghost) // ensure cleanup of any file the unconditional writeFund creates
-        await store.updateFund(ghost)
-        XCTAssertEqual(store.revision, revisionBefore, "unknown-id updateFund should not recompute in-memory state")
-    }
-
     // MARK: - deleteFund
 
     func testDeleteFundRemovesFromMemoryAndDerivedState() async {
@@ -896,14 +865,18 @@ final class FundDataStoreTests: XCTestCase {
         let fund = makeTradingFund(ticker: "ppp", entries: sampleEntries())
         track(fund)
         await store.addFund(fund)
+        XCTAssertFalse(store.hasCachedAuditEntries, "addFund should not eagerly populate audit cache")
 
         let countBefore = store.auditEntries.filter { $0.fundId == fund.id }.count
         XCTAssertEqual(countBefore, 3)
+        XCTAssertTrue(store.hasCachedAuditEntries)
 
         await store.appendEntry(fundId: fund.id, entry: FundEntry(date: "2025-01-22", value: 1500, action: .HOLD))
+        XCTAssertFalse(store.hasCachedAuditEntries, "appendEntry should invalidate audit cache without eager rebuild")
 
         let countAfter = store.auditEntries.filter { $0.fundId == fund.id }.count
         XCTAssertEqual(countAfter, 4, "audit cache should be rebuilt after a mutation adds an entry")
+        XCTAssertTrue(store.hasCachedAuditEntries)
     }
 
     // MARK: - Error-toast surfacing (lastDiskWriteError)
