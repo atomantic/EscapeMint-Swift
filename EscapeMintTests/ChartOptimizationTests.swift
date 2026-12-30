@@ -53,19 +53,18 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(prepared.reversedEntries.first?.id, entries.last?.id)
         XCTAssertEqual(prepared.reversedEntries.last?.id, entries.first?.id)
 
-        // 3. apyEntries matches inline daysBetween computation
+        // 3. apyEntries matches inline daysBetween + computeCompoundAPY computation
         let firstDate = expectedSampled.first?.date ?? ""
         XCTAssertEqual(prepared.apyEntries.count, expectedSampled.count)
         for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
             let daysElapsed = daysBetween(firstDate, e.date)
-            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
             let unrealized = e.unrealized
             let realized = e.realized
             let liquid = (e.equity + e.cash) - initialCash
 
-            let expectedLiquidAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
-            let expectedRealizedAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
-            let expectedUnrealizedAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
+            let expectedLiquidAPY = initialCash > 0 ? computeCompoundAPY(liquid / initialCash, daysElapsed) : 0
+            let expectedRealizedAPY = initialCash > 0 ? computeCompoundAPY(realized / initialCash, daysElapsed) : 0
+            let expectedUnrealizedAPY = initialCash > 0 ? computeCompoundAPY(unrealized / initialCash, daysElapsed) : 0
 
             XCTAssertEqual(actual.date, e.date)
             XCTAssertEqual(actual.liquidAPY, expectedLiquidAPY, accuracy: 1e-12)
@@ -73,11 +72,18 @@ final class ChartOptimizationTests: XCTestCase {
             XCTAssertEqual(actual.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-12)
         }
 
-        // 4. Negative flags match inline scans
+        // 4. Negative flags and apyDomain match inline scans
         let expectedHasNegativeGain = expectedSampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
-        let expectedHasNegativeAPY = prepared.apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
+        let expectedHasNegativeAPY = prepared.apyEntries.contains {
+            ($0.liquidAPY.isFinite && $0.liquidAPY < 0) ||
+            ($0.unrealizedAPY.isFinite && $0.unrealizedAPY < 0) ||
+            ($0.realizedAPY.isFinite && $0.realizedAPY < 0)
+        }
+        let allAPYValues = prepared.apyEntries.flatMap { [$0.liquidAPY, $0.unrealizedAPY, $0.realizedAPY] }
+        let expectedAPYDomain = chartYDomain(apyAutoBounds(allAPYValues), points: allAPYValues)
         XCTAssertEqual(prepared.hasNegativeGain, expectedHasNegativeGain)
         XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
+        XCTAssertEqual(prepared.apyDomain, expectedAPYDomain)
     }
 
     func testBacktestPreparedDataDefersAndReusesParsedDates() throws {
