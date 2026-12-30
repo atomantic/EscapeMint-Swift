@@ -450,4 +450,29 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: false), "Pause animation")
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: true), "Resume animation")
     }
+
+    // MARK: - Loading Placeholder
+
+    func testLoadingPlaceholderNormalizesLabelAndFallsBackWhenBlank() {
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("  Loading backtest transactions  "),
+            "Loading backtest transactions"
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel(""),
+            AccessibleLoadingPlaceholder.defaultLabel
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("   \n\t  "),
+            AccessibleLoadingPlaceholder.defaultLabel
+        )
+    }
+
+    func testLoadingPlaceholderModifierStoresNormalizedLabel() {
+        let modifier = AccessibleLoadingPlaceholder(label: " Loading backtest transactions ")
+        XCTAssertEqual(modifier.label, "Loading backtest transactions")
+
+        let fallback = AccessibleLoadingPlaceholder(label: "   ")
+        XCTAssertEqual(fallback.label, "Loading")
+    }
 }

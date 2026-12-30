@@ -68,53 +68,94 @@ final class AccessibleTargetTests: XCTestCase {
     }
 
     func testPlainButtonsUseAccessibleTargets() throws {
-        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let rootPath = repoRoot.standardizedFileURL.path(percentEncoded: false)
-        let normalizedRoot = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        let auditDirs = ["EscapeMint/App", "EscapeMint/Views", "EscapeMint/Theme"]
-
+        let files = try Self.auditedSwiftSourceFiles()
         var violations: [String] = []
-        var auditedFileCount = 0
 
-        for dir in auditDirs {
-            let dirURL = repoRoot.appending(path: dir, directoryHint: .isDirectory)
-            guard let enumerator = FileManager.default.enumerator(
-                at: dirURL,
-                includingPropertiesForKeys: nil
-            ) else {
-                XCTFail("Could not enumerate \(dirURL.path(percentEncoded: false))")
-                return
-            }
+        for file in files {
+            let unguardedLines = Self.unguardedPlainButtonLines(in: file.source)
+            let allowedCount = Self.allowedUnguardedPlainButtonCounts[file.relativePath] ?? 0
 
-            while let fileURL = enumerator.nextObject() as? URL {
-                guard fileURL.pathExtension == "swift" else { continue }
-                auditedFileCount += 1
-
-                let filePath = fileURL.standardizedFileURL.path(percentEncoded: false)
-                let relativePath = filePath.hasPrefix(normalizedRoot)
-                    ? String(filePath.dropFirst(normalizedRoot.count))
-                    : filePath
-                let source = try String(contentsOf: fileURL, encoding: .utf8)
-                let unguardedLines = Self.unguardedPlainButtonLines(in: source)
-                let allowedCount = Self.allowedUnguardedPlainButtonCounts[relativePath] ?? 0
-
-                if unguardedLines.count > allowedCount {
-                    let lineList = unguardedLines.map(String.init).joined(separator: ", ")
-                    violations.append(
-                        "\(relativePath): found \(unguardedLines.count) unguarded .buttonStyle(.plain) " +
-                        "(allowed \(allowedCount)) at lines [\(lineList)]. " +
-                        "Use .buttonStyle(.accessiblePlain) or .minAccessibleTarget()."
-                    )
-                }
+            if unguardedLines.count > allowedCount {
+                let lineList = unguardedLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): found \(unguardedLines.count) unguarded .buttonStyle(.plain) " +
+                    "(allowed \(allowedCount)) at lines [\(lineList)]. " +
+                    "Use .buttonStyle(.accessiblePlain) or .minAccessibleTarget()."
+                )
             }
         }
 
-        XCTAssertGreaterThan(auditedFileCount, 0, "Expected to audit SwiftUI view files")
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
         XCTAssertTrue(
             violations.isEmpty,
             "Unguarded .buttonStyle(.plain) controls found:\n" + violations.joined(separator: "\n")
+        )
+    }
+
+    func testSmallControlSizeButtonsUseAccessibleTargets() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let unguardedLines = Self.unguardedSmallControlSizeLines(in: file.source)
+            if !unguardedLines.isEmpty {
+                let lineList = unguardedLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): found .controlSize(.small) interactive control without " +
+                    ".minAccessibleTarget() at lines [\(lineList)]."
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Unguarded .controlSize(.small) controls found:\n" + violations.joined(separator: "\n")
+        )
+    }
+
+    func testBreadcrumbSlashSeparatorsAreHiddenFromVoiceOver() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let unhiddenLines = Self.unhiddenBreadcrumbSlashLines(in: file.source)
+            if !unhiddenLines.isEmpty {
+                let lineList = unhiddenLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): found unhidden breadcrumb Text(\"/\") separator at lines " +
+                    "[\(lineList)]. Add .accessibilityHidden(true)."
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Unhidden breadcrumb separators found:\n" + violations.joined(separator: "\n")
+        )
+    }
+
+    func testSectionHeadingsAreNotNestedInsideButtonLabels() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let nestedLines = Self.nestedSectionHeadingLines(in: file.source)
+            if !nestedLines.isEmpty {
+                let lineList = nestedLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): found .sectionHeading() nested inside a Button or " +
+                    "NavigationLink label at lines [\(lineList)]."
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Nested .sectionHeading() inside interactive button/link labels found:\n" +
+            violations.joined(separator: "\n")
         )
     }
 
@@ -163,6 +204,105 @@ final class AccessibleTargetTests: XCTestCase {
         XCTAssertTrue(Self.unguardedPlainButtonLines(in: snippet).isEmpty)
     }
 
+    func testSmallControlSizeAuditFlagsUnguardedButtonAndIgnoresProgressView() {
+        let snippet = """
+        ProgressView()
+            .controlSize(.small)
+
+        ProgressView().controlSize(.small)
+
+        Button("Use") { apply() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .minAccessibleTarget()
+
+        Button("Guide") { openGuide() }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+        Menu { EmptyView() } label: { Text("Create") }
+            .controlSize(compact ? .small : .regular)
+        """
+
+        XCTAssertEqual(Self.unguardedSmallControlSizeLines(in: snippet), [13, 16])
+    }
+
+    func testBreadcrumbSlashAuditFlagsUnhiddenAndAcceptsHidden() {
+        let snippet = """
+        Text("/").font(.caption).foregroundStyle(.textMuted)
+            .accessibilityHidden(true)
+        Text("/").accessibilityHidden(true)
+        Text("/").font(.caption).foregroundStyle(.textMuted)
+        """
+
+        XCTAssertEqual(Self.unhiddenBreadcrumbSlashLines(in: snippet), [4])
+    }
+
+    func testNestedSectionHeadingAuditFlagsDirectAndHelperButtonLabels() {
+        let snippet = """
+        VStack {
+            Text("Top Heading")
+                .sectionHeading()
+
+            Button { open() } label: {
+                Text("Card Heading")
+                    .sectionHeading()
+            }
+
+            NavigationLink(value: item) {
+                cardContent(item)
+            }
+
+            DisclosureGroup(isExpanded: $expanded) {
+                EmptyView()
+            } label: {
+                Text("Stats & Charts")
+                    .sectionHeading()
+            }
+        }
+
+        private func cardContent(_ item: String) -> some View {
+            Text(item)
+                .sectionHeading()
+        }
+        """
+
+        XCTAssertEqual(Self.nestedSectionHeadingLines(in: snippet), [7, 24])
+    }
+
+    private static func auditedSwiftSourceFiles() throws -> [(relativePath: String, source: String)] {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rootPath = repoRoot.standardizedFileURL.path(percentEncoded: false)
+        let normalizedRoot = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let auditDirs = ["EscapeMint/App", "EscapeMint/Views", "EscapeMint/Theme"]
+        var results: [(relativePath: String, source: String)] = []
+
+        for dir in auditDirs {
+            let dirURL = repoRoot.appending(path: dir, directoryHint: .isDirectory)
+            guard let enumerator = FileManager.default.enumerator(
+                at: dirURL,
+                includingPropertiesForKeys: nil
+            ) else {
+                XCTFail("Could not enumerate \(dirURL.path(percentEncoded: false))")
+                return []
+            }
+
+            while let fileURL = enumerator.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let filePath = fileURL.standardizedFileURL.path(percentEncoded: false)
+                let relativePath = filePath.hasPrefix(normalizedRoot)
+                    ? String(filePath.dropFirst(normalizedRoot.count))
+                    : filePath
+                let source = try String(contentsOf: fileURL, encoding: .utf8)
+                results.append((relativePath: relativePath, source: source))
+            }
+        }
+
+        return results
+    }
+
     /// Returns 1-based line numbers of `.buttonStyle(.plain)` occurrences whose
     /// preceding button block does not apply `.minAccessibleTarget(`,
     /// `.actionBadge(..., interactive: true)`, or an explicit 44x44 frame.
@@ -199,6 +339,238 @@ final class AccessibleTargetTests: XCTestCase {
         }
 
         return unguarded
+    }
+
+    /// Returns 1-based line numbers of `.controlSize(.small)` (including ternary
+    /// expressions containing `.small`) on interactive controls that do not apply
+    /// `.minAccessibleTarget(`. Non-interactive `ProgressView` spinners are ignored.
+    static func unguardedSmallControlSizeLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var unguarded: [Int] = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripLineComment(line)
+            guard code.contains(".controlSize("), code.contains(".small") else { continue }
+
+            if code.contains("ProgressView") {
+                continue
+            }
+            if let prevLine = previousNonEmptyCodeLine(before: index, in: lines),
+               prevLine.contains("ProgressView") {
+                continue
+            }
+
+            var isGuarded = code.contains(".minAccessibleTarget(")
+
+            if !isGuarded {
+                // Scan forward across the control's contiguous modifier chain.
+                var cursor = index + 1
+                while cursor < lines.count {
+                    let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty {
+                        break
+                    }
+                    if trimmed.hasPrefix(".") {
+                        if trimmed.contains(".minAccessibleTarget(") {
+                            isGuarded = true
+                            break
+                        }
+                    } else if trimmed.hasPrefix("#if") || trimmed.hasPrefix("#else") || trimmed.hasPrefix("#endif") {
+                        // Continue across platform-conditional modifiers.
+                    } else {
+                        break
+                    }
+                    cursor += 1
+                }
+            }
+
+            if !isGuarded {
+                // Scan backward across preceding modifiers on the same control.
+                var cursor = index - 1
+                let lowerBound = max(0, index - 15)
+                while cursor >= lowerBound {
+                    let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty || trimmed.contains(".controlSize(") {
+                        break
+                    }
+                    if trimmed.contains(".minAccessibleTarget(") {
+                        isGuarded = true
+                        break
+                    }
+                    cursor -= 1
+                }
+            }
+
+            if !isGuarded {
+                unguarded.append(index + 1)
+            }
+        }
+
+        return unguarded
+    }
+
+    /// Returns 1-based line numbers of breadcrumb `Text("/")` separators that do
+    /// not carry `.accessibilityHidden(true)`.
+    static func unhiddenBreadcrumbSlashLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var unhidden: [Int] = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripLineComment(line)
+            guard code.contains("Text(\"/\")") else { continue }
+
+            var isHidden = code.contains(".accessibilityHidden(true)")
+            if !isHidden {
+                var cursor = index + 1
+                while cursor < lines.count {
+                    let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
+                    guard trimmed.hasPrefix(".") else { break }
+                    if trimmed.contains(".accessibilityHidden(true)") {
+                        isHidden = true
+                        break
+                    }
+                    cursor += 1
+                }
+            }
+
+            if !isHidden {
+                unhidden.append(index + 1)
+            }
+        }
+
+        return unhidden
+    }
+
+    /// Returns 1-based line numbers of `.sectionHeading()` modifiers nested inside
+    /// `Button` or `NavigationLink` labels, either directly or via a same-file
+    /// view helper function called inside the label.
+    static func nestedSectionHeadingLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var braceDepth = 0
+        var activeInteractiveBaseDepths: [Int] = []
+        var directViolations: Set<Int> = []
+        var calledHelpersInInteractiveLabels: Set<String> = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripStringLiterals(stripLineComment(line))
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+            let opensInteractive = startsInteractiveLabelControl(trimmed)
+            let depthBefore = braceDepth
+
+            let openCount = code.filter { $0 == "{" }.count
+            let closeCount = code.filter { $0 == "}" }.count
+
+            if opensInteractive && openCount > 0 {
+                activeInteractiveBaseDepths.append(depthBefore)
+            }
+
+            let isInsideInteractive = !activeInteractiveBaseDepths.isEmpty
+            if isInsideInteractive {
+                if code.contains(".sectionHeading()") {
+                    directViolations.insert(index + 1)
+                }
+                for helperName in calledHelperIdentifiers(in: trimmed) {
+                    calledHelpersInInteractiveLabels.insert(helperName)
+                }
+            }
+
+            braceDepth = max(0, braceDepth + openCount - closeCount)
+
+            while let topBaseDepth = activeInteractiveBaseDepths.last, braceDepth <= topBaseDepth {
+                activeInteractiveBaseDepths.removeLast()
+            }
+        }
+
+        if !calledHelpersInInteractiveLabels.isEmpty {
+            var helperDepth = 0
+            var activeHelperBaseDepth: Int?
+
+            for (index, line) in lines.enumerated() {
+                let code = stripStringLiterals(stripLineComment(line))
+                let trimmed = code.trimmingCharacters(in: .whitespaces)
+                let depthBefore = helperDepth
+
+                if activeHelperBaseDepth == nil,
+                   let declaredHelper = declaredFunctionName(in: trimmed),
+                   calledHelpersInInteractiveLabels.contains(declaredHelper) {
+                    activeHelperBaseDepth = depthBefore
+                }
+
+                if activeHelperBaseDepth != nil && code.contains(".sectionHeading()") {
+                    directViolations.insert(index + 1)
+                }
+
+                let openCount = code.filter { $0 == "{" }.count
+                let closeCount = code.filter { $0 == "}" }.count
+                helperDepth = max(0, helperDepth + openCount - closeCount)
+
+                if let baseDepth = activeHelperBaseDepth, helperDepth <= baseDepth {
+                    activeHelperBaseDepth = nil
+                }
+            }
+        }
+
+        return directViolations.sorted()
+    }
+
+    private static func previousNonEmptyCodeLine(before index: Int, in lines: [String]) -> String? {
+        var cursor = index - 1
+        while cursor >= 0 {
+            let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            cursor -= 1
+        }
+        return nil
+    }
+
+    private static func startsInteractiveLabelControl(_ trimmed: String) -> Bool {
+        let prefixes = ["Button ", "Button{", "Button(", "NavigationLink ", "NavigationLink{", "NavigationLink("]
+        return prefixes.contains { trimmed.hasPrefix($0) }
+    }
+
+    private static func calledHelperIdentifiers(in trimmed: String) -> [String] {
+        guard let parenIndex = trimmed.firstIndex(of: "(") else { return [] }
+        let prefix = String(trimmed[..<parenIndex]).trimmingCharacters(in: .whitespaces)
+        guard !prefix.isEmpty,
+              let firstChar = prefix.first,
+              firstChar.isLowercase,
+              prefix.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else {
+            return []
+        }
+        return [prefix]
+    }
+
+    private static func declaredFunctionName(in trimmed: String) -> String? {
+        guard let funcRange = trimmed.range(of: "func ") else { return nil }
+        let afterFunc = trimmed[funcRange.upperBound...]
+        let name = String(afterFunc.prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+        return name.isEmpty ? nil : name
+    }
+
+    private static func stripStringLiterals(_ line: String) -> String {
+        var result = ""
+        var inString = false
+        var escaped = false
+        for char in line {
+            if escaped {
+                escaped = false
+                continue
+            }
+            if char == "\\" && inString {
+                escaped = true
+                continue
+            }
+            if char == "\"" {
+                inString.toggle()
+                continue
+            }
+            if !inString {
+                result.append(char)
+            }
+        }
+        return result
     }
 
     private static func stripLineComment(_ line: String) -> String {
