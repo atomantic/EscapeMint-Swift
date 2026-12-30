@@ -161,7 +161,7 @@ struct EditEntryView: View {
         isSaving = true
 
         Task {
-            let errorRevisionBefore = store.lastDiskWriteErrorRevision
+            let errorRevisionBefore = store.diskWriteErrorRevision
             let ok = await store.replaceEntry(fundId: fundId, original: entry, index: entryIndex, with: updated)
             finish(ok, failure: .saveConflict, errorRevisionBefore: errorRevisionBefore)
         }
@@ -173,7 +173,7 @@ struct EditEntryView: View {
             onSaved()
         } else {
             isSaving = false
-            let hasFreshStoreError = store.lastDiskWriteErrorRevision != errorRevisionBefore
+            let hasFreshStoreError = store.diskWriteErrorRevision != errorRevisionBefore
             failureBanner = Self.failureBannerMessage(
                 for: failure,
                 storeError: hasFreshStoreError ? store.lastDiskWriteError : nil,
@@ -186,7 +186,7 @@ struct EditEntryView: View {
         guard !isSaving else { return }
         isSaving = true
         Task {
-            let errorRevisionBefore = store.lastDiskWriteErrorRevision
+            let errorRevisionBefore = store.diskWriteErrorRevision
             let ok = await store.deleteEntry(fundId: fundId, original: entry, index: entryIndex)
             finish(ok, failure: .deleteFailed, errorRevisionBefore: errorRevisionBefore)
         }

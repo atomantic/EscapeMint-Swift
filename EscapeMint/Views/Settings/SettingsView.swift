@@ -164,7 +164,7 @@ struct SettingsView: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Clear", role: .destructive) { clearDataWithBackup() }
             } message: {
-                Text("A backup will be saved automatically before clearing, in \(Self.backupsLocationDescription). To restore, use \(Self.dataImportButtonTitle).")
+                Text("A backup will be saved automatically before clearing, in \(StorageRecoveryGuidance.backupsLocationDescription). To restore, use \(Self.dataImportButtonTitle).")
             }
             .alert(SampleDataBanner.loadConfirmationTitle, isPresented: $showLoadTestConfirm) {
                 Button("Cancel", role: .cancel) {}
@@ -370,18 +370,63 @@ struct SettingsView: View {
     @ViewBuilder
     private var dataSections: some View {
         Section("Storage") {
+            let unreadableIds = store.effectiveUnreadableFundIds
+            let unreadableLabels = store.unreadableFundLabels
+            let isReloadBusy = ICloudSyncMonitor.shared.isSyncing || store.isReloading
             LabeledContent("Location", value: store.isICloud ? "iCloud Drive" : "Local")
             LabeledContent("Funds", value: "\(statsRefresher.fundCount)")
             LabeledContent("Data Size", value: statsRefresher.dataSize)
             if let error = store.readError {
-                InlineFeedbackView(message: error, severity: .error)
-            } else if store.pendingFundCount > 0 {
-                let unreadable = store.unreadableFundIds.count
-                if store.pendingFundCount > unreadable {
-                    LabeledContent("Waiting for files", value: "\(store.pendingFundCount - unreadable)")
+                VStack(alignment: .leading, spacing: 6) {
+                    InlineFeedbackView(message: error, severity: .error)
+                    HStack(spacing: 12) {
+                        Button("Copy Details") {
+                            BannerClipboard.copy(error)
+                            presentBanner("Copied error details", severity: .info)
+                        }
+                        .font(.footnote)
+                        .minAccessibleTarget(alignment: .leading)
+                        #if os(macOS)
+                        Button("Reveal Data Folder") {
+                            StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
+                        }
+                        .font(.footnote)
+                        .minAccessibleTarget(alignment: .leading)
+                        #endif
+                    }
                 }
-                if unreadable > 0 {
-                    LabeledContent("Unreadable funds", value: "\(unreadable)")
+            } else if store.pendingFundCount > 0 {
+                let waiting = max(0, store.pendingFundCount - unreadableIds.count)
+                if waiting > 0 {
+                    LabeledContent("Waiting for files", value: "\(waiting)")
+                }
+                if !unreadableIds.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("Unreadable funds", value: "\(unreadableIds.count)")
+                        Text("Affected funds: \(unreadableLabels.joined(separator: ", "))")
+                            .font(.footnote)
+                            .foregroundStyle(.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 12) {
+                            Button("Copy Details") {
+                                let details = StorageRecoveryGuidance.unreadableFundsDetails(
+                                    fundIds: unreadableIds,
+                                    labelForId: { store.readableFundLabel(for: $0) }
+                                )
+                                BannerClipboard.copy(details)
+                                presentBanner("Copied unreadable fund details", severity: .info)
+                            }
+                            .font(.footnote)
+                            .minAccessibleTarget(alignment: .leading)
+                            #if os(macOS)
+                            Button("Reveal Data Folder") {
+                                StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
+                            }
+                            .font(.footnote)
+                            .minAccessibleTarget(alignment: .leading)
+                            #endif
+                        }
+                    }
                 }
             }
             if store.isICloud {
@@ -400,13 +445,84 @@ struct SettingsView: View {
                 } label: {
                     HStack {
                         Label("Sync with iCloud", systemImage: "arrow.triangle.2.circlepath.icloud")
-                        if ICloudSyncMonitor.shared.isSyncing {
+                        if isReloadBusy {
                             Spacer()
                             ProgressView().controlSize(.small)
                         }
                     }
                 }
-                .disabled(ICloudSyncMonitor.shared.isSyncing)
+                .disabled(isReloadBusy)
+            } else if store.readError != nil || !unreadableIds.isEmpty {
+                Button {
+                    syncWithICloud()
+                } label: {
+                    HStack {
+                        Label("Reload Data", systemImage: "arrow.clockwise")
+                        if isReloadBusy {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(isReloadBusy)
+            }
+
+            let conflicts = store.allSyncConflicts
+            if !conflicts.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Sync Conflict Backups", systemImage: "exclamationmark.triangle")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        if conflicts.count > 1 {
+                            Button("Clear All") {
+                                store.clearAllSyncConflicts()
+                            }
+                            .font(.footnote)
+                        }
+                    }
+                    Text("Saved in \(StorageRecoveryGuidance.backupsLocationDescription).")
+                        .font(.footnote)
+                        .foregroundStyle(.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(conflicts) { conflict in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(conflict.displayLabel)
+                                    .font(.callout.weight(.medium))
+                                Spacer()
+                                Text(conflict.timestamp, format: .dateTime.month(.abbreviated).day().hour().minute())
+                                    .font(.caption)
+                                    .foregroundStyle(.textSecondary)
+                            }
+                            Text(conflict.backupFolderURL.lastPathComponent)
+                                .font(.caption)
+                                .foregroundStyle(.textSecondary)
+                            HStack(spacing: 12) {
+                                #if os(macOS)
+                                Button("Reveal in Finder") {
+                                    StorageRecoveryGuidance.revealInFinder([conflict.backupFolderURL])
+                                }
+                                .font(.footnote)
+                                .minAccessibleTarget(alignment: .leading)
+                                #else
+                                Button("Copy Folder Path") {
+                                    BannerClipboard.copy(conflict.backupFolderURL.path(percentEncoded: false))
+                                    presentBanner("Copied conflict backup path", severity: .info)
+                                }
+                                .font(.footnote)
+                                .minAccessibleTarget(alignment: .leading)
+                                #endif
+                                Button("Clear") {
+                                    store.clearSyncConflict(id: conflict.id)
+                                }
+                                .font(.footnote)
+                                .minAccessibleTarget(alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
             }
         }
 
@@ -704,9 +820,10 @@ struct SettingsView: View {
             if statsRefreshKey == keyBefore {
                 await refreshStats()
             }
+            let unreadableIds = store.effectiveUnreadableFundIds
             let message = ICloudSyncMonitor.manualSyncStatusMessage(
                 readError: store.readError,
-                unreadableFundCount: store.unreadableFundIds.count,
+                unreadableFundCount: unreadableIds.count,
                 pendingFundCount: store.pendingFundCount,
                 isICloud: store.isICloud
             )
@@ -715,15 +832,20 @@ struct SettingsView: View {
                     message,
                     severity: .error,
                     copyText: message,
-                    copyLabel: "Copy Error",
+                    copyLabel: "Copy Details",
                     retryLabel: "Retry",
                     onRetry: { syncWithICloud() }
                 )
-            } else if !store.unreadableFundIds.isEmpty || store.pendingFundCount > 0 {
+            } else if !unreadableIds.isEmpty || store.pendingFundCount > 0 {
+                let copyText = unreadableIds.isEmpty ? nil : StorageRecoveryGuidance.unreadableFundsDetails(
+                    fundIds: unreadableIds,
+                    labelForId: { store.readableFundLabel(for: $0) }
+                )
                 presentBanner(
                     message,
                     severity: .warning,
-                    copyText: store.unreadableFundIds.isEmpty ? nil : message,
+                    copyText: copyText,
+                    copyLabel: "Copy Details",
                     retryLabel: "Retry",
                     onRetry: { syncWithICloud() }
                 )
@@ -917,14 +1039,6 @@ struct SettingsView: View {
         }
     }
 
-    private static var backupsLocationDescription: String {
-        #if os(macOS)
-        "the app's Documents/Backups folder (shown in Finder)"
-        #else
-        "Files › On My \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") › EscapeMint › Backups"
-        #endif
-    }
-
     private func clearDataWithBackup() {
         runDataOperation(.clearAllData) {
             do {
@@ -935,10 +1049,10 @@ struct SettingsView: View {
                 }
                 if let backupURL = result.backupURL {
                     #if os(macOS)
-                    NSWorkspace.shared.activateFileViewerSelecting([backupURL])
+                    StorageRecoveryGuidance.revealInFinder([backupURL])
                     #endif
                     presentBanner(
-                        "Backed up \(result.count) \(result.count == 1 ? "fund" : "funds") to \(backupURL.lastPathComponent) in \(Self.backupsLocationDescription), then cleared",
+                        "Backed up \(result.count) \(result.count == 1 ? "fund" : "funds") to \(backupURL.lastPathComponent) in \(StorageRecoveryGuidance.backupsLocationDescription), then cleared",
                         severity: .info,
                         persistent: true,
                         copyText: backupURL.path(percentEncoded: false),

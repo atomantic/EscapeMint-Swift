@@ -234,4 +234,65 @@ extension FormulaParserTests {
         XCTAssertNil(portableFormula("=1/0"))
         XCTAssertEqual(signedCashFormula("=1.5*2+9/3-1", negative: true), "=-1.5*2-9/3+1")
     }
+
+    func testAdditiveComponentsSupportsNegatedWithdrawalSums() {
+        XCTAssertEqual(additiveComponents("=-100-50"), ["-100", "-50"])
+        let negated = signedCashFormula("100+50.20+100", negative: true)
+        XCTAssertEqual(negated, "=-100-50.20-100")
+        XCTAssertEqual(additiveComponents(negated ?? ""), ["-100", "-50.20", "-100"])
+        XCTAssertEqual(additiveComponents("=-$1.20 - $2.00"), ["-1.20", "-2.00"])
+    }
+
+    func testAdditiveComponentsSupportsMixedAdditionAndSubtraction() {
+        XCTAssertEqual(additiveComponents("=100-25+50"), ["100", "-25", "50"])
+        XCTAssertEqual(additiveComponents("=500+200-45"), ["500", "200", "-45"])
+        XCTAssertEqual(additiveComponents("=100+-25"), ["100", "-25"])
+        XCTAssertEqual(additiveComponents("=100--25"), ["100", "25"])
+        XCTAssertEqual(additiveComponents("=+100+50.00"), ["100", "50.00"])
+    }
+
+    func testAdditiveComponentsPreservesLocaleDecimals() {
+        let de = Locale(identifier: "de_DE")
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(additiveComponents("=1.000,50-2,40+1.000,50", locale: de), ["1000.50", "-2.40", "1000.50"])
+        XCTAssertEqual(additiveComponents("=-10,50-2,25", locale: de), ["-10.50", "-2.25"])
+        XCTAssertEqual(additiveComponents("$1,500.00 - $25.50", locale: en), ["1500.00", "-25.50"])
+    }
+
+    func testAdditiveComponentsRejectsSingleSignedNumbersAndNonAdditiveFormulas() {
+        for input in ["-50", "=-50", "+50", "=+50", "100", "=100", "=1+2*3", "=10-4/2", "=2*3", "1+", "=1-", "=1/0", "abc", ""] {
+            XCTAssertTrue(additiveComponents(input).isEmpty, "Expected empty components for \(input)")
+        }
+    }
+
+    func testShouldSelectAllOnFocusGuardsFormulasOnly() {
+        XCTAssertTrue(shouldSelectAllOnFocus(isFocused: true, text: ""))
+        XCTAssertTrue(shouldSelectAllOnFocus(isFocused: true, text: "100"))
+        XCTAssertTrue(shouldSelectAllOnFocus(isFocused: true, text: "-50.25"))
+        XCTAssertFalse(shouldSelectAllOnFocus(isFocused: true, text: "100+50"))
+        XCTAssertFalse(shouldSelectAllOnFocus(isFocused: true, text: "=-100-50"))
+        XCTAssertFalse(shouldSelectAllOnFocus(isFocused: true, text: "=500"))
+        XCTAssertFalse(shouldSelectAllOnFocus(isFocused: false, text: "100"))
+    }
+
+    func testFormattedFormulaTotalFormatsCurrencyAndQuantity() {
+        let en = Locale(identifier: "en_US")
+        XCTAssertEqual(
+            formattedFormulaTotal("100+50.25", hasError: false, quantity: false, dollarDecimals: 2, locale: en),
+            formatCurrency(150.25, decimals: 2)
+        )
+        XCTAssertEqual(
+            formattedFormulaTotal("=-100-50", hasError: false, quantity: false, dollarDecimals: 2, locale: en),
+            formatCurrency(-150, decimals: 2)
+        )
+        XCTAssertEqual(
+            formattedFormulaTotal("100+50.6", hasError: false, quantity: false, dollarDecimals: 0, locale: en),
+            formatCurrency(151, decimals: 0)
+        )
+        XCTAssertEqual(formattedFormulaTotal("1.25+0.75", hasError: false, quantity: true, dollarDecimals: 2, locale: en), "2")
+        XCTAssertEqual(formattedFormulaTotal("1.5+0.25", hasError: false, quantity: true, dollarDecimals: 2, locale: en), "1.75")
+        XCTAssertNil(formattedFormulaTotal("100+50", hasError: true, quantity: false, dollarDecimals: 2, locale: en))
+        XCTAssertNil(formattedFormulaTotal("100", hasError: false, quantity: false, dollarDecimals: 2, locale: en))
+        XCTAssertNil(formattedFormulaTotal("1+", hasError: false, quantity: false, dollarDecimals: 2, locale: en))
+    }
 }

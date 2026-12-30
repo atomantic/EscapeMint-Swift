@@ -44,10 +44,12 @@ struct NumericFieldRow: View {
     }
 
     private var formulaTotal: String? {
-        guard isFormula(text), validationError == nil else { return nil }
-        let result = parseFormulaValue(text)
-        if quantity { return formatTrimmedDecimal(result) }
-        return formatCurrency(roundedCurrency(result, decimals: dollarDecimals), decimals: dollarDecimals)
+        formattedFormulaTotal(
+            text,
+            hasError: validationError != nil,
+            quantity: quantity,
+            dollarDecimals: dollarDecimals
+        )
     }
 
     var body: some View {
@@ -94,13 +96,7 @@ struct NumericFieldRow: View {
             }
         }
         .debouncedErrorAnnouncement(validationError.map { "\(label): \($0)" })
-        #if os(iOS)
-        .onChange(of: isFocused) { _, focused in
-            if focused && !isFormula(text) {
-                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
-            }
-        }
-        #endif
+        .selectPlainNumberOnFocus(isFocused, text: text)
     }
 
     @ViewBuilder
@@ -141,7 +137,7 @@ struct NumericFieldRow: View {
 
 /// Keep the editable calculation in the field. Repeated amounts intentionally
 /// get separate rows so they can be checked against individual payments.
-private struct FormulaSummary: View {
+struct FormulaSummary: View {
     let expression: String
     let total: String
     @State private var expanded = false
