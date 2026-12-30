@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+import Observation
+#endif
 import SwiftUI
 import XCTest
 @testable import EscapeMint
@@ -95,6 +99,38 @@ final class AccessibleTargetTests: XCTestCase {
         )
         XCTAssertFalse(cardBody.enforceMinTarget)
         XCTAssertEqual(cardBody.focusRingCornerRadius, 12)
+    }
+
+    func testAccessiblePlainButtonStyleUsesPropagatedFocusEnvironmentWithoutSuppressingNativeFocus() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let themeURL = repoRoot.appending(path: "EscapeMint/Theme/Theme.swift", directoryHint: .notDirectory)
+        let source = try String(contentsOf: themeURL, encoding: .utf8)
+
+        guard let startRange = source.range(of: "struct AccessiblePlainButtonStyle: ButtonStyle"),
+              let endRange = source.range(of: "extension ButtonStyle where Self == AccessiblePlainButtonStyle") else {
+            XCTFail("Could not locate AccessiblePlainButtonStyle in Theme.swift")
+            return
+        }
+
+        let styleSource = String(source[startRange.lowerBound..<endRange.lowerBound])
+        XCTAssertTrue(
+            styleSource.contains("@Environment(\\.isFocused)"),
+            "AccessiblePlainButtonStyle must read the control's propagated @Environment(\\.isFocused) state"
+        )
+        XCTAssertFalse(
+            styleSource.contains("@FocusState"),
+            "AccessiblePlainButtonStyle must not attach a nested @FocusState inside BodyView"
+        )
+        XCTAssertFalse(
+            styleSource.contains(".focused("),
+            "AccessiblePlainButtonStyle must not attach a nested .focused(...) binding to the inner label"
+        )
+        XCTAssertFalse(
+            styleSource.contains(".focusEffectDisabled("),
+            "AccessiblePlainButtonStyle must preserve native focus feedback instead of suppressing it"
+        )
     }
 
     func testNoRawPlainButtonStyleRemainsInAppViews() throws {
@@ -279,3 +315,161 @@ final class AccessibleTargetTests: XCTestCase {
         return String(line[..<range.lowerBound])
     }
 }
+
+#if os(macOS)
+private final class KeyableFocusTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+@MainActor @Observable
+private final class PlatformFocusHarnessController {
+    var editingPlatform: String? = nil
+    var focusReturnPlatform: String? = nil
+    var isRenameFieldFocused = false
+    var focusedPlatformCard: String? = nil
+    var labelIsFocused: [String: Bool] = [:]
+}
+
+private struct FocusEnvironmentProbeView: View {
+    @Environment(\.isFocused) private var isFocused
+    let id: String
+    let controller: PlatformFocusHarnessController
+
+    var body: some View {
+        Text(id.capitalized)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .padding(.horizontal, 12)
+            .onChange(of: isFocused, initial: true) { _, focused in
+                controller.labelIsFocused[id] = focused
+            }
+    }
+}
+
+private struct PlatformFocusHarnessView: View {
+    @Bindable var controller: PlatformFocusHarnessController
+    @FocusState private var isRenameFieldFocused: Bool
+    @FocusState private var focusedPlatformCard: String?
+    @State private var editName = "Robinhood"
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if controller.editingPlatform == "robinhood" {
+                TextField("Platform name", text: $editName)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isRenameFieldFocused)
+            } else {
+                cardButton("robinhood")
+            }
+            cardButton("coinbase")
+        }
+        .padding(24)
+        .frame(width: 640, height: 320)
+        .onChange(of: isRenameFieldFocused, initial: true) { _, focused in
+            controller.isRenameFieldFocused = focused
+        }
+        .onChange(of: focusedPlatformCard, initial: true) { _, focused in
+            controller.focusedPlatformCard = focused
+        }
+        .onChange(of: controller.editingPlatform) { _, newPlatform in
+            if newPlatform != nil {
+                Task { @MainActor in
+                    isRenameFieldFocused = true
+                }
+            } else if let target = controller.focusReturnPlatform {
+                controller.focusReturnPlatform = nil
+                Task { @MainActor in
+                    focusedPlatformCard = target
+                }
+            }
+        }
+    }
+
+    private func cardButton(_ name: String) -> some View {
+        Button {} label: {
+            FocusEnvironmentProbeView(id: name, controller: controller)
+        }
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
+        .focusable()
+        .focused($focusedPlatformCard, equals: name)
+    }
+}
+
+extension AccessibleTargetTests {
+    @MainActor
+    private func pumpRunLoopUntil(
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testAccessiblePlainButtonPropagatesFocusAndPreservesOuterFocusRestoration() {
+        let controller = PlatformFocusHarnessController()
+        let host = NSHostingView(rootView: PlatformFocusHarnessView(controller: controller))
+        let window = KeyableFocusTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        NSApplication.shared.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        XCTAssertTrue(
+            pumpRunLoopUntil { window.isKeyWindow },
+            "Expected macOS test window to become key window"
+        )
+
+        // 1. Enter inline rename mode (mirrors PlatformsView rename TextField focus).
+        controller.editingPlatform = "robinhood"
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.isRenameFieldFocused },
+            "Expected inline rename TextField to receive keyboard focus"
+        )
+
+        // 2. Exit rename and restore focus to the outer platform card binding.
+        controller.focusReturnPlatform = "robinhood"
+        controller.editingPlatform = nil
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "robinhood"
+                    && controller.labelIsFocused["robinhood"] == true
+            },
+            "Expected focus restoration to keep focusedPlatformCard bound and propagate @Environment(\\.isFocused) into the styled button"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
+        XCTAssertEqual(controller.labelIsFocused["robinhood"], true)
+        XCTAssertEqual(controller.labelIsFocused["coinbase"], false)
+
+        // 3. Advance keyboard navigation to the next plain-styled card button.
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "coinbase"
+                    && controller.labelIsFocused["coinbase"] == true
+                    && controller.labelIsFocused["robinhood"] == false
+            },
+            "Expected keyboard navigation to move outer focus binding and propagated @Environment(\\.isFocused) to the next card"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
+        XCTAssertEqual(controller.labelIsFocused["coinbase"], true)
+        XCTAssertEqual(controller.labelIsFocused["robinhood"], false)
+    }
+}
+#endif

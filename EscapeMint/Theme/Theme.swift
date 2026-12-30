@@ -561,8 +561,8 @@ struct AccessiblePlainButtonStyle: ButtonStyle {
 
     struct BodyView<Label: View>: View {
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.isFocused) private var isFocused
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @FocusState private var isFocused: Bool
         let label: Label
         let isPressed: Bool
         let alignment: Alignment
@@ -615,8 +615,6 @@ struct AccessiblePlainButtonStyle: ButtonStyle {
                         )
                         .allowsHitTesting(false)
                 }
-                .focused($isFocused)
-                .focusEffectDisabled()
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isPressed)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isFocused)
         }
