@@ -131,7 +131,7 @@ final class BacktestCache {
             let outcome: Result<(BacktestResult, BacktestPreparedData), BacktestError> = await Task.detached(priority: .userInitiated) {
                 switch runBacktestResult(config: config, historicalData: hist, dateRange: dr) {
                 case .success(let result):
-                    let data = BacktestPreparedData(entries: result.entries, initialCash: config.initialCash)
+                    let data = BacktestPreparedData(entries: result.entries, initialCash: result.initialCash)
                     return .success((result, data))
                 case .failure(let error):
                     return .failure(error)
