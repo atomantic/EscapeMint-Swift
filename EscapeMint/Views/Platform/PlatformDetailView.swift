@@ -185,6 +185,7 @@ struct PlatformDetailView: View {
                     }
                     .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
                     Text(platform.capitalized).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                 }
                 Text(platform.capitalized)

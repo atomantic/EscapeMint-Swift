@@ -321,7 +321,6 @@ struct PlatformsView: View {
                     Text(info.name.capitalized)
                         .font(.headline).fontWeight(.semibold)
                         .foregroundStyle(.textPrimary)
-                        .sectionHeading()
                     Text("\(info.activeFundCount) active / \(info.fundCount) total fund\(info.fundCount == 1 ? "" : "s")")
                         .font(.caption).foregroundStyle(.textSecondary)
                 }
