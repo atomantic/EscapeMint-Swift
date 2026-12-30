@@ -2626,6 +2626,56 @@ final class FundMetricsTests: XCTestCase {
         )
     }
 
+    @MainActor func testAuditReportAndEffectiveFieldsMatchLegacyNilFundTypeEngine() throws {
+        // Legacy configs with `fund_type == nil` use FundAccumulator in FundEngine (`?? .stock`).
+        // Standalone `.INTEREST` `amount` and inline/standalone `fee` must not be counted.
+        let legacyFund = FundData(
+            platform: "schwab",
+            ticker: "LEGACY",
+            config: FundConfig(fund_type: nil, status: .active),
+            entries: [
+                FundEntry(date: "2025-03-01", value: 5000, action: .DEPOSIT, amount: 5000, fee: 3),
+                FundEntry(date: "2025-03-02", value: 5000, action: .BUY, amount: 1000, fee: 2.25),
+                FundEntry(date: "2025-03-10", value: 5034.5, action: .HOLD, expense: 2.5, cash_interest: 34.5, fee: 5),
+                FundEntry(date: "2025-03-20", value: 5046.75, action: .INTEREST, amount: 15, cash_interest: 12.25),
+                FundEntry(date: "2025-03-25", value: 5046.75, action: .FEE, amount: -8.5, fee: 1.5),
+            ]
+        )
+
+        let (metrics, _) = computeFundMetricsForFund(legacyFund, asOfDate: "2025-03-31")
+        let auditEntries = FundDataStore.buildAuditEntries(from: [legacyFund])
+        let report = AuditTrailView.Report(auditEntries)
+
+        XCTAssertTrue(auditEntries.allSatisfy { $0.fundType == .stock })
+        XCTAssertEqual(metrics.totalCashInterest, 46.75, accuracy: 0.001)
+        XCTAssertEqual(report.cashInterest, metrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(report.interest, 0, accuracy: 0.001)
+        XCTAssertEqual(report.totalIncome, metrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(
+            auditEntries.compactMap(\.effectiveInterest).reduce(0, +),
+            metrics.totalCashInterest,
+            accuracy: 0.001
+        )
+
+        XCTAssertEqual(metrics.totalExpenses, 2.5, accuracy: 0.001)
+        XCTAssertEqual(report.expenses, metrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(report.fees, 0, accuracy: 0.001)
+        XCTAssertEqual(report.totalCosts, metrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(auditEntries.compactMap(\.effectiveFee).reduce(0, +), 0, accuracy: 0.001)
+
+        // VoiceOver reflects resolved non-derivatives values; CSV preserves raw columns.
+        let interestRow = try XCTUnwrap(auditEntries.first { $0.action == .INTEREST })
+        let interestCols = AuditTrailView.auditRowColumns(for: interestRow)
+        XCTAssertEqual(interestCols.first { $0.name == "Interest" }?.value, formatCurrency(12.25))
+        XCTAssertEqual(interestCols.first { $0.name == "Fee" }?.value, "none")
+
+        let buyRow = try XCTUnwrap(auditEntries.first { $0.action == .BUY })
+        let buyCols = AuditTrailView.auditRowColumns(for: buyRow)
+        XCTAssertEqual(buyCols.first { $0.name == "Fee" }?.value, "none")
+        let buyCSV = AuditTrailView.serializeCSV([buyRow])
+        XCTAssertTrue(buyCSV.contains(",2.25\r\n"))
+    }
+
     @MainActor func testAuditReportSortsStandaloneAndInlineInterestAndFee() {
         let rows: [AuditEntry] = [
             // Standalone positive INTEREST: effectiveInterest = 25

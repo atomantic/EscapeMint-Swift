@@ -1774,6 +1774,107 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertFalse(mismatchStore.hasCachedAuditEntries)
     }
 
+    func testFundTypeChangeInvalidatesCachedAuditEntriesAndTotals() async throws {
+        let entries: [FundEntry] = [
+            FundEntry(date: "2025-03-01", value: 5000, action: .BUY, amount: 1000, fee: 2.5),
+            FundEntry(date: "2025-03-05", value: 5000, action: .INTEREST, amount: 20, cash_interest: 5),
+            FundEntry(date: "2025-03-10", value: 5000, action: .FEE, amount: -4),
+        ]
+        let legacyFund = FundData(
+            platform: "audit",
+            ticker: "typechange",
+            config: FundConfig(fund_type: nil, status: .active),
+            entries: entries
+        )
+        let fake = FakeFundStore(seed: [legacyFund])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let initialEntries = await store.loadAuditEntries()
+        XCTAssertTrue(initialEntries.allSatisfy { $0.fundType == .stock })
+        let initialReport = AuditTrailView.Report(initialEntries)
+        XCTAssertEqual(initialReport.cashInterest, 5, accuracy: 0.001)
+        XCTAssertEqual(initialReport.interest, 0, accuracy: 0.001)
+        XCTAssertEqual(initialReport.fees, 0, accuracy: 0.001)
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        let versionAfterInitialLoad = store.auditContentVersion
+
+        // nil -> .stock resolves to the same non-derivatives identity and preserves the cache.
+        var explicitStockConfig = legacyFund.config
+        explicitStockConfig.fund_type = .stock
+        _ = await store.updateConfig(fundId: legacyFund.id, config: explicitStockConfig)
+        XCTAssertEqual(store.auditContentVersion, versionAfterInitialLoad)
+        XCTAssertTrue(store.hasCachedAuditEntries)
+
+        // .stock -> .derivatives via updateConfig must invalidate cached entries and recompute totals.
+        var derivativesConfig = explicitStockConfig
+        derivativesConfig.fund_type = .derivatives
+        _ = await store.updateConfig(fundId: legacyFund.id, config: derivativesConfig)
+        XCTAssertGreaterThan(store.auditContentVersion, versionAfterInitialLoad)
+        XCTAssertFalse(store.hasCachedAuditEntries)
+
+        let derivEntries = await store.loadAuditEntries()
+        XCTAssertTrue(derivEntries.allSatisfy { $0.fundType == .derivatives })
+        let derivReport = AuditTrailView.Report(derivEntries)
+        XCTAssertEqual(derivReport.interest, 20, accuracy: 0.001)
+        XCTAssertEqual(derivReport.cashInterest, 0, accuracy: 0.001)
+        XCTAssertEqual(derivReport.fees, 6.5, accuracy: 0.001)
+        let versionAfterDerivativesLoad = store.auditContentVersion
+
+        // Persisted status update (.updated) carrying a disk-side fund_type change must invalidate.
+        var diskCashConfig = derivativesConfig
+        diskCashConfig.fund_type = .cash
+        _ = try await fake.updateConfig(fundId: legacyFund.id, config: diskCashConfig)
+        let updatedStatus = await store.setFundStatus(
+            fundId: legacyFund.id,
+            expected: .active,
+            to: .closed
+        )
+        XCTAssertTrue(updatedStatus)
+        XCTAssertGreaterThan(store.auditContentVersion, versionAfterDerivativesLoad)
+        XCTAssertFalse(store.hasCachedAuditEntries)
+        let cashEntries = await store.loadAuditEntries()
+        XCTAssertTrue(cashEntries.allSatisfy { $0.fundType == .cash })
+        let cashReport = AuditTrailView.Report(cashEntries)
+        XCTAssertEqual(cashReport.cashInterest, 5, accuracy: 0.001)
+        XCTAssertEqual(cashReport.interest, 0, accuracy: 0.001)
+        XCTAssertEqual(cashReport.fees, 0, accuracy: 0.001)
+
+        // Persisted status mismatch reconciliation carrying a disk-side fund_type change must invalidate.
+        let mismatchFund = FundData(
+            platform: "audit",
+            ticker: "typemismatch",
+            config: FundConfig(fund_type: .derivatives, status: .active),
+            entries: entries
+        )
+        let mismatchFake = FakeFundStore(seed: [mismatchFund])
+        let mismatchStore = FundDataStore(store: mismatchFake)
+        await mismatchStore.loadIfNeeded()
+        let beforeMismatch = await mismatchStore.loadAuditEntries()
+        XCTAssertEqual(AuditTrailView.Report(beforeMismatch).fees, 6.5, accuracy: 0.001)
+        XCTAssertTrue(mismatchStore.hasCachedAuditEntries)
+        let mismatchVersionBefore = mismatchStore.auditContentVersion
+
+        var diskLegacyConfig = mismatchFund.config
+        diskLegacyConfig.status = .closed
+        diskLegacyConfig.fund_type = nil
+        _ = try await mismatchFake.updateConfig(fundId: mismatchFund.id, config: diskLegacyConfig)
+        let mismatchResult = await mismatchStore.setFundStatus(
+            fundId: mismatchFund.id,
+            expected: .active,
+            to: .closed
+        )
+        XCTAssertFalse(mismatchResult)
+        XCTAssertGreaterThan(mismatchStore.auditContentVersion, mismatchVersionBefore)
+        XCTAssertFalse(mismatchStore.hasCachedAuditEntries)
+        let afterMismatch = await mismatchStore.loadAuditEntries()
+        XCTAssertTrue(afterMismatch.allSatisfy { $0.fundType == .stock })
+        let afterMismatchReport = AuditTrailView.Report(afterMismatch)
+        XCTAssertEqual(afterMismatchReport.cashInterest, 5, accuracy: 0.001)
+        XCTAssertEqual(afterMismatchReport.interest, 0, accuracy: 0.001)
+        XCTAssertEqual(afterMismatchReport.fees, 0, accuracy: 0.001)
+    }
+
     func testAuditDefaultFromDateUsesStoreEarliestMetadataWithoutMaterializingAuditEntries() async throws {
         let btc = makeFund(platform: "coinbase", ticker: "BTC", entries: [
             FundEntry(date: "2021-03-15", value: 1000, action: .BUY, amount: 500),

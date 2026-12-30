@@ -290,11 +290,13 @@ final class FundDataStore {
         let id: String
         let ticker: String
         let platform: String
+        let fundType: FundType
 
         init(_ fund: FundData) {
             self.id = fund.id
             self.ticker = fund.ticker
             self.platform = fund.platform
+            self.fundType = fund.config.fund_type ?? .stock
         }
     }
 
@@ -2327,6 +2329,7 @@ final class FundDataStore {
         var entries: [AuditEntry] = []
         entries.reserveCapacity(funds.reduce(0) { $0 + $1.entries.count })
         for fund in funds {
+            let resolvedFundType = fund.config.fund_type ?? .stock
             // Two identical deposits on the same day are still distinct rows.
             for (index, entry) in fund.entries.enumerated() {
                 entries.append(AuditEntry(
@@ -2343,7 +2346,7 @@ final class FundDataStore {
                     notes: entry.notes,
                     cashInterest: entry.cash_interest,
                     fee: entry.fee,
-                    fundType: fund.config.fund_type
+                    fundType: resolvedFundType
                 ))
             }
         }
