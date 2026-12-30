@@ -227,7 +227,7 @@ final class FundDataStore {
     /// and shows a persistent banner so the user knows their change didn't persist,
     /// instead of discovering it silently on next relaunch / iCloud reload.
     /// Also used when a trade was saved but its cash entry needs checking by hand.
-    var lastDiskWriteError: String? {
+    var lastDiskWriteError: String? = nil {
         didSet {
             if lastDiskWriteError != nil {
                 lastDiskWriteErrorRevision += 1
