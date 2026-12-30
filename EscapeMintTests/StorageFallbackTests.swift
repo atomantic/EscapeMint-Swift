@@ -220,6 +220,69 @@ extension StorageFallbackTests {
         XCTAssertTrue(dataStore.startupUsesICloud)
         XCTAssertFalse(dataStore.isStartupTakingLonger)
     }
+
+    func testBatchAppendPrevalidatesMissingTargetsAndPreservesBoundedAppendPathOnPartialFailure() async throws {
+        let fundsDir = tempDir.appending(path: "batch-append-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        let store = FundStore(fundsDirectory: fundsDir, isICloud: false)
+
+        let tradeFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000)]
+        )
+        let cashFund = FundData(
+            platform: "coinbase",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash),
+            entries: [FundEntry(date: "2026-01-01", value: 500, cash: 500, action: .DEPOSIT, amount: 500)]
+        )
+        try await store.writeFunds([tradeFund, cashFund])
+
+        // 1) Prevalidation fails before writing any leg when a destination TSV is missing.
+        let tradeEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
+        let missingEntry = FundEntry(date: "2026-02-01", value: 400, cash: 400, action: .WITHDRAW, amount: 100)
+        do {
+            try await store.appendEntries([
+                (fundId: tradeFund.id, entry: tradeEntry),
+                (fundId: "coinbase-missing", entry: missingEntry),
+            ])
+            XCTFail("Expected batch append to fail prevalidation when a target TSV is missing")
+        } catch {
+            // Expected prevalidation error.
+        }
+        let tradeAfterMissing = try XCTUnwrap(store.readFundEntries(id: tradeFund.id))
+        XCTAssertEqual(tradeAfterMissing.count, 1, "Prevalidation must reject missing targets before appending earlier rows")
+
+        // 2) When the second leg fails during write (e.g. read-only TSV), FundStore throws
+        // without speculatively rewriting or truncating the already-appended first leg;
+        // FundDataStore reconciles partial failures via explicit reload.
+        let cashTSVURL = fundsDir.appending(path: "\(cashFund.id).tsv", directoryHint: .notDirectory)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
+        }
+
+        do {
+            try await store.appendEntries([
+                (fundId: tradeFund.id, entry: tradeEntry),
+                (fundId: cashFund.id, entry: missingEntry),
+            ])
+            XCTFail("Expected batch append to fail when second leg TSV is read-only")
+        } catch {
+            // Expected failure on the read-only cash leg.
+        }
+
+        let tradeEntriesAfterFailure = try XCTUnwrap(store.readFundEntries(id: tradeFund.id))
+        let cashEntriesAfterFailure = try XCTUnwrap(store.readFundEntries(id: cashFund.id))
+        XCTAssertEqual(
+            tradeEntriesAfterFailure.count,
+            2,
+            "Bounded append path must not speculatively rewrite or truncate an already-appended TSV on later-leg failure"
+        )
+        XCTAssertEqual(cashEntriesAfterFailure.count, 1)
+    }
 }
 
 /// Records how a stand-in ubiquity provider is called. Thread-safe because the provider
@@ -599,8 +662,15 @@ extension StorageFallbackTests {
         if let folder = folders.first(where: { $0.lastPathComponent.hasPrefix("conflict-") }) {
             XCTAssertEqual(try directoryBytes(folder.appending(path: "icloud", directoryHint: .isDirectory)), before)
             saved = await FundStore(fundsDirectory: folder.appending(path: "this-device", directoryHint: .isDirectory)).readFundById(base.id)
+            if let conflict = conflicts.first {
+                XCTAssertEqual(conflict.backupFolderURL.standardizedFileURL, folder.standardizedFileURL)
+                XCTAssertEqual(
+                    conflict.displayLabel,
+                    SyncConflictRecord.displayLabel(platform: base.platform, ticker: base.ticker)
+                )
+            }
         }
-        return (conflicts, try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
+        return (conflicts.map(\.fundId), try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
     }
 
     func testSameTradeEditedOnTwoDevicesIsNotCountedTwice() async throws {
@@ -923,13 +993,18 @@ extension StorageFallbackTests {
 
         XCTAssertEqual(inPlaceStats.fastPathSkippedFunds, 0)
         XCTAssertEqual(inPlaceStats.offActorChangeChecks, 1)
-        XCTAssertEqual(conflicts, [fund.id])
+        XCTAssertEqual(conflicts.map(\.fundId), [fund.id])
+        XCTAssertEqual(
+            conflicts.first?.displayLabel,
+            SyncConflictRecord.displayLabel(platform: fund.platform, ticker: fund.ticker)
+        )
 
         let inUse = await store.readFundById(fund.id)
         XCTAssertEqual(inUse?.entries[1].amount, 130)
 
         let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
         let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        XCTAssertEqual(conflicts.first?.backupFolderURL.standardizedFileURL, conflictFolder.standardizedFileURL)
         let savedLocal = await FundStore(
             fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
         ).readFundById(fund.id)
@@ -1011,10 +1086,15 @@ extension StorageFallbackTests {
         let inUse = await store.readFundById("new-offline")
         XCTAssertEqual(inUse?.entries.first?.value, 900)
         let conflicts = await store.takeSyncConflicts()
-        XCTAssertEqual(conflicts, ["new-offline"])
+        XCTAssertEqual(conflicts.map(\.fundId), ["new-offline"])
+        XCTAssertEqual(
+            conflicts.first?.displayLabel,
+            SyncConflictRecord.displayLabel(platform: remoteFund.platform, ticker: remoteFund.ticker)
+        )
 
         let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
         let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        XCTAssertEqual(conflicts.first?.backupFolderURL.standardizedFileURL, conflictFolder.standardizedFileURL)
         let savedLocal = await FundStore(
             fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
         ).readFundById("new-offline")
