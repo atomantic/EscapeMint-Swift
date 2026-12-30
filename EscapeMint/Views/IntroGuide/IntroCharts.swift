@@ -108,8 +108,8 @@ final class ModeComparisonPreloader {
             let (harvest, accumulate, harvestPrep, accPrep) = await Task.detached(priority: .userInitiated) {
                 let h = runBacktest(config: hCfg, historicalData: hist)
                 let a = runBacktest(config: aCfg, historicalData: hist)
-                let hPrepared = PreparedModeChartData(result: h, targetAPY: 0.52, title: "Harvest Mode (TQQQ)")
-                let aPrepared = PreparedModeChartData(result: a, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)")
+                let hPrepared = h.map { PreparedModeChartData(result: $0, targetAPY: 0.52, title: "Harvest Mode (TQQQ)") }
+                let aPrepared = a.map { PreparedModeChartData(result: $0, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)") }
                 return (h, a, hPrepared, aPrepared)
             }.value
             guard let self else { return }

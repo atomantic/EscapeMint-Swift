@@ -1152,6 +1152,64 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(descriptor.key.dataVersion, prepared.versionToken)
     }
 
+    @MainActor
+    func testModeComparisonPreloaderHandlesNilBacktestResultsAndPreservesStablePreparedTokens() async throws {
+        let testCache = BacktestCache.makeForTesting()
+        testCache.setHistoricalDataForTesting([:])
+        let preloader = ModeComparisonPreloader(cache: testCache)
+
+        // When historical data lacks TQQQ, runBacktest returns nil; preloader preserves nil results
+        // and nil prepared chart data without forced unwrapping or fabricating placeholder data.
+        preloader.preload()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertNil(preloader.harvestResult)
+        XCTAssertNil(preloader.accumulateResult)
+        XCTAssertNil(preloader.harvestPrepared)
+        XCTAssertNil(preloader.accumulatePrepared)
+
+        // Once valid TQQQ data arrives, both modes prepare once with stable version tokens.
+        let prices: [HistoricalData.PricePoint] = [
+            .init(date: "2024-01-01", value: 40),
+            .init(date: "2024-01-08", value: 44),
+            .init(date: "2024-01-15", value: 42),
+            .init(date: "2024-01-22", value: 48),
+            .init(date: "2024-01-29", value: 52),
+        ]
+        let tqqq = HistoricalData(
+            ticker: "TQQQ",
+            name: "TQQQ",
+            type: "etf",
+            startDate: "2024-01-01",
+            endDate: "2024-01-29",
+            dataPoints: prices.count,
+            prices: prices,
+            dividends: nil
+        )
+        testCache.setHistoricalDataForTesting(["TQQQ": tqqq])
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertNotNil(preloader.harvestResult)
+        XCTAssertNotNil(preloader.accumulateResult)
+        let harvestPrepared = try XCTUnwrap(preloader.harvestPrepared)
+        let accumulatePrepared = try XCTUnwrap(preloader.accumulatePrepared)
+        XCTAssertFalse(harvestPrepared.versionToken.isEmpty)
+        XCTAssertFalse(accumulatePrepared.versionToken.isEmpty)
+        XCTAssertNotNil(harvestPrepared.descriptor)
+        XCTAssertNotNil(accumulatePrepared.descriptor)
+
+        // Repeated preload/load notifications must not re-prepare or rotate version tokens.
+        let initialHarvestToken = harvestPrepared.versionToken
+        let initialAccumulateToken = accumulatePrepared.versionToken
+        preloader.preload()
+        preloader.onHistoricalDataLoaded()
+        await preloader.waitForCompletionForTesting()
+
+        XCTAssertEqual(preloader.harvestPrepared?.versionToken, initialHarvestToken)
+        XCTAssertEqual(preloader.accumulatePrepared?.versionToken, initialAccumulateToken)
+    }
+
     func testDashboardScopeVersionTokenDistinguishesNilAndLiteralAllPlatform() {
         let available = ["all", "robinhood", "platform:all"]
         let allScope = DashboardScope(revision: 3, platform: nil, availablePlatforms: available)
