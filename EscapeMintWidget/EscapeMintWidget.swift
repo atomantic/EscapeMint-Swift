@@ -81,6 +81,17 @@ struct PortfolioEntry: TimelineEntry {
     var emptyMessage: String {
         state.emptyMessage(snapshot: snapshot)
     }
+
+    var fundCountLabel: String {
+        if let snapshot {
+            return snapshot.widgetFundCountLabel
+        }
+        return "\(activeFunds) fund\(activeFunds == 1 ? "" : "s")"
+    }
+
+    var noActiveFundsMessage: String {
+        snapshot?.widgetNoActiveFundsMessage ?? "All funds closed"
+    }
 }
 
 // WidgetSnapshot and WidgetFundSnapshot are defined in Shared/WidgetSnapshotModels.swift
@@ -235,7 +246,7 @@ struct SmallWidgetView: View {
                     }
                     .foregroundStyle(Color.gain(entry.totalGainPct))
                     Spacer(minLength: 0)
-                    Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
+                    Text(entry.fundCountLabel)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -302,7 +313,7 @@ struct MediumWidgetView: View {
                             }
                         }
                         if entry.topFunds.isEmpty {
-                            Text("No funds yet")
+                            Text(entry.noActiveFundsMessage)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -390,20 +401,20 @@ struct LargeWidgetView: View {
 
                     if entry.topFunds.isEmpty {
                         Spacer()
-                        Text("Open the app to add funds")
+                        Text(entry.noActiveFundsMessage)
                             .font(.body).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                         Spacer()
                     } else {
                         Spacer(minLength: 0)
-                        HStack {
-                            Text("\(entry.activeFunds) fund\(entry.activeFunds == 1 ? "" : "s")")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer()
-                            Text(formatWidgetFreshness(entry.date))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                    }
+                    HStack {
+                        Text(entry.fundCountLabel)
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(formatWidgetFreshness(entry.date))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
                 .redacted(reason: entry.state == .placeholder ? .placeholder : [])

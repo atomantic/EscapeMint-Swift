@@ -21,6 +21,11 @@ private func loadSnapshot() -> WidgetSnapshot? {
 
 let lockedPortfolioMessage = "EscapeMint portfolio sharing is locked while biometric authentication is enabled. Turn off biometric authentication in Settings to use widgets, Siri, or Shortcuts."
 
+struct PortfolioIntentPayload: Equatable, Sendable {
+    let message: String
+    let freshnessCaption: String?
+}
+
 func portfolioResponse(
     isExternalPortfolioLocked: Bool? = nil,
     _ summary: (WidgetSnapshot?) -> String
@@ -29,6 +34,28 @@ func portfolioResponse(
         return lockedPortfolioMessage
     }
     return summary(loadSnapshot())
+}
+
+func portfolioIntentPayload(
+    snapshot: WidgetSnapshot? = nil,
+    useProvidedSnapshot: Bool = false,
+    isExternalPortfolioLocked: Bool? = nil,
+    now: Date = Date(),
+    calendar: Calendar = .current,
+    locale: Locale = .current,
+    _ summary: (WidgetSnapshot?) -> String
+) -> PortfolioIntentPayload {
+    guard !(isExternalPortfolioLocked ?? WidgetSnapshotTransport.externalPortfolioAccessIsLocked) else {
+        return PortfolioIntentPayload(message: lockedPortfolioMessage, freshnessCaption: nil)
+    }
+    let resolvedSnapshot = useProvidedSnapshot ? snapshot : loadSnapshot()
+    let caption = PortfolioVoiceSummary.staleFreshnessCaption(
+        for: resolvedSnapshot,
+        now: now,
+        calendar: calendar,
+        locale: locale
+    )
+    return PortfolioIntentPayload(message: summary(resolvedSnapshot), freshnessCaption: caption)
 }
 
 /// "What's my portfolio value?"
@@ -42,10 +69,17 @@ struct PortfolioValueIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
-        let phrase = portfolioResponse(PortfolioVoiceSummary.portfolioValue)
+        let now = Date()
+        let payload = portfolioIntentPayload(now: now) {
+            PortfolioVoiceSummary.portfolioValue($0, now: now)
+        }
         return .result(
-            dialog: IntentDialog(stringLiteral: phrase),
-            view: IntentSnippetView(headline: "Portfolio Value", message: phrase)
+            dialog: IntentDialog(stringLiteral: payload.message),
+            view: IntentSnippetView(
+                headline: "Portfolio Value",
+                message: payload.message,
+                freshnessCaption: payload.freshnessCaption
+            )
         )
     }
 }
@@ -61,10 +95,17 @@ struct TopPerformerIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
-        let phrase = portfolioResponse(PortfolioVoiceSummary.topPerformer)
+        let now = Date()
+        let payload = portfolioIntentPayload(now: now) {
+            PortfolioVoiceSummary.topPerformer($0, now: now)
+        }
         return .result(
-            dialog: IntentDialog(stringLiteral: phrase),
-            view: IntentSnippetView(headline: "Top Performer", message: phrase)
+            dialog: IntentDialog(stringLiteral: payload.message),
+            view: IntentSnippetView(
+                headline: "Top Performer",
+                message: payload.message,
+                freshnessCaption: payload.freshnessCaption
+            )
         )
     }
 }
@@ -78,12 +119,26 @@ struct MorningSummaryIntent: AppIntent {
     static let openAppWhenRun = false
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
+    static func snippetHeadline(
+        for date: Date = Date(),
+        calendar: Calendar = .current
+    ) -> String {
+        PortfolioVoiceSummary.summaryHeadline(for: date, calendar: calendar)
+    }
+
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
-        let phrase = portfolioResponse { PortfolioVoiceSummary.morningSummary($0) }
+        let now = Date()
+        let payload = portfolioIntentPayload(now: now) {
+            PortfolioVoiceSummary.morningSummary($0, now: now)
+        }
         return .result(
-            dialog: IntentDialog(stringLiteral: phrase),
-            view: IntentSnippetView(headline: "Morning Summary", message: phrase)
+            dialog: IntentDialog(stringLiteral: payload.message),
+            view: IntentSnippetView(
+                headline: Self.snippetHeadline(for: now),
+                message: payload.message,
+                freshnessCaption: payload.freshnessCaption
+            )
         )
     }
 }
@@ -94,6 +149,7 @@ struct MorningSummaryIntent: AppIntent {
 private struct IntentSnippetView: View {
     let headline: String
     let message: String
+    var freshnessCaption: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -103,6 +159,11 @@ private struct IntentSnippetView: View {
             Text(message)
                 .font(.body)
                 .fixedSize(horizontal: false, vertical: true)
+            if let freshnessCaption {
+                Text(freshnessCaption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)

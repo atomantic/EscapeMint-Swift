@@ -349,4 +349,152 @@ final class WidgetAccessibilityTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(WidgetLayoutBudget.largeRowLimit(for: size), 1)
         }
     }
+
+    // MARK: - Shared Portfolio State, Closed-Fund Labels, and Freshness Contract
+
+    func testPortfolioStateClassifierAndClosedFundLabelsForModernAndLegacySnapshots() throws {
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 12, minute: 0)
+
+        let modernEmpty = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 0,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(modernEmpty.portfolioState, .empty)
+        XCTAssertTrue(modernEmpty.isPortfolioEmpty)
+        XCTAssertEqual(modernEmpty.closedFunds, 0)
+        XCTAssertEqual(modernEmpty.widgetFundCountLabel, "0 funds")
+
+        let legacyEmpty = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: nil,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(legacyEmpty.portfolioState, .empty)
+        XCTAssertTrue(legacyEmpty.isPortfolioEmpty)
+
+        let modernSingleClosed = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 500,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(modernSingleClosed.portfolioState, .allClosed)
+        XCTAssertFalse(modernSingleClosed.isPortfolioEmpty)
+        XCTAssertEqual(modernSingleClosed.closedFunds, 1)
+        XCTAssertEqual(modernSingleClosed.widgetFundCountLabel, "1 closed fund")
+        XCTAssertEqual(modernSingleClosed.widgetNoActiveFundsMessage, "All funds closed")
+
+        let modernMultipleClosed = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: 0,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: 3,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(modernMultipleClosed.portfolioState, .allClosed)
+        XCTAssertEqual(modernMultipleClosed.closedFunds, 3)
+        XCTAssertEqual(modernMultipleClosed.widgetFundCountLabel, "3 closed funds")
+        XCTAssertEqual(modernMultipleClosed.widgetNoActiveFundsMessage, "All funds closed")
+
+        let legacyAllClosed = WidgetSnapshot(
+            totalValue: 0,
+            totalGainUsd: -120,
+            totalGainPct: 0,
+            activeFunds: 0,
+            totalFunds: nil,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(legacyAllClosed.portfolioState, .allClosed)
+        XCTAssertFalse(legacyAllClosed.isPortfolioEmpty)
+        XCTAssertEqual(legacyAllClosed.closedFunds, 0)
+        XCTAssertEqual(legacyAllClosed.widgetFundCountLabel, "All funds closed")
+        XCTAssertEqual(legacyAllClosed.widgetNoActiveFundsMessage, "All funds closed")
+
+        let activeSingle = WidgetSnapshot(
+            totalValue: 5000,
+            totalGainUsd: 500,
+            totalGainPct: 11.1,
+            activeFunds: 1,
+            totalFunds: 2,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(activeSingle.portfolioState, .active)
+        XCTAssertEqual(activeSingle.closedFunds, 1)
+        XCTAssertEqual(activeSingle.widgetFundCountLabel, "1 fund")
+
+        let activeMultiple = WidgetSnapshot(
+            totalValue: 10000,
+            totalGainUsd: 1000,
+            totalGainPct: 10.0,
+            activeFunds: 4,
+            totalFunds: 4,
+            actionableCount: 1,
+            topFunds: [],
+            updatedAt: now
+        )
+        XCTAssertEqual(activeMultiple.portfolioState, .active)
+        XCTAssertEqual(activeMultiple.widgetFundCountLabel, "4 funds")
+    }
+
+    func testWidgetSnapshotFreshnessSameDayPriorDayAndMidnightBoundary() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let locale = Locale(identifier: "en_US")
+
+        let now = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 16, minute: 45)
+        let sameDay = try makeUTCDate(year: 2026, month: 10, day: 15, hour: 9, minute: 5)
+        let priorDay = try makeUTCDate(year: 2026, month: 10, day: 14, hour: 23, minute: 59, second: 59)
+
+        let freshSnapshot = WidgetSnapshot(
+            totalValue: 1000,
+            totalGainUsd: 100,
+            totalGainPct: 10,
+            activeFunds: 1,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: sameDay
+        )
+        let fresh = freshSnapshot.freshness(relativeTo: now, calendar: calendar, locale: locale)
+        XCTAssertTrue(fresh.isSameDay)
+        XCTAssertFalse(fresh.isStale)
+        XCTAssertEqual(normalizedSpaces(fresh.label), "Updated 9:05 AM")
+
+        let staleSnapshot = WidgetSnapshot(
+            totalValue: 1000,
+            totalGainUsd: 100,
+            totalGainPct: 10,
+            activeFunds: 1,
+            totalFunds: 1,
+            actionableCount: 0,
+            topFunds: [],
+            updatedAt: priorDay
+        )
+        let stale = staleSnapshot.freshness(relativeTo: now, calendar: calendar, locale: locale)
+        XCTAssertFalse(stale.isSameDay)
+        XCTAssertTrue(stale.isStale)
+        XCTAssertEqual(normalizedSpaces(stale.label), "Updated Oct 14")
+    }
 }
