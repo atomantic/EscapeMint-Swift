@@ -365,6 +365,24 @@ final class UnreadableFundTests: XCTestCase {
         XCTAssertFalse(wrote)
     }
 
+    func testUpdateFundStatusWithMissingJSONThrowsWhenTSVExists() async throws {
+        let fund = makeFund("sts", "abc")
+        try await disk.writeFund(fund)
+        try FileManager.default.removeItem(at: url(fund.id, "json"))
+
+        do {
+            _ = try await disk.updateFundStatus(fundId: fund.id, expected: .active, to: .closed)
+            XCTFail("a pair with a TSV but no config must not report .missing")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 7)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url(fund.id, "json").path(percentEncoded: false)))
+
+        let absent = try await disk.updateFundStatus(fundId: "sts-absent", expected: .active, to: .closed)
+        XCTAssertEqual(absent, .missing)
+    }
+
     // MARK: - Startup and reload agree
 
     func testStartupAndReloadDiscoverTheSameFunds() async throws {

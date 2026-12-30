@@ -73,22 +73,6 @@ enum KeychainHelper {
         }
     }
 
-    /// Deletes the item at (service, account).  Succeeds silently if the item
-    /// does not exist.
-    ///
-    /// - Throws: `KeychainError.secError` on failure (other than not-found).
-    static func delete(service: String, account: String) throws {
-        let query: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
-            kSecAttrAccount: account
-        ]
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw KeychainError.secError(status)
-        }
-    }
-
     // MARK: - Bool convenience
 
     /// Reads a Bool encoded as a single byte (0x00 = false, any other = true).
