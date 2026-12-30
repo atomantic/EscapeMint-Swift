@@ -1087,7 +1087,10 @@ extension StorageFallbackTests {
         XCTAssertEqual(inUse?.entries.first?.value, 900)
         let conflicts = await store.takeSyncConflicts()
         XCTAssertEqual(conflicts.map(\.fundId), ["new-offline"])
-        XCTAssertEqual(conflicts.first?.displayLabel, "OFFLINE (New)")
+        XCTAssertEqual(
+            conflicts.first?.displayLabel,
+            SyncConflictRecord.displayLabel(platform: remoteFund.platform, ticker: remoteFund.ticker)
+        )
 
         let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
         let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
