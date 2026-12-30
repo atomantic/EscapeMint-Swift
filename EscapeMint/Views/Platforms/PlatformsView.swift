@@ -151,13 +151,22 @@ struct PlatformsView: View {
         .onChange(of: editingPlatform) { _, newPlatform in
             if newPlatform != nil {
                 Task { @MainActor in
+                    guard editingPlatform == newPlatform else { return }
                     isRenameFieldFocused = true
                 }
-            } else if let target = focusReturnPlatform {
-                focusReturnPlatform = nil
-                Task { @MainActor in
-                    focusedPlatformCard = target
+            } else {
+                #if os(macOS)
+                // The editor is being removed. Release its focus before the
+                // replacement card consumes the still-pending return request.
+                isRenameFieldFocused = false
+                #else
+                if let target = focusReturnPlatform {
+                    focusReturnPlatform = nil
+                    Task { @MainActor in
+                        focusedPlatformCard = target
+                    }
                 }
+                #endif
             }
         }
         .confirmationDialog(
@@ -274,7 +283,12 @@ struct PlatformsView: View {
         } else {
             Group {
                 #if os(macOS)
-                MacPlatformCardButton(name: info.name, focus: $focusedPlatformCard) {
+                MacPlatformCardButton(
+                    name: info.name,
+                    focus: $focusedPlatformCard,
+                    pendingFocusRestoration: $focusReturnPlatform,
+                    renameFieldFocused: isRenameFieldFocused
+                ) {
                     NotificationCenter.default.postSelectPlatform(name: info.name)
                 } label: {
                     platformCardContent(info)
@@ -474,6 +488,7 @@ struct PlatformsView: View {
         isDeletingPlatform = true
         Task {
             if await store.deletePlatform(named: info.name) {
+                focusReturnPlatform = nil
                 editingPlatform = nil
             }
             isDeletingPlatform = false
@@ -583,12 +598,41 @@ struct PlatformsView: View {
 struct MacPlatformCardButton<Label: View>: View {
     let name: String
     let focus: FocusState<String?>.Binding
+    @Binding var pendingFocusRestoration: String?
+    let renameFieldFocused: Bool
     let action: () -> Void
     @ViewBuilder let label: () -> Label
     @Environment(\.isEnabled) private var isEnabled
+    @State private var hasAppeared = false
+
+    private var shouldRestoreFocus: Bool {
+        hasAppeared && !renameFieldFocused && pendingFocusRestoration == name
+    }
+
+    var body: some View {
+        keyboardButton
+            .onAppear { hasAppeared = true }
+            .onDisappear { hasAppeared = false }
+            .task(id: shouldRestoreFocus) { @MainActor in
+                guard shouldRestoreFocus else { return }
+                // The matching card must have appeared and the TextField must
+                // have released focus. Defer past this view update so SwiftUI
+                // can register the replacement keyboard focus target.
+                await Task.yield()
+                guard !Task.isCancelled, shouldRestoreFocus else { return }
+                focus.wrappedValue = name
+            }
+            .onChange(of: focus.wrappedValue) { _, focused in
+                // Acknowledge the request when focus reaches its destination,
+                // not when the parent initiates a rename dismissal.
+                if focused == name && pendingFocusRestoration == name {
+                    pendingFocusRestoration = nil
+                }
+            }
+    }
 
     @ViewBuilder
-    var body: some View {
+    private var keyboardButton: some View {
         let button = Button(action: action, label: label)
             .buttonStyle(.accessiblePlain(
                 enforceMinTarget: false,
