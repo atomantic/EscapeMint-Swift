@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -449,5 +450,68 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(MotionPauseButton.accessibilityLabel(isPaused: true), "Resume loading animation")
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: false), "Pause animation")
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: true), "Resume animation")
+    }
+
+    // MARK: - CardGridLayout Dynamic Type Reflow
+
+    func testCardGridLayoutEffectiveMaxColumnsCollapsesAtAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(4, for: size), 4)
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(.max, for: size), .max)
+        }
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(4, for: size), 1)
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(.max, for: size), 1)
+        }
+    }
+
+    func testCardGridLayoutColumnCapacityAndRowCountsAtStandardAndAccessibilitySizes() {
+        let standardLayout = CardGridLayout(
+            minimumWidth: 290,
+            spacing: 10,
+            maxColumns: CardGridLayout.effectiveMaxColumns(4, for: .large)
+        )
+        XCTAssertEqual(standardLayout.columnCapacity(width: 1238), 4)
+        XCTAssertEqual(standardLayout.rowCounts(for: 7, width: 1238), [4, 3])
+
+        let accessibilityLayout = CardGridLayout(
+            minimumWidth: 290,
+            spacing: 10,
+            maxColumns: CardGridLayout.effectiveMaxColumns(4, for: .accessibility3)
+        )
+        XCTAssertEqual(accessibilityLayout.columnCapacity(width: 1238), 1)
+        XCTAssertEqual(accessibilityLayout.rowCounts(for: 4, width: 1238), [1, 1, 1, 1])
+
+        // CardGrid wrapper retains columnCapacity and balancedColumns helpers for DashboardView.
+        let wrapper = CardGrid(minimumWidth: 355, spacing: 10, maxColumns: 3)
+        XCTAssertEqual(wrapper.columnCapacity(width: 1200), 3)
+        XCTAssertEqual(CardGrid.balancedColumns(count: 4, capacity: 3), 2)
+    }
+
+    // MARK: - PlatformDetailView Scaled Table Widths
+
+    func testPlatformDetailScaledTableWidthPreservesBaseAndScalesUp() {
+        // Default and smaller text sizes never shrink below base widths.
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: 100), 1020)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: 80), 1020)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.realizedAPYColumnMinWidth, scaleMetric: 100), 90)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.liquidAPYColumnMinWidth, scaleMetric: 100), 85)
+
+        // Enlarged Dynamic Type scales widths proportionally.
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: 150), 1530)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: 200), 2040)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.realizedAPYColumnMinWidth, scaleMetric: 200), 180)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.liquidAPYColumnMinWidth, scaleMetric: 200), 170)
+
+        // Non-finite scale metrics fall back safely to base width.
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: .nan), 1020)
+        XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: .infinity), 1020)
     }
 }

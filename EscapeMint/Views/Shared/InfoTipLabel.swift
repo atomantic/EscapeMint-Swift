@@ -6,19 +6,41 @@ struct HelpPopoverContent: View {
     let title: String
     let message: String
 
+    @ScaledMetric(relativeTo: .body) private var minWidth: CGFloat = 220
+    @ScaledMetric(relativeTo: .body) private var idealWidth: CGFloat = 260
+    @ScaledMetric(relativeTo: .body) private var maxWidth: CGFloat = 300
+    @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 80
+    @ScaledMetric(relativeTo: .body) private var idealHeight: CGFloat = 180
+    @ScaledMetric(relativeTo: .body) private var maxHeight: CGFloat = 360
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.subheadline)
-                .fontWeight(.semibold)
-                .foregroundStyle(.textPrimary)
-            Text(message)
-                .font(.callout)
-                .foregroundStyle(.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
         }
-        .padding(14)
-        .frame(minWidth: 220, idealWidth: 260, maxWidth: 300, alignment: .leading)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(
+            minWidth: minWidth,
+            idealWidth: idealWidth,
+            maxWidth: maxWidth,
+            alignment: .leading
+        )
+        #if os(macOS)
+        .frame(minHeight: minHeight, idealHeight: idealHeight, maxHeight: maxHeight)
+        #else
+        .frame(maxHeight: maxHeight)
+        #endif
         #if os(iOS)
         .presentationCompactAdaptation(.popover)
         #endif
