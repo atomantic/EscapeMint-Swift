@@ -438,6 +438,23 @@ struct TradingEntryFormSection: View {
 
 // MARK: - Form Number Input
 
+/// Keyboard and text-input traits derived from `NumericFieldKind` for iOS form fields.
+struct FormFieldInputTraits: Equatable, Sendable {
+    enum Keyboard: Equatable, Sendable {
+        case decimalPad
+        case standard
+    }
+
+    enum Capitalization: Equatable, Sendable {
+        case standard
+        case uppercase
+    }
+
+    let keyboard: Keyboard
+    let capitalization: Capitalization
+    let disablesAutocorrection: Bool
+}
+
 /// What a form text field must contain to be saved.
 enum NumericFieldKind: Equatable, Sendable {
     case decimal            // Double, comma or dot separator, optional leading "$"
@@ -446,6 +463,7 @@ enum NumericFieldKind: Equatable, Sendable {
     case integer            // whole number
     case boundedInteger(min: Int? = nil, max: Int? = nil)
     case text               // free text, never invalid
+    case ticker             // ticker symbol text, never invalid; uppercase alphabetic keyboard without autocorrection
 
     static let dollarDecimals: NumericFieldKind = .boundedInteger(
         min: FundConfig.dollarDecimalsRange.lowerBound,
@@ -453,6 +471,30 @@ enum NumericFieldKind: Equatable, Sendable {
     )
     static let nonNegativeDays: NumericFieldKind = .boundedInteger(min: 0, max: nil)
     static let positiveDays: NumericFieldKind = .boundedInteger(min: 1, max: nil)
+
+    /// Keyboard and text-input traits used when presenting this field kind on iOS.
+    var inputTraits: FormFieldInputTraits {
+        switch self {
+        case .decimal, .nonNegativeDecimal, .nonNegativeDecimalOrLegacy, .integer, .boundedInteger:
+            FormFieldInputTraits(
+                keyboard: .decimalPad,
+                capitalization: .standard,
+                disablesAutocorrection: false
+            )
+        case .ticker:
+            FormFieldInputTraits(
+                keyboard: .standard,
+                capitalization: .uppercase,
+                disablesAutocorrection: true
+            )
+        case .text:
+            FormFieldInputTraits(
+                keyboard: .standard,
+                capitalization: .standard,
+                disablesAutocorrection: false
+            )
+        }
+    }
 }
 
 /// Parse a typed amount or percentage. Accepts a leading "$" and, in locales that use a
@@ -517,7 +559,7 @@ func numericInputValidationError(_ text: String, kind: NumericFieldKind, locale:
             return "Must be at most \(max)"
         }
         return nil
-    case .text:
+    case .text, .ticker:
         return nil
     }
 }
