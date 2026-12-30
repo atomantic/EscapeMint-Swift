@@ -723,6 +723,20 @@ extension View {
         #endif
     }
 
+    /// On iOS, selects all text when a numeric input gains focus unless it contains a formula.
+    @ViewBuilder
+    func selectPlainNumberOnFocus(_ isFocused: Bool, text: String) -> some View {
+        #if os(iOS)
+        self.onChange(of: isFocused) { _, focused in
+            if shouldSelectAllOnFocus(isFocused: focused, text: text) {
+                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+            }
+        }
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder
     func noAutoCapitalization() -> some View {
         #if os(iOS)
