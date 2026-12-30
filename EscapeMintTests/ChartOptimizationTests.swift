@@ -53,18 +53,26 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(prepared.reversedEntries.first?.id, entries.last?.id)
         XCTAssertEqual(prepared.reversedEntries.last?.id, entries.first?.id)
 
-        // 3. apyEntries matches inline daysBetween + computeCompoundAPY computation
+        // 3. apyEntries matches an independent compound APY oracle (with zero-day & invalid initialCash guards)
         let firstDate = expectedSampled.first?.date ?? ""
+        let compoundAPYOracle: (Double, Int) -> Double = { gain, days in
+            guard days > 0, initialCash > 0 else { return 0 }
+            let clampedReturn = max(FundMath.minReturnRate, gain / initialCash)
+            return pow(1.0 + clampedReturn, FundMath.daysPerYear / Double(days)) - 1.0
+        }
         XCTAssertEqual(prepared.apyEntries.count, expectedSampled.count)
+        var expectedAllAPYValues: [Double] = []
+        expectedAllAPYValues.reserveCapacity(expectedSampled.count * 3)
         for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
             let daysElapsed = daysBetween(firstDate, e.date)
             let unrealized = e.unrealized
             let realized = e.realized
             let liquid = (e.equity + e.cash) - initialCash
 
-            let expectedLiquidAPY = initialCash > 0 ? computeCompoundAPY(liquid / initialCash, daysElapsed) : 0
-            let expectedRealizedAPY = initialCash > 0 ? computeCompoundAPY(realized / initialCash, daysElapsed) : 0
-            let expectedUnrealizedAPY = initialCash > 0 ? computeCompoundAPY(unrealized / initialCash, daysElapsed) : 0
+            let expectedLiquidAPY = compoundAPYOracle(liquid, daysElapsed)
+            let expectedRealizedAPY = compoundAPYOracle(realized, daysElapsed)
+            let expectedUnrealizedAPY = compoundAPYOracle(unrealized, daysElapsed)
+            expectedAllAPYValues.append(contentsOf: [expectedLiquidAPY, expectedUnrealizedAPY, expectedRealizedAPY])
 
             XCTAssertEqual(actual.date, e.date)
             XCTAssertEqual(actual.liquidAPY, expectedLiquidAPY, accuracy: 1e-12)
@@ -72,15 +80,10 @@ final class ChartOptimizationTests: XCTestCase {
             XCTAssertEqual(actual.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-12)
         }
 
-        // 4. Negative flags and apyDomain match inline scans
+        // 4. Negative flags and apyDomain match independent finite-value scans
         let expectedHasNegativeGain = expectedSampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
-        let expectedHasNegativeAPY = prepared.apyEntries.contains {
-            ($0.liquidAPY.isFinite && $0.liquidAPY < 0) ||
-            ($0.unrealizedAPY.isFinite && $0.unrealizedAPY < 0) ||
-            ($0.realizedAPY.isFinite && $0.realizedAPY < 0)
-        }
-        let allAPYValues = prepared.apyEntries.flatMap { [$0.liquidAPY, $0.unrealizedAPY, $0.realizedAPY] }
-        let expectedAPYDomain = chartYDomain(apyAutoBounds(allAPYValues), points: allAPYValues)
+        let expectedHasNegativeAPY = expectedAllAPYValues.contains { $0.isFinite && $0 < 0 }
+        let expectedAPYDomain = chartYDomain(apyAutoBounds(expectedAllAPYValues), points: expectedAllAPYValues)
         XCTAssertEqual(prepared.hasNegativeGain, expectedHasNegativeGain)
         XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
         XCTAssertEqual(prepared.apyDomain, expectedAPYDomain)
