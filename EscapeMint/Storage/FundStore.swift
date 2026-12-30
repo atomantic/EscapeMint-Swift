@@ -476,6 +476,14 @@ actor FundStore {
         return df
     }()
 
+    /// Thread-safe backup timestamp formatter for nonisolated export paths so
+    /// concurrent backup writes never share mutable `DateFormatter` state.
+    private nonisolated static func makeBackupTimestamp(from date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        return formatter.string(from: date)
+    }
+
     // Thread-safe directory state. It starts as the unresolved local fallback, is set
     // once by `resolveStorageLocation()`, and may flip to iCloud once more during
     // `retryICloudIfNeeded()`. Every change happens inside the actor. But view bodies
@@ -771,6 +779,15 @@ actor FundStore {
 
     func setOnStatsScanSuspend(_ hook: (@Sendable () async -> Void)?) {
         statsScanSuspendHookLock.withLock { $0 = hook }
+    }
+
+    /// Test-only synchronous hook invoked inside the detached encode/write phase of
+    /// `exportToBackupJSON()` so concurrency tests can prove actor operations remain
+    /// unblocked while backup serialization and disk writes run off-actor.
+    private nonisolated let backupExportWriteHookLock = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
+    func setOnBackupExportWrite(_ hook: (@Sendable () -> Void)?) {
+        backupExportWriteHookLock.withLock { $0 = hook }
     }
 
     private static let syncManifestFilename = "sync-manifest"
@@ -2025,6 +2042,10 @@ actor FundStore {
     /// so every write path re-applies it. No-op on macOS. Failures are intentionally
     /// ignored — protection is best-effort hardening, not a correctness requirement.
     private func applyCompleteProtection(to url: URL) {
+        Self.applyCompleteProtection(to: url, fileManager: fileManager)
+    }
+
+    private nonisolated static func applyCompleteProtection(to url: URL, fileManager: FileManager = .default) {
         #if os(iOS)
         try? fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path(percentEncoded: false))
         #endif
@@ -3144,8 +3165,12 @@ actor FundStore {
         return directory.funds
     }
 
-    func exportToBackupJSON() throws -> URL {
-        let exportableFunds = try fundsForBackup().filter {
+    nonisolated func exportToBackupJSON() async throws -> URL {
+        let directory = try await readFundDirectory()
+        guard directory.pending.isEmpty, directory.unavailableIDs.isEmpty else {
+            throw Self.incompletePortfolio
+        }
+        let exportableFunds = directory.funds.filter {
             Self.isRestorableBackupFund(id: $0.id, platform: $0.platform, ticker: $0.ticker)
         }
         guard !exportableFunds.isEmpty else {
@@ -3153,20 +3178,33 @@ actor FundStore {
                 NSLocalizedDescriptionKey: "No real funds to export. Add or import at least one non-test fund before exporting a backup."
             ])
         }
-        let exportDir = fileManager.temporaryDirectory.appending(path: "escapemint-export", directoryHint: .isDirectory)
-        // Avoid deleting the file an active share sheet is still using.
-        let cutoff = Date().addingTimeInterval(-86400)
-        if let files = try? fileManager.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
-            for file in files where file.lastPathComponent.hasPrefix("escapemint-backup-") && file.pathExtension == "json" {
-                if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < cutoff {
-                    try? fileManager.removeItem(at: file)
+        let writeHook = backupExportWriteHookLock.withLock { $0 }
+        return try await Task.detached(priority: .userInitiated) {
+            writeHook?()
+            let fm = FileManager.default
+            let exportDir = fm.temporaryDirectory.appending(path: "escapemint-export", directoryHint: .isDirectory)
+            // Avoid deleting the file an active share sheet is still using.
+            let cutoff = Date().addingTimeInterval(-86400)
+            if let files = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                for file in files where file.lastPathComponent.hasPrefix("escapemint-backup-") && file.pathExtension == "json" {
+                    if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date < cutoff {
+                        try? fm.removeItem(at: file)
+                    }
                 }
             }
-        }
-        return try saveBackup(exportableFunds, in: exportDir)
+            return try Self.writeBackupDocument(exportableFunds, in: exportDir, fileManager: fm)
+        }.value
     }
 
     private func saveBackup(_ funds: [FundData], in directory: URL) throws -> URL {
+        try Self.writeBackupDocument(funds, in: directory, fileManager: fileManager)
+    }
+
+    private nonisolated static func writeBackupDocument(
+        _ funds: [FundData],
+        in directory: URL,
+        fileManager: FileManager = .default
+    ) throws -> URL {
         let backupFunds: [BackupFund] = funds.map { fund in
             // Stamp the `__`-prefixed identity keys onto the config so the exported
             // file mirrors the on-disk per-fund JSON the web app reads.
@@ -3192,12 +3230,12 @@ actor FundStore {
 
         let data = try JSONEncoder.pretty.encode(backup)
 
-        let stamp = Self.backupDateFormatter.string(from: Date())
+        let stamp = Self.makeBackupTimestamp()
         let filename = "escapemint-backup-\(stamp)-\(UUID().uuidString.prefix(8)).json"
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appending(path: filename, directoryHint: .notDirectory)
         try data.write(to: url, options: .atomic)
-        applyCompleteProtection(to: url)
+        Self.applyCompleteProtection(to: url, fileManager: fileManager)
         return url
     }
 

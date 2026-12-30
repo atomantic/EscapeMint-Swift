@@ -1055,20 +1055,36 @@ private final class PendingShareFileBox: Sendable {
 final class BackupExportCoordinator {
     struct Operations: Sendable {
         var exportToBackupJSON: @Sendable () async throws -> URL
-        var writeBackupAtomically: @Sendable (URL, URL) throws -> Void
+        var writeBackupAtomically: @Sendable (URL, URL) async throws -> Void
         var removeTemporaryFile: @Sendable (URL) -> Void
 
-        static let live = Operations(
-            exportToBackupJSON: {
+        static func makeLive(
+            exportToBackupJSON: @escaping @Sendable () async throws -> URL = {
                 try await FundDataStore.shared.exportToBackupJSON()
             },
-            writeBackupAtomically: { sourceURL, destinationURL in
+            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try SettingsView.writeBackupAtomically(from: sourceURL, to: destinationURL)
             },
-            removeTemporaryFile: { url in
+            removeFile: @escaping @Sendable (URL) -> Void = { url in
                 try? FileManager.default.removeItem(at: url)
             }
-        )
+        ) -> Operations {
+            Operations(
+                exportToBackupJSON: exportToBackupJSON,
+                writeBackupAtomically: { sourceURL, destinationURL in
+                    try await Task.detached(priority: .userInitiated) {
+                        try writeFile(sourceURL, destinationURL)
+                    }.value
+                },
+                removeTemporaryFile: { url in
+                    Task.detached(priority: .utility) {
+                        removeFile(url)
+                    }
+                }
+            )
+        }
+
+        static let live = makeLive()
     }
 
     enum ExportOutcome: Equatable, Sendable {
@@ -1276,7 +1292,17 @@ final class BackupExportCoordinator {
             return .cancelled
         }
 
-        try operations.writeBackupAtomically(url, destinationURL)
+        do {
+            try await operations.writeBackupAtomically(url, destinationURL)
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            throw error
+        }
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
         return .saved(destinationURL)
     }
 

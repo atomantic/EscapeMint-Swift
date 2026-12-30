@@ -442,4 +442,187 @@ final class FundStoreConcurrencyTests: XCTestCase {
             XCTContext.runActivity(named: summary) { _ in }
         }
     }
+
+    // MARK: - Nonisolated Backup Export Concurrency & Benchmark
+
+    /// Verifies `FundStore.exportToBackupJSON()` does not hold the `FundStore` actor lock
+    /// during directory scanning, JSON encoding, or disk writes, allowing concurrent actor
+    /// operations to complete immediately while an export is in flight.
+    func testExportToBackupJSONRunsOffActorWithoutBlockingConcurrentOperations() async throws {
+        let fundCount = 12
+        var fundIds: [String] = []
+        for i in 0..<fundCount {
+            let id = try await makeFund(tag: "exp\(i)")
+            try await store.appendEntry(fundId: id, entry: Self.makeEntry(i))
+            fundIds.append(id)
+        }
+
+        let writeEntered = DispatchSemaphore(value: 0)
+        let releaseWrite = DispatchSemaphore(value: 0)
+        await store.setOnBackupExportWrite {
+            writeEntered.signal()
+            releaseWrite.wait()
+        }
+        let storeRef = store
+        defer {
+            releaseWrite.signal()
+            Task { await storeRef.setOnBackupExportWrite(nil) }
+        }
+
+        let exportTask = Task {
+            try await storeRef.exportToBackupJSON()
+        }
+
+        let enteredResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enteredResult, .success, "exportToBackupJSON should enter detached write phase")
+
+        // While exportToBackupJSON is synchronously paused in its detached encode/write phase,
+        // actor-isolated FundStore operations must complete immediately without blocking.
+        let targetId = fundIds[0]
+        try await store.appendEntry(fundId: targetId, entry: Self.makeEntry(888))
+        let loaded = await store.readFundById(targetId)
+        XCTAssertEqual(loaded?.entries.count, 2, "actor-isolated read/write must complete while backup export is in flight")
+
+        releaseWrite.signal()
+        let backupURL = try await exportTask.value
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await store.setOnBackupExportWrite(nil)
+
+        let data = try Data(contentsOf: backupURL)
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: data)
+        XCTAssertEqual(decoded.funds.count, fundCount)
+    }
+
+    /// Verifies nonisolated `FundStore.exportToBackupJSON()` still rejects incomplete
+    /// portfolios when any fund config or TSV is missing or unreadable.
+    func testExportToBackupJSONRejectsIncompletePortfolio() async throws {
+        let firstId = try await makeFund(tag: "inc1")
+        let secondId = try await makeFund(tag: "inc2")
+        try await store.appendEntry(fundId: firstId, entry: Self.makeEntry(1))
+        try await store.appendEntry(fundId: secondId, entry: Self.makeEntry(2))
+
+        let dir = store.fundsDirectory
+        let tsvURL = dir.appending(path: "\(secondId).tsv", directoryHint: .notDirectory)
+        let jsonURL = dir.appending(path: "\(secondId).json", directoryHint: .notDirectory)
+        let originalTSV = try Data(contentsOf: tsvURL)
+        let originalJSON = try Data(contentsOf: jsonURL)
+
+        // Missing TSV marks the fund as pending.
+        try FileManager.default.removeItem(at: tsvURL)
+        do {
+            let url = try await store.exportToBackupJSON()
+            try? FileManager.default.removeItem(at: url)
+            XCTFail("Expected exportToBackupJSON to throw incompletePortfolio when TSV is missing")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 7)
+        }
+
+        // Restore TSV and corrupt JSON so the fund is recorded in unavailableIDs.
+        try originalTSV.write(to: tsvURL)
+        try Data("not-json".utf8).write(to: jsonURL)
+        do {
+            let url = try await store.exportToBackupJSON()
+            try? FileManager.default.removeItem(at: url)
+            XCTFail("Expected exportToBackupJSON to throw incompletePortfolio when config JSON is unreadable")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, 7)
+        }
+
+        // Restore original config so teardown and subsequent reads stay clean.
+        try originalJSON.write(to: jsonURL)
+    }
+
+    /// Multi-fund benchmark comparing baseline serial backup scan + encode against
+    /// nonisolated bounded-parallel `FundStore.exportToBackupJSON()` and recording
+    /// wall-clock runtime and concurrent actor-responsiveness latency.
+    func testMultiFundBackupExportBenchmarkBaselineVsNonisolated() async throws {
+        let store = self.store
+        let fundCount = 40
+        let entriesPerFund = 30
+        var fundIds: [String] = []
+        fundIds.reserveCapacity(fundCount)
+
+        for f in 0..<fundCount {
+            let platform = "expbench\(f)-\(UUID().uuidString.prefix(6).lowercased())"
+            let entries = (0..<entriesPerFund).map { Self.makeEntry($0) }
+            let fund = FundData(
+                platform: platform,
+                ticker: "vti",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: entries
+            )
+            try await store.writeFund(fund)
+            let fundId = fund.id
+            addTeardownBlock { [store] in
+                try? await store.deleteFund(id: fundId)
+            }
+            fundIds.append(fundId)
+        }
+
+        let clock = ContinuousClock()
+
+        // 1. Baseline serial scan + JSON encoding + atomic write.
+        let baselineURL = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-baseline-bench-\(UUID().uuidString).json", directoryHint: .notDirectory)
+        defer { try? FileManager.default.removeItem(at: baselineURL) }
+
+        var baselineFundCount = 0
+        let baselineDuration = try clock.measure {
+            let listing = try store.readAllFundConfigs()
+            let snapshot = FundDirectorySnapshot.scan(listing) { id in
+                store.readFundEntries(id: id)
+            }
+            let backupFunds = snapshot.funds.map { fund in
+                BackupFund(
+                    id: fund.id,
+                    platform: fund.platform,
+                    ticker: fund.ticker,
+                    config: fund.config,
+                    entries: fund.entries
+                )
+            }
+            baselineFundCount = backupFunds.count
+            let doc = BackupDocument(
+                funds: backupFunds,
+                backupDate: ISO8601DateFormatter().string(from: Date())
+            )
+            let data = try JSONEncoder.pretty.encode(doc)
+            try data.write(to: baselineURL, options: .atomic)
+        }
+        XCTAssertEqual(baselineFundCount, fundCount)
+
+        // 2. Nonisolated bounded-parallel exportToBackupJSON() with concurrent actor call.
+        let targetId = fundIds[0]
+        var exportedURL: URL?
+        var actorCallDuration: Duration = .zero
+        let nonisolatedDuration = try await clock.measure {
+            async let exportResult = store.exportToBackupJSON()
+            async let responsiveRead: Duration = {
+                await clock.measure {
+                    let loaded = await store.readFundById(targetId)
+                    XCTAssertEqual(loaded?.entries.count, entriesPerFund)
+                }
+            }()
+            exportedURL = try await exportResult
+            actorCallDuration = await responsiveRead
+        }
+        let backupURL = try XCTUnwrap(exportedURL)
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(decoded.funds.count, fundCount)
+
+        let summary = "40-fund backup export: baselineSerial=\(baselineDuration), "
+            + "nonisolatedParallel=\(nonisolatedDuration) (<= \(FundStore.maxConcurrentDirectoryReads) concurrent), "
+            + "concurrentActorRead=\(actorCallDuration)"
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
+        }
+    }
 }

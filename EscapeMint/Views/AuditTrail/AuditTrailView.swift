@@ -1456,22 +1456,38 @@ struct AuditCSVShareItem: Identifiable, Equatable, Sendable {
 final class AuditCSVExportCoordinator {
     struct Operations: Sendable {
         var writeTemporaryCSV: @Sendable ([AuditEntry], String) async throws -> URL
-        var writeCSVAtomically: @Sendable (URL, URL) throws -> Void
+        var writeCSVAtomically: @Sendable (URL, URL) async throws -> Void
         var removeTemporaryFile: @Sendable (URL) -> Void
 
-        static let live = Operations(
-            writeTemporaryCSV: { entries, filename in
+        static func makeLive(
+            writeTemporaryCSV: @escaping @Sendable ([AuditEntry], String) async throws -> URL = { entries, filename in
                 try await Task.detached(priority: .userInitiated) {
                     try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
                 }.value
             },
-            writeCSVAtomically: { sourceURL, destinationURL in
+            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try AuditTrailView.writeCSVAtomically(from: sourceURL, to: destinationURL)
             },
-            removeTemporaryFile: { url in
+            removeFile: @escaping @Sendable (URL) -> Void = { url in
                 try? FileManager.default.removeItem(at: url)
             }
-        )
+        ) -> Operations {
+            Operations(
+                writeTemporaryCSV: writeTemporaryCSV,
+                writeCSVAtomically: { sourceURL, destinationURL in
+                    try await Task.detached(priority: .userInitiated) {
+                        try writeFile(sourceURL, destinationURL)
+                    }.value
+                },
+                removeTemporaryFile: { url in
+                    Task.detached(priority: .utility) {
+                        removeFile(url)
+                    }
+                }
+            )
+        }
+
+        static let live = makeLive()
     }
 
     enum ExportOutcome: Equatable, Sendable {
@@ -1612,7 +1628,17 @@ final class AuditCSVExportCoordinator {
             return .cancelled
         }
 
-        try operations.writeCSVAtomically(tempURL, destinationURL)
+        do {
+            try await operations.writeCSVAtomically(tempURL, destinationURL)
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            throw error
+        }
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
         return .saved(destinationURL)
     }
 

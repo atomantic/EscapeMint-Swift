@@ -1,6 +1,7 @@
 import SwiftUI
 import XCTest
 import UniformTypeIdentifiers
+import os
 @testable import EscapeMint
 
 private actor MockImportRecorder {
@@ -1862,6 +1863,132 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(coordinator.activeShareItem)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportRunsLiveWriteAndCleanupOffMainThread() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-live-offmain-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-live.json", directoryHint: .notDirectory)
+        let payload = Data("{\"funds\":[\"offmain\"]}".utf8)
+        try payload.write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "destination-live.json", directoryHint: .notDirectory)
+
+        let writeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeCompleted = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .makeLive(
+                exportToBackupJSON: { tempBackupURL },
+                writeFile: { source, dest in
+                    let isOffMain = !Thread.isMainThread
+                    writeOffMain.withLock { $0 = isOffMain }
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeCompleted.open() }
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportBackup()
+        await removeCompleted.wait()
+
+        XCTAssertEqual(outcome, .saved(destinationURL))
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeBackupAtomically must run off the main thread")
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
+        XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportLockDuringBackgroundWriteBlocksStaleSuccessBanner() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-lock-write-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-write.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "lock-during-write.json", directoryHint: .notDirectory)
+
+        let writeStarted = ImportGate()
+        let writeRelease = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    await writeStarted.open()
+                    await writeRelease.wait()
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await writeStarted.wait()
+        // Lock and unlock while the background destination write is still in flight.
+        state.isUnlocked = false
+        coordinator.setPresentationSuppressed(true)
+        state.isUnlocked = true
+        coordinator.setPresentationSuppressed(false)
+        await writeRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testPendingShareFileLiveCleanupRunsOffMainThread() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-share-live-offmain-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ownedBackupURL = tempDir.appending(path: "escapemint-backup-share-live.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: ownedBackupURL)
+
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeCompleted = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .makeLive(
+                exportToBackupJSON: { ownedBackupURL },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeCompleted.open() }
+                }
+            ),
+            isUnlocked: { true }
+        )
+
+        let prepared = try await coordinator.prepareShareBackup()
+        XCTAssertNotNil(prepared)
+        coordinator.invalidateActiveExport()
+        await removeCompleted.wait()
+
+        XCTAssertNil(coordinator.activeShareItem)
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "PendingShareFileBox live cleanup must run off the main thread")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownedBackupURL.path(percentEncoded: false)))
     }
 
     // MARK: - Unified Folder Preflight, Partial Failures & Export Gate
