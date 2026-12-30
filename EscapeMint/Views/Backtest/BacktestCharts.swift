@@ -35,6 +35,7 @@ struct BacktestPreparedData: Sendable {
     let apyEntries: [BacktestAPYEntry]
     let hasNegativeGain: Bool
     let hasNegativeAPY: Bool
+    let apyDomain: ClosedRange<Double>
     let valueAllocationMaxY: Double
     let reversedEntries: [BacktestResult.BacktestEntry]
 
@@ -53,15 +54,14 @@ struct BacktestPreparedData: Sendable {
         let firstDate = sampled.first?.date ?? ""
         let apy: [BacktestAPYEntry] = sampled.map { e in
             let daysElapsed = daysBetween(firstDate, e.date)
-            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
 
             let unrealized = e.unrealized
             let realized = e.realized
             let liquid = (e.equity + e.cash) - initialCash
 
-            let lAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
-            let rAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
-            let uAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
+            let lAPY = initialCash > 0 ? computeCompoundAPY(liquid / initialCash, daysElapsed) : 0
+            let rAPY = initialCash > 0 ? computeCompoundAPY(realized / initialCash, daysElapsed) : 0
+            let uAPY = initialCash > 0 ? computeCompoundAPY(unrealized / initialCash, daysElapsed) : 0
 
             return BacktestAPYEntry(
                 date: e.date,
@@ -72,7 +72,14 @@ struct BacktestPreparedData: Sendable {
             )
         }
         self.apyEntries = apy
-        self.hasNegativeAPY = apy.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
+        self.hasNegativeAPY = apy.contains {
+            ($0.liquidAPY.isFinite && $0.liquidAPY < 0) ||
+            ($0.unrealizedAPY.isFinite && $0.unrealizedAPY < 0) ||
+            ($0.realizedAPY.isFinite && $0.realizedAPY < 0)
+        }
+        let allAPYValues = apy.flatMap { [$0.liquidAPY, $0.unrealizedAPY, $0.realizedAPY] }
+        let autoBounds = apyAutoBounds(allAPYValues)
+        self.apyDomain = chartYDomain(autoBounds, points: allAPYValues)
         self.reversedEntries = Array(entries.reversed())
     }
 }
@@ -332,6 +339,7 @@ struct BacktestChartsGrid: View {
             entries: entries,
             isPercent: false,
             hasNegative: prepared.hasNegativeGain,
+            yDomain: nil,
             seriesSuffix: "",
             plotMinHeight: plotMinHeight,
             liquid: \.liquidPnL,
@@ -349,6 +357,7 @@ struct BacktestChartsGrid: View {
             entries: apyEntries,
             isPercent: true,
             hasNegative: prepared.hasNegativeAPY,
+            yDomain: prepared.apyDomain,
             seriesSuffix: " APY",
             plotMinHeight: plotMinHeight,
             liquid: \.liquidAPY,
@@ -359,12 +368,24 @@ struct BacktestChartsGrid: View {
     }
 
     @ViewBuilder
+    private func applyYDomain<Content: View>(_ content: Content, domain: ClosedRange<Double>?) -> some View {
+        if let domain {
+            content
+                .chartYScale(domain: domain)
+                .chartPlotStyle { $0.clipped() }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
     private func breakdownChart<Entry: DateIdentifiable & Sendable>(
         title: String,
         yAxisTitle: String,
         entries: [Entry],
         isPercent: Bool,
         hasNegative: Bool,
+        yDomain: ClosedRange<Double>?,
         seriesSuffix: String,
         plotMinHeight: CGFloat,
         liquid: @escaping @Sendable (Entry) -> Double,
@@ -389,6 +410,7 @@ struct BacktestChartsGrid: View {
                 dateLabel: { formatTooltipDate($0.date) },
                 yAxisTitle: yAxisTitle,
                 yFormat: isPercent ? .percent : .currency(decimals: 2),
+                yDomain: yDomain,
                 mode: isPercent ? "percent" : "currency",
                 dataVersion: prepared.versionToken,
                 series: [
@@ -404,27 +426,40 @@ struct BacktestChartsGrid: View {
             LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized")
             LegendLine(color: .mint, style: .dotted, label: "Realized")
         } chart: {
-            Chart {
-                ForEach(entries) { e in
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", liquid(e)))
-                        .foregroundStyle(by: .value("Series", "Liquid"))
-                        .lineStyle(ChartSeriesStyle.solid.strokeStyle)
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", unrealized(e)))
-                        .foregroundStyle(by: .value("Series", "Unrealized"))
-                        .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                        .interpolationMethod(.monotone)
-                    LineMark(x: .value("Date", e.dateValue), y: .value("Value", realized(e)))
-                        .foregroundStyle(by: .value("Series", "Realized"))
-                        .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
-                        .interpolationMethod(.monotone)
+            applyYDomain(
+                Chart {
+                    ForEach(entries) { e in
+                        let d = e.dateValue
+                        let lVal = liquid(e)
+                        let uVal = unrealized(e)
+                        let rVal = realized(e)
+                        if lVal.isFinite {
+                            LineMark(x: .value("Date", d), y: .value("Value", yDomain?.clamping(lVal) ?? lVal))
+                                .foregroundStyle(by: .value("Series", "Liquid"))
+                                .lineStyle(ChartSeriesStyle.solid.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
+                        if uVal.isFinite {
+                            LineMark(x: .value("Date", d), y: .value("Value", yDomain?.clamping(uVal) ?? uVal))
+                                .foregroundStyle(by: .value("Series", "Unrealized"))
+                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
+                        if rVal.isFinite {
+                            LineMark(x: .value("Date", d), y: .value("Value", yDomain?.clamping(rVal) ?? rVal))
+                                .foregroundStyle(by: .value("Series", "Realized"))
+                                .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
+                                .interpolationMethod(.monotone)
+                        }
+                    }
+                    if hasNegative { emZeroLine() }
                 }
-                if hasNegative { emZeroLine() }
-            }
-            .chartForegroundStyleScale(["Liquid": Color.chartPurple, "Unrealized": Color.chartOrange, "Realized": Color.mint])
-            .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
-            .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
-            .chartLegend(.hidden)
+                .chartForegroundStyleScale(["Liquid": Color.chartPurple, "Unrealized": Color.chartOrange, "Realized": Color.mint])
+                .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(entries)) }
+                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartLegend(.hidden),
+                domain: yDomain
+            )
             .modifier(InstrumentPlotHeight(minimum: plotMinHeight))
             .accessibleChartInspection(
                 title: title,

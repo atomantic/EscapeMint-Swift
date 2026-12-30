@@ -149,8 +149,9 @@ enum BacktestError: Error, Equatable, Sendable {
     case missingHistoricalData
 }
 
-struct BacktestResult {
+struct BacktestResult: Sendable {
     let entries: [BacktestEntry]
+    let initialCash: Double
     let finalValue: Double
     let totalInvested: Double
     let totalExtracted: Double
@@ -170,7 +171,7 @@ struct BacktestResult {
     var gainPct: Double { totalInvested > 0 ? liquidGain / totalInvested : 0 }
     var apy: Double { liquidAPY }
 
-    struct BacktestEntry: Identifiable {
+    struct BacktestEntry: Identifiable, Sendable {
         let id: UUID
         let date: String
         var parsedDate: Date?
@@ -633,24 +634,26 @@ func runBacktestResult(config: BacktestConfig, historicalData: [String: Historic
     let realizedGain = (totalExtracted - soldCostBasis) + sumCashInterest + sumDividends
     let liquidGain = finalValue - config.initialCash
 
-    let realizedAPY = daysElapsed > 0 && config.initialCash > 0
-        ? (realizedGain / config.initialCash) * (365.0 / Double(daysElapsed)) : 0
-    let liquidAPY = daysElapsed > 0 && config.initialCash > 0
-        ? (liquidGain / config.initialCash) * (365.0 / Double(daysElapsed)) : 0
+    let realizedAPY = config.initialCash > 0
+        ? computeCompoundAPY(realizedGain / config.initialCash, daysElapsed) : 0
+    let liquidAPY = config.initialCash > 0
+        ? computeCompoundAPY(liquidGain / config.initialCash, daysElapsed) : 0
 
-    // Compute max drawdown from time series
+    // Compute max drawdown from liquid portfolio value time series
     var peak = 0.0
     var maxDrawdown = 0.0
     for entry in entries {
-        peak = max(peak, entry.fundSize)
+        let liquidValue = entry.cash + entry.equity
+        peak = max(peak, liquidValue)
         if peak > 0 {
-            let drawdown = (peak - entry.fundSize) / peak
+            let drawdown = (peak - liquidValue) / peak
             maxDrawdown = max(maxDrawdown, drawdown)
         }
     }
 
     return .success(BacktestResult(
         entries: entries,
+        initialCash: config.initialCash,
         finalValue: finalValue,
         totalInvested: totalInvested,
         totalExtracted: totalExtracted,
