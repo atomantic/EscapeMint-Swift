@@ -1178,16 +1178,21 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(coordinator.activeBanner)
     }
 
+    @MainActor
+    private final class RetryCounter {
+        var count = 0
+    }
+
     func testReconcileDiskWriteBannerWiresRetryAndDiagnosticCopyDetails() async throws {
         let coordinator = BannerCoordinator()
-        var retryInvocations = 0
+        let retryInvocations = RetryCounter()
 
         store.lastDiskWriteSeverity = .error
         store.lastDiskWriteError = "Couldn't save your fund settings. Changes may be lost on next launch."
         store.lastDiskWriteDetails = "Couldn't save your fund settings.\nOperation: updating config\nFunds: coinbase-btc"
         store.lastDiskWriteRetryLabel = "Retry Save"
-        store.lastDiskWriteRetryAction = {
-            retryInvocations += 1
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            retryInvocations.count += 1
         }
 
         ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
@@ -1206,7 +1211,7 @@ final class FundDataStoreTests: XCTestCase {
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(20))
 
-        XCTAssertEqual(retryInvocations, 1)
+        XCTAssertEqual(retryInvocations.count, 1)
     }
 
     func testReconcileDiskWriteBannerDismissUsesErrorRevisionNotMessageEquality() throws {
@@ -1240,18 +1245,18 @@ final class FundDataStoreTests: XCTestCase {
     func testReconcileDiskWriteBannerRetryFencesStaleRevisionAndHandoffSameMessageBanner() async throws {
         let coordinator = BannerCoordinator()
         let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
-        var bannerARetryCount = 0
-        var bannerBRetryCount = 0
-        var bannerCRetryCount = 0
-        var directStaleRetryCount = 0
+        let bannerARetry = RetryCounter()
+        let bannerBRetry = RetryCounter()
+        let bannerCRetry = RetryCounter()
+        let directStaleRetry = RetryCounter()
 
         // 1) Stale banner retry when a newer same-message error ALREADY arrived.
         store.lastDiskWriteSeverity = .error
         store.lastDiskWriteDetails = "Fund A details"
         store.lastDiskWriteError = sharedMessage
         store.lastDiskWriteRetryLabel = "Retry Save"
-        store.lastDiskWriteRetryAction = {
-            bannerARetryCount += 1
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerARetry.count += 1
         }
         let revA = store.diskWriteErrorRevision
         ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
@@ -1262,8 +1267,8 @@ final class FundDataStoreTests: XCTestCase {
         store.lastDiskWriteDetails = "Fund B details"
         store.lastDiskWriteError = sharedMessage
         store.lastDiskWriteRetryLabel = "Retry Save"
-        store.lastDiskWriteRetryAction = {
-            bannerBRetryCount += 1
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerBRetry.count += 1
         }
         let revB = store.diskWriteErrorRevision
         XCTAssertNotEqual(revA, revB)
@@ -1272,7 +1277,7 @@ final class FundDataStoreTests: XCTestCase {
         let ranByRev = await store.runDiskWriteRetry(matchingRevision: revA)
         XCTAssertFalse(ranByRev)
         let ranExplicit = await store.runDiskWriteRetry({
-            directStaleRetryCount += 1
+            directStaleRetry.count += 1
         }, matchingRevision: revA)
         XCTAssertFalse(ranExplicit)
 
@@ -1282,9 +1287,9 @@ final class FundDataStoreTests: XCTestCase {
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(20))
 
-        XCTAssertEqual(bannerARetryCount, 0)
-        XCTAssertEqual(bannerBRetryCount, 0)
-        XCTAssertEqual(directStaleRetryCount, 0)
+        XCTAssertEqual(bannerARetry.count, 0)
+        XCTAssertEqual(bannerBRetry.count, 0)
+        XCTAssertEqual(directStaleRetry.count, 0)
         XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
         XCTAssertEqual(store.lastDiskWriteDetails, "Fund B details")
         XCTAssertEqual(store.diskWriteErrorRevision, revB)
@@ -1301,8 +1306,8 @@ final class FundDataStoreTests: XCTestCase {
         store.lastDiskWriteDetails = "Fund C details"
         store.lastDiskWriteError = sharedMessage
         store.lastDiskWriteRetryLabel = "Retry Save"
-        store.lastDiskWriteRetryAction = {
-            bannerCRetryCount += 1
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerCRetry.count += 1
         }
         let revC = store.diskWriteErrorRevision
 
@@ -1310,11 +1315,11 @@ final class FundDataStoreTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(20))
 
         XCTAssertEqual(
-            bannerBRetryCount,
+            bannerBRetry.count,
             0,
             "Stale retry must not execute when a newer same-message error arrives during handoff"
         )
-        XCTAssertEqual(bannerCRetryCount, 0)
+        XCTAssertEqual(bannerCRetry.count, 0)
         XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
         XCTAssertEqual(store.lastDiskWriteDetails, "Fund C details")
         XCTAssertEqual(store.diskWriteErrorRevision, revC)
@@ -1327,7 +1332,7 @@ final class FundDataStoreTests: XCTestCase {
         await Task.yield()
         try? await Task.sleep(for: .milliseconds(20))
 
-        XCTAssertEqual(bannerCRetryCount, 1)
+        XCTAssertEqual(bannerCRetry.count, 1)
         XCTAssertNil(store.lastDiskWriteError)
     }
 

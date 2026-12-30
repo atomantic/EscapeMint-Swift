@@ -3445,35 +3445,40 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertTrue(details.contains("coinbase-cash"), "Copy Details should retain raw fund ID")
     }
 
+    @MainActor
+    private final class RetryCounter {
+        var count = 0
+    }
+
     func testRunDiskWriteRetryFencesActionSelectionAndExecutionByActualRevision() async throws {
         let store = FundDataStore(store: FakeFundStore())
         let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
-        var firstActionCalls = 0
-        var secondActionCalls = 0
-        var thirdActionCalls = 0
-        var explicitActionCalls = 0
+        let firstActionCalls = RetryCounter()
+        let secondActionCalls = RetryCounter()
+        let thirdActionCalls = RetryCounter()
+        let explicitActionCalls = RetryCounter()
 
         // 1) Stale revision when a newer same-message error is active must not clear or run.
         store.lastDiskWriteSeverity = .error
         store.lastDiskWriteDetails = "First failure"
         store.lastDiskWriteError = sharedMessage
-        store.lastDiskWriteRetryAction = { firstActionCalls += 1 }
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in firstActionCalls.count += 1 }
         let rev1 = store.diskWriteErrorRevision
 
         store.lastDiskWriteSeverity = .error
         store.lastDiskWriteDetails = "Second failure"
         store.lastDiskWriteError = sharedMessage
-        store.lastDiskWriteRetryAction = { secondActionCalls += 1 }
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in secondActionCalls.count += 1 }
         let rev2 = store.diskWriteErrorRevision
         XCTAssertNotEqual(rev1, rev2)
 
         let ranStaleByRev = await store.runDiskWriteRetry(matchingRevision: rev1)
-        let ranStaleExplicit = await store.runDiskWriteRetry({ explicitActionCalls += 1 }, matchingRevision: rev1)
+        let ranStaleExplicit = await store.runDiskWriteRetry({ explicitActionCalls.count += 1 }, matchingRevision: rev1)
         XCTAssertFalse(ranStaleByRev)
         XCTAssertFalse(ranStaleExplicit)
-        XCTAssertEqual(firstActionCalls, 0)
-        XCTAssertEqual(secondActionCalls, 0)
-        XCTAssertEqual(explicitActionCalls, 0)
+        XCTAssertEqual(firstActionCalls.count, 0)
+        XCTAssertEqual(secondActionCalls.count, 0)
+        XCTAssertEqual(explicitActionCalls.count, 0)
         XCTAssertEqual(store.lastDiskWriteDetails, "Second failure")
         XCTAssertEqual(store.diskWriteErrorRevision, rev2)
 
@@ -3485,13 +3490,13 @@ final class FundDataStoreInjectionTests: XCTestCase {
         store.lastDiskWriteSeverity = .error
         store.lastDiskWriteDetails = "Third failure"
         store.lastDiskWriteError = sharedMessage
-        store.lastDiskWriteRetryAction = { thirdActionCalls += 1 }
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in thirdActionCalls.count += 1 }
         let rev3 = store.diskWriteErrorRevision
 
         let ranHandoffStale = await store.runDiskWriteRetry(matchingRevision: rev2)
         XCTAssertFalse(ranHandoffStale)
-        XCTAssertEqual(secondActionCalls, 0)
-        XCTAssertEqual(thirdActionCalls, 0)
+        XCTAssertEqual(secondActionCalls.count, 0)
+        XCTAssertEqual(thirdActionCalls.count, 0)
         XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
         XCTAssertEqual(store.lastDiskWriteDetails, "Third failure")
         XCTAssertEqual(store.diskWriteErrorRevision, rev3)
@@ -3500,11 +3505,11 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertTrue(store.clearDiskWriteError(matchingRevision: rev3))
         let ranValidHandoff = await store.runDiskWriteRetry(matchingRevision: rev3)
         XCTAssertTrue(ranValidHandoff)
-        XCTAssertEqual(thirdActionCalls, 1)
+        XCTAssertEqual(thirdActionCalls.count, 1)
 
         // 4) Re-invoking the already-consumed handoff revision is a no-op.
         let ranDuplicate = await store.runDiskWriteRetry(matchingRevision: rev3)
         XCTAssertFalse(ranDuplicate)
-        XCTAssertEqual(thirdActionCalls, 1)
+        XCTAssertEqual(thirdActionCalls.count, 1)
     }
 }
