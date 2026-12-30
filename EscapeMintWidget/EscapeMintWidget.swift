@@ -91,11 +91,8 @@ struct PortfolioEntry: TimelineEntry {
 
 private enum WidgetPalette {
     // High-contrast "due" warning foreground and badge fill for widget surfaces.
-    static let due = Color(
-        light: Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255),
-        dark: Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)
-    )
-    static let dueBadge = Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255)
+    static let due = Color.widgetDue
+    static let dueBadge = Color.widgetDueBadge
 }
 
 private extension View {
@@ -282,9 +279,9 @@ struct MediumWidgetView: View {
                             widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
                                 HStack(spacing: 4) {
                                     if fund.isDueForAction {
-                                        Circle()
-                                            .fill(WidgetPalette.due)
-                                            .frame(width: 6, height: 6)
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(WidgetPalette.due)
                                             .accessibilityHidden(true)
                                     }
                                     Text(fund.ticker)
@@ -320,6 +317,7 @@ struct MediumWidgetView: View {
 
 struct LargeWidgetView: View {
     let entry: PortfolioEntry
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -359,7 +357,8 @@ struct LargeWidgetView: View {
 
                     Divider()
 
-                    ForEach(Array(entry.topFunds.prefix(7).enumerated()), id: \.offset) { _, fund in
+                    let rowLimit = WidgetLayoutBudget.largeRowLimit(for: dynamicTypeSize)
+                    ForEach(Array(entry.topFunds.prefix(rowLimit).enumerated()), id: \.offset) { _, fund in
                         widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 1) {

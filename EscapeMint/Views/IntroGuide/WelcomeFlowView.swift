@@ -105,6 +105,7 @@ struct WelcomeFlowView: View {
                     Text("EscapeMint")
                         .font(.headline).fontWeight(.bold)
                         .foregroundStyle(.textPrimary)
+                        .sectionHeading()
                     Text("Welcome")
                         .font(.caption)
                         .foregroundStyle(.textMuted)

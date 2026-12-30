@@ -385,8 +385,8 @@ struct DerivativesValueChart: View {
 
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
-            LegendLine(color: .purple, style: .solid, label: "Notional")
-            LegendLine(color: .blue, style: .dashed, label: "Cost Basis")
+            LegendLine(color: .chartPurple, style: .solid, label: "Notional")
+            LegendLine(color: .chartBlue, style: .dashed, label: "Cost Basis")
             LegendLine(color: .mint, style: .dotted, label: "Position Value")
         } chart: {
             if !points.isEmpty {
@@ -394,7 +394,7 @@ struct DerivativesValueChart: View {
                     ForEach(points) { pt in
                         let d = pt.dateValue
                         AreaMark(x: .value("Date", d), y: .value("Notional", pt.currentNotional))
-                            .foregroundStyle(Color.purple.opacity(0.15))
+                            .foregroundStyle(Color.chartPurple.opacity(0.15))
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Notional", pt.currentNotional))
                             .foregroundStyle(by: .value("Series", "Notional"))
@@ -410,7 +410,7 @@ struct DerivativesValueChart: View {
                             .interpolationMethod(.monotone)
                     }
                 }
-                .chartForegroundStyleScale(["Notional": Color.purple, "Cost Basis": Color.blue, "Position Value": Color.mint])
+                .chartForegroundStyleScale(["Notional": Color.chartPurple, "Cost Basis": Color.chartBlue, "Position Value": Color.mint])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
@@ -418,8 +418,8 @@ struct DerivativesValueChart: View {
                 .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
                     let dd = dollarDecimals
                     return [
-                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.currentNotional, decimals: dd), color: .purple, style: .solid),
-                        ChartReadoutLine(label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .blue, style: .dashed),
+                        ChartReadoutLine(label: "Notional", value: formatCurrency(pt.currentNotional, decimals: dd), color: .chartPurple, style: .solid),
+                        ChartReadoutLine(label: "Cost Basis", value: formatCurrency(pt.costBasis, decimals: dd), color: .chartBlue, style: .dashed),
                         ChartReadoutLine(label: "Position", value: formatCurrency(pt.positionValue, decimals: dd), color: .mint, style: .dotted),
                     ]
                 }
@@ -742,10 +742,10 @@ struct DerivativesCapturedProfitChart: View {
     var body: some View {
         EMChartCard(title: "Captured Profit") {
             LegendLine(color: .chartGreen, style: ChartSeriesStyle.style(for: 0), label: "Realized")
-            LegendLine(color: .blue, style: ChartSeriesStyle.style(for: 1), label: "Funding")
-            LegendLine(color: .purple, style: ChartSeriesStyle.style(for: 2), label: "Interest")
+            LegendLine(color: .chartBlue, style: ChartSeriesStyle.style(for: 1), label: "Funding")
+            LegendLine(color: .chartPurple, style: ChartSeriesStyle.style(for: 2), label: "Interest")
             LegendLine(color: .chartCyan, style: ChartSeriesStyle.style(for: 3), label: "Rebates")
-            LegendLine(color: .red, style: ChartSeriesStyle.style(for: 4), label: "Fees")
+            LegendLine(color: .chartRed, style: ChartSeriesStyle.style(for: 4), label: "Fees")
         } chart: {
             if !points.isEmpty {
                 let hasNeg = points.contains { $0.sumFunding < 0 || $0.sumFees > 0 }
@@ -776,8 +776,8 @@ struct DerivativesCapturedProfitChart: View {
                     if hasNeg { emZeroLine() }
                 }
                 .chartForegroundStyleScale([
-                    "Realized": Color.chartGreen, "Funding": Color.blue,
-                    "Interest": Color.purple, "Rebates": Color.chartCyan, "Fees": Color.red
+                    "Realized": Color.chartGreen, "Funding": Color.chartBlue,
+                    "Interest": Color.chartPurple, "Rebates": Color.chartCyan, "Fees": Color.chartRed
                 ])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                 .chartYAxis { emCurrencyAxis() }
@@ -787,10 +787,10 @@ struct DerivativesCapturedProfitChart: View {
                     let dd = dollarDecimals
                     return [
                         ChartReadoutLine(label: "Realized", value: formatCurrency(pt.sumRealized, decimals: dd), color: .chartGreen, style: ChartSeriesStyle.style(for: 0)),
-                        ChartReadoutLine(label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .blue, style: ChartSeriesStyle.style(for: 1)),
-                        ChartReadoutLine(label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .purple, style: ChartSeriesStyle.style(for: 2)),
+                        ChartReadoutLine(label: "Funding", value: formatCurrency(pt.sumFunding, decimals: dd), color: .chartBlue, style: ChartSeriesStyle.style(for: 1)),
+                        ChartReadoutLine(label: "Interest", value: formatCurrency(pt.sumInterest, decimals: dd), color: .chartPurple, style: ChartSeriesStyle.style(for: 2)),
                         ChartReadoutLine(label: "Rebates", value: formatCurrency(pt.sumRebates, decimals: dd), color: .chartCyan, style: ChartSeriesStyle.style(for: 3)),
-                        ChartReadoutLine(label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .red, style: ChartSeriesStyle.style(for: 4)),
+                        ChartReadoutLine(label: "Fees", value: formatCurrency(-pt.sumFees, decimals: dd), color: .chartRed, style: ChartSeriesStyle.style(for: 4)),
                     ]
                 }
             } else {

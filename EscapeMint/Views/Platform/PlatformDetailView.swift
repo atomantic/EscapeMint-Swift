@@ -94,10 +94,19 @@ struct PlatformDetailView: View {
         "Entries",
     ]
     nonisolated static let fundTableMinWidth: CGFloat = 1020
+    nonisolated static let realizedAPYColumnMinWidth: CGFloat = 90
+    nonisolated static let liquidAPYColumnMinWidth: CGFloat = 85
+
+    nonisolated static func scaledTableWidth(_ baseWidth: CGFloat, scaleMetric: CGFloat) -> CGFloat {
+        guard scaleMetric.isFinite else { return baseWidth }
+        let scale = max(1, scaleMetric / 100)
+        return (baseWidth * scale).rounded()
+    }
 
     let platform: String
     private var store: FundDataStore { .shared }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var tableScaleMetric: CGFloat = 100
     @State private var showCreateFund = false
     @State private var cachedSnapshot: PlatformDetailSnapshot? = nil
     @State private var cachedKey: SnapshotKey? = nil
@@ -176,6 +185,7 @@ struct PlatformDetailView: View {
                     }
                     .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
                     Text(platform.capitalized).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                 }
                 Text(platform.capitalized)
@@ -260,6 +270,11 @@ struct PlatformDetailView: View {
 
     @ViewBuilder
     private func fundsTable(_ snapshot: PlatformDetailSnapshot) -> some View {
+        let headerLineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
+        let realizedAPYMinWidth = Self.scaledTableWidth(Self.realizedAPYColumnMinWidth, scaleMetric: tableScaleMetric)
+        let liquidAPYMinWidth = Self.scaledTableWidth(Self.liquidAPYColumnMinWidth, scaleMetric: tableScaleMetric)
+        let tableMinWidth = Self.scaledTableWidth(Self.fundTableMinWidth, scaleMetric: tableScaleMetric)
+
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
                 .font(.headline).foregroundStyle(.textPrimary)
@@ -269,16 +284,15 @@ struct PlatformDetailView: View {
             LazyVStack(spacing: 0) {
                 Grid(horizontalSpacing: 8) {
                     GridRow {
-                        Text("Fund").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Type").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Size").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Value").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Invested").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Unrealized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized APY").lineLimit(1).frame(minWidth: 90, maxWidth: .infinity, alignment: .trailing)
-                        Text("Liquid APY").lineLimit(1).frame(minWidth: 85, maxWidth: .infinity, alignment: .trailing)
-                        Text("Entries").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        ForEach(Array(Self.fundTableHeaders.enumerated()), id: \.offset) { index, header in
+                            Text(header)
+                                .lineLimit(headerLineLimit)
+                                .frame(
+                                    minWidth: index == 7 ? realizedAPYMinWidth : (index == 8 ? liquidAPYMinWidth : nil),
+                                    maxWidth: .infinity,
+                                    alignment: index < 2 ? .leading : .trailing
+                                )
+                        }
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
@@ -325,13 +339,13 @@ struct PlatformDetailView: View {
                                     value: formatPercentSigned(s.effectiveRealizedAPY),
                                     color: Color.gain(s.effectiveRealizedAPY, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveRealizedAPY),
-                                    minWidth: 90
+                                    minWidth: realizedAPYMinWidth
                                 )
                                 TrendTableCell(
                                     value: formatPercentSigned(s.effectiveLiquidAPY),
                                     color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
                                     trend: MetricTrend.forValue(s.effectiveLiquidAPY),
-                                    minWidth: 85
+                                    minWidth: liquidAPYMinWidth
                                 )
                                 Text("\(s.fund.entries.count)").foregroundStyle(.textMuted)
                                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -355,7 +369,7 @@ struct PlatformDetailView: View {
                     Divider().background(Color.bgInput)
                 }
             }
-            .frame(minWidth: Self.fundTableMinWidth, alignment: .leading)
+            .frame(minWidth: tableMinWidth, alignment: .leading)
             }
             .clipShape(.rect(cornerRadius: 8))
         }

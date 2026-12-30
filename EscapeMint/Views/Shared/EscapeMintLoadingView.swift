@@ -299,6 +299,7 @@ private struct LoadingStatusPanel: View {
 
 private struct MarketLoadingGraphic: View {
     let time: TimeInterval
+    @ScaledMetric(relativeTo: .caption2) private var tickerTapeHeight: CGFloat = 24
 
     var body: some View {
         ZStack {
@@ -311,16 +312,16 @@ private struct MarketLoadingGraphic: View {
 
             GeometryReader { proxy in
                 let size = proxy.size
-                let chartHeight = size.height - 62
+                let chartHeight = max(20, size.height - (tickerTapeHeight + 38))
                 ZStack(alignment: .bottomLeading) {
                     gridLines
                     candleStrip(height: chartHeight)
                         .frame(height: chartHeight, alignment: .bottom)
                         .padding(.horizontal, 22)
-                        .padding(.bottom, 36)
+                        .padding(.bottom, tickerTapeHeight + 12)
                     signalPath(size: size)
                     tickerTape(time: time)
-                        .frame(height: 24)
+                        .frame(height: tickerTapeHeight)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
@@ -350,10 +351,10 @@ private struct MarketLoadingGraphic: View {
                 let isUp = sin(phase + 0.8) > -0.2
                 ZStack(alignment: .bottom) {
                     Rectangle()
-                        .fill((isUp ? Color.mint : Color.red).opacity(0.42))
+                        .fill(isUp ? Color.mint : Color.chartRed)
                         .frame(width: 2, height: wickHeight)
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(isUp ? Color.mint : Color.red.opacity(0.78))
+                        .fill(isUp ? Color.mint : Color.chartRed)
                         .frame(width: 8, height: bodyHeight)
                 }
                 .frame(height: height, alignment: .bottom)
@@ -376,8 +377,8 @@ private struct MarketLoadingGraphic: View {
                 path.addLine(to: CGPoint(x: x, y: y))
             }
         }
-        .stroke(Color.cyan.opacity(0.9), style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-        .shadow(color: Color.cyan.opacity(0.28), radius: 8)
+        .stroke(Color.chartCyan, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+        .shadow(color: Color.chartCyan.opacity(0.28), radius: 8)
     }
 
     private func tickerTape(time: TimeInterval) -> some View {
@@ -387,7 +388,7 @@ private struct MarketLoadingGraphic: View {
                     Text(symbol)
                         .fontWeight(.semibold)
                     Text(formattedMove(symbol, time: time))
-                        .foregroundStyle(moveIsPositive(symbol, time: time) ? .mint : .red)
+                        .foregroundStyle(moveIsPositive(symbol, time: time) ? .mint : .destructiveText)
                 }
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.textSecondary)
@@ -395,7 +396,7 @@ private struct MarketLoadingGraphic: View {
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity)
-        .background(Color.bgInput.opacity(0.72))
+        .background(Color.bgInput)
     }
 
     private func formattedMove(_ symbol: String, time: TimeInterval) -> String {
@@ -416,7 +417,7 @@ private struct MiniMarketPulse: View {
             ForEach(0..<7, id: \.self) { index in
                 let height = 9 + CGFloat((sin(time * 2.0 + Double(index) * 0.8) + 1) * 0.5) * 26
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(index % 3 == 0 ? Color.cyan : Color.mint)
+                    .fill(index % 3 == 0 ? Color.chartCyan : Color.mint)
                     .frame(width: 5, height: height)
             }
         }

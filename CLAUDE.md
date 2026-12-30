@@ -82,6 +82,9 @@ pre-commit run --all-files
 ./scripts/lint.sh actionlint
 ./scripts/lint.sh swiftlint
 ./scripts/lint.sh xcodegen
+# Run shell script regression tests (also run in CI lint job):
+./scripts/test_lint_xcodegen.sh
+./scripts/test_deploy_preflight.sh
 ```
 
 ## Architecture
