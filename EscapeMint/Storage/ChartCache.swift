@@ -42,6 +42,7 @@ struct DashboardScope: Hashable, Sendable {
 private final class FundCacheSlot {
     var rowsByVersion: [Int: [ComputedEntryRow]] = [:]
     var derivPointsByVersion: [Int: [DerivativesChartPoint]] = [:]
+    var spotChartBundleByVersion: [Int: SpotChartBundle] = [:]
 }
 
 @MainActor @Observable
@@ -62,6 +63,7 @@ final class ChartCache {
         for slot in fundSlots.values {
             slot.rowsByVersion.removeAll()
             slot.derivPointsByVersion.removeAll()
+            slot.spotChartBundleByVersion.removeAll()
         }
         fundSlots.removeAll()
     }
@@ -137,6 +139,18 @@ final class ChartCache {
         }
     }
 
+    func cachedSpotChartBundle(fundId: String, version: Int) -> SpotChartBundle? {
+        slot(for: fundId).spotChartBundleByVersion[version]
+    }
+
+    func cacheSpotChartBundle(_ bundle: SpotChartBundle?, fundId: String, version: Int) {
+        if let bundle {
+            slot(for: fundId).spotChartBundleByVersion[version] = bundle
+        } else if let slot = fundSlots[fundId], slot.spotChartBundleByVersion[version] != nil {
+            slot.spotChartBundleByVersion.removeValue(forKey: version)
+        }
+    }
+
     /// Typed storage for the per-fund line-chart series. Replaces the old `Any`-erased
     /// wrapper: each case holds the concrete point array for one of the four fund-detail
     /// charts, so a read can never misinterpret a blob and no `@unchecked Sendable`
@@ -191,6 +205,9 @@ final class ChartCache {
             }
             if !slot.derivPointsByVersion.isEmpty {
                 slot.derivPointsByVersion.removeAll()
+            }
+            if !slot.spotChartBundleByVersion.isEmpty {
+                slot.spotChartBundleByVersion.removeAll()
             }
         }
         // Chart keys are "\(TypeName)-\(fundId)#\(version)"; type names never contain "-".

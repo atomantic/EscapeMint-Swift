@@ -801,10 +801,10 @@ final class ChartOptimizationTests: XCTestCase {
         assertNoHoverState(in: BacktestView(), viewName: "BacktestView")
         assertNoHoverState(in: BacktestChartsGrid(prepared: emptyPrepared), viewName: "BacktestChartsGrid")
 
-        assertNoHoverState(in: ValueChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "ValueChartView")
-        assertNoHoverState(in: PLChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "PLChartView")
-        assertNoHoverState(in: APYChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "APYChartView")
-        assertNoHoverState(in: CapturedProfitChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "CapturedProfitChartView")
+        assertNoHoverState(in: ValueChartView(points: []), viewName: "ValueChartView")
+        assertNoHoverState(in: PLChartView(points: [], fundId: "f"), viewName: "PLChartView")
+        assertNoHoverState(in: APYChartView(points: [], fundId: "f"), viewName: "APYChartView")
+        assertNoHoverState(in: CapturedProfitChartView(points: []), viewName: "CapturedProfitChartView")
 
         assertNoHoverState(in: DerivativesPLChart(points: []), viewName: "DerivativesPLChart")
         assertNoHoverState(in: DerivativesAPYChart(points: []), viewName: "DerivativesAPYChart")
@@ -1174,28 +1174,50 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(missingPlatformScope.versionToken, allScope.versionToken)
     }
 
-    func testFundSpotChartsBindVersionTokenAtomicallyAcrossSameBoundaryEdits() throws {
+    @MainActor
+    func testFundSpotChartsBindVersionTokenAtomicallyAcrossSameBoundaryEdits() async throws {
         // Same point count and same boundary dates (2026-01-01...2026-01-10); only latest value edits $1,000 -> $1,200.
-        let valueV1 = VersionedChartSeries(
-            points: [
-                ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
-                ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
-                ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_000, invested: 950, target: 980),
-            ],
-            dataVersion: "fund-a#1"
-        )
-        let valueV2 = VersionedChartSeries(
-            points: [
-                ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
-                ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
-                ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_200, invested: 950, target: 980),
-            ],
-            dataVersion: "fund-a#2"
-        )
+        let valueV1 = [
+            ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
+            ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
+            ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_000, invested: 950, target: 980),
+        ]
+        let valueV2 = [
+            ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
+            ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
+            ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_200, invested: 950, target: 980),
+        ]
 
-        // While async recomputation for version 2 is in flight, loadedSeries still holds v1 with "fund-a#1".
-        let staleDuringTransition = try XCTUnwrap(ValueChartView.makeChartDescriptor(series: valueV1, dollarDecimals: 0))
-        let freshPublished = try XCTUnwrap(ValueChartView.makeChartDescriptor(series: valueV2, dollarDecimals: 0))
+        // Verify FundDetailViewModel exact (fundId, version) bundle identity and cache-eviction retention.
+        let cache = ChartCache()
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entriesV1 = [
+            FundEntry(date: "2026-01-01", value: 800, action: .BUY, amount: 800, shares: 8),
+            FundEntry(date: "2026-01-05", value: 900, action: .HOLD),
+            FundEntry(date: "2026-01-10", value: 1_000, action: .HOLD),
+        ]
+        vm.updateScope(fundId: "fund-a")
+        await vm.loadComputedData(fundId: "fund-a", version: 1, entries: entriesV1, config: config)
+        cache.clearNonEssentialCaches()
+        let retainedV1 = try XCTUnwrap(vm.spotChartBundle(fundId: "fund-a", version: 1))
+        XCTAssertNil(
+            vm.spotChartBundle(fundId: "fund-a", version: 2),
+            "Retained v1 SpotChartBundle must never be served under v2 while recomputation is in flight"
+        )
+        let retainedDesc = try XCTUnwrap(
+            ValueChartView.makeChartDescriptor(points: retainedV1.value, dollarDecimals: 0, dataVersion: "fund-a#1")
+        )
+        XCTAssertEqual(retainedDesc.key.dataVersion, "fund-a#1")
+        XCTAssertTrue(retainedDesc.accessibilityLabel.contains("$1,000"))
+
+        let staleDuringTransition = try XCTUnwrap(
+            ValueChartView.makeChartDescriptor(points: valueV1, dollarDecimals: 0, dataVersion: "fund-a#1")
+        )
+        let freshPublished = try XCTUnwrap(
+            ValueChartView.makeChartDescriptor(points: valueV2, dollarDecimals: 0, dataVersion: "fund-a#2")
+        )
 
         XCTAssertEqual(staleDuringTransition.key.dataVersion, "fund-a#1")
         XCTAssertEqual(freshPublished.key.dataVersion, "fund-a#2")
@@ -1210,36 +1232,32 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertTrue(freshAX.summary?.contains("$1,200") == true)
 
         // CapturedProfitChartView same-boundary edit ($1,000 -> $1,200).
-        let profitV1 = VersionedChartSeries(
-            points: [
-                ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
-                ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_000),
-            ],
-            dataVersion: "fund-a#1"
-        )
-        let profitV2 = VersionedChartSeries(
-            points: [
-                ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
-                ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_200),
-            ],
-            dataVersion: "fund-a#2"
-        )
+        let profitV1 = [
+            ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
+            ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_000),
+        ]
+        let profitV2 = [
+            ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
+            ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_200),
+        ]
         let profitDesc1 = try XCTUnwrap(
             CapturedProfitChartView.makeChartDescriptor(
-                series: profitV1,
+                points: profitV1,
                 dollarDecimals: 0,
                 hasExtracted: true,
                 hasDividends: false,
-                hasInterest: false
+                hasInterest: false,
+                dataVersion: "fund-a#1"
             )
         )
         let profitDesc2 = try XCTUnwrap(
             CapturedProfitChartView.makeChartDescriptor(
-                series: profitV2,
+                points: profitV2,
                 dollarDecimals: 0,
                 hasExtracted: true,
                 hasDividends: false,
-                hasInterest: false
+                hasInterest: false,
+                dataVersion: "fund-a#2"
             )
         )
         XCTAssertNotEqual(profitDesc1, profitDesc2)
@@ -1266,7 +1284,7 @@ final class ChartOptimizationTests: XCTestCase {
                 points: plV1,
                 domain: 0...2_000,
                 primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
-                secondary: DualSeriesSpec(label: "Liquid", color: .blue, style: .dashed, value: \.liquid),
+                secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
                 formatValue: { formatCurrency($0, decimals: 0) },
                 dataVersion: "fund-a#1"
             )
@@ -1281,7 +1299,7 @@ final class ChartOptimizationTests: XCTestCase {
                 points: plV2,
                 domain: 0...2_000,
                 primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
-                secondary: DualSeriesSpec(label: "Liquid", color: .blue, style: .dashed, value: \.liquid),
+                secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
                 formatValue: { formatCurrency($0, decimals: 0) },
                 dataVersion: "fund-a#2"
             )

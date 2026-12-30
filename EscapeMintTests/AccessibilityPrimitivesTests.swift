@@ -452,6 +452,208 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: true), "Resume animation")
     }
 
+    // MARK: - Lazy AccessibleTableRowModifier & 1,000-Row Formatting Counts
+
+    @MainActor
+    func testLazyAccessibleTableRowModifierGatesOnAssistiveTechnologyState() {
+        var buildCount = 0
+        let columns: [AccessibleTableColumn] = [
+            AccessibleTableColumn("Date", value: "2026-03-10"),
+            AccessibleTableColumn("Fund", value: "BTC"),
+            .signed("Realized", formattedValue: "+$250", numericValue: 250)
+        ]
+        let expectedLabel = AccessibleTableRowSummary.label(columns: columns)
+
+        let lazyModifier = AccessibleTableRowModifier(isButton: true) {
+            buildCount += 1
+            return columns
+        }
+
+        // All assistive technologies off -> lazy builder must not execute.
+        XCTAssertNil(
+            lazyModifier.resolvedLabel(
+                accessibilityEnabled: false,
+                voiceOverEnabled: false,
+                switchControlEnabled: false
+            )
+        )
+        XCTAssertEqual(buildCount, 0, "Lazy builder must not execute when no assistive technology is active")
+
+        // VoiceOver active -> builds semantic row label.
+        let voiceOverLabel = lazyModifier.resolvedLabel(voiceOverEnabled: true)
+        XCTAssertEqual(buildCount, 1, "Lazy builder must execute when VoiceOver is active")
+        XCTAssertEqual(voiceOverLabel, expectedLabel)
+
+        // Switch Control active with VoiceOver off -> still builds semantic row label.
+        let switchControlLabel = lazyModifier.resolvedLabel(
+            accessibilityEnabled: false,
+            voiceOverEnabled: false,
+            switchControlEnabled: true
+        )
+        XCTAssertEqual(buildCount, 2, "Lazy builder must execute when Switch Control is active")
+        XCTAssertEqual(switchControlLabel, expectedLabel)
+
+        // Other assistive technology (e.g. Voice Control / Full Keyboard Access via accessibilityEnabled)
+        // with VoiceOver and Switch Control off -> still builds semantic row label.
+        let assistiveLabel = lazyModifier.resolvedLabel(
+            accessibilityEnabled: true,
+            voiceOverEnabled: false,
+            switchControlEnabled: false
+        )
+        XCTAssertEqual(buildCount, 3, "Lazy builder must execute when accessibilityEnabled is true")
+        XCTAssertEqual(assistiveLabel, expectedLabel)
+
+        let eagerModifier = AccessibleTableRowModifier(label: expectedLabel, isButton: true)
+        XCTAssertEqual(eagerModifier.resolvedLabel(accessibilityEnabled: false, voiceOverEnabled: false, switchControlEnabled: false), expectedLabel)
+        XCTAssertEqual(eagerModifier.resolvedLabel(voiceOverEnabled: true), expectedLabel)
+    }
+
+    @MainActor
+    func testThousandRowAuditTrailFormattingCountsBeforeAndAfterLazyModifier() {
+        let rowCount = 1_000
+        let entries: [AuditEntry] = (0..<rowCount).map { idx in
+            AuditEntry(
+                id: "audit-\(idx)",
+                date: "2026-01-\(String(format: "%02d", (idx % 28) + 1))",
+                ticker: "BTC",
+                platform: "coinbase",
+                fundId: "coinbase-btc",
+                value: 10_000 + Double(idx),
+                action: idx.isMultiple(of: 2) ? .BUY : .HOLD,
+                amount: idx.isMultiple(of: 2) ? 250 : nil,
+                dividend: idx.isMultiple(of: 10) ? 12.5 : nil,
+                expense: idx.isMultiple(of: 20) ? 1.5 : nil,
+                notes: idx.isMultiple(of: 5) ? "Row \(idx)" : nil,
+                cashInterest: idx.isMultiple(of: 15) ? 3.25 : nil,
+                fee: idx.isMultiple(of: 25) ? 0.99 : nil
+            )
+        }
+
+        // Before: eager accessibility column construction ran once per row even with VoiceOver off.
+        var eagerAccessibilityBuilds = 0
+        var expectedLabels: [String] = []
+        expectedLabels.reserveCapacity(rowCount)
+        for entry in entries {
+            eagerAccessibilityBuilds += 1
+            expectedLabels.append(
+                AccessibleTableRowSummary.label(columns: AuditTrailView.auditRowColumns(for: entry))
+            )
+        }
+        XCTAssertEqual(eagerAccessibilityBuilds, rowCount)
+
+        // After: lazy modifier skips accessibility formatting completely when VoiceOver is off.
+        var lazyBuildsVoiceOverOff = 0
+        for entry in entries {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOverOff += 1
+                return AuditTrailView.auditRowColumns(for: entry)
+            }
+            XCTAssertNil(modifier.resolvedLabel(voiceOverEnabled: false))
+        }
+        XCTAssertEqual(lazyBuildsVoiceOverOff, 0)
+
+        // When VoiceOver is enabled, every row produces the exact same spoken summary.
+        var lazyBuildsVoiceOverOn = 0
+        for (idx, entry) in entries.enumerated() {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOverOn += 1
+                return AuditTrailView.auditRowColumns(for: entry)
+            }
+            XCTAssertEqual(modifier.resolvedLabel(voiceOverEnabled: true), expectedLabels[idx])
+        }
+        XCTAssertEqual(lazyBuildsVoiceOverOn, rowCount)
+    }
+
+    @MainActor
+    func testThousandRowFundEntryFormattingCountsBeforeAndAfterLazyModifier() {
+        let rowCount = 1_000
+        let visibleColumns: [EntryTableColumn] = [
+            EntryTableColumn(id: "date", label: "Date"),
+            EntryTableColumn(id: "action", label: "Action"),
+            EntryTableColumn(id: "value", label: "Value"),
+            EntryTableColumn(id: "amount", label: "Amount"),
+            EntryTableColumn(id: "realized", label: "Realized"),
+            EntryTableColumn(id: "liquid_pnl", label: "Liquid P&L"),
+            EntryTableColumn(id: "realized_apy", label: "Realized APY"),
+            EntryTableColumn(id: "liquid_apy", label: "Liq APY")
+        ]
+
+        let entries: [FundEntry] = (0..<rowCount).map { idx in
+            FundEntry(
+                date: "2026-02-\(String(format: "%02d", (idx % 28) + 1))",
+                value: 5_000 + Double(idx * 10),
+                cash: 1_000,
+                action: idx.isMultiple(of: 3) ? .BUY : .HOLD,
+                amount: idx.isMultiple(of: 3) ? 100 : nil
+            )
+        }
+        let computedRows: [ComputedEntryRow] = (0..<rowCount).map { idx in
+            ComputedEntryRow(
+                extracted: 0,
+                realized: Double(idx) - 500,
+                liquidPnl: Double(idx) - 250,
+                realizedApy: 0.12,
+                liquidApy: -0.03,
+                isClosingEntry: false,
+                invested: 4_500,
+                unrealized: 250,
+                sumShares: 10,
+                sumExtracted: 0,
+                sumExpenses: 0,
+                sumCashInterest: 0,
+                sumDividends: 0
+            )
+        }
+
+        // Before: eager column builder ran for every row even with VoiceOver off.
+        var eagerBuilds = 0
+        var expectedLabels: [String] = []
+        expectedLabels.reserveCapacity(rowCount)
+        for idx in 0..<rowCount {
+            eagerBuilds += 1
+            let cols = EntryTableAccessibility.columns(
+                for: entries[idx],
+                computed: computedRows[idx],
+                columns: visibleColumns,
+                dollarDecimals: 2
+            )
+            expectedLabels.append(AccessibleTableRowSummary.label(columns: cols))
+        }
+        XCTAssertEqual(eagerBuilds, rowCount)
+
+        // After: lazy modifier performs zero duplicate accessibility formatting when VoiceOver is off.
+        var lazyBuildsVoiceOverOff = 0
+        for idx in 0..<rowCount {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOverOff += 1
+                return EntryTableAccessibility.columns(
+                    for: entries[idx],
+                    computed: computedRows[idx],
+                    columns: visibleColumns,
+                    dollarDecimals: 2
+                )
+            }
+            XCTAssertNil(modifier.resolvedLabel(voiceOverEnabled: false))
+        }
+        XCTAssertEqual(lazyBuildsVoiceOverOff, 0)
+
+        // When VoiceOver is active, spoken summaries match 1:1.
+        var lazyBuildsVoiceOverOn = 0
+        for idx in 0..<rowCount {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOverOn += 1
+                return EntryTableAccessibility.columns(
+                    for: entries[idx],
+                    computed: computedRows[idx],
+                    columns: visibleColumns,
+                    dollarDecimals: 2
+                )
+            }
+            XCTAssertEqual(modifier.resolvedLabel(voiceOverEnabled: true), expectedLabels[idx])
+        }
+        XCTAssertEqual(lazyBuildsVoiceOverOn, rowCount)
+    }
+
     // MARK: - Loading Placeholder
 
     @MainActor
