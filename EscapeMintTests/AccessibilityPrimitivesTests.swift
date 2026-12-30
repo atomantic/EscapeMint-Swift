@@ -514,4 +514,106 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: .nan), 1020)
         XCTAssertEqual(PlatformDetailView.scaledTableWidth(PlatformDetailView.fundTableMinWidth, scaleMetric: .infinity), 1020)
     }
+
+    // MARK: - HelpPopoverContent Compact Accessibility Reflow
+
+    func testHelpPopoverLayoutConstrainsWidthAndUsesCompactSheetAtAccessibilitySizes() {
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        // Simulate AX5 (~3.1x) body scaling where scaled widths would exceed a 320-375pt iPhone.
+        for size in accessibilitySizes {
+            let compact = HelpPopoverLayout.resolve(
+                dynamicTypeSize: size,
+                isCompactWidth: true,
+                scaledIdealWidth: 811,
+                scaledMaxWidth: 935
+            )
+            XCTAssertNil(compact.minWidth, "Compact accessibility popover must not enforce a minimum width that can exceed iPhone width")
+            XCTAssertNil(compact.idealWidth)
+            XCTAssertEqual(compact.maxWidth, .infinity)
+            XCTAssertTrue(compact.usesCompactSheet, "Compact accessibility presentation should adapt to a sheet")
+
+            let regular = HelpPopoverLayout.resolve(
+                dynamicTypeSize: size,
+                isCompactWidth: false,
+                scaledIdealWidth: 811,
+                scaledMaxWidth: 935
+            )
+            XCTAssertEqual(regular.minWidth, HelpPopoverLayout.baseMinWidth)
+            XCTAssertEqual(regular.maxWidth, HelpPopoverLayout.regularAccessibilityMaxWidthCap)
+            XCTAssertEqual(regular.idealWidth, HelpPopoverLayout.regularAccessibilityMaxWidthCap)
+            XCTAssertTrue(regular.usesCompactSheet)
+        }
+
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            let compact = HelpPopoverLayout.resolve(
+                dynamicTypeSize: size,
+                isCompactWidth: true,
+                scaledIdealWidth: 350,
+                scaledMaxWidth: 405
+            )
+            XCTAssertEqual(compact.minWidth, HelpPopoverLayout.baseMinWidth)
+            XCTAssertEqual(compact.idealWidth, HelpPopoverLayout.baseIdealWidth)
+            XCTAssertEqual(compact.maxWidth, HelpPopoverLayout.baseMaxWidth)
+            XCTAssertFalse(compact.usesCompactSheet, "Standard compact sizes should retain .popover adaptation")
+        }
+
+        // Non-finite scaled metrics fall back safely on regular widths.
+        let nonFiniteRegular = HelpPopoverLayout.resolve(
+            dynamicTypeSize: .accessibility3,
+            isCompactWidth: false,
+            scaledIdealWidth: .nan,
+            scaledMaxWidth: .infinity
+        )
+        XCTAssertEqual(nonFiniteRegular.minWidth, HelpPopoverLayout.baseMinWidth)
+        XCTAssertEqual(nonFiniteRegular.idealWidth, HelpPopoverLayout.baseIdealWidth)
+        XCTAssertEqual(nonFiniteRegular.maxWidth, HelpPopoverLayout.baseMaxWidth)
+    }
+
+    @MainActor
+    func testHelpPopoverContentFitsCompactWidthAndWrapsAtAccessibility5() {
+        let compactWidth: CGFloat = 320
+        let shortPopover = HelpPopoverContent(title: "APY", message: "Annual yield.")
+        let longPopover = HelpPopoverContent(title: "1x fallback", message: DCAHelp.fallback)
+
+        let popoverView = longPopover
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let shortTextView = shortPopover.textContent
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let longTextView = longPopover.textContent
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        let popoverProposal = CGSize(width: compactWidth, height: 800)
+        let textProposal = CGSize(width: compactWidth, height: 4000)
+
+        #if os(macOS)
+        let popoverSize = NSHostingController(rootView: popoverView).sizeThatFits(in: popoverProposal)
+        let shortTextSize = NSHostingController(rootView: shortTextView).sizeThatFits(in: textProposal)
+        let longTextSize = NSHostingController(rootView: longTextView).sizeThatFits(in: textProposal)
+        #elseif os(iOS)
+        let popoverSize = UIHostingController(rootView: popoverView).sizeThatFits(in: popoverProposal)
+        let shortTextSize = UIHostingController(rootView: shortTextView).sizeThatFits(in: textProposal)
+        let longTextSize = UIHostingController(rootView: longTextView).sizeThatFits(in: textProposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            popoverSize.width,
+            compactWidth + 0.5,
+            "HelpPopoverContent must stay within compact presentation width at .accessibility5"
+        )
+        XCTAssertLessThanOrEqual(shortTextSize.width, compactWidth + 0.5)
+        XCTAssertLessThanOrEqual(longTextSize.width, compactWidth + 0.5)
+        XCTAssertGreaterThan(
+            longTextSize.height,
+            shortTextSize.height,
+            "Long multi-paragraph help text should wrap vertically within compact width at .accessibility5"
+        )
+    }
 }

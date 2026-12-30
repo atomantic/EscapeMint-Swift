@@ -1,48 +1,144 @@
 import SwiftUI
 
+/// Pure layout specification for `HelpPopoverContent` so compact and accessibility
+/// geometry and presentation rules remain deterministic and unit-testable.
+struct HelpPopoverLayout: Equatable, Sendable {
+    let minWidth: CGFloat?
+    let idealWidth: CGFloat?
+    let maxWidth: CGFloat?
+    let usesCompactSheet: Bool
+
+    static let baseMinWidth: CGFloat = 220
+    static let baseIdealWidth: CGFloat = 260
+    static let baseMaxWidth: CGFloat = 300
+    static let regularAccessibilityMaxWidthCap: CGFloat = 480
+
+    /// Resolves horizontal frame bounds and compact presentation adaptation for the
+    /// current Dynamic Type size, horizontal size class, and `@ScaledMetric` candidates.
+    ///
+    /// - Compact + accessibility sizes: adapts to a sheet on iOS and constrains width to
+    ///   the available presentation (`minWidth: nil`, `idealWidth: nil`, `maxWidth: .infinity`)
+    ///   so text wraps vertically instead of clipping horizontally on compact iPhones.
+    /// - Compact + standard sizes: keeps `.popover` adaptation with unscaled `220...300`
+    ///   width bounds so even `.xxxLarge` fits inside compact popover margins.
+    /// - Regular (iPadOS / macOS): keeps `minWidth` unscaled (`220`) while scaling
+    ///   `idealWidth` and `maxWidth` up to a bounded cap at accessibility sizes.
+    static func resolve(
+        dynamicTypeSize: DynamicTypeSize,
+        isCompactWidth: Bool,
+        scaledIdealWidth: CGFloat,
+        scaledMaxWidth: CGFloat
+    ) -> HelpPopoverLayout {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+
+        if isCompactWidth && isAccessibility {
+            return HelpPopoverLayout(
+                minWidth: nil,
+                idealWidth: nil,
+                maxWidth: .infinity,
+                usesCompactSheet: true
+            )
+        }
+
+        if isCompactWidth {
+            return HelpPopoverLayout(
+                minWidth: baseMinWidth,
+                idealWidth: baseIdealWidth,
+                maxWidth: baseMaxWidth,
+                usesCompactSheet: false
+            )
+        }
+
+        let safeIdeal = scaledIdealWidth.isFinite ? max(baseIdealWidth, scaledIdealWidth) : baseIdealWidth
+        let safeMax = scaledMaxWidth.isFinite ? max(baseMaxWidth, scaledMaxWidth) : baseMaxWidth
+
+        if isAccessibility {
+            let cappedMax = min(safeMax, regularAccessibilityMaxWidthCap)
+            let cappedIdeal = min(safeIdeal, cappedMax)
+            return HelpPopoverLayout(
+                minWidth: baseMinWidth,
+                idealWidth: cappedIdeal,
+                maxWidth: cappedMax,
+                usesCompactSheet: true
+            )
+        }
+
+        return HelpPopoverLayout(
+            minWidth: baseMinWidth,
+            idealWidth: min(safeIdeal, baseMaxWidth),
+            maxWidth: baseMaxWidth,
+            usesCompactSheet: false
+        )
+    }
+}
+
 /// Shared titled help-popover content used by both `MetricCard` and `InfoTipLabel`
 /// on iOS and macOS so help guidance renders consistently across platforms.
 struct HelpPopoverContent: View {
     let title: String
     let message: String
 
-    @ScaledMetric(relativeTo: .body) private var minWidth: CGFloat = 220
-    @ScaledMetric(relativeTo: .body) private var idealWidth: CGFloat = 260
-    @ScaledMetric(relativeTo: .body) private var maxWidth: CGFloat = 300
-    @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 80
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    @ScaledMetric(relativeTo: .body) private var scaledIdealWidth: CGFloat = HelpPopoverLayout.baseIdealWidth
+    @ScaledMetric(relativeTo: .body) private var scaledMaxWidth: CGFloat = HelpPopoverLayout.baseMaxWidth
     @ScaledMetric(relativeTo: .body) private var idealHeight: CGFloat = 180
     @ScaledMetric(relativeTo: .body) private var maxHeight: CGFloat = 360
 
+    private var isCompactWidth: Bool {
+        horizontalSizeClass == .compact
+    }
+
+    private var layout: HelpPopoverLayout {
+        HelpPopoverLayout.resolve(
+            dynamicTypeSize: dynamicTypeSize,
+            isCompactWidth: isCompactWidth,
+            scaledIdealWidth: scaledIdealWidth,
+            scaledMaxWidth: scaledMaxWidth
+        )
+    }
+
+    var textContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline)
+                .fontWeight(.semibold)
+                .foregroundStyle(.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+    }
+
     var body: some View {
+        let resolvedLayout = layout
+
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(message)
-                    .font(.callout)
-                    .foregroundStyle(.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            textContent
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(
-            minWidth: minWidth,
-            idealWidth: idealWidth,
-            maxWidth: maxWidth,
+            minWidth: resolvedLayout.minWidth,
+            idealWidth: resolvedLayout.idealWidth,
+            maxWidth: resolvedLayout.maxWidth,
             alignment: .leading
         )
         #if os(macOS)
-        .frame(minHeight: minHeight, idealHeight: idealHeight, maxHeight: maxHeight)
+        .frame(minHeight: 80, idealHeight: idealHeight, maxHeight: maxHeight)
         #else
-        .frame(maxHeight: maxHeight)
+        .frame(maxHeight: (isCompactWidth && resolvedLayout.usesCompactSheet) ? .infinity : maxHeight)
         #endif
         #if os(iOS)
-        .presentationCompactAdaptation(.popover)
+        .presentationCompactAdaptation(resolvedLayout.usesCompactSheet ? .sheet : .popover)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(resolvedLayout.usesCompactSheet ? .visible : .hidden)
         #endif
     }
 }
