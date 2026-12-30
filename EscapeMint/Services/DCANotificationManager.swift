@@ -262,10 +262,7 @@ final class DCANotificationManager {
             let generation = rescheduleGeneration
             await drainActiveAddTask()
             guard generation == rescheduleGeneration, !isEnabled else { return }
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
         }
     }
 
@@ -282,10 +279,7 @@ final class DCANotificationManager {
             let generation = rescheduleGeneration
             await drainActiveAddTask()
             guard generation == rescheduleGeneration, !isAuthorized else { return }
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
             return
         }
         guard refreshPendingCount else { return }
@@ -343,10 +337,10 @@ final class DCANotificationManager {
     /// calls cannot overwrite newer masked reminders or re-add removed/disabled ones.
     private var activeAddTask: Task<Set<String>, Never>?
     private var activeAddTaskGeneration = 0
-    /// Set when synchronous `cancelAll()` (or revoked authorization) runs while an
-    /// `activeAddTask` is in flight, so when that task finishes draining without a
-    /// newer generation taking over, any stale requests that landed mid-cancel are
-    /// cleared from `center`.
+    /// Set when stale in-flight writes (or unmasked requests during a lock transition)
+    /// may exist in `center`, so if the superseding/cancelling generation exits via
+    /// cancellation, disable, or authorization failure after draining under exact
+    /// ownership, `center` is immediately cleared instead of waiting for later repair.
     private var needsPostDrainClear = false
     /// Last schedule successfully applied to `center` during this session. `nil` before
     /// the first full sync, after `cancelAll()`, or after a day rollover.
@@ -415,7 +409,10 @@ final class DCANotificationManager {
     func rescheduleAll(now: Date = Date(), locked: Bool? = nil) async {
         rescheduleGeneration &+= 1
         let generation = rescheduleGeneration
-        activeAddTask?.cancel()
+        if let activeAddTask {
+            activeAddTask.cancel()
+            needsPostDrainClear = true
+        }
         // Invalidate the cached schedule before awaiting any superseded in-flight
         // mutation so a cancelled successor can never leave dirty external state
         // falsely marked clean for the next incremental reconcile.
@@ -425,23 +422,18 @@ final class DCANotificationManager {
         let isLocked = locked ?? isBiometricLockEnabled()
         if isLocked {
             clearDeliveredNotifications()
+            needsPostDrainClear = true
         }
 
         await drainActiveAddTask()
         guard generation == rescheduleGeneration else { return }
         if Task.isCancelled {
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
             return
         }
 
         guard isEnabled else {
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
             return
         }
         await checkAuthorization(refreshPendingCount: false)
@@ -449,18 +441,12 @@ final class DCANotificationManager {
         guard isAuthorized else {
             appliedSchedule = nil
             appliedScheduleDay = nil
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
             return
         }
 
         if Task.isCancelled {
-            if needsPostDrainClear {
-                needsPostDrainClear = false
-                center.removeAllPendingNotificationRequests()
-            }
+            flushPostDrainClearIfOwned(generation: generation)
             return
         }
 
@@ -474,7 +460,11 @@ final class DCANotificationManager {
             successLogVerb: "Scheduled"
         )
 
-        guard generation == rescheduleGeneration, !Task.isCancelled else { return }
+        guard generation == rescheduleGeneration else { return }
+        if Task.isCancelled {
+            clearPendingState()
+            return
+        }
         var identifiers: [String] = []
         var applied: [String: ScheduledReminder] = [:]
         identifiers.reserveCapacity(succeededIds.count)
@@ -531,7 +521,12 @@ final class DCANotificationManager {
             return
         }
 
-        guard !Task.isCancelled else { return }
+        if Task.isCancelled {
+            if isLocked {
+                clearPendingState()
+            }
+            return
+        }
         guard desiredMap != previous else { return }
 
         let removedIds = previous.keys.filter { desiredMap[$0] == nil }.sorted()
@@ -557,19 +552,45 @@ final class DCANotificationManager {
             successLogVerb: "Updated"
         )
 
-        guard generation == rescheduleGeneration, !Task.isCancelled else { return }
+        guard generation == rescheduleGeneration else { return }
+        if Task.isCancelled {
+            if isLocked {
+                clearPendingState()
+            }
+            return
+        }
+
+        var failedReplacementIds: [String] = []
         for entry in entriesToAdd {
             if succeededIds.contains(entry.identifier) {
                 nextApplied[entry.identifier] = entry
             } else {
+                // If replacing an existing pending request failed, the previous request
+                // may still survive in `center` (for example with unmasked copy or a
+                // stale date for a fund that is later closed). Explicitly remove it so
+                // `center` never diverges from `appliedSchedule`.
+                if previous[entry.identifier] != nil {
+                    failedReplacementIds.append(entry.identifier)
+                }
                 nextApplied.removeValue(forKey: entry.identifier)
             }
+        }
+        if !failedReplacementIds.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: failedReplacementIds)
         }
 
         appliedSchedule = nextApplied
         appliedScheduleDay = today
         pendingIdentifiers = desired.compactMap { nextApplied[$0.identifier] != nil ? $0.identifier : nil }
         scheduledReminderCount = pendingIdentifiers.count
+    }
+
+    private func flushPostDrainClearIfOwned(generation: Int) {
+        guard generation == rescheduleGeneration, activeAddTask == nil, needsPostDrainClear else {
+            return
+        }
+        needsPostDrainClear = false
+        clearPendingState()
     }
 
     private func drainActiveAddTask() async {
@@ -610,7 +631,7 @@ final class DCANotificationManager {
         }
         if needsPostDrainClear && generation != rescheduleGeneration && activeAddTask == nil {
             needsPostDrainClear = false
-            center.removeAllPendingNotificationRequests()
+            clearPendingState()
         }
         return succeededIds
     }

@@ -1435,8 +1435,10 @@ final class DCANotificationSchedulingTests: XCTestCase {
         await incrementalTask.value
         await cancelledRescheduleTask.value
 
-        // Center now has dirty state (B removed, A modified).
-        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-BTC"])
+        // Stale in-flight writes from the superseded incremental reconcile must be
+        // cleared immediately once the cancelled successor finishes draining.
+        XCTAssertTrue(center.addedRequests.isEmpty,
+                      "Cancelled superseding rescheduleAll must clear stale in-flight writes immediately")
 
         // Restore original A + B desired state; reconcile must not skip repair.
         box.funds[0].entries[0].date = date1
@@ -1461,5 +1463,197 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(repairedETH.trigger as? UNCalendarNotificationTrigger).dateComponents,
                        origETHComponents,
                        "ETH reminder must be re-added with its original fire date")
+    }
+
+    /// A cancelled `rescheduleAll(locked: true)` that superseded an in-flight unlocked add
+    /// must clear `center` immediately after draining so stale unmasked copy never survives.
+    func testCancelledLockSupersederClearsStaleUnmaskedRequestsImmediately() async {
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        let unlockedTask = Task { await manager.rescheduleAll(locked: false) }
+        await gate.waitUntilEntered()
+
+        center.onAdd = nil
+        let cancelledLockTask = Task { await manager.rescheduleAll(locked: true) }
+        while center.removeAllDeliveredCallCount == 0 {
+            await Task.yield()
+        }
+        cancelledLockTask.cancel()
+
+        await gate.release()
+        await unlockedTask.value
+        await cancelledLockTask.value
+
+        XCTAssertTrue(center.addedRequests.isEmpty,
+                      "Stale unmasked notification must be cleared immediately after cancelled lock superseder drains")
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+    }
+
+    /// An unauthorized `rescheduleAll(locked: true)` superseding an in-flight unlocked add
+    /// must clear `center` immediately after draining, while a cancelled lock superseder
+    /// that lost ownership to a newer generation must not wipe the newer generation's masked writes.
+    func testLockSupersederCleanupRespectsFailureAndExactOwnership() async throws {
+        // Part 1: Failed auth on lock superseder clears stale unmasked write immediately.
+        let gate1 = AsyncGate()
+        let center1 = FakeNotificationCenter()
+        center1.authorizationStatusValue = .authorized
+        center1.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate1.enter()
+            }
+        }
+
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager1 = DCANotificationManager(center: center1, isEnabled: true, fundsProvider: { [btc] })
+
+        let unlockedTask1 = Task { await manager1.rescheduleAll(locked: false) }
+        await gate1.waitUntilEntered()
+
+        center1.onAdd = nil
+        center1.authorizationStatusValue = .denied
+        let failedLockTask = Task { await manager1.rescheduleAll(locked: true) }
+        while center1.removeAllDeliveredCallCount == 0 {
+            await Task.yield()
+        }
+
+        await gate1.release()
+        await unlockedTask1.value
+        await failedLockTask.value
+
+        XCTAssertTrue(center1.addedRequests.isEmpty,
+                      "Unauthorized lock superseder must clear stale unmasked writes immediately")
+        XCTAssertTrue(manager1.scheduledIdentifiers.isEmpty)
+        XCTAssertEqual(manager1.scheduledReminderCount, 0)
+
+        // Part 2: Exact ownership — cancelled Gen 2 superseded by Gen 3 must not wipe Gen 3.
+        let gate2 = AsyncGate()
+        let center2 = FakeNotificationCenter()
+        center2.authorizationStatusValue = .authorized
+        center2.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate2.enter()
+            }
+        }
+        let manager2 = DCANotificationManager(center: center2, isEnabled: true, fundsProvider: { [btc] })
+
+        let unlockedTask2 = Task { await manager2.rescheduleAll(locked: false) }
+        await gate2.waitUntilEntered()
+
+        center2.onAdd = nil
+        let cancelledGen2 = Task { await manager2.rescheduleAll(locked: true) }
+        while center2.removeAllDeliveredCallCount < 1 {
+            await Task.yield()
+        }
+        let authoritativeGen3 = Task { await manager2.rescheduleAll(locked: true) }
+        while center2.removeAllDeliveredCallCount < 2 {
+            await Task.yield()
+        }
+        cancelledGen2.cancel()
+
+        await gate2.release()
+        await unlockedTask2.value
+        await cancelledGen2.value
+        await authoritativeGen3.value
+
+        XCTAssertEqual(center2.addedRequests.map(\.identifier), ["dca-coinbase-BTC"])
+        let req = try XCTUnwrap(center2.addedRequests.first)
+        XCTAssertEqual(req.content.title, "DCA Reminder")
+        XCTAssertEqual(req.content.body, "You have a fund due for review")
+        XCTAssertEqual(manager2.scheduledIdentifiers, ["dca-coinbase-BTC"])
+        XCTAssertEqual(manager2.scheduledReminderCount, 1)
+    }
+
+    /// When an incremental replacement `add(_:)` fails for a previously scheduled fund,
+    /// the surviving stale request must be explicitly removed from `center` immediately
+    /// so it neither leaks stale details nor survives after the fund is later closed.
+    func testFailedIncrementalReplacementRemovesStaleRequestAndDoesNotSurviveClosingFund() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now)
+        XCTAssertEqual(Set(center.addedRequests.map(\.identifier)), ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+
+        // Fail incremental replacement for BTC.
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                throw FakeNotificationCenter.AuthError()
+            }
+        }
+        box.funds[0].entries[0].date = date2
+        await manager.reconcile(now: now)
+
+        // Immediately after failure, stale BTC request must be removed from center.
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-ETH"],
+                       "Failed incremental replacement must explicitly remove previous pending request")
+        XCTAssertEqual(center.removedIdentifiers, [["dca-coinbase-BTC"]])
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+
+        // Closing BTC afterward must leave only ETH pending in center.
+        center.onAdd = nil
+        box.funds[0].config.status = .closed
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-ETH"],
+                       "Closed fund must not have a surviving stale notification after prior failed replacement")
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+    }
+
+    /// When a locked incremental replacement fails for a fund, its previous unmasked
+    /// pending request must be explicitly removed immediately so unmasked copy never survives.
+    func testFailedLockedIncrementalReplacementRemovesUnmaskedRequestImmediately() async throws {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now, locked: false)
+        XCTAssertEqual(Set(center.addedRequests.map(\.identifier)), ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                throw FakeNotificationCenter.AuthError()
+            }
+        }
+        await manager.reconcile(now: now, locked: true)
+
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-ETH"],
+                       "Failed locked replacement must remove previous unmasked BTC request immediately")
+        let remaining = try XCTUnwrap(center.addedRequests.first)
+        XCTAssertEqual(remaining.content.title, "DCA Reminder")
+        XCTAssertEqual(remaining.content.body, "You have a fund due for review")
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
     }
 }
