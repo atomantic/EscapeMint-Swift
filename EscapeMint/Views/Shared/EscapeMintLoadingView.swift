@@ -182,20 +182,40 @@ struct EscapeMintLoadingBanner: View {
 
 struct PortfolioStatusBanner: View {
     let store: FundDataStore
+    @State private var didCopyDetails = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private var isReloadBusy: Bool {
+        ICloudSyncMonitor.shared.isSyncing || store.isReloading
+    }
 
     var body: some View {
         if let error = store.readError {
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Retry") {
-                    Task { await ICloudSyncMonitor.shared.syncNow() }
+                HStack(spacing: 8) {
+                    Button("Retry") {
+                        triggerReload()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isReloadBusy)
+
+                    Button(didCopyDetails ? "Copied" : "Copy Details") {
+                        copyDetails(error)
+                    }
+                    .buttonStyle(.bordered)
+
+                    #if os(macOS)
+                    Button("Reveal Data Folder") {
+                        StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
+                    }
+                    .buttonStyle(.bordered)
+                    #endif
                 }
-                .buttonStyle(.bordered)
-                .disabled(ICloudSyncMonitor.shared.isSyncing)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .cardStyle()
         } else if !store.isLoaded {
@@ -206,8 +226,9 @@ struct PortfolioStatusBanner: View {
                 totalCount: store.funds.count
             )
         } else if store.pendingFundCount > 0 {
-            let unreadable = store.isICloud ? store.unreadableFundIds.sorted() : store.pendingFundIds.sorted()
-            let waiting = store.pendingFundCount - unreadable.count
+            let unreadableIds = store.effectiveUnreadableFundIds
+            let unreadableLabels = store.unreadableFundLabels
+            let waiting = max(0, store.pendingFundCount - unreadableIds.count)
             if waiting > 0 {
                 EscapeMintLoadingBanner(
                     message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
@@ -216,17 +237,64 @@ struct PortfolioStatusBanner: View {
                     totalCount: store.funds.count + store.pendingFundCount
                 )
             }
-            if !unreadable.isEmpty {
-                Label(
-                    "Couldn’t read \(unreadable.count) \(unreadable.count == 1 ? "fund" : "funds"). Check the fund files: \(unreadable.joined(separator: ", "))",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            if !unreadableIds.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        "Couldn’t read \(unreadableLabels.count) \(unreadableLabels.count == 1 ? "fund" : "funds"): \(unreadableLabels.joined(separator: ", ")).",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    HStack(spacing: 8) {
+                        Button("Retry") {
+                            triggerReload()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isReloadBusy)
+
+                        Button(didCopyDetails ? "Copied" : "Copy Details") {
+                            let details = StorageRecoveryGuidance.unreadableFundsDetails(
+                                fundIds: unreadableIds,
+                                labelForId: { store.readableFundLabel(for: $0) }
+                            )
+                            copyDetails(details)
+                        }
+                        .buttonStyle(.bordered)
+
+                        #if os(macOS)
+                        Button("Reveal Data Folder") {
+                            StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
+                        }
+                        .buttonStyle(.bordered)
+                        #endif
+                    }
+                }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .cardStyle()
             }
+        }
+    }
+
+    private func triggerReload() {
+        Task {
+            if store === FundDataStore.shared {
+                await ICloudSyncMonitor.shared.syncNow()
+            } else {
+                await store.reload()
+            }
+        }
+    }
+
+    private func copyDetails(_ text: String) {
+        BannerClipboard.copy(text)
+        didCopyDetails = true
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            didCopyDetails = false
         }
     }
 }

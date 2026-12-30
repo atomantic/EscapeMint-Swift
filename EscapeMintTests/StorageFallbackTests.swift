@@ -599,8 +599,15 @@ extension StorageFallbackTests {
         if let folder = folders.first(where: { $0.lastPathComponent.hasPrefix("conflict-") }) {
             XCTAssertEqual(try directoryBytes(folder.appending(path: "icloud", directoryHint: .isDirectory)), before)
             saved = await FundStore(fundsDirectory: folder.appending(path: "this-device", directoryHint: .isDirectory)).readFundById(base.id)
+            if let conflict = conflicts.first {
+                XCTAssertEqual(conflict.backupFolderURL.standardizedFileURL, folder.standardizedFileURL)
+                XCTAssertEqual(
+                    conflict.displayLabel,
+                    SyncConflictRecord.displayLabel(platform: base.platform, ticker: base.ticker)
+                )
+            }
         }
-        return (conflicts, try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
+        return (conflicts.map(\.fundId), try directoryBytes(cloud) == before, await store.readFundById(base.id), saved)
     }
 
     func testSameTradeEditedOnTwoDevicesIsNotCountedTwice() async throws {
@@ -923,13 +930,18 @@ extension StorageFallbackTests {
 
         XCTAssertEqual(inPlaceStats.fastPathSkippedFunds, 0)
         XCTAssertEqual(inPlaceStats.offActorChangeChecks, 1)
-        XCTAssertEqual(conflicts, [fund.id])
+        XCTAssertEqual(conflicts.map(\.fundId), [fund.id])
+        XCTAssertEqual(
+            conflicts.first?.displayLabel,
+            SyncConflictRecord.displayLabel(platform: fund.platform, ticker: fund.ticker)
+        )
 
         let inUse = await store.readFundById(fund.id)
         XCTAssertEqual(inUse?.entries[1].amount, 130)
 
         let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
         let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        XCTAssertEqual(conflicts.first?.backupFolderURL.standardizedFileURL, conflictFolder.standardizedFileURL)
         let savedLocal = await FundStore(
             fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
         ).readFundById(fund.id)
@@ -1011,10 +1023,12 @@ extension StorageFallbackTests {
         let inUse = await store.readFundById("new-offline")
         XCTAssertEqual(inUse?.entries.first?.value, 900)
         let conflicts = await store.takeSyncConflicts()
-        XCTAssertEqual(conflicts, ["new-offline"])
+        XCTAssertEqual(conflicts.map(\.fundId), ["new-offline"])
+        XCTAssertEqual(conflicts.first?.displayLabel, "OFFLINE (New)")
 
         let folders = try FileManager.default.contentsOfDirectory(at: store.backupsDirectory, includingPropertiesForKeys: nil)
         let conflictFolder = try XCTUnwrap(folders.first { $0.lastPathComponent.hasPrefix("conflict-") })
+        XCTAssertEqual(conflicts.first?.backupFolderURL.standardizedFileURL, conflictFolder.standardizedFileURL)
         let savedLocal = await FundStore(
             fundsDirectory: conflictFolder.appending(path: "this-device", directoryHint: .isDirectory)
         ).readFundById("new-offline")

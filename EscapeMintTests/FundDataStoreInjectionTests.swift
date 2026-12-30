@@ -469,6 +469,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var unreadableEntryIds: Set<String> = []
             var cloudEnabled = false
             var failDirectoryReads = false
+            var failConfigUpdatesOverride: Bool?
+            var failAppendEntries = false
+            var failHistoryCacheUpdates = false
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
             var events: [String] = []
@@ -552,6 +555,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func removeStoredFund(_ id: String) { lock.withLock { _ = $0.funds.removeValue(forKey: id) } }
         func setCloudEnabled(_ enabled: Bool) { lock.withLock { $0.cloudEnabled = enabled } }
         func setFailDirectoryReads(_ fail: Bool) { lock.withLock { $0.failDirectoryReads = fail } }
+        func setFailConfigUpdates(_ fail: Bool) { lock.withLock { $0.failConfigUpdatesOverride = fail } }
+        func setFailAppendEntries(_ fail: Bool) { lock.withLock { $0.failAppendEntries = fail } }
+        func setFailHistoryCacheUpdates(_ fail: Bool) { lock.withLock { $0.failHistoryCacheUpdates = fail } }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
         // iCloud lifecycle: this fake is purely local unless `cloudEnabled` is set.
@@ -575,7 +581,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             return false
         }
         func migrateToICloudIfNeeded() async throws { record("migrate") }
-        func takeSyncConflicts() async -> [String] { [] }
+        func takeSyncConflicts() async -> [SyncConflictRecord] { [] }
 
         // Reads
         nonisolated func readAllFundConfigs() -> FundConfigListing {
@@ -670,6 +676,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
             record("appendEntries")
+            if lock.withLock({ $0.failAppendEntries }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
             guard let batchPersistenceGate else {
                 lock.withLock { state in
                     state.batchAppendCallCount += 1
@@ -738,7 +747,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         @discardableResult
         func updateConfig(fundId: String, config: FundConfig) async throws -> Bool {
             if let configUpdateGate { await configUpdateGate.hold() }
-            if failConfigUpdates { throw CocoaError(.fileWriteOutOfSpace) }
+            if lock.withLock({ $0.failConfigUpdatesOverride }) ?? failConfigUpdates {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
             return lock.withLock { state in
                 state.events.append("updateConfig")
                 guard state.funds[fundId] != nil else { return false }
@@ -775,7 +786,10 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         @discardableResult
         func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool {
-            lock.withLock { state in
+            if lock.withLock({ $0.failHistoryCacheUpdates }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            return lock.withLock { state in
                 state.events.append("updateHistoryCache")
                 guard state.funds[fundId] != nil else { return false }
                 state.funds[fundId]?.config.history_cache = cache
@@ -2121,7 +2135,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             await inner.retryICloudIfNeeded(maxAttempts: maxAttempts, delay: delay)
         }
         func migrateToICloudIfNeeded() async throws { try await inner.migrateToICloudIfNeeded() }
-        func takeSyncConflicts() async -> [String] { await inner.takeSyncConflicts() }
+        func takeSyncConflicts() async -> [SyncConflictRecord] { await inner.takeSyncConflicts() }
         nonisolated func readAllFundConfigs() throws -> FundConfigListing { inner.readAllFundConfigs() }
         nonisolated func readFundEntries(id: String) -> [FundEntry]? { inner.readFundEntries(id: id) }
         nonisolated func requestPendingICloudDownloads() { inner.requestPendingICloudDownloads() }
@@ -3087,5 +3101,147 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.55)
         XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
         XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.55)
+    }
+
+    // MARK: - Unified Storage Recovery State & Retry Actions
+
+    func testSyncConflictRecordDisplayLabelAndRetentionLifecycle() {
+        XCTAssertEqual(SyncConflictRecord.displayLabel(platform: "coinbase", ticker: "btc"), "BTC (Coinbase)")
+        XCTAssertEqual(SyncConflictRecord.displayLabel(forFundId: "vanguard-brk-b"), "BRK-B (Vanguard)")
+        XCTAssertEqual(SyncConflictRecord.displayLabel(forFundId: "standalone"), "STANDALONE")
+
+        let store = FundDataStore(store: FakeFundStore(seed: []))
+        let folderA = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-aaaaaaaa", isDirectory: true)
+        let folderB = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-bbbbbbbb", isDirectory: true)
+        let conflictA = SyncConflictRecord(fundId: "coinbase-btc", displayLabel: "BTC (Coinbase)", backupFolderURL: folderA)
+        let conflictB = SyncConflictRecord(fundId: "robinhood-spy", displayLabel: "SPY (Robinhood)", backupFolderURL: folderB)
+
+        store.recordSyncConflicts([conflictA, conflictB])
+        XCTAssertEqual(store.syncConflicts, [conflictA, conflictB])
+        XCTAssertEqual(store.retainedSyncConflicts, [conflictA, conflictB])
+
+        // Acknowledging the root alert clears active alert state while retaining backup metadata for Settings.
+        store.acknowledgeSyncConflicts()
+        XCTAssertTrue(store.syncConflicts.isEmpty)
+        XCTAssertEqual(store.retainedSyncConflicts, [conflictA, conflictB])
+        XCTAssertEqual(store.allSyncConflicts, [conflictA, conflictB])
+
+        store.clearSyncConflict(id: conflictA.id)
+        XCTAssertEqual(store.allSyncConflicts, [conflictB])
+
+        store.clearAllSyncConflicts()
+        XCTAssertTrue(store.allSyncConflicts.isEmpty)
+    }
+
+    func testUpdateConfigFailureUsesPlainLanguageCopyAndRetryPersists() async throws {
+        var config = FundConfig(fund_type: .stock, status: .active)
+        config.target_apy = 0.15
+        let fund = FundData(platform: "fidelity", ticker: "spy", config: config, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failConfigUpdates: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        var updatedConfig = config
+        updatedConfig.target_apy = 0.25
+        let firstOk = await store.updateConfig(fundId: fund.id, config: updatedConfig)
+        XCTAssertFalse(firstOk)
+        let errorMessage = try XCTUnwrap(store.lastDiskWriteError)
+        XCTAssertFalse(errorMessage.contains("updating config"), "Primary message must not expose internal context")
+        XCTAssertFalse(errorMessage.contains(fund.id), "Primary message must not expose raw fund ID")
+        let details = try XCTUnwrap(store.lastDiskWriteDetails)
+        XCTAssertTrue(details.contains("updating config"))
+        XCTAssertTrue(details.contains(fund.id))
+        let retryAction = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailConfigUpdates(false)
+        await store.runDiskWriteRetry(retryAction)
+
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.25)
+    }
+
+    func testAppendEntriesRetryPersistsWithoutDuplicatingInMemoryEntries() async throws {
+        let fund = FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund])
+        fake.setFailAppendEntries(true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+        let initialCount = try XCTUnwrap(store.fund(byId: fund.id)?.entries.count)
+
+        let newEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
+        let firstOk = await store.appendEntries(writes: [(fundId: fund.id, entry: newEntry)])
+        XCTAssertFalse(firstOk)
+        XCTAssertEqual(store.fund(byId: fund.id)?.entries.count, initialCount + 1)
+        let errorMessage = try XCTUnwrap(store.lastDiskWriteError)
+        XCTAssertFalse(errorMessage.contains("saving entries"))
+        let retryAction = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailAppendEntries(false)
+        await store.runDiskWriteRetry(retryAction)
+
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(
+            store.fund(byId: fund.id)?.entries.count,
+            initialCount + 1,
+            "Retrying a failed append must not duplicate the entry already in memory"
+        )
+        XCTAssertEqual(fake.storedFund(fund.id)?.entries.count, initialCount + 1)
+    }
+
+    func testHistoryCacheFailureUsesPlainLanguageCopyAndRetryPersists() async throws {
+        let closedFund = FundData(
+            platform: "fidelity",
+            ticker: "qqq",
+            config: FundConfig(fund_type: .stock, status: .closed),
+            entries: sampleEntries()
+        )
+        let fake = FakeFundStore(seed: [closedFund])
+        fake.setFailHistoryCacheUpdates(true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+        await store.waitForHistoryCachePersistence()
+
+        let errorMessage = try XCTUnwrap(store.lastDiskWriteError)
+        XCTAssertFalse(errorMessage.contains("persisting history cache"))
+        let details = try XCTUnwrap(store.lastDiskWriteDetails)
+        XCTAssertTrue(details.contains("persisting history cache"))
+        let retryAction = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailHistoryCacheUpdates(false)
+        await store.runDiskWriteRetry(retryAction)
+
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertNotNil(fake.storedFund(closedFund.id)?.config.history_cache)
+    }
+
+    func testCashBalanceReviewWarningUsesReadableFundLabel() async throws {
+        var stockConfig = FundConfig(fund_type: .stock)
+        stockConfig.manage_cash = false
+        let stockEntry1 = FundEntry(date: "2026-01-05", value: 1000, action: .BUY, amount: 300)
+        let stockEntry2 = FundEntry(date: "2026-01-10", value: 1100, action: .HOLD)
+        let stockFund = FundData(platform: "coinbase", ticker: "btc", config: stockConfig, entries: [stockEntry1, stockEntry2])
+        let cashSeed = FundEntry(date: "2026-01-01", value: 1000, cash: 1000, action: .DEPOSIT, amount: 1000)
+        var cashFund = FundData(platform: "coinbase", ticker: "cash", config: FundConfig(fund_type: .cash), entries: [cashSeed])
+        if case .success(let pair) = buildCashSyncEntry(source: stockFund, entry: stockEntry1, cashFund: cashFund) {
+            cashFund.entries.append(pair.entry)
+        } else {
+            XCTFail("Expected automatic cash sync entry for BUY trade")
+        }
+
+        let fake = FakeFundStore(seed: [stockFund, cashFund])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // Editing the BUY amount beyond what the cash fund can cover triggers `.needsReview`.
+        var edited = stockEntry1
+        edited.amount = 1500
+        let replaced = await store.replaceEntry(fundId: stockFund.id, original: stockEntry1, index: 0, with: edited)
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        let warning = try XCTUnwrap(store.lastDiskWriteError)
+        XCTAssertTrue(warning.contains("CASH (Coinbase)"), "Expected readable fund name in warning, got: \(warning)")
+        XCTAssertFalse(warning.contains("coinbase-cash"), "Primary warning must not expose raw cashReviewFundId")
+        let details = try XCTUnwrap(store.lastDiskWriteDetails)
+        XCTAssertTrue(details.contains("coinbase-cash"), "Copy Details should retain raw fund ID")
     }
 }

@@ -167,6 +167,58 @@ struct HistoryCacheBatchResult: Sendable {
 /// store can be unit-tested against a fake instead of the real `FundStore.shared`
 /// singleton (issue #72, complements the directory-resolver seam from #47).
 ///
+/// Structured record for a fund that was edited both on this device and in iCloud
+/// when the changes could not be combined automatically.
+struct SyncConflictRecord: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let fundId: String
+    let displayLabel: String
+    let backupFolderURL: URL
+    let timestamp: Date
+
+    init(
+        id: UUID = UUID(),
+        fundId: String,
+        displayLabel: String,
+        backupFolderURL: URL,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.fundId = fundId
+        self.displayLabel = displayLabel
+        self.backupFolderURL = backupFolderURL
+        self.timestamp = timestamp
+    }
+
+    nonisolated static func displayLabel(platform: String, ticker: String) -> String {
+        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTicker.isEmpty && !cleanPlatform.isEmpty {
+            return "\(cleanTicker.uppercased()) (\(cleanPlatform.capitalized))"
+        }
+        if !cleanTicker.isEmpty {
+            return cleanTicker.uppercased()
+        }
+        if !cleanPlatform.isEmpty {
+            return cleanPlatform.capitalized
+        }
+        return "Fund"
+    }
+
+    nonisolated static func displayLabel(forFundId fundId: String) -> String {
+        let trimmed = fundId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Fund" }
+        if let dash = trimmed.firstIndex(of: "-") {
+            let platform = String(trimmed[..<dash])
+            let ticker = String(trimmed[trimmed.index(after: dash)...])
+            if !platform.isEmpty && !ticker.isEmpty {
+                return displayLabel(platform: platform, ticker: ticker)
+            }
+        }
+        return trimmed.uppercased()
+    }
+}
+
 /// Covers exactly the members `FundDataStore` invokes: the iCloud lifecycle, the
 /// load/reload reads, and every mutation it persists. `nonisolated` members mirror
 /// `FundStore`'s nonisolated declarations so they can be called from the detached
@@ -184,7 +236,7 @@ protocol FundStoreProtocol: Sendable {
     func migrateToICloudIfNeeded() async throws
     /// Funds changed both on this device and in iCloud that the migration couldn't combine.
     /// iCloud's version is in use and both are saved in Backups. Clears the list.
-    func takeSyncConflicts() async -> [String]
+    func takeSyncConflicts() async -> [SyncConflictRecord]
 
     nonisolated func readAllFundConfigs() throws -> FundConfigListing
     /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
@@ -780,7 +832,7 @@ actor FundStore {
 
     // MARK: - Local Copy and iCloud
 
-    private var syncConflicts: [String] = []
+    private var syncConflicts: [SyncConflictRecord] = []
 
     /// Instrumentation counters for the most recent `migrateToICloudIfNeeded()` run,
     /// exposed internally so unit tests can assert steady-state zero-read behavior.
@@ -1746,7 +1798,8 @@ actor FundStore {
     }
 
     private func saveConflict(id: String, local: FundFiles, cloud: FundFiles) throws {
-        let stamp = Self.backupDateFormatter.string(from: Date())
+        let timestamp = Date()
+        let stamp = Self.backupDateFormatter.string(from: timestamp)
         let folder = backupsDirectory.appending(path: "conflict-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         for (name, files) in [("this-device", local), ("icloud", cloud)] {
             let directory = folder.appending(path: name, directoryHint: .isDirectory)
@@ -1757,11 +1810,28 @@ actor FundStore {
                 applyCompleteProtection(to: copy)
             }
         }
-        syncConflicts.append(id)
+        let displayLabel = conflictDisplayLabel(id: id, local: local, cloud: cloud)
+        syncConflicts.append(SyncConflictRecord(
+            fundId: id,
+            displayLabel: displayLabel,
+            backupFolderURL: folder,
+            timestamp: timestamp
+        ))
         Self.logger.warning("☁️ fund changed on two devices, kept iCloud's version: \(id, privacy: .private)")
     }
 
-    func takeSyncConflicts() -> [String] {
+    private func conflictDisplayLabel(id: String, local: FundFiles, cloud: FundFiles) -> String {
+        for url in [cloud.config, local.config] {
+            if let config = decodeJSONFile(url, as: FundConfig.self),
+               let platform = config.platform,
+               let ticker = config.ticker {
+                return SyncConflictRecord.displayLabel(platform: platform, ticker: ticker)
+            }
+        }
+        return SyncConflictRecord.displayLabel(forFundId: id)
+    }
+
+    func takeSyncConflicts() -> [SyncConflictRecord] {
         defer { syncConflicts = [] }
         return syncConflicts
     }

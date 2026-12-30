@@ -1177,4 +1177,63 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(dismissCount, 1)
         XCTAssertNil(coordinator.activeBanner)
     }
+
+    func testReconcileDiskWriteBannerWiresRetryAndDiagnosticCopyDetails() async throws {
+        let coordinator = BannerCoordinator()
+        var retryInvocations = 0
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteError = "Couldn't save your fund settings. Changes may be lost on next launch."
+        store.lastDiskWriteDetails = "Couldn't save your fund settings.\nOperation: updating config\nFunds: coinbase-btc"
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = {
+            retryInvocations += 1
+        }
+
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+
+        let banner = try XCTUnwrap(coordinator.activeBanner)
+        XCTAssertEqual(banner.message, store.lastDiskWriteError)
+        XCTAssertEqual(banner.copyText, store.lastDiskWriteDetails)
+        XCTAssertEqual(banner.copyLabel, "Copy Details")
+        XCTAssertEqual(banner.retryLabel, "Retry Save")
+        let onRetry = try XCTUnwrap(banner.onRetry)
+
+        // Simulate BannerCardView order: onDismiss runs before onRetry.
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        onRetry()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(retryInvocations, 1)
+    }
+
+    func testSyncConflictAlertMessageAndRecoveryGuidanceHelpers() {
+        let urlA = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-11111111", isDirectory: true)
+        let urlB = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-22222222", isDirectory: true)
+        let conflicts = [
+            SyncConflictRecord(fundId: "coinbase-btc", displayLabel: "BTC (Coinbase)", backupFolderURL: urlA),
+            SyncConflictRecord(fundId: "robinhood-spy", displayLabel: "SPY (Robinhood)", backupFolderURL: urlB),
+        ]
+
+        let guidance = StorageRecoveryGuidance.backupsLocationDescription
+        let message = ContentView.syncConflictAlertMessage(for: conflicts, backupsLocation: guidance)
+        XCTAssertTrue(message.contains("BTC (Coinbase), SPY (Robinhood)"))
+        XCTAssertTrue(message.contains(guidance))
+        XCTAssertFalse(message.contains("coinbase-btc"))
+        XCTAssertFalse(message.contains("robinhood-spy"))
+
+        let paths = StorageRecoveryGuidance.conflictBackupPaths(for: conflicts)
+        XCTAssertTrue(paths.contains(urlA.path(percentEncoded: false)))
+        XCTAssertTrue(paths.contains(urlB.path(percentEncoded: false)))
+
+        let unreadableDetails = StorageRecoveryGuidance.unreadableFundsDetails(
+            fundIds: ["coinbase-btc"],
+            labelForId: { SyncConflictRecord.displayLabel(forFundId: $0) }
+        )
+        XCTAssertTrue(unreadableDetails.contains("BTC (Coinbase)"))
+        XCTAssertTrue(unreadableDetails.contains("coinbase-btc.json"))
+        XCTAssertTrue(unreadableDetails.contains("coinbase-btc.tsv"))
+    }
 }

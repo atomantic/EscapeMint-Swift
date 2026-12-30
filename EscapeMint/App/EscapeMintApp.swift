@@ -470,16 +470,37 @@ struct ContentView: View {
             "Changed on Two Devices",
             isPresented: Binding(
                 get: { !store.syncConflicts.isEmpty && !isLocked },
-                set: { if !$0 && !isLocked { store.syncConflicts = [] } }
+                set: { if !$0 && !isLocked { store.acknowledgeSyncConflicts() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            #if os(macOS)
+            Button("Reveal in Finder") {
+                let urls = store.syncConflicts.map(\.backupFolderURL)
+                StorageRecoveryGuidance.revealInFinder(urls)
+                store.acknowledgeSyncConflicts()
+            }
+            #else
+            Button("Copy Folder Path") {
+                let paths = StorageRecoveryGuidance.conflictBackupPaths(for: store.syncConflicts)
+                if !paths.isEmpty {
+                    BannerClipboard.copy(paths)
+                    bannerCoordinator.present(
+                        "Copied conflict backup folder path",
+                        severity: .info,
+                        sourceID: RootBannerSource.manualSync.rawValue
+                    )
+                }
+                store.acknowledgeSyncConflicts()
+            }
+            #endif
+            Button("OK", role: .cancel) {
+                store.acknowledgeSyncConflicts()
+            }
         } message: {
-            Text("""
-            \(store.syncConflicts.joined(separator: ", ")) changed here and on another device, and the \
-            changes couldn't be combined. iCloud's version is in use. Both versions are saved in the \
-            Backups folder, in folders starting with "conflict". Check these funds and add anything missing.
-            """)
+            Text(Self.syncConflictAlertMessage(
+                for: store.syncConflicts,
+                backupsLocation: StorageRecoveryGuidance.backupsLocationDescription
+            ))
         }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let fundId = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
@@ -523,7 +544,13 @@ struct ContentView: View {
         }
         .portfolioImportPresenter(coordinator: importCoordinator, showToast: false)
         .onChange(
-            of: DiskWriteBannerState(message: store.lastDiskWriteError, severity: store.lastDiskWriteSeverity),
+            of: DiskWriteBannerState(
+                message: store.lastDiskWriteError,
+                details: store.lastDiskWriteDetails,
+                severity: store.lastDiskWriteSeverity,
+                hasRetry: store.hasDiskWriteRetryAction,
+                revision: store.diskWriteErrorRevision
+            ),
             initial: true
         ) { _, _ in
             Self.reconcileDiskWriteBanner(coordinator: bannerCoordinator, store: store)
@@ -682,7 +709,23 @@ struct ContentView: View {
 
     private struct DiskWriteBannerState: Equatable {
         let message: String?
+        let details: String?
         let severity: BannerSeverity
+        let hasRetry: Bool
+        let revision: Int
+    }
+
+    nonisolated static func syncConflictAlertMessage(
+        for conflicts: [SyncConflictRecord],
+        backupsLocation: String
+    ) -> String {
+        let names = conflicts.map(\.displayLabel).joined(separator: ", ")
+        return """
+        \(names) changed here and on another device, and the \
+        changes couldn't be combined. iCloud's version is in use. Both versions are saved in \
+        \(backupsLocation), in folders starting with "conflict". You can also review these \
+        conflict backups anytime in Settings under Storage.
+        """
     }
 
     nonisolated static func manualSyncBannerSeverity(
@@ -704,16 +747,28 @@ struct ContentView: View {
             return
         }
         let severity = store.lastDiskWriteSeverity
+        let details = store.lastDiskWriteDetails ?? error
+        let retryLabel = store.lastDiskWriteRetryLabel
+        let retryAction = store.lastDiskWriteRetryAction
+        var onRetry: (@MainActor () -> Void)?
+        if let retryAction {
+            onRetry = {
+                Task { @MainActor in
+                    await store.runDiskWriteRetry(retryAction)
+                }
+            }
+        }
         coordinator.present(
             error,
             severity: severity,
             sourceID: RootBannerSource.diskWrite.rawValue,
-            copyText: error,
+            copyText: details,
             copyLabel: "Copy Details",
+            retryLabel: retryLabel,
+            onRetry: onRetry,
             onDismiss: {
                 if store.lastDiskWriteError == error && store.lastDiskWriteSeverity == severity {
-                    store.lastDiskWriteError = nil
-                    store.lastDiskWriteSeverity = .error
+                    store.clearDiskWriteError()
                 }
             }
         )
