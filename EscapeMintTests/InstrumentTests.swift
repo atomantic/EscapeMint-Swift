@@ -1,5 +1,34 @@
 import XCTest
+import Observation
 @testable import EscapeMint
+
+private final class CursorReadCounter {
+    var dateReads = 0
+}
+
+private struct CountingCursorPoint: DateIdentifiable {
+    let id: Int
+    private let rawDate: String
+    let dateValue: Date
+    let counter: CursorReadCounter
+
+    init(id: Int, date: String, dateValue: Date, counter: CursorReadCounter) {
+        self.id = id
+        self.rawDate = date
+        self.dateValue = dateValue
+        self.counter = counter
+    }
+
+    var date: String {
+        counter.dateReads += 1
+        return rawDate
+    }
+}
+
+@MainActor
+private final class CursorObservationCounter {
+    var count = 0
+}
 
 final class InstrumentTests: XCTestCase {
     func testIntervalCapsAtDeadlineWithoutInventingFutureProgress() throws {
@@ -66,5 +95,159 @@ final class InstrumentTests: XCTestCase {
         XCTAssertEqual(cursor.matchingIndex(in: points), points.count - 1)
         cursor.update(nil, from: b)
         XCTAssertNil(cursor.matchingIndex(in: points))
+    }
+
+    @MainActor
+    func testCursorUpdateSuppressesNoOpObservationNotifications() {
+        let cursor = ChartCursor()
+        let sourceA = UUID()
+        let sourceB = UUID()
+
+        func observeDateChange(_ action: () -> Void) -> Int {
+            let counter = CursorObservationCounter()
+            withObservationTracking {
+                _ = cursor.date
+            } onChange: {
+                MainActor.assumeIsolated {
+                    counter.count += 1
+                }
+            }
+            action()
+            return counter.count
+        }
+
+        // First write transitions nil -> date and notifies observers once.
+        XCTAssertEqual(observeDateChange { cursor.update("2025-01-10", from: sourceA) }, 1)
+
+        // Repeated writes with identical (date, source) must emit zero notifications.
+        XCTAssertEqual(observeDateChange {
+            for _ in 0..<10 {
+                cursor.update("2025-01-10", from: sourceA)
+            }
+        }, 0)
+
+        // Ownership transfer with the same date must not emit a spurious date notification,
+        // while still transferring clear authority to sourceB.
+        XCTAssertEqual(observeDateChange { cursor.update("2025-01-10", from: sourceB) }, 0)
+        XCTAssertEqual(observeDateChange { cursor.update(nil, from: sourceA) }, 0)
+        XCTAssertEqual(cursor.date, "2025-01-10")
+
+        // Owner clearing the cursor transitions date -> nil and notifies once.
+        XCTAssertEqual(observeDateChange { cursor.update(nil, from: sourceB) }, 1)
+        XCTAssertNil(cursor.date)
+
+        // Clearing an already-nil cursor emits zero notifications.
+        XCTAssertEqual(observeDateChange { cursor.update(nil, from: sourceB) }, 0)
+    }
+
+    func testCursorMatchingIndexParityDuplicatesAndUnsortedFallback() {
+        let cursor = ChartCursor()
+        let source = UUID()
+
+        // Empty and single-element series
+        let empty: [APYPoint] = []
+        cursor.update("2025-01-01", from: source)
+        XCTAssertNil(cursor.matchingIndex(in: empty))
+
+        let single = [APYPoint(id: "1", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1)]
+        XCTAssertEqual(cursor.matchingIndex(in: single), 0)
+        cursor.update("2025-01-02", from: source)
+        XCTAssertNil(cursor.matchingIndex(in: single))
+
+        // Sorted series with duplicates: must return the first matching index
+        let sortedWithDuplicates = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-05", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "2", date: "2025-01-05", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-05", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "4", date: "2025-01-10", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "5", date: "2025-01-20", realizedAPY: 0.5, liquidAPY: 0.5),
+            APYPoint(id: "6", date: "2025-01-20", realizedAPY: 0.6, liquidAPY: 0.6),
+        ]
+        for query in ["2024-12-31", "2025-01-01", "2025-01-03", "2025-01-05", "2025-01-10", "2025-01-20", "2025-12-31"] {
+            cursor.update(query, from: source)
+            XCTAssertEqual(
+                cursor.matchingIndex(in: sortedWithDuplicates),
+                sortedWithDuplicates.firstIndex { $0.date == query },
+                "Mismatch for sorted query \(query)"
+            )
+        }
+
+        // Unsorted (reversed) series must fall back safely to linear scan
+        let reversed = Array(sortedWithDuplicates.reversed())
+        for query in ["2025-01-01", "2025-01-05", "2025-01-10", "2025-01-20", "2025-01-15"] {
+            cursor.update(query, from: source)
+            XCTAssertEqual(
+                cursor.matchingIndex(in: reversed),
+                reversed.firstIndex { $0.date == query },
+                "Mismatch for reversed query \(query)"
+            )
+        }
+    }
+
+    func testCursorMatchingIndexUsesLogarithmicLookups() {
+        let counter = CursorReadCounter()
+        let start = parseISODate("2020-01-01")
+        let count = 2_048
+        let entries: [CountingCursorPoint] = (0..<count).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return CountingCursorPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
+        }
+
+        let cursor = ChartCursor()
+        let source = UUID()
+        let targetIndices = [0, 1, count / 2, count - 2, count - 1]
+        for expected in targetIndices {
+            let targetDate = formatISODate(start.addingTimeInterval(Double(expected) * 86_400))
+            cursor.update(targetDate, from: source)
+            counter.dateReads = 0
+            XCTAssertEqual(cursor.matchingIndex(in: entries), expected)
+            XCTAssertLessThan(
+                counter.dateReads,
+                40,
+                "Expected O(log N) lookup for index \(expected) in \(count) entries, got \(counter.dateReads) reads"
+            )
+        }
+
+        // Missing date inside range must also finish in O(log N) without linear fallback
+        cursor.update("2022-06-15T12:00:00", from: source)
+        counter.dateReads = 0
+        XCTAssertNil(cursor.matchingIndex(in: entries))
+        XCTAssertLessThan(counter.dateReads, 40)
+    }
+
+    func testCursorMatchingIndexBenchmark() {
+        let start = parseISODate("2015-01-01")
+        let count = 4_096
+        let entries: [APYPoint] = (0..<count).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return APYPoint(id: "\(idx)", date: formatISODate(date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
+        }
+        let queries = stride(from: 0, to: count, by: 4).map { entries[$0].date }
+        let cursor = ChartCursor()
+        let source = UUID()
+        let clock = ContinuousClock()
+
+        var linearSum = 0
+        let linearDuration = clock.measure {
+            for query in queries {
+                if let idx = entries.firstIndex(where: { $0.date == query }) {
+                    linearSum += idx
+                }
+            }
+        }
+
+        var binarySum = 0
+        let binaryDuration = clock.measure {
+            for query in queries {
+                cursor.update(query, from: source)
+                if let idx = cursor.matchingIndex(in: entries) {
+                    binarySum += idx
+                }
+            }
+        }
+
+        XCTAssertEqual(binarySum, linearSum)
+        XCTAssertLessThan(binaryDuration, linearDuration)
     }
 }
