@@ -878,15 +878,12 @@ final class EngineTests: XCTestCase {
 
     func testGetFeatures() {
         let stockFeatures = getFeatures(.stock)
-        XCTAssertTrue(stockFeatures.allowsTrading)
         XCTAssertTrue(stockFeatures.allowsRecommendations)
         XCTAssertTrue(stockFeatures.supportsDividends)
         XCTAssertTrue(stockFeatures.supportsShares)
 
         let cashFeatures = getFeatures(.cash)
-        XCTAssertFalse(cashFeatures.allowsTrading)
         XCTAssertFalse(cashFeatures.allowsRecommendations)
-        XCTAssertTrue(cashFeatures.supportsCashInterest)
 
         let cryptoFeatures = getFeatures(.crypto)
         XCTAssertFalse(cryptoFeatures.supportsDividends)

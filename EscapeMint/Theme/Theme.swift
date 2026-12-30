@@ -116,6 +116,18 @@ extension Color {
         darkHighContrast: Color(red: 165/255, green: 180/255, blue: 252/255)  // #A5B4FC (indigo-300)
     )
 
+    /// Subtle opacity for decorative chart area fills so overlapping areas do not
+    /// occlude each other and overlaid non-color `LineMark` strokes retain >= 3.0:1
+    /// contrast against the composited fill across Light, Dark, and Increase Contrast modes.
+    static let chartAreaFillOpacity: Double = 0.14
+
+    // Decorative translucent chart area fill tokens pairing with full-contrast,
+    // pattern-differentiated `LineMark` strokes (`ChartSeriesStyle`).
+    static let chartMintAreaFill = Color.mint.opacity(chartAreaFillOpacity)
+    static let chartPurpleAreaFill = Color.chartPurple.opacity(chartAreaFillOpacity)
+    static let chartGreenAreaFill = Color.chartGreen.opacity(chartAreaFillOpacity)
+    static let chartRedAreaFill = Color.chartRed.opacity(chartAreaFillOpacity)
+
     // Semantic banner backgrounds (all >= 5.0:1 contrast with white text in light & dark modes)
     static let bannerSuccess = Color(
         light: Color(red: 4/255, green: 120/255, blue: 87/255),     // emerald-700
@@ -265,6 +277,10 @@ extension ShapeStyle where Self == Color {
     static var chartRed: Color { Color.chartRed }
     static var chartBrown: Color { Color.chartBrown }
     static var chartIndigo: Color { Color.chartIndigo }
+    static var chartMintAreaFill: Color { Color.chartMintAreaFill }
+    static var chartPurpleAreaFill: Color { Color.chartPurpleAreaFill }
+    static var chartGreenAreaFill: Color { Color.chartGreenAreaFill }
+    static var chartRedAreaFill: Color { Color.chartRedAreaFill }
 
     // Semantic banners
     static var bannerSuccess: Color { Color.bannerSuccess }
@@ -665,6 +681,7 @@ enum BadgeTone: CaseIterable, Sendable {
     case warning
     case destructive
     case info
+    case caution
     case neutralAction
 
     var foreground: Color {
@@ -673,6 +690,7 @@ enum BadgeTone: CaseIterable, Sendable {
         case .warning: return .warningText
         case .destructive: return .destructiveText
         case .info: return .infoText
+        case .caution: return .cautionText
         case .neutralAction: return .onAccentFill
         }
     }
@@ -683,7 +701,18 @@ enum BadgeTone: CaseIterable, Sendable {
         case .warning: return .warningBadgeFill
         case .destructive: return .destructiveBadgeFill
         case .info: return .infoBadgeFill
+        case .caution: return .cautionBadgeFill
         case .neutralAction: return .neutralActionFill
+        }
+    }
+
+    /// Semantic opaque badge tone for each `FundCategory` (WCAG 2.2 SC 1.4.3).
+    static func forCategory(_ category: FundCategory) -> BadgeTone {
+        switch category {
+        case .liquidity: return .info
+        case .yield: return .mint
+        case .sov: return .caution
+        case .volatility: return .destructive
         }
     }
 }
