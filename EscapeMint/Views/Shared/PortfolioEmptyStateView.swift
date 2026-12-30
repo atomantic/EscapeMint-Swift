@@ -62,7 +62,7 @@ struct PortfolioActionCard: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain) // Full-surface EmptyStateActionCard button
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
         .disabled(isLoading)
     }
 }

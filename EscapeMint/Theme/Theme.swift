@@ -535,12 +535,31 @@ extension View {
     }
 }
 
+// The ring publishes its target opacity from the actual styled view. An
+// ancestor can observe this presentation without adding a second focus target.
+struct AccessiblePlainFocusRingOpacityKey: PreferenceKey {
+    nonisolated static let defaultValue: Double = 0
+
+    nonisolated static func reduce(value: inout Double, nextValue: () -> Double) {
+        value = max(value, nextValue())
+    }
+}
+
 /// Plain button style that enforces WCAG 2.2 SC 2.5.8 / Apple HIG minimum
 /// interactive target dimensions (`Layout.minAccessibleTargetSize`) and a
 /// rectangular hit-testing shape without adding bordered chrome, while
-/// preserving pressed and disabled visual feedback.
+/// preserving pressed and disabled visual feedback and rendering a high-contrast
+/// 2pt keyboard focus ring (WCAG 2.2 SC 2.4.7 / Technique G195).
 struct AccessiblePlainButtonStyle: ButtonStyle {
     var alignment: Alignment = .center
+    var enforceMinTarget: Bool = true
+    var focusRingCornerRadius: CGFloat = 6
+    /// Some macOS controls have an outer interaction focus surface. Their
+    /// native Button label's isFocused environment does not inherit that focus.
+    var isExternallyFocused: Bool = false
+
+    /// Stroke width for the keyboard focus ring (WCAG 2.2 SC 2.4.7 / Technique G195).
+    nonisolated static let focusRingLineWidth: CGFloat = 2
 
     /// Label opacity for a given enabled/pressed state.
     /// Keeps full emphasis at rest, dims during press, and dims further when
@@ -553,22 +572,51 @@ struct AccessiblePlainButtonStyle: ButtonStyle {
         return isPressed ? 0.55 : 1.0
     }
 
+    /// Focus ring opacity for a given focus and enabled state.
+    /// Displays the focus ring only when the control is both enabled and keyboard-focused.
+    nonisolated static func focusRingOpacity(isFocused: Bool, isEnabled: Bool) -> Double {
+        (isFocused && isEnabled) ? 1.0 : 0.0
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         BodyView(
             label: configuration.label,
             isPressed: configuration.isPressed,
-            alignment: alignment
+            alignment: alignment,
+            enforceMinTarget: enforceMinTarget,
+            focusRingCornerRadius: focusRingCornerRadius,
+            isExternallyFocused: isExternallyFocused
         )
     }
 
     struct BodyView<Label: View>: View {
         @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.isFocused) private var isFocused
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         let label: Label
         let isPressed: Bool
         let alignment: Alignment
+        let enforceMinTarget: Bool
+        let focusRingCornerRadius: CGFloat
+        let isExternallyFocused: Bool
 
-        var body: some View {
+        init(
+            label: Label,
+            isPressed: Bool,
+            alignment: Alignment,
+            enforceMinTarget: Bool = true,
+            focusRingCornerRadius: CGFloat = 6,
+            isExternallyFocused: Bool = false
+        ) {
+            self.label = label
+            self.isPressed = isPressed
+            self.alignment = alignment
+            self.enforceMinTarget = enforceMinTarget
+            self.focusRingCornerRadius = focusRingCornerRadius
+            self.isExternallyFocused = isExternallyFocused
+        }
+
+        private var styledLabel: some View {
             label
                 .opacity(
                     AccessiblePlainButtonStyle.labelOpacity(
@@ -576,8 +624,32 @@ struct AccessiblePlainButtonStyle: ButtonStyle {
                         isPressed: isPressed
                     )
                 )
-                .minAccessibleTarget(alignment: alignment)
+        }
+
+        @ViewBuilder
+        private var targetLabel: some View {
+            if enforceMinTarget {
+                styledLabel.minAccessibleTarget(alignment: alignment)
+            } else {
+                styledLabel.contentShape(Rectangle())
+            }
+        }
+
+        var body: some View {
+            let ringOpacity = AccessiblePlainButtonStyle.focusRingOpacity(
+                isFocused: isFocused || isExternallyFocused,
+                isEnabled: isEnabled
+            )
+            targetLabel
+                .overlay {
+                    RoundedRectangle(cornerRadius: focusRingCornerRadius)
+                        .strokeBorder(Color.mint, lineWidth: AccessiblePlainButtonStyle.focusRingLineWidth)
+                        .opacity(ringOpacity)
+                        .preference(key: AccessiblePlainFocusRingOpacityKey.self, value: ringOpacity)
+                        .allowsHitTesting(false)
+                }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isPressed)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: ringOpacity)
         }
     }
 }
@@ -588,9 +660,20 @@ extension ButtonStyle where Self == AccessiblePlainButtonStyle {
         AccessiblePlainButtonStyle()
     }
 
-    /// Plain button style enforcing `Layout.minAccessibleTargetSize` with custom alignment.
-    static func accessiblePlain(alignment: Alignment = .center) -> AccessiblePlainButtonStyle {
-        AccessiblePlainButtonStyle(alignment: alignment)
+    /// Plain button style with configurable alignment, minimum target enforcement,
+    /// and focus ring corner radius.
+    static func accessiblePlain(
+        alignment: Alignment = .center,
+        enforceMinTarget: Bool = true,
+        focusRingCornerRadius: CGFloat = 6,
+        isExternallyFocused: Bool = false
+    ) -> AccessiblePlainButtonStyle {
+        AccessiblePlainButtonStyle(
+            alignment: alignment,
+            enforceMinTarget: enforceMinTarget,
+            focusRingCornerRadius: focusRingCornerRadius,
+            isExternallyFocused: isExternallyFocused
+        )
     }
 }
 

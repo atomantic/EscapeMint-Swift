@@ -2,36 +2,51 @@ import SwiftUI
 
 #if os(macOS)
 /// Capture the target at open time so an incoming deep link cannot redirect a save.
-enum FundEditor {
+enum FundEditor: Identifiable {
     case fund(FundData)
     case entry(FundData, FundEntry, Int)
 
-    static let backdropOpacity: Double = 0.28
+    static let sheetMinWidth: CGFloat = 480
+    static let sheetIdealWidth: CGFloat = 560
+    static let sheetMinHeight: CGFloat = 520
+    static let sheetIdealHeight: CGFloat = 620
 
-    static func width(in available: CGFloat) -> CGFloat {
-        min(available, max(480, min(680, available * 0.46)))
+    var id: String {
+        switch self {
+        case .fund(let fund):
+            "fund:\(fund.id)"
+        case .entry(let fund, let entry, let index):
+            "entry:\(fund.id):\(index):\(entry.id)"
+        }
     }
 
     @MainActor @ViewBuilder
     var panel: some View {
-        switch self {
-        case .fund(let fund):
-            EditFundView(fund: fund, onSaved: { id in
-                if id != fund.id { NotificationCenter.default.postSelectFund(id: id) }
-            }, onDeleted: {
-                NotificationCenter.default.postSelectDashboard()
-            })
-        case .entry(let fund, let entry, let index):
-            EditEntryView(entry: entry, entryIndex: index, fundId: fund.id,
-                          fundType: fund.config.fund_type ?? .stock, fundConfig: fund.config,
-                          existingEntries: fund.entries) {}
+        Group {
+            switch self {
+            case .fund(let fund):
+                EditFundView(fund: fund, onSaved: { id in
+                    if id != fund.id { NotificationCenter.default.postSelectFund(id: id) }
+                }, onDeleted: {
+                    NotificationCenter.default.postSelectDashboard()
+                })
+            case .entry(let fund, let entry, let index):
+                EditEntryView(entry: entry, entryIndex: index, fundId: fund.id,
+                              fundType: fund.config.fund_type ?? .stock, fundConfig: fund.config,
+                              existingEntries: fund.entries) {}
+            }
         }
+        .frame(
+            minWidth: Self.sheetMinWidth,
+            idealWidth: Self.sheetIdealWidth,
+            minHeight: Self.sheetMinHeight,
+            idealHeight: Self.sheetIdealHeight
+        )
     }
 }
 
 extension EnvironmentValues {
     @Entry var fundEditor: Binding<FundEditor?> = .constant(nil)
-    @Entry var fundEditorCancelRequestCount = 0
 }
 
 private struct FundEditorActiveFocusedKey: FocusedValueKey {
@@ -47,48 +62,12 @@ extension FocusedValues {
 
 /// Present above the split view so sidebar navigation can't silently discard a draft.
 struct FundEditorOverlay: ViewModifier {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var editor: FundEditor?
-    @State private var cancelRequestCount = 0
 
     func body(content: Content) -> some View {
         content
-            .disabled(editor != nil)
-            .accessibilityHidden(editor != nil)
-            .overlay {
-                GeometryReader { proxy in
-                    ZStack(alignment: .trailing) {
-                        if editor != nil {
-                            Color.black.opacity(FundEditor.backdropOpacity)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    cancelRequestCount += 1
-                                }
-                                .accessibilityLabel("Dismiss editor")
-                                .accessibilityAddTraits(.isButton)
-                                .accessibilityAction {
-                                    cancelRequestCount += 1
-                                }
-                                .transition(.opacity)
-                                .zIndex(0)
-                        }
-                        if let editor {
-                            editor.panel
-                                .environment(\.fundEditorCancelRequestCount, cancelRequestCount)
-                                .frame(width: FundEditor.width(in: proxy.size.width), height: proxy.size.height)
-                                .background(.regularMaterial)
-                                .overlay(alignment: .leading) { Rectangle().fill(.separator).frame(width: 1) }
-                                .shadow(color: .black.opacity(0.16), radius: 16, x: -4)
-                                .accessibilityAddTraits(.isModal)
-                                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                                .zIndex(1)
-                        }
-                    }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .trailing)
-                }
-                .clipped()
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: editor != nil)
+            .sheet(item: $editor) { activeEditor in
+                activeEditor.panel
             }
             .environment(\.fundEditor, $editor)
     }
@@ -103,7 +82,6 @@ struct FundEditorForm<Content: View>: View {
     let saveDisabledReason: String?
     @State private var showDiscardConfirm = false
     #if os(macOS)
-    @Environment(\.fundEditorCancelRequestCount) private var cancelRequestCount
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
     private var dismiss = DismissFundEditor()
@@ -123,15 +101,12 @@ struct FundEditorForm<Content: View>: View {
     }
 
     var body: some View {
-        #if os(macOS)
-        layout
-            .formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm, onDiscard: { dismiss() })
-            .onChange(of: cancelRequestCount) { _, _ in
-                cancel()
-            }
-        #else
-        layout.formSheetGuard(isDirty: isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm, onDiscard: { dismiss() })
-        #endif
+        layout.formSheetGuard(
+            isDirty: isDirty,
+            isSaving: isSaving,
+            showDiscardConfirm: $showDiscardConfirm,
+            onDiscard: { dismiss() }
+        )
     }
 
     @ViewBuilder
@@ -187,17 +162,9 @@ struct FundEditorForm<Content: View>: View {
 }
 
 struct DismissFundEditor: DynamicProperty {
-    #if os(macOS)
-    @Environment(\.fundEditor) private var editor
-    #else
     @Environment(\.dismiss) private var dismiss
-    #endif
 
     @MainActor func callAsFunction() {
-        #if os(macOS)
-        editor.wrappedValue = nil
-        #else
         dismiss()
-        #endif
     }
 }

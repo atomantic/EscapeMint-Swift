@@ -160,7 +160,7 @@ struct InfoTipLabel: View {
                     .foregroundStyle(.textMuted)
                     .minAccessibleTarget()
             }
-            .buttonStyle(.plain) // .minAccessibleTarget() applied
+            .buttonStyle(.accessiblePlain(enforceMinTarget: false))
             .accessibilityLabel("More information about \(label)")
             .accessibilityHint("Shows help for \(label)")
             #if os(macOS)

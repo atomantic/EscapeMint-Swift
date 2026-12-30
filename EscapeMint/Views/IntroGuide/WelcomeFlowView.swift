@@ -255,7 +255,7 @@ struct WelcomeFlowView: View {
                 .padding(12)
                 .cardStyle(borderColor: Color.mint.opacity(0.3))
             }
-            .buttonStyle(.plain) // Full-surface Strategy Guide card button
+            .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
         }
     }
 

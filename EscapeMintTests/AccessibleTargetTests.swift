@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+import Observation
+#endif
 import SwiftUI
 import XCTest
 @testable import EscapeMint
@@ -63,8 +67,154 @@ final class AccessibleTargetTests: XCTestCase {
         )
         XCTAssertFalse(restBody.isPressed)
         XCTAssertEqual(restBody.alignment, .center)
+        XCTAssertTrue(restBody.enforceMinTarget)
+        XCTAssertEqual(restBody.focusRingCornerRadius, 6)
         XCTAssertTrue(pressedBody.isPressed)
         XCTAssertEqual(pressedBody.alignment, .leading)
+    }
+
+    @MainActor
+    func testAccessiblePlainButtonStyleFocusRingConfigurationAndOpacity() {
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingLineWidth, 2)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: true, isEnabled: true), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: false, isEnabled: true), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: true, isEnabled: false), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: false, isEnabled: false), 0.0, accuracy: 0.0001)
+
+        let cardStyle = AccessiblePlainButtonStyle.accessiblePlain(
+            alignment: .leading,
+            enforceMinTarget: false,
+            focusRingCornerRadius: 12
+        )
+        XCTAssertEqual(cardStyle.alignment, .leading)
+        XCTAssertFalse(cardStyle.enforceMinTarget)
+        XCTAssertEqual(cardStyle.focusRingCornerRadius, 12)
+
+        let cardBody = AccessiblePlainButtonStyle.BodyView(
+            label: Text("Card"),
+            isPressed: false,
+            alignment: cardStyle.alignment,
+            enforceMinTarget: cardStyle.enforceMinTarget,
+            focusRingCornerRadius: cardStyle.focusRingCornerRadius
+        )
+        XCTAssertFalse(cardBody.enforceMinTarget)
+        XCTAssertEqual(cardBody.focusRingCornerRadius, 12)
+        XCTAssertFalse(cardStyle.isExternallyFocused)
+        XCTAssertFalse(cardBody.isExternallyFocused)
+
+        let outerFocused = AccessiblePlainButtonStyle.accessiblePlain(isExternallyFocused: true)
+        XCTAssertTrue(outerFocused.isExternallyFocused)
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testAccessiblePlainButtonStyleExternalFocusRendersRingOnlyWhileEnabled() throws {
+        // Render the actual production style body, not an approximation of
+        // its focus expression. Only the external focus flag changes between
+        // each pair; enabled cards must draw something and disabled cards
+        // must remain pixel-identical.
+        func pixels(focused: Bool, disabled: Bool) throws -> Data {
+            let view = AccessiblePlainButtonStyle.BodyView(
+                label: Text("Card").foregroundStyle(Color.white).frame(width: 120, height: 60),
+                isPressed: false,
+                alignment: .center,
+                enforceMinTarget: false,
+                focusRingCornerRadius: 12,
+                isExternallyFocused: focused
+            )
+            .disabled(disabled)
+            .background(Color.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+
+        let unfocused = try pixels(focused: false, disabled: false)
+        let focused = try pixels(focused: true, disabled: false)
+        XCTAssertEqual(focused.count, unfocused.count)
+        XCTAssertNotEqual(focused, unfocused, "The actual styled focus ring must change the rendered pixels")
+        XCTAssertEqual(
+            try pixels(focused: true, disabled: true),
+            try pixels(focused: false, disabled: true),
+            "Disabled card must not draw a focus ring"
+        )
+    }
+    #endif
+
+    func testAccessiblePlainButtonStyleUsesPropagatedFocusEnvironmentWithoutSuppressingNativeFocus() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let themeURL = repoRoot.appending(path: "EscapeMint/Theme/Theme.swift", directoryHint: .notDirectory)
+        let source = try String(contentsOf: themeURL, encoding: .utf8)
+
+        guard let startRange = source.range(of: "struct AccessiblePlainButtonStyle: ButtonStyle"),
+              let endRange = source.range(of: "extension ButtonStyle where Self == AccessiblePlainButtonStyle") else {
+            XCTFail("Could not locate AccessiblePlainButtonStyle in Theme.swift")
+            return
+        }
+
+        let styleSource = String(source[startRange.lowerBound..<endRange.lowerBound])
+        XCTAssertTrue(
+            styleSource.contains("@Environment(\\.isFocused)"),
+            "AccessiblePlainButtonStyle must read the control's propagated @Environment(\\.isFocused) state"
+        )
+        XCTAssertFalse(
+            styleSource.contains("@FocusState"),
+            "AccessiblePlainButtonStyle must not attach a nested @FocusState inside BodyView"
+        )
+        XCTAssertFalse(
+            styleSource.contains(".focused("),
+            "AccessiblePlainButtonStyle must not attach a nested .focused(...) binding to the inner label"
+        )
+        XCTAssertFalse(
+            styleSource.contains(".focusEffectDisabled("),
+            "AccessiblePlainButtonStyle must preserve native focus feedback instead of suppressing it"
+        )
+    }
+
+    func testNoRawPlainButtonStyleRemainsInAppViews() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rootPath = repoRoot.standardizedFileURL.path(percentEncoded: false)
+        let normalizedRoot = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let auditDirs = ["EscapeMint/App", "EscapeMint/Views", "EscapeMint/Theme"]
+
+        var violations: [String] = []
+
+        for dir in auditDirs {
+            let dirURL = repoRoot.appending(path: dir, directoryHint: .isDirectory)
+            guard let enumerator = FileManager.default.enumerator(
+                at: dirURL,
+                includingPropertiesForKeys: nil
+            ) else {
+                XCTFail("Could not enumerate \(dirURL.path(percentEncoded: false))")
+                return
+            }
+
+            while let fileURL = enumerator.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let filePath = fileURL.standardizedFileURL.path(percentEncoded: false)
+                let relativePath = filePath.hasPrefix(normalizedRoot)
+                    ? String(filePath.dropFirst(normalizedRoot.count))
+                    : filePath
+                let source = try String(contentsOf: fileURL, encoding: .utf8)
+                for (index, line) in source.components(separatedBy: .newlines).enumerated() {
+                    let code = Self.stripLineComment(line)
+                    if code.contains(".buttonStyle(.plain)") {
+                        violations.append("\(relativePath):\(index + 1)")
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Use .buttonStyle(.accessiblePlain(...)) instead of .buttonStyle(.plain) so all plain buttons render keyboard focus rings:\n" +
+                violations.joined(separator: "\n")
+        )
     }
 
     func testPlainButtonsUseAccessibleTargets() throws {
@@ -728,3 +878,274 @@ final class AccessibleTargetTests: XCTestCase {
         return String(line[..<range.lowerBound])
     }
 }
+
+#if os(macOS)
+private final class KeyableFocusTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+@MainActor @Observable
+private final class PlatformFocusHarnessController {
+    var editingPlatform: String? = nil
+    var focusReturnPlatform: String? = nil
+    var isRenameFieldFocused = false
+    var focusedPlatformCard: String? = nil
+    var labelIsFocused: [String: Bool] = [:]
+    var ringOpacity: [String: Double] = [:]
+    var activatedCards: [String] = []
+}
+
+private struct FocusEnvironmentProbeView: View {
+    @Environment(\.isFocused) private var isFocused
+    let id: String
+    let controller: PlatformFocusHarnessController
+
+    var body: some View {
+        Text(id.capitalized)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .padding(.horizontal, 12)
+            .onChange(of: isFocused, initial: true) { _, focused in
+                controller.labelIsFocused[id] = focused
+            }
+    }
+}
+
+private struct PlatformFocusHarnessView: View {
+    @Bindable var controller: PlatformFocusHarnessController
+    @FocusState private var isRenameFieldFocused: Bool
+    @FocusState private var focusedPlatformCard: String?
+    @State private var editName = "Robinhood"
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if controller.editingPlatform == "robinhood" {
+                TextField("Platform name", text: $editName)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isRenameFieldFocused)
+            } else {
+                cardButton("robinhood")
+            }
+            cardButton("coinbase")
+        }
+        .padding(24)
+        .frame(width: 640, height: 320)
+        .onChange(of: isRenameFieldFocused, initial: true) { _, focused in
+            controller.isRenameFieldFocused = focused
+        }
+        .onChange(of: focusedPlatformCard, initial: true) { _, focused in
+            controller.focusedPlatformCard = focused
+        }
+        .onChange(of: controller.editingPlatform) { _, newPlatform in
+            if newPlatform != nil {
+                Task { @MainActor in
+                    isRenameFieldFocused = true
+                }
+            } else if let target = controller.focusReturnPlatform {
+                controller.focusReturnPlatform = nil
+                Task { @MainActor in
+                    focusedPlatformCard = target
+                }
+            }
+        }
+    }
+
+    private func cardButton(_ name: String) -> some View {
+        MacPlatformCardButton(name: name, focus: $focusedPlatformCard) {
+            controller.activatedCards.append(name)
+        } label: {
+            FocusEnvironmentProbeView(id: name, controller: controller)
+        }
+        .onPreferenceChange(AccessiblePlainFocusRingOpacityKey.self) { opacity in
+            controller.ringOpacity[name] = opacity
+        }
+    }
+}
+
+extension AccessibleTargetTests {
+    @MainActor
+    private func pumpRunLoopUntil(
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testAccessiblePlainButtonPropagatesFocusAndPreservesOuterFocusRestoration() {
+        let controller = PlatformFocusHarnessController()
+        let host = NSHostingView(rootView: PlatformFocusHarnessView(controller: controller))
+        let window = KeyableFocusTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.autorecalculatesKeyViewLoop = true
+        NSApplication.shared.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        window.recalculateKeyViewLoop()
+
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        XCTAssertTrue(
+            pumpRunLoopUntil { window.isKeyWindow },
+            "Expected macOS test window to become key window"
+        )
+
+        // 1. Enter inline rename mode (mirrors PlatformsView rename TextField focus).
+        controller.editingPlatform = "robinhood"
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.isRenameFieldFocused },
+            "Expected inline rename TextField to receive keyboard focus"
+        )
+
+        // 2. Exit rename and restore focus to the outer platform card binding.
+        // With no full keyboard access, the explicit focus surface is outside
+        // the native Button label. SwiftUI reports isFocused=false inside the
+        // label even when the outer interaction focus is genuinely active.
+        // Observe the actual style's rendered ring target instead of assuming
+        // that a nested environment value represents the outer focus state.
+        controller.focusReturnPlatform = "robinhood"
+        controller.editingPlatform = nil
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.focusedPlatformCard == "robinhood" },
+            "Expected the actual outer focus binding to restore to Robinhood"
+        )
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.ringOpacity["robinhood"] == 1
+                    && controller.ringOpacity["coinbase"] == 0
+            },
+            "Expected focus restoration to keep focusedPlatformCard bound and display the actual styled focus ring " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused), " +
+            "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 1)
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 0)
+
+        // 3. Advance keyboard navigation to the next plain-styled card button via Tab key event.
+        window.recalculateKeyViewLoop()
+        sendKeyStroke(to: window, characters: "\t", keyCode: 48)
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.focusedPlatformCard == "coinbase" },
+            "Expected one native Tab to move outer focus to Coinbase"
+        )
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.ringOpacity["coinbase"] == 1
+                    && controller.ringOpacity["robinhood"] == 0
+            },
+            "Expected keyboard navigation to move outer focus binding and the actual styled focus ring to the next card " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused), " +
+            "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 1)
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 0)
+
+        // Native keyboard activation must reach the same button action once.
+        // The focus surface must not swallow Space or double-activate.
+        let nativeFocus = NSApplication.shared.isFullKeyboardAccessEnabled
+        if nativeFocus {
+            sendKeyStroke(to: window, characters: " ", keyCode: 49)
+        } else {
+            // The explicit interaction surface consumes all phases and owns
+            // activation on release; repeated keyDown must never activate.
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyDown])
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyDown], isRepeat: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertTrue(controller.activatedCards.isEmpty, "Space down/repeat must not activate")
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyUp])
+        }
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.activatedCards == ["coinbase"] },
+            "Expected one Space keyboard activation on the focused platform card"
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(controller.activatedCards, ["coinbase"])
+
+        if !nativeFocus {
+            // Return is an explicit shortcut on the fallback surface. Under
+            // full keyboard access the native Button keeps AppKit's own semantics.
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyDown])
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyDown], isRepeat: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.activatedCards, ["coinbase"], "Return down/repeat must not activate")
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyUp])
+            XCTAssertTrue(
+                pumpRunLoopUntil { controller.activatedCards == ["coinbase", "coinbase"] },
+                "Expected precisely one Return activation on release"
+            )
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.activatedCards, ["coinbase", "coinbase"])
+        }
+
+        // A single Shift-Tab must return to the previous card, not to a second
+        // focus target attached to the same button.
+        sendKeyStroke(to: window, characters: "\u{19}", keyCode: 48, modifiers: [.shift], ignoringModifiers: "\t")
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.focusedPlatformCard == "robinhood" },
+            "Expected one native Shift-Tab to return outer focus to Robinhood" +
+            " (focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)))"
+        )
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.ringOpacity["robinhood"] == 1
+                    && controller.ringOpacity["coinbase"] == 0
+            },
+            "Expected the focus ring to move back with native Shift-Tab " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 1)
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 0)
+    }
+
+    @MainActor
+    private func sendKeyStroke(
+        to window: NSWindow,
+        characters: String,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags = [],
+        ignoringModifiers: String? = nil,
+        types: [NSEvent.EventType] = [.keyDown, .keyUp],
+        isRepeat: Bool = false
+    ) {
+        for type in types {
+            guard let event = NSEvent.keyEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: ignoringModifiers ?? characters,
+                isARepeat: isRepeat,
+                keyCode: keyCode
+            ) else {
+                XCTFail("Could not create native keyboard event")
+                return
+            }
+            window.sendEvent(event)
+        }
+    }
+}
+#endif

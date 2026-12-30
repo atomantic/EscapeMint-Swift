@@ -1,3 +1,8 @@
+#if os(macOS)
+import AppKit
+import Observation
+import SwiftUI
+#endif
 import Combine
 import XCTest
 @testable import EscapeMint
@@ -2215,13 +2220,30 @@ final class FormValidationTests: XCTestCase {
 }
 #if os(macOS)
 extension FormValidationTests {
-    func testEditorFitsNarrowWindowsAndLeavesContextOnWideWindows() {
-        XCTAssertEqual(FundEditor.width(in: 375), 375)
-        XCTAssertEqual(FundEditor.width(in: 900), 480)
-        XCTAssertEqual(FundEditor.width(in: 1400), 644, accuracy: 0.01)
-        XCTAssertEqual(FundEditor.width(in: 2000), 680)
-        XCTAssertGreaterThan(FundEditor.backdropOpacity, 0)
-        XCTAssertLessThan(FundEditor.backdropOpacity, 1)
+    func testEditorSheetSizingAndIdentifiableIds() {
+        XCTAssertEqual(FundEditor.sheetMinWidth, 480)
+        XCTAssertEqual(FundEditor.sheetIdealWidth, 560)
+        XCTAssertEqual(FundEditor.sheetMinHeight, 520)
+        XCTAssertEqual(FundEditor.sheetIdealHeight, 620)
+        XCTAssertLessThanOrEqual(FundEditor.sheetMinWidth, FundEditor.sheetIdealWidth)
+        XCTAssertLessThanOrEqual(FundEditor.sheetMinHeight, FundEditor.sheetIdealHeight)
+
+        let entry = FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [entry]
+        )
+
+        let fundEditor = FundEditor.fund(fund)
+        let entryEditorZero = FundEditor.entry(fund, entry, 0)
+        let entryEditorOne = FundEditor.entry(fund, entry, 1)
+
+        XCTAssertEqual(fundEditor.id, "fund:\(fund.id)")
+        XCTAssertEqual(entryEditorZero.id, "entry:\(fund.id):0:\(entry.id)")
+        XCTAssertNotEqual(fundEditor.id, entryEditorZero.id)
+        XCTAssertNotEqual(entryEditorZero.id, entryEditorOne.id)
     }
 
     func testNewFundCommandBlockedWhileEditorOrSheetIsActive() {
@@ -2361,6 +2383,306 @@ extension FormValidationTests {
         let dashboardFlush = gate.takeDeferred()
         XCTAssertEqual(dashboardFlush.navigation, .dashboard)
         XCTAssertNil(dashboardFlush.addEntryFundId)
+    }
+
+    @MainActor
+    func testFundEditorNativeSheetDirtyEscapeCancelAndSaveInNormalWindow() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(
+                fund_type: .stock,
+                status: .active,
+                target_apy: 0.25,
+                interval_days: 7,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100
+            ),
+            entries: []
+        )
+        let added = await store.addFunds([fund])
+        XCTAssertTrue(added)
+
+        let controller = EditorSheetHarnessController(fund: fund, store: store)
+        let host = NSHostingView(rootView: EditorSheetHarnessView(controller: controller))
+        let window = KeyableEditorSheetTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        NSApplication.shared.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+
+        defer {
+            while let nested = window.attachedSheet?.attachedSheet {
+                window.attachedSheet?.endSheet(nested)
+            }
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+            }
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        let becameKey = await waitUntil { window.isKeyWindow }
+        XCTAssertTrue(becameKey, "Expected normally sized macOS window to become key")
+
+        // 1. Present dirty FundEditorForm in a native sheet and verify Escape/Cancel triggers discard confirmation
+        // instead of silently dismissing unsaved edits.
+        controller.isDirty = true
+        controller.activeFormSheet = EditorSheetItem(id: "dirty-fund")
+        let dirtyAttached = await waitUntil { window.attachedSheet != nil }
+        XCTAssertTrue(dirtyAttached, "Expected native macOS sheet to attach for FundEditorForm")
+        guard let dirtySheet = window.attachedSheet else {
+            XCTFail("Expected attachedSheet when FundEditorForm is presented")
+            return
+        }
+        XCTAssertGreaterThanOrEqual(dirtySheet.frame.width, FundEditor.sheetMinWidth - 1)
+        XCTAssertGreaterThanOrEqual(dirtySheet.frame.height, FundEditor.sheetMinHeight - 1)
+        XCTAssertLessThanOrEqual(dirtySheet.frame.width, window.frame.width)
+        XCTAssertLessThanOrEqual(dirtySheet.frame.height, window.frame.height)
+
+        let escapeEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: dirtySheet.windowNumber,
+            context: nil,
+            characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false,
+            keyCode: 53
+        )
+        let handledEscape = escapeEvent.map { dirtySheet.performKeyEquivalent(with: $0) } ?? false
+        if !handledEscape {
+            _ = pressButton(titled: "Cancel", in: dirtySheet.contentView)
+        }
+
+        let confirmAttached = await waitUntil { dirtySheet.attachedSheet != nil }
+        XCTAssertTrue(
+            confirmAttached,
+            "Expected dirty Escape/Cancel to present the unsaved-changes discard confirmation dialog"
+        )
+        XCTAssertNotNil(window.attachedSheet, "Dirty editor sheet must remain open while discard confirmation is shown")
+        XCTAssertNotNil(controller.activeFormSheet, "Dirty editor binding must remain non-nil until discard is confirmed")
+
+        guard let confirmSheet = dirtySheet.attachedSheet,
+              pressButton(titled: "Discard Changes", in: confirmSheet.contentView) else {
+            XCTFail("Expected Discard Changes button in unsaved-changes confirmation dialog")
+            return
+        }
+        let dirtyDismissed = await waitUntil { window.attachedSheet == nil && controller.activeFormSheet == nil }
+        XCTAssertTrue(
+            dirtyDismissed,
+            "Expected confirming Discard Changes to dismiss the native editor sheet"
+        )
+
+        // 2. Present EditFundView in a native macOS sheet backed by the isolated store and verify saving dismisses cleanly.
+        controller.showEditFundSheet = true
+        let editAttached = await waitUntil { window.attachedSheet != nil }
+        XCTAssertTrue(editAttached, "Expected native macOS sheet to attach for EditFundView")
+        guard let editSheet = window.attachedSheet else {
+            XCTFail("Expected attachedSheet when EditFundView is presented")
+            return
+        }
+        editSheet.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertGreaterThanOrEqual(editSheet.frame.width, FundEditor.sheetMinWidth - 1)
+        XCTAssertGreaterThanOrEqual(editSheet.frame.height, FundEditor.sheetMinHeight - 1)
+
+        // Trigger Save via native Command-S shortcut (.keyboardShortcut("s")) or Accessibility/NSButton press.
+        let saveShortcutEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: editSheet.windowNumber,
+            context: nil,
+            characters: "s",
+            charactersIgnoringModifiers: "s",
+            isARepeat: false,
+            keyCode: 1
+        )
+        let handledSaveShortcut = saveShortcutEvent.map { editSheet.performKeyEquivalent(with: $0) } ?? false
+        if !handledSaveShortcut {
+            XCTAssertTrue(
+                pressButton(titled: "Save", in: editSheet.contentView),
+                "Expected Save shortcut (Command-S) or Save button in EditFundView native macOS sheet"
+            )
+        }
+
+        let savedAndDismissed = await waitUntil(timeout: 3.0) {
+            window.attachedSheet == nil
+                && !controller.showEditFundSheet
+                && controller.savedFundIds == [fund.id]
+        }
+        XCTAssertTrue(
+            savedAndDismissed,
+            "Expected Save in EditFundView native macOS sheet to persist to the isolated store and dismiss the sheet " +
+            "(attachedSheet=\(window.attachedSheet != nil), showEditFundSheet=\(controller.showEditFundSheet), savedFundIds=\(controller.savedFundIds))"
+        )
+    }
+
+    @MainActor
+    private func waitUntil(
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    @MainActor
+    private func pressButton(titled title: String, in view: NSView?) -> Bool {
+        if let button = findNSButton(titled: title, in: view) {
+            button.performClick(nil)
+            return true
+        }
+        if let element = findAccessibilityButton(titled: title, in: view) {
+            return element.accessibilityPerformPress()
+        }
+        return false
+    }
+
+    @MainActor
+    private func findNSButton(titled title: String, in view: NSView?) -> NSButton? {
+        guard let view else { return nil }
+        if let button = view as? NSButton,
+           button.title == title
+            || button.attributedTitle.string == title
+            || button.accessibilityTitle() == title {
+            return button
+        }
+        for subview in view.subviews {
+            if let match = findNSButton(titled: title, in: subview) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func findAccessibilityButton(titled title: String, in object: Any?) -> (any NSAccessibilityProtocol)? {
+        var visited: Set<ObjectIdentifier> = []
+        return findAccessibilityButton(titled: title, in: object, visited: &visited)
+    }
+
+    @MainActor
+    private func findAccessibilityButton(
+        titled title: String,
+        in object: Any?,
+        visited: inout Set<ObjectIdentifier>
+    ) -> (any NSAccessibilityProtocol)? {
+        guard let element = object as? (any NSAccessibilityProtocol) else { return nil }
+        let identifier = ObjectIdentifier(element as AnyObject)
+        guard visited.insert(identifier).inserted else { return nil }
+
+        let role = element.accessibilityRole()
+        let elementTitle = element.accessibilityTitle()
+        let elementLabel = element.accessibilityLabel()
+        if role == .button && (elementTitle == title || elementLabel == title) {
+            return element
+        }
+        if let children = element.accessibilityChildren() {
+            for child in children {
+                if let match = findAccessibilityButton(titled: title, in: child, visited: &visited) {
+                    return match
+                }
+            }
+        }
+        if let view = element as? NSView {
+            for subview in view.subviews {
+                if let match = findAccessibilityButton(titled: title, in: subview, visited: &visited) {
+                    return match
+                }
+            }
+        }
+        return nil
+    }
+}
+
+private final class KeyableEditorSheetTestWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+private struct EditorSheetItem: Identifiable, Equatable {
+    let id: String
+}
+
+@MainActor @Observable
+private final class EditorSheetHarnessController {
+    let fund: FundData
+    let store: FundDataStore
+    var activeFormSheet: EditorSheetItem? = nil
+    var isDirty = false
+    var showEditFundSheet = false
+    var savedFundIds: [String] = []
+
+    init(fund: FundData, store: FundDataStore) {
+        self.fund = fund
+        self.store = store
+    }
+}
+
+private struct EditorSheetHarnessView: View {
+    @Bindable var controller: EditorSheetHarnessController
+
+    var body: some View {
+        Color.clear
+            .frame(minWidth: 1200, minHeight: 800)
+            .sheet(item: $controller.activeFormSheet) { _ in
+                FundEditorForm(
+                    title: "Edit Fund",
+                    isSaving: false,
+                    canSave: true,
+                    isDirty: controller.isDirty,
+                    save: {
+                        controller.activeFormSheet = nil
+                    },
+                    content: {
+                        Text("Editor body")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                )
+                .frame(
+                    minWidth: FundEditor.sheetMinWidth,
+                    idealWidth: FundEditor.sheetIdealWidth,
+                    minHeight: FundEditor.sheetMinHeight,
+                    idealHeight: FundEditor.sheetIdealHeight
+                )
+            }
+            .sheet(isPresented: $controller.showEditFundSheet) {
+                EditFundView(
+                    fund: controller.fund,
+                    store: controller.store,
+                    onSaved: { (savedId: String) in
+                        controller.savedFundIds.append(savedId)
+                    }
+                )
+                .frame(
+                    minWidth: FundEditor.sheetMinWidth,
+                    idealWidth: FundEditor.sheetIdealWidth,
+                    minHeight: FundEditor.sheetMinHeight,
+                    idealHeight: FundEditor.sheetIdealHeight
+                )
+            }
     }
 }
 #endif

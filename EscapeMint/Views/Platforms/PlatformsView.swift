@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct PlatformsView: View {
     @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
@@ -271,18 +274,16 @@ struct PlatformsView: View {
         } else {
             Group {
                 #if os(macOS)
-                Button {
+                MacPlatformCardButton(name: info.name, focus: $focusedPlatformCard) {
                     NotificationCenter.default.postSelectPlatform(name: info.name)
                 } label: {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain) // Full-surface platform card button
-                .focused($focusedPlatformCard, equals: info.name)
                 #else
                 NavigationLink(value: PlatformDestination(platform: info.name)) {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain) // Full-surface platform card link
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                 .focused($focusedPlatformCard, equals: info.name)
                 #endif
             }
@@ -572,6 +573,49 @@ struct PlatformsView: View {
         return nil
     }
 }
+
+#if os(macOS)
+/// Keep the real platform card and its native focus regression harness on the
+/// same keyboard path. A native Button already participates in the keyboard
+/// loop when full keyboard access is enabled; adding another focus target
+/// there would risk a duplicate stop. Otherwise make the card focusable so
+/// programmatic rename restoration and keyboard navigation still work.
+struct MacPlatformCardButton<Label: View>: View {
+    let name: String
+    let focus: FocusState<String?>.Binding
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder
+    var body: some View {
+        let button = Button(action: action, label: label)
+            .buttonStyle(.accessiblePlain(
+                enforceMinTarget: false,
+                focusRingCornerRadius: 12,
+                isExternallyFocused: focus.wrappedValue == name
+            ))
+
+        if NSApplication.shared.isFullKeyboardAccessEnabled {
+            button.focused(focus, equals: name)
+        } else {
+            button
+                .focusable()
+                .focused(focus, equals: name)
+                // The explicit focus surface owns activation when the native
+                // button is not in the keyboard loop. Consume the complete
+                // keystroke, including repeats, and invoke the same button
+                // action once on release. Mouse and accessibility activation
+                // are still handled by the native Button.
+                .onKeyPress(keys: [.space, .return], phases: [.down, .repeat, .up]) { press in
+                    guard isEnabled else { return .ignored }
+                    if press.phase == .up { action() }
+                    return .handled
+                }
+        }
+    }
+}
+#endif
 
 #if DEBUG
 #Preview("Platforms") {

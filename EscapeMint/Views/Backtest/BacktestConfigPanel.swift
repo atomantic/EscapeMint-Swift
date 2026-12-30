@@ -309,7 +309,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             .clipShape(.rect(cornerRadius: 6))
             .minAccessibleTarget(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
         }
-        .buttonStyle(.plain) // .minAccessibleTarget() applied
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 6))
         .accessibilityLabel(isCompactExpanded ? "Collapse configuration" : "Tune configuration")
         .accessibilityValue(isCompactExpanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("btn-toggle-config-panel")
@@ -465,7 +465,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             .foregroundStyle(.textSecondary)
                             .actionBadge(background: Color.bgInput, interactive: true)
                     }
-                    .buttonStyle(.plain) // .actionBadge(interactive: true) applied
+                    .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 6))
                     .accessibilityLabel(showAllAssets ? "Show active assets only" : "Show all \(Self.allAllocationAssets.count) assets")
                     .accessibilityIdentifier("btn-toggle-all-assets")
 
@@ -842,7 +842,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             }
             .minAccessibleTarget()
         }
-        .buttonStyle(.plain) // .minAccessibleTarget() applied
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: cornerRadius))
         .accessibilityLabel("Preset \(preset.rawValue)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("preset-\(preset.rawValue.lowercased())")

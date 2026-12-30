@@ -1230,7 +1230,7 @@ struct AuditTrailView: View {
                         .font(.caption).foregroundStyle(.mint)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain) // .minAccessibleTarget() applied
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false))
             }
 
             Spacer()
@@ -1422,7 +1422,7 @@ struct AuditTrailView: View {
                         .foregroundStyle(.textSecondary)
                         .minAccessibleTarget()
                 }
-                .buttonStyle(.plain) // .minAccessibleTarget() applied
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false))
                 .accessibilityLabel("Clear \(label.lowercased()) date")
             }
         } else {
@@ -1713,7 +1713,7 @@ struct AuditTrailEntriesTableView: View, Equatable {
                             .padding(.horizontal, 12)
                             .background(Color.bgCard)
                         }
-                        .buttonStyle(.plain) // Full-row audit table button
+                        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
                         .accessibleTableRow(isButton: true) {
                             AuditTrailView.auditRowColumns(for: entry)
                         }
@@ -1882,7 +1882,7 @@ struct AuditTrailEntriesListView: View, Equatable {
                     .background(Color.bgCard)
                     .clipShape(.rect(cornerRadius: 8))
                 }
-                .buttonStyle(.plain) // Full-surface audit card button
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 8))
                 .accessibleTableRow(isButton: true) {
                     AuditTrailView.auditRowColumns(for: entry)
                 }
