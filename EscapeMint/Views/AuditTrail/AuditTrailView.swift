@@ -47,21 +47,27 @@ struct AuditEntry: Identifiable, Sendable {
         self.notes = notes
     }
 
-    /// Resolved interest combining inline `cashInterest` with standalone `.INTEREST` action `amount`.
-    /// Preserves negative values (e.g., margin interest charges) and returns `nil` when neither is present.
+    /// Resolved interest matching engine and `AuditTrailView.Report` semantics.
+    /// For `.INTEREST` actions, uses standalone `amount` (matching `DerivativesEngine`, ignoring any
+    /// extra inline `cashInterest`), falling back to `cashInterest` when `amount` is `nil` (for cash
+    /// funds that record `.INTEREST` via `cash_interest`). For all other actions, uses inline
+    /// `cashInterest`. Preserves negative values (e.g., margin interest charges) and returns `nil`
+    /// when absent.
     var effectiveInterest: Double? {
-        let standalone = action == .INTEREST ? amount : nil
-        guard cashInterest != nil || standalone != nil else { return nil }
-        return (cashInterest ?? 0) + (standalone ?? 0)
+        if action == .INTEREST {
+            return amount ?? cashInterest
+        }
+        return cashInterest
     }
 
-    /// Resolved fee combining inline `fee` with standalone `.FEE` action `amount`, normalized with `abs`.
-    /// Returns `nil` when neither is present.
+    /// Resolved fee matching `DerivativesEngine` and `AuditTrailView.Report` semantics, normalized
+    /// with `abs`. For `.FEE` actions, uses standalone `amount` (ignoring any extra inline `fee`).
+    /// For all other actions, uses inline `fee`. Returns `nil` when absent.
     var effectiveFee: Double? {
-        let inlineFee = fee.map(abs)
-        let standaloneFee = action == .FEE ? amount.map(abs) : nil
-        guard inlineFee != nil || standaloneFee != nil else { return nil }
-        return (inlineFee ?? 0) + (standaloneFee ?? 0)
+        if action == .FEE {
+            return amount.map(abs)
+        }
+        return fee.map(abs)
     }
 }
 
@@ -348,7 +354,11 @@ struct AuditTrailView: View {
                         fundingOutflows += -amt
                     }
                 case .INTEREST:
-                    interest += amt
+                    if let amount = entry.amount {
+                        interest += amount
+                    } else {
+                        cashInterest += entry.cashInterest ?? 0
+                    }
                 case .REBATE:
                     rebates += amt
                 case .FEE:
@@ -357,9 +367,13 @@ struct AuditTrailView: View {
                     break
                 }
                 dividends += entry.dividend ?? 0
-                cashInterest += entry.cashInterest ?? 0
+                if entry.action != .INTEREST {
+                    cashInterest += entry.cashInterest ?? 0
+                }
                 expenses += entry.expense ?? 0
-                fees += abs(entry.fee ?? 0)
+                if entry.action != .FEE {
+                    fees += abs(entry.fee ?? 0)
+                }
             }
             Self.sortEntries(&entries, by: sortColumn, direction: sortDirection)
         }
@@ -816,6 +830,9 @@ struct AuditTrailView: View {
     /// Serializes the displayed (filtered and sorted) audit entries as RFC 4180 CSV
     /// with CRLF line endings, POSIX decimal formatting, and spreadsheet formula-injection
     /// neutralization on text cells.
+    /// Raw `Amount`, `Interest` (`cashInterest`), and `Fee` (`fee`) columns are preserved
+    /// verbatim alongside `Action` so existing CSV consumers aggregating `Action`/`Amount`
+    /// with `Interest`/`Fee` do not double-count standalone `.INTEREST`/`.FEE` rows.
     nonisolated static func serializeCSV(_ entries: [AuditEntry]) -> String {
         var lines: [String] = []
         lines.reserveCapacity(entries.count + 1)
@@ -831,8 +848,8 @@ struct AuditTrailView: View {
                 entry.dividend.map(formatCSVNumber) ?? "",
                 entry.expense.map(formatCSVNumber) ?? "",
                 csvEscapeTextCell(entry.notes ?? ""),
-                entry.effectiveInterest.map(formatCSVNumber) ?? "",
-                entry.effectiveFee.map(formatCSVNumber) ?? "",
+                entry.cashInterest.map(formatCSVNumber) ?? "",
+                entry.fee.map(formatCSVNumber) ?? "",
             ]
             lines.append(fields.joined(separator: ","))
         }
