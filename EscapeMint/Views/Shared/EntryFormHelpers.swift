@@ -305,70 +305,95 @@ struct DerivativesEntryFormSection: View {
     }
 }
 
-@MainActor @ViewBuilder
-func tradingEntryFormSections<AfterDividend: View, AfterMargin: View>(
-    features: FundTypeFeatures, existingEntries: [FundEntry], dollarDecimals: Int,
-    showOptionalChevron: Bool = false,
-    date: Binding<Date>, action: Binding<FundAction>, value: Binding<String>, amount: Binding<String>,
-    shares: Binding<String>, price: Binding<String>, dividend: Binding<String>,
-    marginAvailable: Binding<String>, marginBorrowed: Binding<String>, notes: Binding<String>,
-    showOptional: Binding<Bool>,
-    @ViewBuilder afterDividend: () -> AfterDividend = { EmptyView() },
-    @ViewBuilder afterMargin: () -> AfterMargin
-) -> some View {
-    Section {
-        DatePicker("Date", selection: date, displayedComponents: .date)
-        Picker("Action", selection: action) {
-            Text("BUY").tag(FundAction.BUY); Text("SELL").tag(FundAction.SELL); Text("HOLD").tag(FundAction.HOLD)
-        }
-    }
-    Section("Action") {
-        NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: value, allowNegative: false)
-        NumericFieldRow(label: "Amount ($)", placeholder: action.wrappedValue == .HOLD ? "N/A" : "Buy/sell amount", text: amount, allowNegative: action.wrappedValue == .HOLD)
-            .disabled(action.wrappedValue == .HOLD)
-            .opacity(action.wrappedValue == .HOLD ? 0.5 : 1)
-    }
-    Section(isExpanded: showOptional) {
-        if features.supportsShares {
-            let canCalc = canCalcPriceAndEquity(action: action.wrappedValue, amount: amount.wrappedValue, shares: shares.wrappedValue)
-            NumericFieldRow(label: "Shares/Units", text: shares, quantity: true)
-            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: price, quantity: true)
-            Button("Calc Price/Equity") {
-                guard canCalc,
-                      let result = calcPriceAndEquity(amount: amount.wrappedValue, shares: shares.wrappedValue, existingEntries: existingEntries, date: date.wrappedValue, dollarDecimals: dollarDecimals) else { return }
-                price.wrappedValue = result.price
-                if !result.value.isEmpty { value.wrappedValue = result.value }
+/// Shared trading-entry form sections used by Quick Entry (`QuickEntryFormContent`) and `EditEntryView`.
+struct TradingEntryFormSection: View {
+    @Bindable var model: EntryFormModel
+    @Binding var showOptional: Bool
+
+    var body: some View {
+        Section {
+            DatePicker("Date", selection: $model.date, displayedComponents: .date)
+            Picker("Action", selection: $model.action) {
+                Text("BUY").tag(FundAction.BUY)
+                Text("SELL").tag(FundAction.SELL)
+                Text("HOLD").tag(FundAction.HOLD)
             }
-            .font(.callout)
-            .foregroundStyle(canCalc ? .mint : .textMuted)
-            .disabled(!canCalc)
-            .accessibilityHint(canCalc ? "" : calcPriceAndEquityDisabledHint)
         }
-        if features.supportsDividends { NumericFieldRow(label: "Dividend ($)", text: dividend) }
-        afterDividend()
-        if features.supportsMargin {
-            NumericFieldRow(label: "Margin Available ($)", text: marginAvailable)
-            NumericFieldRow(label: "Margin Borrowed ($)", text: marginBorrowed, sign: "-")
+
+        Section {
+            NumericFieldRow(label: "Equity ($)", placeholder: "Portfolio value", text: $model.equity, allowNegative: false)
+                .onChange(of: model.equity) { _, _ in
+                    if !model.isEditing {
+                        model.markEquityEdited()
+                    }
+                }
+            NumericFieldRow(label: "Amount ($)", placeholder: model.action == .HOLD ? "N/A" : "Buy/sell amount", text: $model.amount, allowNegative: model.action == .HOLD)
+                .disabled(model.action == .HOLD)
+                .opacity(model.action == .HOLD ? 0.5 : 1)
+            if !model.isEditing && model.action == .SELL {
+                Toggle(isOn: Binding(
+                    get: { model.exitedPosition },
+                    set: { model.setExitedPosition($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Exited position")
+                            .font(.subheadline).fontWeight(.medium)
+                        Text("Zero out remaining equity and close the cycle.")
+                            .font(.caption)
+                            .foregroundStyle(.textMuted)
+                    }
+                }
+                .tint(.mint)
+            }
+        } header: {
+            Text("Action")
         }
-        afterMargin()
-        LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: notes)
-    } header: {
-        if showOptionalChevron {
-            CollapsibleSectionHeader(isExpanded: showOptional.wrappedValue) {
-                showOptional.wrappedValue.toggle()
+
+        Section(isExpanded: $showOptional) {
+            optionalRows
+        } header: {
+            CollapsibleSectionHeader(isExpanded: showOptional) {
+                showOptional.toggle()
             } label: {
                 HStack {
-                    Text("Optional"); Spacer()
+                    Text("Optional")
+                    Spacer()
                     #if os(iOS)
-                    Image(systemName: showOptional.wrappedValue ? "chevron.up" : "chevron.down")
+                    Image(systemName: showOptional ? "chevron.up" : "chevron.down")
                         .font(.caption2).foregroundStyle(.textMuted)
                         .accessibilityHidden(true)
                     #endif
                 }
             }
-        } else {
-            Text("Optional")
         }
+    }
+
+    @ViewBuilder
+    private var optionalRows: some View {
+        if model.features.supportsShares {
+            NumericFieldRow(label: "Shares/Units", text: $model.shares, quantity: true)
+            NumericFieldRow(label: "Price ($)", placeholder: "Per unit", text: $model.price, quantity: true)
+            Button("Calc Price/Equity") { model.calcPriceEquity() }
+                .font(.callout)
+                .foregroundStyle(model.canCalcPriceEquity ? .mint : .textMuted)
+                .disabled(!model.canCalcPriceEquity)
+                .accessibilityHint(model.canCalcPriceEquity ? "" : calcPriceAndEquityDisabledHint)
+        }
+        if model.features.supportsDividends {
+            NumericFieldRow(label: "Dividend ($)", text: $model.dividend)
+        }
+        NumericFieldRow(label: "Fee ($)", text: $model.fee, sign: "-")
+        if model.features.supportsMargin {
+            NumericFieldRow(label: "Margin Available ($)", text: $model.marginAvailable)
+            NumericFieldRow(label: "Margin Borrowed ($)", text: $model.marginBorrowed, sign: "-")
+        }
+        if model.isEditing {
+            NumericFieldRow(label: "Fund Size ($)", text: $model.fundSizeText)
+        } else {
+            NumericFieldRow(label: "Deposit ($)", text: $model.deposit)
+            NumericFieldRow(label: "Withdrawal ($)", text: $model.withdrawal, sign: "-")
+        }
+        LabeledTextFieldRow(label: "Notes", placeholder: "Optional", text: $model.notes)
     }
 }
 
@@ -810,45 +835,11 @@ func cleanShares(_ val: Double?) -> String {
 
 // MARK: - DCA Form Helpers
 
-private struct DCATipFieldView: View {
-    let label: String
-    let tip: String
-    @Binding var text: String
-    let placeholder: String
-    let kind: NumericFieldKind
-
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 100
-
-    var body: some View {
-        let errorText = numericInputValidationError(text, kind: kind)
-        let isAccessibility = dynamicTypeSize.isAccessibilitySize
-        VStack(alignment: .leading, spacing: 2) {
-            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 4) {
-                InfoTipLabel(label: label, tip: tip)
-                if !isAccessibility {
-                    Spacer()
-                }
-                TextField("", text: $text, prompt: Text(placeholder))
-                    .multilineTextAlignment(isAccessibility ? .leading : .trailing)
-                    .frame(minWidth: fieldMinWidth, minHeight: Layout.minAccessibleTargetSize)
-                    .numericKeyboard()
-                    .accessibilityLabel(label)
-                    .accessibilityHint(errorText ?? "")
-            }
-            if let errorText {
-                Text(errorText).font(.caption).foregroundStyle(.destructiveText)
-            }
-        }
-        .debouncedErrorAnnouncement(errorText.map { "\(label): \($0)" })
-    }
-}
-
 /// A labeled text field with an info tip tooltip. Shows an inline validation message under the
 /// field when its text doesn't satisfy `kind`; the form's Save stays disabled until fixed.
 @MainActor @ViewBuilder
 func dcaTipField(_ label: String, tip: String, text: Binding<String>, placeholder: String = "0", kind: NumericFieldKind = .decimal) -> some View {
-    DCATipFieldView(label: label, tip: tip, text: text, placeholder: placeholder, kind: kind)
+    fundFormTipField(label, tip: tip, text: text, placeholder: placeholder, kind: kind, style: .grouped)
 }
 
 /// A labeled toggle with an info tip tooltip rendered as independent sibling controls.

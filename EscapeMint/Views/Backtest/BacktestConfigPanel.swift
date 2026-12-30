@@ -752,28 +752,23 @@ struct BacktestConfigPanel: View, SizeClassAware {
                 .fixedSize(horizontal: false, vertical: true)
 
             // Re-invest toggle
-            HStack(spacing: 4) {
-                Button {
-                    draftConfig.reinvest.toggle()
+            Toggle(isOn: Binding(
+                get: { draftConfig.reinvest },
+                set: { newValue in
+                    draftConfig.reinvest = newValue
                     commitDraft()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: draftConfig.reinvest ? "checkmark.square.fill" : "square")
-                            .font(.caption)
-                            .foregroundStyle(draftConfig.reinvest ? .mint : .textMuted)
-                            .accessibilityHidden(true)
-                        Text("Re-invest proceeds")
-                            .font(.caption2)
-                            .foregroundStyle(.textSecondary)
-                    }
-                    .minAccessibleTarget(alignment: .leading)
                 }
-                .buttonStyle(.accessiblePlain(enforceMinTarget: false))
-                .accessibilityLabel("Re-invest proceeds")
-                .accessibilityValue(draftConfig.reinvest ? "On" : "Off")
-                .accessibilityAddTraits(draftConfig.reinvest ? [.isSelected] : [])
-                .accessibilityIdentifier("btn-reinvest")
+            )) {
+                Text("Re-invest proceeds")
+                    .font(.caption2)
+                    .foregroundStyle(.textSecondary)
             }
+            #if os(macOS)
+            .toggleStyle(.checkbox)
+            #endif
+            .tint(.mint)
+            .minAccessibleTarget(alignment: .leading)
+            .accessibilityIdentifier("btn-reinvest")
 
             Text(draftConfig.reinvest
                  ? "Re-invest harvested gains, dividends, and interest into future buys."
@@ -785,6 +780,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
             // Presets
             HStack(spacing: 6) {
                 Text("Presets").font(.caption2).foregroundStyle(.textMuted)
+                    .sectionHeading()
                 if selectedPreset == nil {
                     Text("Custom")
                         .font(.caption2.weight(.medium))

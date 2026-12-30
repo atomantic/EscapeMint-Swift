@@ -256,6 +256,7 @@ struct PortfolioAllocationChart: View {
                     label: descriptor?.accessibilityLabel,
                     lazyDescriptor: descriptor
                 )
+                .sectionHeading()
 
             if isEmpty {
                 AllocationEmptyStatePlaceholder(title: "Portfolio Allocation")
@@ -464,6 +465,7 @@ struct AllocationPieChart: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.subheadline).fontWeight(.medium).foregroundStyle(.textPrimary)
+                .sectionHeading()
 
             if slices.isEmpty {
                 AllocationEmptyStatePlaceholder(title: title)

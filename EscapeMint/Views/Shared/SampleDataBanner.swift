@@ -69,6 +69,7 @@ struct SampleDataBanner: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .minAccessibleTarget()
                     .tint(.destructiveText)
                     .disabled(isBusy)
                     .accessibilityLabel(isRemovingSampleData ? "Removing sample data" : "Remove sample data")

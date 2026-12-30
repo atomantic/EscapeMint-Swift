@@ -263,10 +263,6 @@ final class DCANotificationManager {
         }
     }
 
-    func requestPermission() async -> Bool {
-        await performPermissionRequest() == .granted
-    }
-
     func checkAuthorization() async {
         let status = await center.currentAuthorizationStatus()
         authorizationStatus = status
