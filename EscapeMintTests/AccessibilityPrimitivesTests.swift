@@ -468,6 +468,7 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         )
     }
 
+    @MainActor
     func testLoadingPlaceholderModifierStoresNormalizedLabel() {
         let modifier = AccessibleLoadingPlaceholder(label: " Loading backtest transactions ")
         XCTAssertEqual(modifier.label, "Loading backtest transactions")

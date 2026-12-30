@@ -23,9 +23,9 @@ extension View {
 struct AccessibleLoadingPlaceholder: ViewModifier {
     let label: String
 
-    static let defaultLabel = "Loading"
+    nonisolated static let defaultLabel = "Loading"
 
-    static func normalizedLabel(_ label: String) -> String {
+    nonisolated static func normalizedLabel(_ label: String) -> String {
         let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? defaultLabel : trimmed
     }
