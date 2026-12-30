@@ -773,6 +773,15 @@ actor FundStore {
         statsScanSuspendHookLock.withLock { $0 = hook }
     }
 
+    /// Test-only hook invoked during off-actor `stageBackupFunds` and `stageDirectoryImport`
+    /// so concurrency tests can deterministically pause staging off-actor and verify
+    /// actor-isolated reads and writes complete without blocking.
+    private nonisolated let importStagingHookLock = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
+    func setOnImportStaging(_ hook: (@Sendable () -> Void)?) {
+        importStagingHookLock.withLock { $0 = hook }
+    }
+
     private static let syncManifestFilename = "sync-manifest"
 
     private struct FileMetadataStamp: Codable, Equatable {
@@ -2744,14 +2753,24 @@ actor FundStore {
 
     // MARK: - Import
 
-    /// Scan and validate a folder of per-fund `.tsv` and `.json` pairs without modifying any
-    /// live portfolio files. Returns staged valid pairs alongside skipped/invalid items.
-    func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
-        try prepareDirectoryImportSync(from: sourceDir)
+    /// Scan and validate a folder of per-fund `.tsv` and `.json` pairs off-actor without
+    /// modifying any live portfolio files. Returns staged valid pairs alongside skipped/invalid items.
+    nonisolated func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
+        let staged = try stageDirectoryImport(from: sourceDir)
+        await recordDirectoryStagingStats(
+            configJSONDecodes: staged.configJSONDecodes,
+            tsvFullParses: staged.tsvFullParses
+        )
+        return staged.prepared
     }
 
-    private func prepareDirectoryImportSync(from sourceDir: URL) throws -> PreparedBackupImport {
-        let fm = fileManager
+    private nonisolated func stageDirectoryImport(
+        from sourceDir: URL
+    ) throws -> (prepared: PreparedBackupImport, configJSONDecodes: Int, tsvFullParses: Int) {
+        if let hook = importStagingHookLock.withLock({ $0 }) {
+            hook()
+        }
+        let fm = FileManager.default
         // Propagate enumeration errors — previously `try?` silently swallowed a security-scope
         // expiry or permission-denied failure, returning 0 with no user-facing indication.
         let files = try fm.contentsOfDirectory(at: sourceDir, includingPropertiesForKeys: nil)
@@ -2769,6 +2788,9 @@ actor FundStore {
         var staged: [StagedBackupFund] = []
         var skipped: [SkippedImportFund] = []
         staged.reserveCapacity(tsvFiles.count)
+        var configJSONDecodes = 0
+        var tsvFullParses = 0
+        let decoder = JSONDecoder()
 
         for tsvFile in tsvFiles {
             let baseName = tsvFile.deletingPathExtension().lastPathComponent
@@ -2786,7 +2808,8 @@ actor FundStore {
                 let configData = try Data(contentsOf: jsonFile)
                 let tsvData = try Data(contentsOf: tsvFile)
                 // Do not let a mismatched persisted identifier redirect this pair.
-                let config = try decodeFundConfig(from: configData)
+                configJSONDecodes += 1
+                let config = try decoder.decode(FundConfig.self, from: configData)
                 if let persistedID = config.fund_id, !persistedID.isEmpty,
                    persistedID != baseName || !Self.isSafeFundID(persistedID) {
                     throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
@@ -2811,7 +2834,11 @@ actor FundStore {
                         userInfo: [NSLocalizedDescriptionKey: "Directory import config is missing required \(missing) metadata"]
                     )
                 }
-                try validateTSVData(tsvData)
+                tsvFullParses += 1
+                guard let content = String(data: tsvData, encoding: .utf8),
+                      readableTSV(content) != nil else {
+                    throw Self.incompletePortfolio
+                }
                 staged.append(StagedBackupFund(id: baseName, configData: configData, tsvData: tsvData))
             } catch {
                 Self.logger.warning("skipping directory fund '\(baseName, privacy: .private)': \(error.localizedDescription, privacy: .public)")
@@ -2826,20 +2853,43 @@ actor FundStore {
             skipped.append(SkippedImportFund(id: baseName, reason: "Missing history (.tsv) file"))
         }
 
-        return PreparedBackupImport(
+        let prepared = PreparedBackupImport(
             sourceURL: sourceDir,
             sourceKind: .folder,
             funds: staged,
             skippedItems: skipped
         )
+        return (prepared: prepared, configJSONDecodes: configJSONDecodes, tsvFullParses: tsvFullParses)
     }
 
-    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
-        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir))
+    private func recordDirectoryStagingStats(configJSONDecodes: Int, tsvFullParses: Int) {
+        pairCommitStats.configJSONDecodes += configJSONDecodes
+        pairCommitStats.tsvFullParses += tsvFullParses
     }
 
-    func importFromDirectory(_ sourceDir: URL) throws -> Int {
-        try importPreparedBackupSyncWithResult(prepareDirectoryImportSync(from: sourceDir)).importedCount
+    private func commitStagedDirectoryImport(
+        _ prepared: PreparedBackupImport,
+        configJSONDecodes: Int,
+        tsvFullParses: Int
+    ) throws -> PortfolioImportResult {
+        recordDirectoryStagingStats(
+            configJSONDecodes: configJSONDecodes,
+            tsvFullParses: tsvFullParses
+        )
+        return try importPreparedBackupSyncWithResult(prepared)
+    }
+
+    nonisolated func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        let staged = try stageDirectoryImport(from: sourceDir)
+        return try await commitStagedDirectoryImport(
+            staged.prepared,
+            configJSONDecodes: staged.configJSONDecodes,
+            tsvFullParses: staged.tsvFullParses
+        )
+    }
+
+    nonisolated func importFromDirectory(_ sourceDir: URL) async throws -> Int {
+        try await importFromDirectoryWithResult(sourceDir).importedCount
     }
 
     // MARK: - Backup JSON Import
@@ -2868,11 +2918,11 @@ actor FundStore {
         backupIneligibilityReason(id: id, platform: platform, ticker: ticker) == nil
     }
 
-    func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
+    nonisolated func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
         try prepareBackupImportSync(from: jsonURL)
     }
 
-    private func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
+    private nonisolated func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
         let staged = try stageBackupFunds(from: jsonURL, allowEmpty: true)
         return PreparedBackupImport(
             sourceURL: jsonURL,
@@ -2882,7 +2932,7 @@ actor FundStore {
         )
     }
 
-    func backupJSONFundCount(_ jsonURL: URL) throws -> Int {
+    nonisolated func backupJSONFundCount(_ jsonURL: URL) async throws -> Int {
         try prepareBackupImportSync(from: jsonURL).fundCount
     }
 
@@ -2907,28 +2957,36 @@ actor FundStore {
 
     /// Validate typed entries before serializing TSV so malformed dates, control scalars
     /// (including CRLF), or non-finite values fail fast without reparsing serialized TSV.
+    /// Formula rows serialize with 8-decimal rounding in `serializeRow`, so check the
+    /// matching precision here.
     private static func hasReadableEntries(_ entries: [FundEntry]) -> Bool {
         for entry in entries {
             let trimmedDate = entry.date.trimmingCharacters(in: .whitespacesAndNewlines)
+            let roundedValue = entry.formulas == nil
+                ? roundCurrency(entry.value)
+                : roundTo(entry.value, decimals: 8)
             guard !trimmedDate.isEmpty,
                   !entry.date.unicodeScalars.contains(where: { invalidTSVDateScalars.contains($0) }),
                   entry.value.isFinite,
-                  roundCurrency(entry.value).isFinite else {
+                  roundedValue.isFinite else {
                 return false
             }
         }
         return true
     }
 
-    /// Decode and semantically validate the complete import set before writing a
+    /// Decode and semantically validate the complete import set off-actor before writing a
     /// single live file. A syntactically valid backup containing only demo/unsafe
     /// funds is not a usable restore and must never trigger a destructive replace.
     /// Records every skipped/duplicate fund with its reason while keeping malformed
     /// transaction histories fail-closed.
-    private func stageBackupFunds(
+    private nonisolated func stageBackupFunds(
         from jsonURL: URL,
         allowEmpty: Bool = false
     ) throws -> (funds: [StagedBackupFund], skipped: [SkippedImportFund]) {
+        if let hook = importStagingHookLock.withLock({ $0 }) {
+            hook()
+        }
         let backup = try Self.decodeBackup(Data(contentsOf: jsonURL))
         var staged: [StagedBackupFund] = []
         var skipped: [SkippedImportFund] = []
@@ -2958,15 +3016,7 @@ actor FundStore {
                 ticker: fund.ticker
             )
             let configData = try JSONEncoder.pretty.encode(config)
-            let tsv = buildTSV(fund.entries)
-            // Verify once during preflight that the encoded TSV parses back with full row parity
-            // before any live data is touched; commit reuses these bytes without re-validating.
-            guard readableTSV(tsv)?.count == fund.entries.count else {
-                throw NSError(domain: "FundStore", code: 8, userInfo: [
-                    NSLocalizedDescriptionKey: "Backup contains an unreadable transaction history for \(fund.id)."
-                ])
-            }
-            let tsvData = Data(tsv.utf8)
+            let tsvData = Data(buildTSV(fund.entries).utf8)
             staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData))
         }
         guard allowEmpty || !staged.isEmpty else {
@@ -3016,12 +3066,13 @@ actor FundStore {
         )
     }
 
-    func importFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL)).importedCount
+    nonisolated func importFromBackupJSON(_ jsonURL: URL) async throws -> Int {
+        try await importFromBackupJSONWithResult(jsonURL).importedCount
     }
 
-    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
-        try importPreparedBackupSyncWithResult(prepareBackupImportSync(from: jsonURL))
+    nonisolated func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        let prepared = try prepareBackupImportSync(from: jsonURL)
+        return try await importPreparedBackupSyncWithResult(prepared)
     }
 
     /// Replace both the active and fallback roots. Keep every original directory
@@ -3122,12 +3173,13 @@ actor FundStore {
         return PortfolioImportResult(importedCount: staged.count, skippedFunds: prepared.skippedItems)
     }
 
-    func replaceAllFundsFromBackupJSON(_ jsonURL: URL) throws -> Int {
-        try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL)).importedCount
+    nonisolated func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
+        try await replaceAllFundsFromBackupJSONWithResult(jsonURL).importedCount
     }
 
-    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
-        try replaceAllFundsSyncWithResult(from: prepareBackupImportSync(from: jsonURL))
+    nonisolated func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        let prepared = try prepareBackupImportSync(from: jsonURL)
+        return try await replaceAllFundsSyncWithResult(from: prepared)
     }
 
     private static var incompletePortfolio: NSError {

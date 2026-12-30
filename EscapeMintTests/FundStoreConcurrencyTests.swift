@@ -442,4 +442,222 @@ final class FundStoreConcurrencyTests: XCTestCase {
             XCTContext.runActivity(named: summary) { _ in }
         }
     }
+
+    // MARK: - Off-actor import staging
+
+    /// Verifies `prepareBackupImport` and `importFromBackupJSON` execute backup staging
+    /// off the `FundStore` actor executor so concurrent actor reads and writes complete
+    /// without waiting for staging to finish.
+    func testBackupPreflightAndImportStageOffActorWithoutBlockingActorReadsOrWrites() async throws {
+        let liveFundId = try await makeFund(tag: "backup-live")
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-backup-offactor-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let importedId = "offactor-staged-\(UUID().uuidString.prefix(8).lowercased())"
+        let backupFund = BackupFund(
+            id: importedId,
+            platform: "offactor",
+            ticker: "staged",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.15),
+            entries: [FundEntry(date: "2025-01-01", value: 500, action: .BUY, amount: 500)]
+        )
+        let backupURL = tempDir.appending(path: "backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [backupFund], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+            try? await storeRef.deleteFund(id: importedId)
+        }
+
+        // 1. Pause `prepareBackupImport` synchronously inside `stageBackupFunds`.
+        let preflightEntered = DispatchSemaphore(value: 0)
+        let releasePreflight = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            preflightEntered.signal()
+            _ = releasePreflight.wait(timeout: .now() + 5)
+        }
+        defer { releasePreflight.signal() }
+
+        let preflightTask = Task {
+            try await storeRef.prepareBackupImport(from: backupURL)
+        }
+
+        let preflightWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: preflightEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(preflightWait, .success, "prepareBackupImport should enter off-actor staging")
+
+        // Actor-isolated reads and writes must complete while preflight is paused.
+        try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(1))
+        var updatedConfig = FundConfig(fund_type: .stock, status: .active)
+        updatedConfig.target_apy = 0.22
+        let updated = try await storeRef.updateConfig(fundId: liveFundId, config: updatedConfig)
+        XCTAssertTrue(updated, "updateConfig must not block on prepareBackupImport")
+        let liveRead = await storeRef.readFundById(liveFundId)
+        XCTAssertEqual(liveRead?.entries.count, 1)
+
+        releasePreflight.signal()
+        let prepared = try await preflightTask.value
+        XCTAssertEqual(prepared.fundCount, 1)
+
+        // 2. Pause `importFromBackupJSON` synchronously during its off-actor staging phase.
+        let importEntered = DispatchSemaphore(value: 0)
+        let releaseImport = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            importEntered.signal()
+            _ = releaseImport.wait(timeout: .now() + 5)
+        }
+        defer { releaseImport.signal() }
+
+        let importTask = Task {
+            try await storeRef.importFromBackupJSON(backupURL)
+        }
+
+        let importWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: importEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(importWait, .success, "importFromBackupJSON should enter off-actor staging")
+
+        try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(2))
+        let liveRead2 = await storeRef.readFundById(liveFundId)
+        XCTAssertEqual(liveRead2?.entries.count, 2)
+
+        releaseImport.signal()
+        let importedCount = try await importTask.value
+        XCTAssertEqual(importedCount, 1)
+        await storeRef.setOnImportStaging(nil)
+
+        let importedFund = await storeRef.readFundById(importedId)
+        XCTAssertEqual(importedFund?.entries.first?.value, 500)
+    }
+
+    /// Verifies `prepareDirectoryImport` and `importFromDirectory` enumerate, read, decode,
+    /// and validate external files off the `FundStore` actor without blocking concurrent
+    /// actor reads or writes, while preserving exact `pairCommitStats` counts.
+    func testDirectoryPreflightAndImportStageOffActorWithoutBlockingActorReadsOrWrites() async throws {
+        let liveFundId = try await makeFund(tag: "dir-live")
+        let sourceDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-dir-offactor-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sourceDir) }
+
+        let validTSV = Data(buildTSV([FundEntry(date: "2025-02-01", value: 250)]).utf8)
+        let goodIDs = ["dirconc-good1", "dirconc-good2"]
+        for (idx, id) in goodIDs.enumerated() {
+            let cfg = FundConfig(
+                fund_id: id,
+                platform: "dirconc",
+                ticker: "good\(idx + 1)",
+                fund_type: .stock,
+                status: .active,
+                target_apy: 0.12
+            )
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try validTSV
+                .write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+        // Include an invalid TSV pair so skipped pairs are counted in `pairCommitStats`.
+        let badID = "dirconc-badtsv"
+        let badCfg = FundConfig(
+            fund_id: badID,
+            platform: "dirconc",
+            ticker: "badtsv",
+            fund_type: .stock,
+            status: .active
+        )
+        try JSONEncoder.pretty.encode(badCfg)
+            .write(to: sourceDir.appending(path: "\(badID).json", directoryHint: .notDirectory))
+        try Data("date\tvalue\n2025-02-01\tnot-a-number\n".utf8)
+            .write(to: sourceDir.appending(path: "\(badID).tsv", directoryHint: .notDirectory))
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+            for id in goodIDs {
+                try? await storeRef.deleteFund(id: id)
+            }
+        }
+
+        // 1. `prepareDirectoryImport` runs off-actor and records decode/parse stats.
+        await storeRef.resetPairCommitStats()
+        let prepEntered = DispatchSemaphore(value: 0)
+        let releasePrep = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            prepEntered.signal()
+            _ = releasePrep.wait(timeout: .now() + 5)
+        }
+        defer { releasePrep.signal() }
+
+        let prepTask = Task {
+            try await storeRef.prepareDirectoryImport(from: sourceDir)
+        }
+        let prepWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: prepEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(prepWait, .success, "prepareDirectoryImport should enter off-actor staging")
+
+        try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(10))
+        let prepLiveRead = await storeRef.readFundById(liveFundId)
+        XCTAssertEqual(prepLiveRead?.entries.count, 1)
+
+        releasePrep.signal()
+        let prepared = try await prepTask.value
+        XCTAssertEqual(prepared.fundCount, 2)
+        XCTAssertEqual(prepared.skippedCount, 1)
+        let prepStats = await storeRef.pairCommitStats
+        XCTAssertEqual(prepStats.configJSONDecodes, 3)
+        XCTAssertEqual(prepStats.tsvFullParses, 3)
+        XCTAssertEqual(prepStats.livePairCommits, 0)
+        XCTAssertEqual(prepStats.liveFileWrites, 0)
+
+        // 2. `importFromDirectory` stages off-actor, then commits on-actor with unchanged stats.
+        await storeRef.resetPairCommitStats()
+        let dirEntered = DispatchSemaphore(value: 0)
+        let releaseDir = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            dirEntered.signal()
+            _ = releaseDir.wait(timeout: .now() + 5)
+        }
+        defer { releaseDir.signal() }
+
+        let dirTask = Task {
+            try await storeRef.importFromDirectory(sourceDir)
+        }
+        let dirWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: dirEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(dirWait, .success, "importFromDirectory should enter off-actor staging")
+
+        try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(11))
+        var cfg = FundConfig(fund_type: .stock, status: .active)
+        cfg.target_apy = 0.19
+        let updated = try await storeRef.updateConfig(fundId: liveFundId, config: cfg)
+        XCTAssertTrue(updated, "updateConfig must not block on importFromDirectory staging")
+
+        releaseDir.signal()
+        let importedCount = try await dirTask.value
+        await storeRef.setOnImportStaging(nil)
+
+        XCTAssertEqual(importedCount, 2)
+        let stats = await storeRef.pairCommitStats
+        XCTAssertEqual(stats.configJSONDecodes, 3)
+        XCTAssertEqual(stats.tsvFullParses, 3)
+        XCTAssertEqual(stats.livePairCommits, 2)
+        XCTAssertEqual(stats.liveFileWrites, 4)
+        let imported1 = await storeRef.readFundById(goodIDs[0])
+        XCTAssertEqual(imported1?.entries.first?.value, 250)
+    }
 }
