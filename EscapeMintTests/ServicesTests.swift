@@ -3,6 +3,9 @@ import CoreSpotlight
 import LocalAuthentication
 import Security
 import os
+#if os(macOS)
+import AppKit
+#endif
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -1172,6 +1175,147 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(PendingFundLink.take(), "broker-vti")
         XCTAssertNil(PendingFundLink.take())
     }
+
+    @MainActor
+    func testPendingFundLinkActivatesMainWindowAndPostsSelectFund() {
+        defer { _ = PendingFundLink.take() }
+
+        var events: [String] = []
+        PendingFundLink.open(
+            id: "coinbase-btc",
+            showMainWindow: { events.append("showMainWindow") },
+            postSelectFund: { events.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(events, ["showMainWindow", "selectFund:coinbase-btc"])
+        XCTAssertEqual(PendingFundLink.take(), "coinbase-btc")
+        XCTAssertNil(PendingFundLink.take())
+
+        let received = OSAllocatedUnfairLock(initialState: [String]())
+        let token = NotificationCenter.default.addObserver(
+            forName: .selectFund,
+            object: nil,
+            queue: nil
+        ) { notification in
+            if let id = notification.object as? String {
+                received.withLock { $0.append(id) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        var didActivate = false
+        PendingFundLink.open(
+            id: "fidelity-spy",
+            showMainWindow: { didActivate = true }
+        )
+
+        XCTAssertTrue(didActivate)
+        XCTAssertEqual(received.withLock { $0 }, ["fidelity-spy"])
+        XCTAssertEqual(PendingFundLink.take(), "fidelity-spy")
+        XCTAssertNil(PendingFundLink.take())
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testMacDeepLinkActivatesMainWindowForDashboardAndFund() {
+        defer { _ = PendingFundLink.take() }
+
+        PendingFundLink.open(id: "stale-fund", showMainWindow: {}, postSelectFund: { _ in })
+
+        var dashboardEvents: [String] = []
+        ContentView.handleMacDeepLink(
+            .dashboard,
+            showMainWindow: { dashboardEvents.append("showMainWindow") },
+            postSelectDashboard: { dashboardEvents.append("selectDashboard") },
+            postSelectFund: { dashboardEvents.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(dashboardEvents, ["showMainWindow", "selectDashboard"])
+        XCTAssertNil(PendingFundLink.take())
+
+        var fundEvents: [String] = []
+        ContentView.handleMacDeepLink(
+            .fund("fidelity-spy"),
+            showMainWindow: { fundEvents.append("showMainWindow") },
+            postSelectDashboard: { fundEvents.append("selectDashboard") },
+            postSelectFund: { fundEvents.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(fundEvents, ["showMainWindow", "selectFund:fidelity-spy"])
+        XCTAssertEqual(PendingFundLink.take(), "fidelity-spy")
+        XCTAssertNil(PendingFundLink.take())
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowUnhidesDeminiaturizesAndFocusesExistingPortfolioWindow() {
+        let minimizedPortfolio = WindowActivationTestWindow(isVisible: false, isMiniaturized: true)
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { true },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [] },
+            trackedPortfolioWindows: { [minimizedPortfolio] },
+            deminiaturizeWindow: { window in
+                XCTAssertTrue(window === minimizedPortfolio)
+                events.append("deminiaturize")
+            },
+            focusWindow: { window in
+                XCTAssertTrue(window === minimizedPortfolio)
+                events.append("focus")
+            },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertEqual(events, ["unhide", "deminiaturize", "focus", "activate"])
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowPrefersVisiblePortfolioWindowOverSettingsAndMinimized() {
+        let settingsWindow = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        let visiblePortfolio = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        let minimizedPortfolio = WindowActivationTestWindow(isVisible: false, isMiniaturized: true)
+        var focusedWindow: NSWindow?
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { false },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [settingsWindow, visiblePortfolio] },
+            trackedPortfolioWindows: { [minimizedPortfolio, visiblePortfolio] },
+            deminiaturizeWindow: { _ in events.append("deminiaturize") },
+            focusWindow: { window in
+                focusedWindow = window
+                events.append("focus")
+            },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertTrue(focusedWindow === visiblePortfolio)
+        XCTAssertEqual(events, ["focus", "activate"])
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowReopensWhenOnlySettingsWindowExists() {
+        let settingsWindow = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { false },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [settingsWindow] },
+            trackedPortfolioWindows: { [] },
+            deminiaturizeWindow: { _ in events.append("deminiaturize") },
+            focusWindow: { _ in events.append("focus") },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertEqual(events, ["reopen", "activate"])
+    }
+    #endif
 
     func testPostSelectPlatformsNotification() {
         let center = NotificationCenter()
@@ -3436,3 +3580,26 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(widgetCount, 1)
     }
 }
+
+#if os(macOS)
+@MainActor
+private final class WindowActivationTestWindow: NSWindow {
+    var stubVisible = false
+    var stubMiniaturized = false
+
+    override var isVisible: Bool { stubVisible }
+    override var isMiniaturized: Bool { stubMiniaturized }
+
+    convenience init(isVisible: Bool = false, isMiniaturized: Bool = false) {
+        self.init(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 150),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: true
+        )
+        self.stubVisible = isVisible
+        self.stubMiniaturized = isMiniaturized
+        self.isReleasedWhenClosed = false
+    }
+}
+#endif
