@@ -9,6 +9,16 @@ import AppKit
 #endif
 @testable import EscapeMint
 
+/// Canonical fixture dates use UTC so a fixed 86,400-second stride remains one calendar day.
+private func fixtureISODateFormatter() -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+}
+
 private final class ScrubReadCounter {
     var dateValueReads = 0
 }
@@ -542,12 +552,13 @@ final class ChartInspectionTests: XCTestCase {
     }
 
     @MainActor
-    func testChartDateIndexCacheReusesValidationAndInvalidatesOnSeriesChange() {
+    func testChartDateIndexCacheReusesValidationAndInvalidatesOnSeriesChange() throws {
         let counter = ScrubReadCounter()
-        let start = parseISODate("2025-01-01")
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2025-01-01"))
         var entries: [CountingScrubPoint] = (0..<5).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
-            return CountingScrubPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
+            return CountingScrubPoint(id: idx, date: formatter.string(from: date), dateValue: date, counter: counter)
         }
         let cache = ChartDateIndexCache<CountingScrubPoint>()
 
@@ -574,13 +585,14 @@ final class ChartInspectionTests: XCTestCase {
         XCTAssertGreaterThan(counter.dateValueReads, 0)
     }
 
-    func testNearestIndexUsesLogarithmicLookups() {
+    func testNearestIndexUsesLogarithmicLookups() throws {
         let counter = ScrubReadCounter()
-        let start = parseISODate("2020-01-01")
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2020-01-01"))
         let count = 2_048
         let entries: [CountingScrubPoint] = (0..<count).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
-            return CountingScrubPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
+            return CountingScrubPoint(id: idx, date: formatter.string(from: date), dateValue: date, counter: counter)
         }
         let searchIndex = ChartDateSearchIndex(entries: entries)
         XCTAssertTrue(searchIndex.isRawDateSorted)
@@ -602,12 +614,13 @@ final class ChartInspectionTests: XCTestCase {
         }
     }
 
-    func testNearestIndexScrubBenchmark() {
-        let start = parseISODate("2015-01-01")
+    func testNearestIndexScrubBenchmark() throws {
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2015-01-01"))
         let count = 4_096
         let entries: [APYPoint] = (0..<count).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
-            return APYPoint(id: "\(idx)", date: formatISODate(date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
+            return APYPoint(id: "\(idx)", date: formatter.string(from: date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
         }
         let searchIndex = ChartDateSearchIndex(entries: entries)
         let queries: [Date] = stride(from: 0, to: count, by: 2).map { idx in
@@ -693,13 +706,14 @@ final class ChartInspectionTests: XCTestCase {
     }
 
     @MainActor
-    func testCursorUpdatesDoNotInvalidateSiblingInspectionBodyOrAccessibilityValue() {
-        let start = parseISODate("2025-01-01")
+    func testCursorUpdatesDoNotInvalidateSiblingInspectionBodyOrAccessibilityValue() throws {
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2025-01-01"))
         let points: [APYPoint] = (0..<30).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
             return APYPoint(
                 id: "\(idx)",
-                date: formatISODate(date),
+                date: formatter.string(from: date),
                 parsedDate: date,
                 realizedAPY: 0.10 + Double(idx) * 0.005,
                 liquidAPY: 0.12 + Double(idx) * 0.005

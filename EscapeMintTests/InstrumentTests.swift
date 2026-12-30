@@ -2,6 +2,16 @@ import XCTest
 import Observation
 @testable import EscapeMint
 
+/// Canonical fixture dates use UTC so a fixed 86,400-second stride remains one calendar day.
+private func fixtureISODateFormatter() -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+}
+
 private final class CursorReadCounter {
     var dateReads = 0
 }
@@ -254,13 +264,14 @@ final class InstrumentTests: XCTestCase {
         }
     }
 
-    func testCursorMatchingIndexUsesLogarithmicLookups() {
+    func testCursorMatchingIndexUsesLogarithmicLookups() throws {
         let counter = CursorReadCounter()
-        let start = parseISODate("2020-01-01")
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2020-01-01"))
         let count = 2_048
         let entries: [CountingCursorPoint] = (0..<count).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
-            return CountingCursorPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
+            return CountingCursorPoint(id: idx, date: formatter.string(from: date), dateValue: date, counter: counter)
         }
         let searchIndex = ChartDateSearchIndex(entries: entries)
         XCTAssertTrue(searchIndex.isRawDateSorted)
@@ -270,7 +281,7 @@ final class InstrumentTests: XCTestCase {
         let source = UUID()
         let targetIndices = [0, 1, count / 2, count - 2, count - 1]
         for expected in targetIndices {
-            let targetDate = formatISODate(start.addingTimeInterval(Double(expected) * 86_400))
+            let targetDate = formatter.string(from: start.addingTimeInterval(Double(expected) * 86_400))
             cursor.update(targetDate, from: source)
             counter.dateReads = 0
             XCTAssertEqual(cursor.matchingIndex(in: entries, searchIndex: searchIndex), expected)
@@ -288,12 +299,13 @@ final class InstrumentTests: XCTestCase {
         XCTAssertLessThan(counter.dateReads, 40)
     }
 
-    func testCursorMatchingIndexBenchmark() {
-        let start = parseISODate("2015-01-01")
+    func testCursorMatchingIndexBenchmark() throws {
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2015-01-01"))
         let count = 4_096
         let entries: [APYPoint] = (0..<count).map { idx in
             let date = start.addingTimeInterval(Double(idx) * 86_400)
-            return APYPoint(id: "\(idx)", date: formatISODate(date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
+            return APYPoint(id: "\(idx)", date: formatter.string(from: date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
         }
         let searchIndex = ChartDateSearchIndex(entries: entries)
         let queries = stride(from: 0, to: count, by: 4).map { entries[$0].date }
