@@ -691,7 +691,6 @@ final class FundMetricsTests: XCTestCase {
         let summary = FundSummary(fund, asOfDate: "2025-01-01")
 
         XCTAssertFalse(summary.isCash)
-        XCTAssertTrue(summary.features.allowsTrading)
         XCTAssertTrue(summary.features.allowsRecommendations)
         XCTAssertEqual(summary.currentValue, 1200, accuracy: 0.01)
         XCTAssertNotNil(summary.recommendation)

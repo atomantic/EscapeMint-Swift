@@ -1,10 +1,8 @@
 import SwiftUI
 
 struct FundTypeFeatures {
-    let allowsTrading: Bool
     let allowsRecommendations: Bool
     let supportsDividends: Bool
-    let supportsCashInterest: Bool
     let supportsShares: Bool
     let supportsMargin: Bool
     let label: String
@@ -13,26 +11,22 @@ struct FundTypeFeatures {
 
 let fundTypeFeatures: [FundType: FundTypeFeatures] = [
     .cash: FundTypeFeatures(
-        allowsTrading: false, allowsRecommendations: false,
-        supportsDividends: false, supportsCashInterest: true,
+        allowsRecommendations: false, supportsDividends: false,
         supportsShares: false, supportsMargin: false,
         label: "Cash", color: .chartBlue
     ),
     .stock: FundTypeFeatures(
-        allowsTrading: true, allowsRecommendations: true,
-        supportsDividends: true, supportsCashInterest: true,
+        allowsRecommendations: true, supportsDividends: true,
         supportsShares: true, supportsMargin: true,
         label: "Stock", color: .chartGreen
     ),
     .crypto: FundTypeFeatures(
-        allowsTrading: true, allowsRecommendations: true,
-        supportsDividends: false, supportsCashInterest: true,
+        allowsRecommendations: true, supportsDividends: false,
         supportsShares: true, supportsMargin: false,
         label: "Crypto", color: .chartAmber
     ),
     .derivatives: FundTypeFeatures(
-        allowsTrading: true, allowsRecommendations: false,
-        supportsDividends: false, supportsCashInterest: true,
+        allowsRecommendations: false, supportsDividends: false,
         supportsShares: false, supportsMargin: true,
         label: "Futures", color: .chartOrange
     ),
@@ -82,8 +76,7 @@ func isCashFund(_ type: FundType?) -> Bool {
 
 func getFeatures(_ type: FundType?) -> FundTypeFeatures {
     fundTypeFeatures[type ?? .stock] ?? FundTypeFeatures(
-        allowsTrading: true, allowsRecommendations: true,
-        supportsDividends: true, supportsCashInterest: true,
+        allowsRecommendations: true, supportsDividends: true,
         supportsShares: true, supportsMargin: false,
         label: "Unknown", color: .gray
     )
