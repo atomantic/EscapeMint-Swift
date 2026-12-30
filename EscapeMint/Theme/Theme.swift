@@ -116,6 +116,33 @@ extension Color {
         darkHighContrast: Color(red: 165/255, green: 180/255, blue: 252/255)  // #A5B4FC (indigo-300)
     )
 
+    // Adaptive opaque chart area fill tokens (softer than line strokes while meeting
+    // WCAG 2.2 SC 1.4.11 >= 3.0:1 on bg and bgCard, strengthened under Increase Contrast)
+    static let chartMintAreaFill = Color(
+        light: Color(red: 16/255, green: 138/255, blue: 102/255),          // #108A66
+        dark: Color(red: 28/255, green: 166/255, blue: 124/255),           // #1CA67C
+        lightHighContrast: Color(red: 4/255, green: 120/255, blue: 87/255), // #047857
+        darkHighContrast: Color(red: 52/255, green: 211/255, blue: 153/255) // #34D399
+    )
+    static let chartPurpleAreaFill = Color(
+        light: Color(red: 139/255, green: 92/255, blue: 246/255),           // #8B5CF6
+        dark: Color(red: 147/255, green: 112/255, blue: 219/255),           // #9370DB
+        lightHighContrast: Color(red: 124/255, green: 58/255, blue: 237/255), // #7C3AED
+        darkHighContrast: Color(red: 192/255, green: 132/255, blue: 252/255) // #C084FC
+    )
+    static let chartGreenAreaFill = Color(
+        light: Color(red: 34/255, green: 139/255, blue: 76/255),           // #228B4C
+        dark: Color(red: 46/255, green: 168/255, blue: 96/255),            // #2EA860
+        lightHighContrast: Color(red: 21/255, green: 128/255, blue: 61/255), // #15803D
+        darkHighContrast: Color(red: 74/255, green: 222/255, blue: 128/255) // #4ADE80
+    )
+    static let chartRedAreaFill = Color(
+        light: Color(red: 225/255, green: 68/255, blue: 68/255),           // #E14444
+        dark: Color(red: 224/255, green: 96/255, blue: 96/255),            // #E06060
+        lightHighContrast: Color(red: 185/255, green: 28/255, blue: 28/255), // #B91C1C
+        darkHighContrast: Color(red: 248/255, green: 113/255, blue: 113/255) // #F87171
+    )
+
     // Semantic banner backgrounds (all >= 5.0:1 contrast with white text in light & dark modes)
     static let bannerSuccess = Color(
         light: Color(red: 4/255, green: 120/255, blue: 87/255),     // emerald-700
@@ -265,6 +292,10 @@ extension ShapeStyle where Self == Color {
     static var chartRed: Color { Color.chartRed }
     static var chartBrown: Color { Color.chartBrown }
     static var chartIndigo: Color { Color.chartIndigo }
+    static var chartMintAreaFill: Color { Color.chartMintAreaFill }
+    static var chartPurpleAreaFill: Color { Color.chartPurpleAreaFill }
+    static var chartGreenAreaFill: Color { Color.chartGreenAreaFill }
+    static var chartRedAreaFill: Color { Color.chartRedAreaFill }
 
     // Semantic banners
     static var bannerSuccess: Color { Color.bannerSuccess }
@@ -601,6 +632,7 @@ enum BadgeTone: CaseIterable, Sendable {
     case warning
     case destructive
     case info
+    case caution
     case neutralAction
 
     var foreground: Color {
@@ -609,6 +641,7 @@ enum BadgeTone: CaseIterable, Sendable {
         case .warning: return .warningText
         case .destructive: return .destructiveText
         case .info: return .infoText
+        case .caution: return .cautionText
         case .neutralAction: return .onAccentFill
         }
     }
@@ -619,7 +652,18 @@ enum BadgeTone: CaseIterable, Sendable {
         case .warning: return .warningBadgeFill
         case .destructive: return .destructiveBadgeFill
         case .info: return .infoBadgeFill
+        case .caution: return .cautionBadgeFill
         case .neutralAction: return .neutralActionFill
+        }
+    }
+
+    /// Semantic opaque badge tone for each `FundCategory` (WCAG 2.2 SC 1.4.3).
+    static func forCategory(_ category: FundCategory) -> BadgeTone {
+        switch category {
+        case .liquidity: return .info
+        case .yield: return .mint
+        case .sov: return .caution
+        case .volatility: return .destructive
         }
     }
 }

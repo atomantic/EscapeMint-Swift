@@ -260,7 +260,7 @@ struct ReviewMeter: View {
             .font(.caption).foregroundStyle(.textSecondary)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.controlBorder.opacity(0.28))
+                    Rectangle().fill(Color.sliderTrackBackground)
                     Rectangle().fill(color).frame(width: proxy.size.width * interval.progress)
                     if interval.days <= 14 {
                         ForEach(1..<interval.days, id: \.self) { day in
@@ -306,7 +306,7 @@ struct ValueComparison: View {
                 GeometryReader { proxy in
                     let scale = proxy.size.width * 0.94
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.controlBorder.opacity(0.23)).frame(height: 6)
+                        Capsule().fill(Color.sliderTrackBackground).frame(height: 6)
                         Capsule().fill(Color.mint).frame(width: scale * (amount / ceiling), height: 6)
                         RoundedRectangle(cornerRadius: 1).fill(Color.textPrimary)
                             .frame(width: 2, height: 14)

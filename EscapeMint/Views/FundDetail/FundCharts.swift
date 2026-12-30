@@ -137,7 +137,7 @@ struct ValueChartView: View {
             if let last = points?.last {
                 let d = config.dollarDec
                 LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
-                LegendLine(color: .purple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
+                LegendLine(color: .chartPurple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
                 LegendLine(color: .chartGreen, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
             }
         } chart: {
@@ -149,7 +149,7 @@ struct ValueChartView: View {
                             AreaMark(x: .value("Date", d), y: .value("Invested", pt.invested))
                                 .foregroundStyle(
                                     .linearGradient(
-                                        colors: [Color.purple.opacity(0.2), Color.purple.opacity(0.0)],
+                                        colors: [Color.chartPurple.opacity(0.2), Color.chartPurple.opacity(0.0)],
                                         startPoint: .top, endPoint: .bottom
                                     )
                                 )
@@ -168,7 +168,7 @@ struct ValueChartView: View {
                                 .interpolationMethod(.monotone)
                         }
                     }
-                    .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.purple, "Target": Color.chartGreen])
+                    .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.chartPurple, "Target": Color.chartGreen])
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
@@ -177,7 +177,7 @@ struct ValueChartView: View {
                         let d = config.dollarDec
                         return [
                             ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint, style: .solid),
-                            ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .purple, style: .dotted),
+                            ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .chartPurple, style: .dotted),
                             ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .chartGreen, style: .dashed),
                         ]
                     }
@@ -403,7 +403,7 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable & Equatabl
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: realized),
-            secondary: DualSeriesSpec(label: "Liquid", color: .blue, style: .dashed, value: liquid),
+            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: liquid),
             formatValue: formatValue
         )
         .chartDataTask(fundId: fundId, version: version, points: $points, priority: priority, compute: compute)

@@ -127,6 +127,14 @@ extension Color {
         lightHighContrast: Color(red: 30/255, green: 64/255, blue: 175/255), // #1E40AF (blue-800)
         darkHighContrast: Color(red: 191/255, green: 219/255, blue: 254/255) // #BFDBFE (blue-200)
     )
+    /// Adaptive foreground text/icon token for amber/gold caution and Store of Value labels
+    /// (>= 6.25:1 on bg, bgCard, and bgInput, and >= 6.62:1 on `cautionBadgeFill`).
+    static let cautionText = Color(
+        light: Color(red: 133/255, green: 77/255, blue: 14/255),            // #854D0E (yellow-800)
+        dark: Color(red: 253/255, green: 224/255, blue: 71/255),            // #FDE047 (yellow-300)
+        lightHighContrast: Color(red: 113/255, green: 63/255, blue: 18/255), // #713F12 (yellow-900)
+        darkHighContrast: Color(red: 254/255, green: 240/255, blue: 138/255) // #FEF08A (yellow-200)
+    )
 
     // Tinted badge surfaces (opaque adaptive fills pairing with semantic foregrounds >= 5.21:1)
     /// Tinted emerald badge fill pairing with `mint` (>= 5.21:1 Light, >= 6.23:1 Dark).
@@ -156,6 +164,29 @@ extension Color {
         dark: Color(red: 23/255, green: 37/255, blue: 84/255),             // #172554 (blue-950)
         lightHighContrast: Color(red: 245/255, green: 249/255, blue: 255/255), // #F5F9FF
         darkHighContrast: Color(red: 15/255, green: 28/255, blue: 66/255)  // #0F1C42
+    )
+    /// Tinted amber badge fill pairing with `cautionText` (>= 6.62:1 Light, >= 11.06:1 Dark).
+    static let cautionBadgeFill = Color(
+        light: Color(red: 254/255, green: 252/255, blue: 232/255),         // #FEFCE8 (yellow-50)
+        dark: Color(red: 66/255, green: 32/255, blue: 6/255),              // #422006 (yellow-950)
+        lightHighContrast: Color(red: 255/255, green: 254/255, blue: 242/255), // #FFFEF2
+        darkHighContrast: Color(red: 48/255, green: 22/255, blue: 4/255)   // #301604
+    )
+    /// High-contrast "due" warning foreground for widget surfaces
+    /// (>= 4.95:1 Light, >= 8.76:1 Dark, strengthened in Increase Contrast).
+    static let widgetDue = Color(
+        light: Color(red: 194/255, green: 65/255, blue: 12/255),           // #C2410C (orange-700)
+        dark: Color(red: 251/255, green: 191/255, blue: 36/255),           // #FBBF24 (amber-400)
+        lightHighContrast: Color(red: 154/255, green: 52/255, blue: 18/255), // #9A3412 (orange-800)
+        darkHighContrast: Color(red: 253/255, green: 224/255, blue: 71/255) // #FDE047 (yellow-300)
+    )
+    /// Solid "due" badge fill for widget headers pairing with `onAccentFill`
+    /// (5.18:1 standard, 7.31:1 in Increase Contrast).
+    static let widgetDueBadge = Color(
+        light: Color(red: 194/255, green: 65/255, blue: 12/255),           // #C2410C (orange-700)
+        dark: Color(red: 194/255, green: 65/255, blue: 12/255),            // #C2410C (orange-700)
+        lightHighContrast: Color(red: 154/255, green: 52/255, blue: 18/255), // #9A3412 (orange-800)
+        darkHighContrast: Color(red: 154/255, green: 52/255, blue: 18/255) // #9A3412 (orange-800)
     )
     /// Solid neutral action fill for secondary action chips (Recalculate, Interpolate)
     /// pairing with `onAccentFill` (7.58:1 standard, 10.35:1 in Increase Contrast).
@@ -252,10 +283,14 @@ extension ShapeStyle where Self == Color {
     static var destructiveFill: Color { Color.destructiveFill }
     static var warningText: Color { Color.warningText }
     static var infoText: Color { Color.infoText }
+    static var cautionText: Color { Color.cautionText }
     static var mintBadgeFill: Color { Color.mintBadgeFill }
     static var warningBadgeFill: Color { Color.warningBadgeFill }
     static var destructiveBadgeFill: Color { Color.destructiveBadgeFill }
     static var infoBadgeFill: Color { Color.infoBadgeFill }
+    static var cautionBadgeFill: Color { Color.cautionBadgeFill }
+    static var widgetDue: Color { Color.widgetDue }
+    static var widgetDueBadge: Color { Color.widgetDueBadge }
     static var neutralActionFill: Color { Color.neutralActionFill }
     static var placeholderText: Color { Color.placeholderText }
     static var errorBorder: Color { Color.errorBorder }

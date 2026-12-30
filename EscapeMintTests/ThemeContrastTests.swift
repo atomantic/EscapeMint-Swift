@@ -171,7 +171,8 @@ final class ThemeContrastTests: XCTestCase {
             ("mint", .brandMint),
             ("destructiveText", .destructiveText),
             ("warningText", .warningText),
-            ("infoText", .infoText)
+            ("infoText", .infoText),
+            ("cautionText", .cautionText)
         ]
         let backgrounds: [(String, Color)] = [
             ("bg", .bg),
@@ -420,7 +421,8 @@ final class ThemeContrastTests: XCTestCase {
                 ("textMuted", .textMuted),
                 ("destructiveText", .destructiveText),
                 ("warningText", .warningText),
-                ("infoText", .infoText)
+                ("infoText", .infoText),
+                ("cautionText", .cautionText)
             ]
             for (tokenName, token) in adaptiveTextTokens {
                 for (bgName, bg) in [("bg", Color.bg), ("bgCard", Color.bgCard), ("bgInput", Color.bgInput)] {
@@ -519,6 +521,169 @@ final class ThemeContrastTests: XCTestCase {
                     "\(highContrast): BadgeTone.\(tone) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
                 )
             }
+        }
+    }
+
+    func testCategoryBadgeTonesPassWCAGAAAcrossAllModes() {
+        for mode in AppearanceMode.allCases {
+            for category in FundCategory.allCases {
+                let tone = BadgeTone.forCategory(category)
+                let ratio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    4.5,
+                    "\(mode): category BadgeTone(\(category.rawValue)) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+                )
+            }
+        }
+
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+        for (standard, highContrast) in pairs {
+            for category in FundCategory.allCases {
+                let tone = BadgeTone.forCategory(category)
+                let standardRatio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: standard)
+                let highRatio = contrastRatio(foreground: tone.foreground, background: tone.background, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): category BadgeTone(\(category.rawValue)) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
+            }
+        }
+    }
+
+    func testChartAreaFillTokensPassWCAGSC1411AcrossAllModes() {
+        let areaFills: [(String, Color)] = [
+            ("chartMintAreaFill", .chartMintAreaFill),
+            ("chartPurpleAreaFill", .chartPurpleAreaFill),
+            ("chartGreenAreaFill", .chartGreenAreaFill),
+            ("chartRedAreaFill", .chartRedAreaFill)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (name, fill) in areaFills {
+                for (bgName, bg) in backgrounds {
+                    let ratio = contrastRatio(foreground: fill, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        3.0,
+                        "\(mode): \(name) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+        }
+
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+        for (standard, highContrast) in pairs {
+            for (name, fill) in areaFills {
+                for (bgName, bg) in backgrounds {
+                    let standardRatio = contrastRatio(foreground: fill, background: bg, mode: standard)
+                    let highRatio = contrastRatio(foreground: fill, background: bg, mode: highContrast)
+                    XCTAssertGreaterThan(
+                        highRatio,
+                        standardRatio,
+                        "\(highContrast): \(name) on \(bgName) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testStepStrokeAndLoadingViewPairingsPassWCAGAcrossAllModes() {
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            // StepProgressIndicator current-step border stroke (SC 1.4.11 >= 3.0:1)
+            for (bgName, bg) in backgrounds {
+                let strokeRatio = contrastRatio(foreground: .controlBorder, background: bg, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    strokeRatio,
+                    3.0,
+                    "\(mode): StepProgressIndicator stroke (controlBorder) on \(bgName) contrast \(String(format: "%.2f", strokeRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+
+            // EscapeMintLoadingView ticker moves on opaque bgInput (SC 1.4.3 >= 4.5:1)
+            for (name, token) in [("brandMint", Color.brandMint), ("destructiveText", Color.destructiveText)] {
+                let tickerRatio = contrastRatio(foreground: token, background: .bgInput, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    tickerRatio,
+                    4.5,
+                    "\(mode): loading ticker \(name) on bgInput contrast \(String(format: "%.2f", tickerRatio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+                )
+            }
+
+            // EscapeMintLoadingView candle and signal graphics (SC 1.4.11 >= 3.0:1)
+            for (name, token) in [("chartCyan", Color.chartCyan), ("chartRed", Color.chartRed)] {
+                for (bgName, bg) in backgrounds {
+                    let graphicRatio = contrastRatio(foreground: token, background: bg, mode: mode)
+                    XCTAssertGreaterThanOrEqual(
+                        graphicRatio,
+                        3.0,
+                        "\(mode): loading graphic \(name) on \(bgName) contrast \(String(format: "%.2f", graphicRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testWidgetDueTokensPassWCAGAAAcrossAllModes() {
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            for (bgName, bg) in backgrounds {
+                let dueRatio = contrastRatio(foreground: .widgetDue, background: bg, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    dueRatio,
+                    4.5,
+                    "\(mode): widgetDue on \(bgName) contrast \(String(format: "%.2f", dueRatio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+                )
+            }
+            let badgeRatio = contrastRatio(foreground: .onAccentFill, background: .widgetDueBadge, mode: mode)
+            XCTAssertGreaterThanOrEqual(
+                badgeRatio,
+                4.5,
+                "\(mode): onAccentFill on widgetDueBadge contrast \(String(format: "%.2f", badgeRatio)):1 failed WCAG SC 1.4.3 (4.5:1)"
+            )
+        }
+
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+        for (standard, highContrast) in pairs {
+            for (bgName, bg) in backgrounds {
+                let standardDue = contrastRatio(foreground: .widgetDue, background: bg, mode: standard)
+                let highDue = contrastRatio(foreground: .widgetDue, background: bg, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highDue,
+                    standardDue,
+                    "\(highContrast): widgetDue on \(bgName) (\(String(format: "%.2f", highDue)):1) should exceed \(standard) (\(String(format: "%.2f", standardDue)):1)"
+                )
+            }
+            let standardBadge = contrastRatio(foreground: .onAccentFill, background: .widgetDueBadge, mode: standard)
+            let highBadge = contrastRatio(foreground: .onAccentFill, background: .widgetDueBadge, mode: highContrast)
+            XCTAssertGreaterThan(
+                highBadge,
+                standardBadge,
+                "\(highContrast): onAccentFill on widgetDueBadge (\(String(format: "%.2f", highBadge)):1) should exceed \(standard) (\(String(format: "%.2f", standardBadge)):1)"
+            )
         }
     }
 
