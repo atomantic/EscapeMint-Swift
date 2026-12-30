@@ -2513,6 +2513,58 @@ actor FundStore {
         }
     }
 
+    private enum ConfigMutation<Result> {
+        case write(FundConfig, Result)
+        case skip(Result)
+    }
+
+    /// Shared read-modify-write helper for on-disk fund config JSON files.
+    /// Returns `nil` when the config file does not exist (unless `guardUnavailablePair`
+    /// is enabled and a TSV or iCloud placeholder indicates the fund pair exists).
+    private func mutateConfig<Result>(
+        fundId: String,
+        guardUnavailablePair: Bool,
+        decoder: JSONDecoder = JSONDecoder(),
+        encoder: JSONEncoder = JSONEncoder.pretty,
+        transform: (FundConfig) -> ConfigMutation<Result>
+    ) throws -> Result? {
+        try requireSafeFundID(fundId)
+        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
+        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else {
+            if guardUnavailablePair {
+                // `nil` tells the caller the pair doesn't exist yet and may be written whole.
+                // A TSV (or an iCloud stub for either file) means the pair exists but the config
+                // isn't available here; recreating it from memory could clobber the real
+                // history, so report a failure instead (#157).
+                let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
+                if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
+                    || hasICloudPlaceholder(for: tsvURL)
+                    || hasICloudPlaceholder(for: configURL) {
+                    throw NSError(domain: "FundStore", code: 7, userInfo: [
+                        NSLocalizedDescriptionKey: "Fund config isn't available yet: \(fundId)"
+                    ])
+                }
+            }
+            return nil
+        }
+
+        let existing = try Data(contentsOf: configURL)
+        let existingConfig = try decoder.decode(FundConfig.self, from: existing)
+        switch transform(existingConfig) {
+        case .write(let updated, let result):
+            let data = try encoder.encode(updated)
+            try withStorageMutation {
+                try data.write(to: configURL, options: .atomic)
+                // Re-apply file protection after atomic write — non-atomic in-place overwrites
+                // on older iOS can strip the protection attribute.
+                applyCompleteProtection(to: configURL)
+            }
+            return result
+        case .skip(let result):
+            return result
+        }
+    }
+
     /// Updates a fund's config JSON. Returns `false` (without throwing) when the fund's
     /// file doesn't exist yet — addFund/recompute can race with writeFund, so callers
     /// must NOT assume a successful return means bytes hit the disk. Use the return value
@@ -2520,42 +2572,16 @@ actor FundStore {
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) throws -> Bool {
         resolveStorageLocation()
-        try requireSafeFundID(fundId)
-        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
-        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else {
-            // `false` tells the caller the pair doesn't exist yet and may be written whole.
-            // A TSV (or an iCloud stub for either file) means the pair exists but the config
-            // isn't available here; recreating it from memory could clobber the real
-            // history, so report a failure instead (#157).
-            let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
-            if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
-                || hasICloudPlaceholder(for: tsvURL)
-                || hasICloudPlaceholder(for: configURL) {
-                throw NSError(domain: "FundStore", code: 7, userInfo: [
-                    NSLocalizedDescriptionKey: "Fund config isn't available yet: \(fundId)"
-                ])
-            }
-            return false
-        }
-
-        let existing = try Data(contentsOf: configURL)
-        let existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
-
-        var updated = config
-        // Preserve identity fields from disk. The caller-provided config might be missing or
-        // stale on these (e.g. a settings-view edit that only updates DCA params), and a
-        // mismatched fund_id would break FundData.id and every downstream lookup.
-        updated.platform = existingConfig.platform
-        updated.ticker = existingConfig.ticker
-        updated.fund_id = existingConfig.fund_id
-        let data = try JSONEncoder.pretty.encode(updated)
-        try withStorageMutation {
-            try data.write(to: configURL, options: .atomic)
-            // Re-apply file protection after atomic write — non-atomic in-place overwrites
-            // on older iOS can strip the protection attribute.
-            applyCompleteProtection(to: configURL)
-        }
-        return true
+        return try mutateConfig(fundId: fundId, guardUnavailablePair: true) { existingConfig -> ConfigMutation<Bool> in
+            var updated = config
+            // Preserve identity fields from disk. The caller-provided config might be missing or
+            // stale on these (e.g. a settings-view edit that only updates DCA params), and a
+            // mismatched fund_id would break FundData.id and every downstream lookup.
+            updated.platform = existingConfig.platform
+            updated.ticker = existingConfig.ticker
+            updated.fund_id = existingConfig.fund_id
+            return .write(updated, true)
+        } ?? false
     }
 
     /// Actor-owned, status-only read-modify-write against the latest on-disk config JSON.
@@ -2568,34 +2594,15 @@ actor FundStore {
         to status: FundStatus
     ) throws -> FundStatusUpdateResult {
         resolveStorageLocation()
-        try requireSafeFundID(fundId)
-        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
-        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else {
-            let tsvURL = fundsDirectory.appending(path: "\(fundId).tsv", directoryHint: .notDirectory)
-            if fileManager.fileExists(atPath: tsvURL.path(percentEncoded: false))
-                || hasICloudPlaceholder(for: tsvURL)
-                || hasICloudPlaceholder(for: configURL) {
-                throw NSError(domain: "FundStore", code: 7, userInfo: [
-                    NSLocalizedDescriptionKey: "Fund config isn't available yet: \(fundId)"
-                ])
+        return try mutateConfig(fundId: fundId, guardUnavailablePair: true) { existingConfig -> ConfigMutation<FundStatusUpdateResult> in
+            let currentStatus = existingConfig.status ?? .active
+            if let expected, currentStatus != expected {
+                return .skip(.statusMismatch(current: existingConfig))
             }
-            return .missing
-        }
-
-        let existing = try Data(contentsOf: configURL)
-        var existingConfig = try JSONDecoder().decode(FundConfig.self, from: existing)
-        let currentStatus = existingConfig.status ?? .active
-        if let expected, currentStatus != expected {
-            return .statusMismatch(current: existingConfig)
-        }
-
-        existingConfig.status = status
-        let data = try JSONEncoder.pretty.encode(existingConfig)
-        try withStorageMutation {
-            try data.write(to: configURL, options: .atomic)
-            applyCompleteProtection(to: configURL)
-        }
-        return .updated(existingConfig)
+            var updated = existingConfig
+            updated.status = status
+            return .write(updated, .updated(updated))
+        } ?? .missing
     }
 
     /// Read-modify-write of the `history_cache` slot on a fund's config JSON. The write is
@@ -2607,12 +2614,11 @@ actor FundStore {
     @discardableResult
     func updateHistoryCache(fundId: String, cache: FundHistoryCache?) throws -> Bool {
         resolveStorageLocation()
-        return try writeHistoryCache(
-            fundId: fundId,
-            cache: cache,
-            decoder: JSONDecoder(),
-            encoder: JSONEncoder.pretty
-        )
+        return try mutateConfig(fundId: fundId, guardUnavailablePair: false) { existingConfig -> ConfigMutation<Bool> in
+            var updated = existingConfig
+            updated.history_cache = cache
+            return .write(updated, true)
+        } ?? false
     }
 
     /// Batch read-modify-write of `history_cache` across multiple funds in a single actor
@@ -2630,12 +2636,17 @@ actor FundStore {
         for update in updates {
             guard !Task.isCancelled else { break }
             do {
-                if try writeHistoryCache(
+                let wrote = try mutateConfig(
                     fundId: update.fundId,
-                    cache: update.cache,
+                    guardUnavailablePair: false,
                     decoder: decoder,
                     encoder: encoder
-                ) {
+                ) { existingConfig -> ConfigMutation<Bool> in
+                    var updated = existingConfig
+                    updated.history_cache = update.cache
+                    return .write(updated, true)
+                } ?? false
+                if wrote {
                     result.writtenFundIds.insert(update.fundId)
                 }
             } catch {
@@ -2643,27 +2654,6 @@ actor FundStore {
             }
         }
         return result
-    }
-
-    private func writeHistoryCache(
-        fundId: String,
-        cache: FundHistoryCache?,
-        decoder: JSONDecoder,
-        encoder: JSONEncoder
-    ) throws -> Bool {
-        try requireSafeFundID(fundId)
-        let configURL = fundsDirectory.appending(path: "\(fundId).json", directoryHint: .notDirectory)
-        guard fileManager.fileExists(atPath: configURL.path(percentEncoded: false)) else { return false }
-
-        let existing = try Data(contentsOf: configURL)
-        var existingConfig = try decoder.decode(FundConfig.self, from: existing)
-        existingConfig.history_cache = cache
-        let data = try encoder.encode(existingConfig)
-        try withStorageMutation {
-            try data.write(to: configURL, options: .atomic)
-            applyCompleteProtection(to: configURL)
-        }
-        return true
     }
 
     func deleteFund(id: String) throws {
