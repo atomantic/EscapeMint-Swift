@@ -1341,7 +1341,7 @@ final class ChartOptimizationTests: XCTestCase {
                 bounds: fixedBounds,
                 points: plV1,
                 domain: 0...2_000,
-                primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
+                primary: DualSeriesSpec(label: "Realized", color: .brandMint, style: .solid, value: \.realized),
                 secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
                 formatValue: { formatCurrency($0, decimals: 0) },
                 dataVersion: "fund-a#1"
@@ -1356,7 +1356,7 @@ final class ChartOptimizationTests: XCTestCase {
                 bounds: fixedBounds,
                 points: plV2,
                 domain: 0...2_000,
-                primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
+                primary: DualSeriesSpec(label: "Realized", color: .brandMint, style: .solid, value: \.realized),
                 secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
                 formatValue: { formatCurrency($0, decimals: 0) },
                 dataVersion: "fund-a#2"
