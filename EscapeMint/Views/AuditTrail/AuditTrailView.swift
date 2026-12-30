@@ -16,6 +16,7 @@ struct AuditEntry: Identifiable, Sendable {
     let expense: Double?
     let fee: Double?
     let notes: String?
+    let fundType: FundType?
 
     init(
         id: String,
@@ -30,7 +31,8 @@ struct AuditEntry: Identifiable, Sendable {
         expense: Double?,
         notes: String?,
         cashInterest: Double? = nil,
-        fee: Double? = nil
+        fee: Double? = nil,
+        fundType: FundType? = nil
     ) {
         self.id = id
         self.date = date
@@ -45,29 +47,52 @@ struct AuditEntry: Identifiable, Sendable {
         self.expense = expense
         self.fee = fee
         self.notes = notes
+        self.fundType = fundType
     }
 
-    /// Resolved interest matching engine and `AuditTrailView.Report` semantics.
-    /// For `.INTEREST` actions, uses standalone `amount` (matching `DerivativesEngine`, ignoring any
-    /// extra inline `cashInterest`), falling back to `cashInterest` when `amount` is `nil` (for cash
-    /// funds that record `.INTEREST` via `cash_interest`). For all other actions, uses inline
-    /// `cashInterest`. Preserves negative values (e.g., margin interest charges) and returns `nil`
-    /// when absent.
+    /// Resolved interest matching the financial engine (`DerivativesAccumulator` for
+    /// `.derivatives` funds; `FundAccumulator` for `.cash`, `.stock`, and `.crypto` funds)
+    /// and `AuditTrailView.Report`.
+    /// - `.derivatives`: only standalone `.INTEREST` `amount` contributes (nil `amount` and
+    ///   inline `cashInterest` on any action return `nil`).
+    /// - `.cash`, `.stock`, `.crypto`: inline `cashInterest` contributes across all actions.
+    /// - `nil` (untyped legacy fixtures): `.INTEREST` uses `amount ?? cashInterest`; other
+    ///   actions use `cashInterest`.
+    /// Preserves negative values (e.g., margin interest charges) and returns `nil` when absent.
     var effectiveInterest: Double? {
-        if action == .INTEREST {
-            return amount ?? cashInterest
+        switch fundType {
+        case .derivatives:
+            return action == .INTEREST ? amount : nil
+        case .cash, .stock, .crypto:
+            return cashInterest
+        case nil:
+            return action == .INTEREST ? (amount ?? cashInterest) : cashInterest
         }
-        return cashInterest
     }
 
-    /// Resolved fee matching `DerivativesEngine` and `AuditTrailView.Report` semantics, normalized
-    /// with `abs`. For `.FEE` actions, uses standalone `amount` (ignoring any extra inline `fee`).
-    /// For all other actions, uses inline `fee`. Returns `nil` when absent.
+    /// Resolved fee matching the financial engine (`DerivativesAccumulator` for `.derivatives`
+    /// funds; `FundAccumulator` for `.cash`, `.stock`, and `.crypto` funds) and
+    /// `AuditTrailView.Report`, normalized with `abs`.
+    /// - `.derivatives`: `.FEE` uses `abs(amount)` (ignoring inline `fee`), `.BUY`/`.SELL` use
+    ///   `abs(fee)`, and all other actions (such as `.HOLD` or `.DEPOSIT`) return `nil`.
+    /// - `.cash`, `.stock`, `.crypto`: returns `nil` (`FundAccumulator` tracks `expense`).
+    /// - `nil` (untyped legacy fixtures): `.FEE` uses `abs(amount)`; other actions use `abs(fee)`.
     var effectiveFee: Double? {
-        if action == .FEE {
-            return amount.map(abs)
+        switch fundType {
+        case .derivatives:
+            switch action {
+            case .FEE:
+                return amount.map(abs)
+            case .BUY, .SELL:
+                return fee.map(abs)
+            default:
+                return nil
+            }
+        case .cash, .stock, .crypto:
+            return nil
+        case nil:
+            return action == .FEE ? amount.map(abs) : fee.map(abs)
         }
-        return fee.map(abs)
     }
 }
 
@@ -353,27 +378,28 @@ struct AuditTrailView: View {
                     } else {
                         fundingOutflows += -amt
                     }
-                case .INTEREST:
-                    if let amount = entry.amount {
-                        interest += amount
-                    } else {
-                        cashInterest += entry.cashInterest ?? 0
-                    }
                 case .REBATE:
                     rebates += amt
-                case .FEE:
-                    fees += abs(amt)
-                case .HOLD, .MARGIN, nil:
+                case .HOLD, .MARGIN, .INTEREST, .FEE, nil:
                     break
                 }
+                switch entry.fundType {
+                case .derivatives:
+                    if entry.action == .INTEREST {
+                        interest += entry.effectiveInterest ?? 0
+                    }
+                case .cash, .stock, .crypto:
+                    cashInterest += entry.effectiveInterest ?? 0
+                case nil:
+                    if entry.action == .INTEREST, entry.amount != nil {
+                        interest += entry.effectiveInterest ?? 0
+                    } else {
+                        cashInterest += entry.effectiveInterest ?? 0
+                    }
+                }
                 dividends += entry.dividend ?? 0
-                if entry.action != .INTEREST {
-                    cashInterest += entry.cashInterest ?? 0
-                }
                 expenses += entry.expense ?? 0
-                if entry.action != .FEE {
-                    fees += abs(entry.fee ?? 0)
-                }
+                fees += entry.effectiveFee ?? 0
             }
             Self.sortEntries(&entries, by: sortColumn, direction: sortDirection)
         }

@@ -2342,7 +2342,8 @@ final class FundDataStore {
                     expense: entry.expense,
                     notes: entry.notes,
                     cashInterest: entry.cash_interest,
-                    fee: entry.fee
+                    fee: entry.fee,
+                    fundType: fund.config.fund_type
                 ))
             }
         }

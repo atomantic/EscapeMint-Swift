@@ -2417,63 +2417,98 @@ final class FundMetricsTests: XCTestCase {
     }
 
     func testAuditEntryEffectiveInterestAndFeeResolution() {
-        let standalonePosInterest = AuditEntry(id: "i1", date: "2025-03-01", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 12.5, dividend: nil, expense: nil, notes: nil)
+        let standalonePosInterest = AuditEntry(id: "i1", date: "2025-03-01", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 12.5, dividend: nil, expense: nil, notes: nil, fundType: .derivatives)
         XCTAssertEqual(standalonePosInterest.effectiveInterest, 12.5)
         XCTAssertNil(standalonePosInterest.effectiveFee)
 
-        let standaloneNegInterest = AuditEntry(id: "i2", date: "2025-03-02", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: -4.25, dividend: nil, expense: nil, notes: nil)
+        let standaloneNegInterest = AuditEntry(id: "i2", date: "2025-03-02", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: -4.25, dividend: nil, expense: nil, notes: nil, fundType: .derivatives)
         XCTAssertEqual(standaloneNegInterest.effectiveInterest, -4.25)
         XCTAssertNil(standaloneNegInterest.effectiveFee)
 
-        let standaloneNegFee = AuditEntry(id: "f1", date: "2025-03-03", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -3.75, dividend: nil, expense: nil, notes: nil)
+        let standaloneNegFee = AuditEntry(id: "f1", date: "2025-03-03", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -3.75, dividend: nil, expense: nil, notes: nil, fundType: .derivatives)
         XCTAssertNil(standaloneNegFee.effectiveInterest)
         XCTAssertEqual(standaloneNegFee.effectiveFee, 3.75)
 
-        let standalonePosFee = AuditEntry(id: "f2", date: "2025-03-04", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: 2.5, dividend: nil, expense: nil, notes: nil)
+        let standalonePosFee = AuditEntry(id: "f2", date: "2025-03-04", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: 2.5, dividend: nil, expense: nil, notes: nil, fundType: .derivatives)
         XCTAssertNil(standalonePosFee.effectiveInterest)
         XCTAssertEqual(standalonePosFee.effectiveFee, 2.5)
 
-        // Matching DerivativesEngine: standalone .INTEREST uses `amount` and ignores extra inline `cashInterest`.
-        let interestWithExtraInline = AuditEntry(id: "i3", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 12.5, dividend: nil, expense: nil, notes: nil, cashInterest: 7.5, fee: nil)
+        // Matching DerivativesAccumulator: standalone .INTEREST uses `amount` and ignores extra inline `cashInterest`.
+        let interestWithExtraInline = AuditEntry(id: "i3", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 12.5, dividend: nil, expense: nil, notes: nil, cashInterest: 7.5, fee: nil, fundType: .derivatives)
         XCTAssertEqual(interestWithExtraInline.effectiveInterest, 12.5)
         XCTAssertNil(interestWithExtraInline.effectiveFee)
 
-        // Cash-fund .INTEREST entry with nil `amount` falls back to inline `cashInterest`.
-        let cashInterestActionFallback = AuditEntry(id: "i4", date: "2025-03-06", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10500, action: .INTEREST, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 500, fee: nil)
+        // Matching DerivativesAccumulator: derivatives .INTEREST with nil `amount` and stale `cashInterest` contributes nil (0).
+        let derivNilAmountWithStaleInterest = AuditEntry(id: "i-stale", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 5, fee: nil, fundType: .derivatives)
+        XCTAssertNil(derivNilAmountWithStaleInterest.effectiveInterest)
+        XCTAssertNil(derivNilAmountWithStaleInterest.effectiveFee)
+
+        // Matching DerivativesAccumulator: derivatives .HOLD/.DEPOSIT ignore stale inline `cashInterest` and `fee`.
+        let derivHoldStaleFields = AuditEntry(id: "h-stale", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 5, fee: 5, fundType: .derivatives)
+        XCTAssertNil(derivHoldStaleFields.effectiveInterest)
+        XCTAssertNil(derivHoldStaleFields.effectiveFee)
+
+        let derivDepositStaleFee = AuditEntry(id: "d-stale", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .DEPOSIT, amount: 1000, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 5, fundType: .derivatives)
+        XCTAssertNil(derivDepositStaleFee.effectiveInterest)
+        XCTAssertNil(derivDepositStaleFee.effectiveFee)
+
+        // Derivatives .BUY and .SELL recognize inline `fee`.
+        let derivBuyFee = AuditEntry(id: "b-deriv", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .BUY, amount: 1000, dividend: nil, expense: nil, notes: nil, cashInterest: 9, fee: -2.25, fundType: .derivatives)
+        XCTAssertNil(derivBuyFee.effectiveInterest)
+        XCTAssertEqual(derivBuyFee.effectiveFee, 2.25)
+
+        // Cash-fund inline `cashInterest` stays recognized on both .HOLD and .INTEREST actions.
+        let cashHoldInterest = AuditEntry(id: "c1", date: "2025-03-06", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10034, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 34, fee: nil, fundType: .cash)
+        XCTAssertEqual(cashHoldInterest.effectiveInterest, 34)
+        XCTAssertNil(cashHoldInterest.effectiveFee)
+
+        let cashInterestActionFallback = AuditEntry(id: "i4", date: "2025-03-06", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10500, action: .INTEREST, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 500, fee: 9, fundType: .cash)
         XCTAssertEqual(cashInterestActionFallback.effectiveInterest, 500)
         XCTAssertNil(cashInterestActionFallback.effectiveFee)
 
-        // Matching DerivativesEngine: standalone .FEE uses abs(`amount`) and ignores extra inline `fee`.
-        let feeWithExtraInline = AuditEntry(id: "f3", date: "2025-03-07", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -3.0, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.25)
+        // Stock fund inline `cashInterest` stays recognized; stale `fee` is ignored by FundAccumulator.
+        let stockInlineInterest = AuditEntry(id: "s1", date: "2025-03-06", ticker: "VOO", platform: "schwab", fundId: "schwab-voo", value: 10000, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 12, fee: 4, fundType: .stock)
+        XCTAssertEqual(stockInlineInterest.effectiveInterest, 12)
+        XCTAssertNil(stockInlineInterest.effectiveFee)
+
+        // Matching DerivativesAccumulator: standalone .FEE uses abs(`amount`) and ignores extra inline `fee`.
+        let feeWithExtraInline = AuditEntry(id: "f3", date: "2025-03-07", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -3.0, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.25, fundType: .derivatives)
         XCTAssertNil(feeWithExtraInline.effectiveInterest)
         XCTAssertEqual(feeWithExtraInline.effectiveFee, 3.0)
 
-        // Standalone .FEE with nil `amount` resolves to nil (DerivativesEngine counts abs(amount ?? 0) = 0).
-        let emptyFeeActionWithInline = AuditEntry(id: "f4", date: "2025-03-08", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.25)
+        // Standalone .FEE with nil `amount` resolves to nil (DerivativesAccumulator counts abs(amount ?? 0) = 0).
+        let emptyFeeActionWithInline = AuditEntry(id: "f4", date: "2025-03-08", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.25, fundType: .derivatives)
         XCTAssertNil(emptyFeeActionWithInline.effectiveInterest)
         XCTAssertNil(emptyFeeActionWithInline.effectiveFee)
 
-        let buyWithoutInline = AuditEntry(id: "b1", date: "2025-03-09", ticker: "BTC", platform: "coinbase", fundId: "coinbase-btc", value: 5000, action: .BUY, amount: 1000, dividend: nil, expense: nil, notes: nil)
+        let buyWithoutInline = AuditEntry(id: "b1", date: "2025-03-09", ticker: "BTC", platform: "coinbase", fundId: "coinbase-btc", value: 5000, action: .BUY, amount: 1000, dividend: nil, expense: nil, notes: nil, fundType: .crypto)
         XCTAssertNil(buyWithoutInline.effectiveInterest)
         XCTAssertNil(buyWithoutInline.effectiveFee)
 
-        let emptyInterestAction = AuditEntry(id: "i5", date: "2025-03-10", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: nil, dividend: nil, expense: nil, notes: nil)
+        let emptyInterestAction = AuditEntry(id: "i5", date: "2025-03-10", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: nil, dividend: nil, expense: nil, notes: nil, fundType: .derivatives)
         XCTAssertNil(emptyInterestAction.effectiveInterest)
         XCTAssertNil(emptyInterestAction.effectiveFee)
     }
 
     @MainActor func testAuditReportAndEffectiveFieldsMatchDerivativesEngine() throws {
         let entries: [FundEntry] = [
-            FundEntry(date: "2025-03-01", value: 5000, action: .DEPOSIT, amount: 5000),
+            // Stale fee on DEPOSIT is ignored by DerivativesAccumulator.
+            FundEntry(date: "2025-03-01", value: 5000, action: .DEPOSIT, amount: 5000, fee: 3),
             FundEntry(date: "2025-03-02", value: 5000, action: .BUY, amount: 1000, price: 100, contracts: 10, fee: 2.25),
             FundEntry(date: "2025-03-03", value: 5000, action: .INTEREST, amount: 12.5),
             FundEntry(date: "2025-03-04", value: 5000, action: .INTEREST, amount: -4.25),
             // Extra inline cash_interest on an .INTEREST action row must not be double-counted.
             FundEntry(date: "2025-03-05", value: 5000, action: .INTEREST, amount: 10, cash_interest: 5),
+            // Legacy/import .INTEREST row with nil amount and stale cash_interest contributes 0 in DerivativesAccumulator.
+            FundEntry(date: "2025-03-05", value: 5000, action: .INTEREST, amount: nil, cash_interest: 5),
+            // Legacy/import .HOLD row with stale cash_interest and fee is ignored by DerivativesAccumulator.
+            FundEntry(date: "2025-03-06", value: 5000, action: .HOLD, cash_interest: 7, fee: 5),
             FundEntry(date: "2025-03-06", value: 5000, action: .FEE, amount: -8.5),
             FundEntry(date: "2025-03-07", value: 5000, action: .FEE, amount: 3.25),
             // Extra inline fee on a .FEE action row must not be double-counted.
             FundEntry(date: "2025-03-08", value: 5000, action: .FEE, amount: -4, fee: 1.5),
+            // Legacy/import .FEE row with nil amount and stale inline fee contributes 0 in DerivativesAccumulator.
+            FundEntry(date: "2025-03-08", value: 5000, action: .FEE, amount: nil, fee: 2),
             FundEntry(date: "2025-03-09", value: 5000, action: .SELL, amount: 1100, price: 110, contracts: 10, fee: 1.75),
         ]
         let fund = FundData(
@@ -2489,9 +2524,11 @@ final class FundMetricsTests: XCTestCase {
         let auditEntries = FundDataStore.buildAuditEntries(from: [fund])
         let report = AuditTrailView.Report(auditEntries)
 
+        XCTAssertTrue(auditEntries.allSatisfy { $0.fundType == .derivatives })
+
         // Expected totals from DerivativesEngine:
-        // interest = 12.5 - 4.25 + 10 = 18.25 (ignores extra inline cash_interest: 5)
-        // fees = 2.25 + 8.5 + 3.25 + 4 + 1.75 = 19.75 (ignores extra inline fee: 1.5)
+        // interest = 12.5 - 4.25 + 10 = 18.25 (ignores extra/nil-amount/HOLD inline cash_interest)
+        // fees = 2.25 + 8.5 + 3.25 + 4 + 1.75 = 19.75 (ignores DEPOSIT/HOLD/extra/nil-amount stale fees)
         let summedEffectiveInterest = auditEntries.compactMap(\.effectiveInterest).reduce(0, +)
         let summedEffectiveFee = auditEntries.compactMap(\.effectiveFee).reduce(0, +)
 
@@ -2510,24 +2547,103 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(summedEffectiveFee, metrics.totalExpenses, accuracy: 0.001)
     }
 
+    @MainActor func testAuditReportAndEffectiveFieldsMatchCashFundEngine() {
+        let cashFund = FundData(
+            platform: "robinhood",
+            ticker: "CASH",
+            config: FundConfig(fund_type: .cash, status: .active),
+            entries: [
+                FundEntry(date: "2025-03-01", value: 10000, action: .DEPOSIT, amount: 10000),
+                FundEntry(date: "2025-03-10", value: 10034.5, action: .HOLD, cash_interest: 34.5),
+                // Cash fund recording .INTEREST via inline cash_interest with nil amount.
+                FundEntry(date: "2025-03-20", value: 10046.75, action: .INTEREST, amount: nil, cash_interest: 12.25),
+                // Inline cash_interest alongside expense, plus stale fee ignored by FundAccumulator.
+                FundEntry(date: "2025-03-31", value: 10060, action: .HOLD, expense: 2.5, cash_interest: 15.75, fee: 9),
+            ]
+        )
+
+        let (cashMetrics, _) = computeFundMetricsForFund(cashFund, asOfDate: "2025-03-31")
+        let cashAuditEntries = FundDataStore.buildAuditEntries(from: [cashFund])
+        let cashReport = AuditTrailView.Report(cashAuditEntries)
+
+        XCTAssertTrue(cashAuditEntries.allSatisfy { $0.fundType == .cash })
+        XCTAssertEqual(cashMetrics.totalCashInterest, 62.5, accuracy: 0.001)
+        XCTAssertEqual(cashReport.cashInterest, cashMetrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(cashReport.interest, 0, accuracy: 0.001)
+        XCTAssertEqual(cashReport.totalIncome, cashMetrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(
+            cashAuditEntries.compactMap(\.effectiveInterest).reduce(0, +),
+            cashMetrics.totalCashInterest,
+            accuracy: 0.001
+        )
+
+        XCTAssertEqual(cashMetrics.totalExpenses, 2.5, accuracy: 0.001)
+        XCTAssertEqual(cashReport.expenses, cashMetrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(cashReport.fees, 0, accuracy: 0.001)
+        XCTAssertEqual(cashReport.totalCosts, cashMetrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(cashAuditEntries.compactMap(\.effectiveFee).reduce(0, +), 0, accuracy: 0.001)
+
+        // Mixed portfolio combining derivatives (with stale/nil fields) and cash fund stays in full parity.
+        let derivFund = FundData(
+            platform: "coinbase",
+            ticker: "BTC-PERP",
+            config: FundConfig(fund_type: .derivatives, status: .active),
+            entries: [
+                FundEntry(date: "2025-03-01", value: 5000, action: .DEPOSIT, amount: 5000),
+                FundEntry(date: "2025-03-05", value: 5000, action: .INTEREST, amount: 15),
+                FundEntry(date: "2025-03-06", value: 5000, action: .INTEREST, amount: nil, cash_interest: 5),
+                FundEntry(date: "2025-03-07", value: 5000, action: .HOLD, fee: 5),
+                FundEntry(date: "2025-03-08", value: 5000, action: .FEE, amount: -4),
+            ]
+        )
+        let (derivMetrics, _) = computeFundMetricsForFund(derivFund, asOfDate: "2025-03-31")
+        let combinedEntries = FundDataStore.buildAuditEntries(from: [cashFund, derivFund])
+        let combinedReport = AuditTrailView.Report(combinedEntries)
+
+        XCTAssertEqual(combinedReport.interest, derivMetrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(combinedReport.cashInterest, cashMetrics.totalCashInterest, accuracy: 0.001)
+        XCTAssertEqual(
+            combinedReport.totalIncome,
+            derivMetrics.totalCashInterest + cashMetrics.totalCashInterest,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            combinedEntries.compactMap(\.effectiveInterest).reduce(0, +),
+            combinedReport.totalIncome,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(combinedReport.fees, derivMetrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(combinedReport.expenses, cashMetrics.totalExpenses, accuracy: 0.001)
+        XCTAssertEqual(
+            combinedReport.totalCosts,
+            derivMetrics.totalExpenses + cashMetrics.totalExpenses,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            combinedEntries.compactMap(\.effectiveFee).reduce(0, +),
+            combinedReport.fees,
+            accuracy: 0.001
+        )
+    }
+
     @MainActor func testAuditReportSortsStandaloneAndInlineInterestAndFee() {
         let rows: [AuditEntry] = [
             // Standalone positive INTEREST: effectiveInterest = 25
-            AuditEntry(id: "int-pos", date: "2025-03-02", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 25, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "int-pos", date: "2025-03-02", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 25, dividend: nil, expense: nil, notes: nil, fundType: .derivatives),
             // Standalone negative INTEREST (margin charge): effectiveInterest = -5
-            AuditEntry(id: "int-neg", date: "2025-03-03", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: -5, dividend: nil, expense: nil, notes: nil),
-            // Standalone INTEREST with extra inline cashInterest: effectiveInterest = 10 (matches DerivativesEngine)
-            AuditEntry(id: "int-extra", date: "2025-03-01", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 10, dividend: nil, expense: nil, notes: nil, cashInterest: 5, fee: nil),
+            AuditEntry(id: "int-neg", date: "2025-03-03", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: -5, dividend: nil, expense: nil, notes: nil, fundType: .derivatives),
+            // Standalone INTEREST with extra inline cashInterest: effectiveInterest = 10 (matches DerivativesAccumulator)
+            AuditEntry(id: "int-extra", date: "2025-03-01", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .INTEREST, amount: 10, dividend: nil, expense: nil, notes: nil, cashInterest: 5, fee: nil, fundType: .derivatives),
             // Inline interest tie on 25 with later date (2025-03-04 > 2025-03-02)
-            AuditEntry(id: "int-inline", date: "2025-03-04", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10025, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 25, fee: nil),
+            AuditEntry(id: "int-inline", date: "2025-03-04", ticker: "CASH", platform: "robinhood", fundId: "robinhood-cash", value: 10025, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, cashInterest: 25, fee: nil, fundType: .cash),
             // Standalone negative FEE: effectiveFee = 8
-            AuditEntry(id: "fee-neg", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -8, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "fee-neg", date: "2025-03-05", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -8, dividend: nil, expense: nil, notes: nil, fundType: .derivatives),
             // Standalone positive FEE: effectiveFee = 3
-            AuditEntry(id: "fee-pos", date: "2025-03-06", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: 3, dividend: nil, expense: nil, notes: nil),
-            // Standalone FEE with extra inline fee: effectiveFee = abs(-4) = 4 (matches DerivativesEngine)
-            AuditEntry(id: "fee-extra", date: "2025-03-07", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -4, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.5),
+            AuditEntry(id: "fee-pos", date: "2025-03-06", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: 3, dividend: nil, expense: nil, notes: nil, fundType: .derivatives),
+            // Standalone FEE with extra inline fee: effectiveFee = abs(-4) = 4 (matches DerivativesAccumulator)
+            AuditEntry(id: "fee-extra", date: "2025-03-07", ticker: "BTC-PERP", platform: "coinbase", fundId: "coinbase-btc-perp", value: 5000, action: .FEE, amount: -4, dividend: nil, expense: nil, notes: nil, cashInterest: nil, fee: 1.5, fundType: .derivatives),
             // HOLD with neither interest nor fee (nil in both)
-            AuditEntry(id: "hold-none", date: "2025-03-08", ticker: "VOO", platform: "schwab", fundId: "schwab-voo", value: 10000, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "hold-none", date: "2025-03-08", ticker: "VOO", platform: "schwab", fundId: "schwab-voo", value: 10000, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil, fundType: .stock),
         ]
 
         // Interest descending: tie on 25 (int-inline 03-04 then int-pos 03-02), 10 (int-extra), -5 (int-neg), then nil rows sorted by date desc.
@@ -2577,7 +2693,8 @@ final class FundMetricsTests: XCTestCase {
             amount: 12.5,
             dividend: nil,
             expense: nil,
-            notes: "Staking interest"
+            notes: "Staking interest",
+            fundType: .derivatives
         )
         let negativeInterest = AuditEntry(
             id: "int-2",
@@ -2590,7 +2707,8 @@ final class FundMetricsTests: XCTestCase {
             amount: -4.25,
             dividend: nil,
             expense: nil,
-            notes: "Margin interest"
+            notes: "Margin interest",
+            fundType: .derivatives
         )
         let negativeFee = AuditEntry(
             id: "fee-1",
@@ -2603,7 +2721,8 @@ final class FundMetricsTests: XCTestCase {
             amount: -8.5,
             dividend: nil,
             expense: nil,
-            notes: nil
+            notes: nil,
+            fundType: .derivatives
         )
         let positiveFee = AuditEntry(
             id: "fee-2",
@@ -2616,7 +2735,8 @@ final class FundMetricsTests: XCTestCase {
             amount: 3.25,
             dividend: nil,
             expense: nil,
-            notes: nil
+            notes: nil,
+            fundType: .derivatives
         )
         let interestWithExtraInline = AuditEntry(
             id: "int-extra",
@@ -2631,7 +2751,8 @@ final class FundMetricsTests: XCTestCase {
             expense: nil,
             notes: nil,
             cashInterest: 5,
-            fee: nil
+            fee: nil,
+            fundType: .derivatives
         )
         let feeWithExtraInline = AuditEntry(
             id: "fee-extra",
@@ -2646,12 +2767,54 @@ final class FundMetricsTests: XCTestCase {
             expense: nil,
             notes: nil,
             cashInterest: nil,
-            fee: 1.5
+            fee: 1.5,
+            fundType: .derivatives
+        )
+        let staleDerivInterest = AuditEntry(
+            id: "int-stale",
+            date: "2025-03-07",
+            ticker: "btc-perp",
+            platform: "coinbase",
+            fundId: "coinbase-btc-perp",
+            value: 4994.5,
+            action: .INTEREST,
+            amount: nil,
+            dividend: nil,
+            expense: nil,
+            notes: nil,
+            cashInterest: 5,
+            fee: nil,
+            fundType: .derivatives
+        )
+        let staleDerivHoldFee = AuditEntry(
+            id: "hold-stale",
+            date: "2025-03-08",
+            ticker: "btc-perp",
+            platform: "coinbase",
+            fundId: "coinbase-btc-perp",
+            value: 4994.5,
+            action: .HOLD,
+            amount: nil,
+            dividend: nil,
+            expense: nil,
+            notes: nil,
+            cashInterest: nil,
+            fee: 5,
+            fundType: .derivatives
         )
 
         // CSV preserves raw `Interest` (`cashInterest`) and `Fee` (`fee`) alongside `Action` and `Amount`
         // so existing CSV consumers aggregating Action/Amount with Interest/Fee do not double-count standalone rows.
-        let entries = [standaloneInterest, negativeInterest, negativeFee, positiveFee, interestWithExtraInline, feeWithExtraInline]
+        let entries = [
+            standaloneInterest,
+            negativeInterest,
+            negativeFee,
+            positiveFee,
+            interestWithExtraInline,
+            feeWithExtraInline,
+            staleDerivInterest,
+            staleDerivHoldFee,
+        ]
         let csv = AuditTrailView.serializeCSV(entries)
         let expected = [
             "Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee",
@@ -2661,6 +2824,8 @@ final class FundMetricsTests: XCTestCase {
             "2025-03-04,BTC-PERP,Coinbase,4984,FEE,3.25,,,,,,",
             "2025-03-05,BTC-PERP,Coinbase,5000,INTEREST,10,,,,5,",
             "2025-03-06,BTC-PERP,Coinbase,4994.5,FEE,-4,,,,,1.5",
+            "2025-03-07,BTC-PERP,Coinbase,4994.5,INTEREST,,,,,5,",
+            "2025-03-08,BTC-PERP,Coinbase,4994.5,HOLD,,,,,,5",
         ].joined(separator: "\r\n") + "\r\n"
         XCTAssertEqual(csv, expected)
 
@@ -2691,6 +2856,15 @@ final class FundMetricsTests: XCTestCase {
         let extraFeeCols = AuditTrailView.auditRowColumns(for: feeWithExtraInline)
         XCTAssertEqual(extraFeeCols.first { $0.name == "Amount" }?.value, formatCurrency(-4))
         XCTAssertEqual(extraFeeCols.first { $0.name == "Fee" }?.value, formatCurrency(4))
+
+        // Engine-ignored stale fields on derivatives rows surface as "none" in VoiceOver.
+        let staleIntCols = AuditTrailView.auditRowColumns(for: staleDerivInterest)
+        XCTAssertEqual(staleIntCols.first { $0.name == "Interest" }?.value, "none")
+        XCTAssertEqual(staleIntCols.first { $0.name == "Fee" }?.value, "none")
+
+        let staleHoldCols = AuditTrailView.auditRowColumns(for: staleDerivHoldFee)
+        XCTAssertEqual(staleHoldCols.first { $0.name == "Interest" }?.value, "none")
+        XCTAssertEqual(staleHoldCols.first { $0.name == "Fee" }?.value, "none")
     }
 
     @MainActor func testAuditReportResortedPreservesTotalsAndDeterministicOrder() async throws {
