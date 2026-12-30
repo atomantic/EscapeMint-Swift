@@ -348,28 +348,41 @@ struct AuditTrailView: View {
             return copy
         }
 
-        /// Sorts `entries` in place using precomputed case-folded keys for string
-        /// columns and skipping `O(N log N)` work when the array already satisfies
-        /// the target order and deterministic `date`/`id` tie-breaks.
+        /// Sorts `entries` in place using deduplicated localized collation ranks for string
+        /// columns (preserving exact `localizedCaseInsensitiveCompare` ordering and tie-breaks)
+        /// and skipping `O(N log N)` work when the array already satisfies the target order.
         static func sortEntries(
             _ entries: inout [AuditEntry],
             by column: SortColumn,
             direction: SortDirection
         ) {
             guard entries.count > 1 else { return }
-            let ascending = direction == .ascending
 
+            var alreadySorted = true
+            for index in 1..<entries.count where Self.compareEntries(
+                entries[index],
+                entries[index - 1],
+                by: column,
+                direction: direction
+            ) {
+                alreadySorted = false
+                break
+            }
+            guard !alreadySorted else { return }
+
+            let ascending = direction == .ascending
             switch column {
             case .fund, .platform:
                 let snapshot = entries
-                let keys: [String] = column == .fund
-                    ? snapshot.map { $0.ticker.lowercased() }
-                    : snapshot.map { $0.platform.lowercased() }
-                let isOrderedBefore: (Int, Int) -> Bool = { lhsIndex, rhsIndex in
-                    let lhsKey = keys[lhsIndex]
-                    let rhsKey = keys[rhsIndex]
-                    if lhsKey != rhsKey {
-                        return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
+                let keyPath: KeyPath<AuditEntry, String> = column == .fund ? \.ticker : \.platform
+                let rankMap = Self.localizedCollationRanks(for: snapshot, keyPath: keyPath)
+                let ranks = snapshot.map { rankMap[$0[keyPath: keyPath]] ?? 0 }
+                var indices = Array(snapshot.indices)
+                indices.sort { lhsIndex, rhsIndex in
+                    let lhsRank = ranks[lhsIndex]
+                    let rhsRank = ranks[rhsIndex]
+                    if lhsRank != rhsRank {
+                        return ascending ? lhsRank < rhsRank : lhsRank > rhsRank
                     }
                     let lhs = snapshot[lhsIndex]
                     let rhs = snapshot[rhsIndex]
@@ -378,32 +391,44 @@ struct AuditTrailView: View {
                     }
                     return lhs.id < rhs.id
                 }
-                var alreadySorted = true
-                for index in 1..<snapshot.count where isOrderedBefore(index, index - 1) {
-                    alreadySorted = false
-                    break
-                }
-                guard !alreadySorted else { return }
-                var indices = Array(snapshot.indices)
-                indices.sort(by: isOrderedBefore)
                 entries = indices.map { snapshot[$0] }
 
             case .date, .value, .action, .amount, .dividend, .interest, .expense, .fee:
-                var alreadySorted = true
-                for index in 1..<entries.count where Self.compareEntries(
-                    entries[index],
-                    entries[index - 1],
-                    by: column,
-                    direction: direction
-                ) {
-                    alreadySorted = false
-                    break
-                }
-                guard !alreadySorted else { return }
                 entries.sort { lhs, rhs in
                     Self.compareEntries(lhs, rhs, by: column, direction: direction)
                 }
             }
+        }
+
+        /// Computes locale-aware, case-insensitive collation equivalence-class ranks for
+        /// the unique strings at `keyPath`. Strings that compare `.orderedSame` under
+        /// `localizedCaseInsensitiveCompare` receive identical ranks, preserving exact
+        /// localized collation order and deterministic `date`/`id` tie-breaks while
+        /// reducing ICU comparisons from `O(N log N)` to `O(K log K)` over unique values.
+        private static func localizedCollationRanks(
+            for entries: [AuditEntry],
+            keyPath: KeyPath<AuditEntry, String>
+        ) -> [String: Int] {
+            var unique: [String] = []
+            var seen: Set<String> = []
+            for entry in entries {
+                let value = entry[keyPath: keyPath]
+                if seen.insert(value).inserted {
+                    unique.append(value)
+                }
+            }
+            guard !unique.isEmpty else { return [:] }
+            unique.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            var ranks: [String: Int] = Dictionary(minimumCapacity: unique.count)
+            var currentRank = 0
+            ranks[unique[0]] = currentRank
+            for index in 1..<unique.count {
+                if unique[index - 1].localizedCaseInsensitiveCompare(unique[index]) != .orderedSame {
+                    currentRank += 1
+                }
+                ranks[unique[index]] = currentRank
+            }
+            return ranks
         }
 
         /// Deterministic comparator across all sortable audit columns.
@@ -422,16 +447,18 @@ struct AuditTrailView: View {
                     return ascending ? lhs.date < rhs.date : lhs.date > rhs.date
                 }
             case .fund:
-                let lhsKey = lhs.ticker.lowercased()
-                let rhsKey = rhs.ticker.lowercased()
-                if lhsKey != rhsKey {
-                    return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
+                if lhs.ticker != rhs.ticker {
+                    let order = lhs.ticker.localizedCaseInsensitiveCompare(rhs.ticker)
+                    if order != .orderedSame {
+                        return ascending ? order == .orderedAscending : order == .orderedDescending
+                    }
                 }
             case .platform:
-                let lhsKey = lhs.platform.lowercased()
-                let rhsKey = rhs.platform.lowercased()
-                if lhsKey != rhsKey {
-                    return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
+                if lhs.platform != rhs.platform {
+                    let order = lhs.platform.localizedCaseInsensitiveCompare(rhs.platform)
+                    if order != .orderedSame {
+                        return ascending ? order == .orderedAscending : order == .orderedDescending
+                    }
                 }
             case .value:
                 if lhs.value != rhs.value {
@@ -633,6 +660,33 @@ struct AuditTrailView: View {
         }.value
         guard !Task.isCancelled else { return nil }
         return resorted
+    }
+
+    /// Reuses the completed report when only sort order changed for the current revision
+    /// and filter set; otherwise recomputes filtering, aggregation, and sorting off-main.
+    private func computeOrResortReport(for capturedKey: FilterKey) async -> Report? {
+        if let completedKey = reportState.completedKey,
+           let completedReport = reportState.completedReport,
+           completedKey.revision == capturedKey.revision,
+           completedKey.hasSameFilters(as: capturedKey) {
+            return await Self.resortReportOffMain(
+                completedReport,
+                sortColumn: capturedKey.sortColumn,
+                sortDirection: capturedKey.sortDirection
+            )
+        }
+        let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
+        let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
+        return await Self.computeReportOffMain(
+            entries: allEntries,
+            platform: capturedKey.platform,
+            action: capturedKey.action,
+            ticker: capturedKey.ticker,
+            from: fromStr,
+            to: toStr,
+            sortColumn: capturedKey.sortColumn,
+            sortDirection: capturedKey.sortDirection
+        )
     }
 
     // MARK: - CSV Serialization
@@ -839,31 +893,7 @@ struct AuditTrailView: View {
         }
         .task(id: computeTaskID) {
             let capturedKey = computeFilterKey
-            let computed: Report?
-            if let completedKey = reportState.completedKey,
-               let completedReport = reportState.completedReport,
-               completedKey.revision == capturedKey.revision,
-               completedKey.hasSameFilters(as: capturedKey) {
-                computed = await Self.resortReportOffMain(
-                    completedReport,
-                    sortColumn: capturedKey.sortColumn,
-                    sortDirection: capturedKey.sortDirection
-                )
-            } else {
-                let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
-                let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
-                computed = await Self.computeReportOffMain(
-                    entries: allEntries,
-                    platform: capturedKey.platform,
-                    action: capturedKey.action,
-                    ticker: capturedKey.ticker,
-                    from: fromStr,
-                    to: toStr,
-                    sortColumn: capturedKey.sortColumn,
-                    sortDirection: capturedKey.sortDirection
-                )
-            }
-            if let computed {
+            if let computed = await computeOrResortReport(for: capturedKey) {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
                    let previousKey,

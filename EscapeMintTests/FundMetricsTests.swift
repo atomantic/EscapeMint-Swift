@@ -2212,4 +2212,96 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(csvDuration, .zero)
         XCTAssertGreaterThanOrEqual(defaultFromDuration, .zero)
     }
+
+    @MainActor func testAuditLocalizedCollationPreservesUnicodeAndCaseEquivalentOrder() {
+        let rows: [AuditEntry] = [
+            AuditEntry(id: "z-1", date: "2025-01-01", ticker: "Zebra", platform: "Zebra", fundId: "f-z", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "alpha-nfc", date: "2025-01-02", ticker: "Álpha", platform: "Álpha", fundId: "f-a1", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "alpha-nfd", date: "2025-01-03", ticker: "A\u{0301}lpha", platform: "A\u{0301}lpha", fundId: "f-a2", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "aland", date: "2025-01-04", ticker: "Åland", platform: "Åland", fundId: "f-al", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "munich", date: "2025-01-05", ticker: "München", platform: "München", fundId: "f-m", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "etoile", date: "2025-01-06", ticker: "Étoile", platform: "Étoile", fundId: "f-e", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "ss-older", date: "2025-01-01", ticker: "SSeta", platform: "SSeta", fundId: "f-ss1", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "eszett-newer", date: "2025-01-07", ticker: "ßeta", platform: "ßeta", fundId: "f-ss2", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "ss-same-day-b", date: "2025-01-07", ticker: "SSeta", platform: "SSeta", fundId: "f-ss3", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "aapl-lower", date: "2025-01-02", ticker: "aapl", platform: "aapl", fundId: "f-ap1", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "aapl-upper", date: "2025-01-08", ticker: "AAPL", platform: "AAPL", fundId: "f-ap2", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+
+        func referenceSort(
+            _ entries: [AuditEntry],
+            key: (AuditEntry) -> String,
+            ascending: Bool
+        ) -> [String] {
+            entries.sorted { lhs, rhs in
+                let order = key(lhs).localizedCaseInsensitiveCompare(key(rhs))
+                if order != .orderedSame {
+                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                }
+                if lhs.date != rhs.date {
+                    return lhs.date > rhs.date
+                }
+                return lhs.id < rhs.id
+            }.map(\.id)
+        }
+
+        let baseReport = AuditTrailView.Report(rows, sortColumn: .date, sortDirection: .descending)
+
+        for column in [AuditTrailView.SortColumn.fund, .platform] {
+            let key: (AuditEntry) -> String = column == .fund ? { $0.ticker } : { $0.platform }
+            for direction in [AuditTrailView.SortDirection.ascending, .descending] {
+                let expected = referenceSort(rows, key: key, ascending: direction == .ascending)
+                let fresh = AuditTrailView.Report(rows, sortColumn: column, sortDirection: direction)
+                let resorted = baseReport.resorted(by: column, direction: direction)
+                let alreadySorted = AuditTrailView.Report(fresh.entries, sortColumn: column, sortDirection: direction)
+
+                XCTAssertEqual(
+                    fresh.entries.map(\.id),
+                    expected,
+                    "Report.init diverged from localizedCaseInsensitiveCompare for \(column.rawValue) \(direction.rawValue)"
+                )
+                XCTAssertEqual(
+                    resorted.entries.map(\.id),
+                    expected,
+                    "Report.resorted diverged from localizedCaseInsensitiveCompare for \(column.rawValue) \(direction.rawValue)"
+                )
+                XCTAssertEqual(
+                    alreadySorted.entries.map(\.id),
+                    expected,
+                    "already-sorted fast path diverged for \(column.rawValue) \(direction.rawValue)"
+                )
+            }
+        }
+
+        // Verify case-equivalent tiebreak ("AAPL"/"aapl") places newer date first.
+        let fundAscIDs = AuditTrailView.Report(rows, sortColumn: .fund, sortDirection: .ascending).entries.map(\.id)
+        if let upperIdx = fundAscIDs.firstIndex(of: "aapl-upper"),
+           let lowerIdx = fundAscIDs.firstIndex(of: "aapl-lower") {
+            XCTAssertLessThan(upperIdx, lowerIdx, "Case-equivalent tickers must tiebreak by date descending")
+        } else {
+            XCTFail("Expected both AAPL entries in sorted report")
+        }
+
+        // In locales where localizedCaseInsensitiveCompare collates Latin diacritics near base letters
+        // (e.g. en_US), verify Álpha/Åland < Zebra, Étoile < München, and ßeta/SSeta tiebreak by date/id.
+        if "Álpha".localizedCaseInsensitiveCompare("Zebra") == .orderedAscending,
+           let alphaIdx = fundAscIDs.firstIndex(of: "alpha-nfc"),
+           let alandIdx = fundAscIDs.firstIndex(of: "aland"),
+           let zebraIdx = fundAscIDs.firstIndex(of: "z-1") {
+            XCTAssertLessThan(alphaIdx, zebraIdx)
+            XCTAssertLessThan(alandIdx, zebraIdx)
+        }
+        if "Étoile".localizedCaseInsensitiveCompare("München") == .orderedAscending,
+           let etoileIdx = fundAscIDs.firstIndex(of: "etoile"),
+           let munichIdx = fundAscIDs.firstIndex(of: "munich") {
+            XCTAssertLessThan(etoileIdx, munichIdx)
+        }
+        if "ßeta".localizedCaseInsensitiveCompare("SSeta") == .orderedSame,
+           let eszettIdx = fundAscIDs.firstIndex(of: "eszett-newer"),
+           let ssSameDayIdx = fundAscIDs.firstIndex(of: "ss-same-day-b"),
+           let ssOlderIdx = fundAscIDs.firstIndex(of: "ss-older") {
+            XCTAssertLessThan(eszettIdx, ssSameDayIdx, "ßeta/SSeta same-day tie must break by id ascending")
+            XCTAssertLessThan(ssSameDayIdx, ssOlderIdx, "ßeta/SSeta must tiebreak by date descending")
+        }
+    }
 }
