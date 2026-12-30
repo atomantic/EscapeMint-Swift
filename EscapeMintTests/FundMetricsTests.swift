@@ -1991,4 +1991,213 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(tradeCols.first { $0.name == "Interest" }?.value, "none")
         XCTAssertEqual(tradeCols.first { $0.name == "Fee" }?.value, formatCurrency(1.75))
     }
+
+    // MARK: - Single-Pass Fund Metrics Parity & Benchmark
+
+    private func assertSinglePassParity(
+        config: FundConfig,
+        entries: [FundEntry],
+        asOfDate: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let fund = FundData(platform: "test", ticker: "PARITY", config: config, entries: entries)
+        let state = computeFundMetricsForFund(fund, asOfDate: asOfDate).state
+
+        let trades = entriesToTrades(entries)
+        let cashflows = entriesToCashFlows(entries)
+        let dividends = entriesToDividends(entries)
+        let expenses = entriesToExpenses(entries)
+
+        let expectedTarget = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
+        let expectedCash = computeCashAvailable(
+            config: config,
+            trades: trades,
+            cashflows: cashflows,
+            dividends: dividends,
+            expenses: expenses,
+            asOfDate: asOfDate
+        )
+
+        XCTAssertEqual(state.expectedTargetUsd, expectedTarget, accuracy: 1e-6, "expectedTarget parity mismatch", file: file, line: line)
+        XCTAssertEqual(state.cashAvailableUsd, expectedCash, accuracy: 1e-6, "cashAvailable parity mismatch", file: file, line: line)
+    }
+
+    func testSinglePassMetricsParityNormalAndFutureDatedEntries() {
+        let config = makeConfig(targetApy: 0.12, cashApy: 0.045, manageCash: true, accumulate: false)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 5000),
+            FundEntry(date: "2024-01-15", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-02-01", value: 1050, action: .HOLD, amount: 250, dividend: 15, expense: 3),
+            FundEntry(date: "2024-03-01", value: 1200, action: .HOLD, amount: -100, dividend: 0, expense: 0),
+            FundEntry(date: "2024-04-01", value: 1300, action: .BUY, amount: 500, shares: 4),
+            FundEntry(date: "2024-05-01", value: 1950, action: .SELL, amount: 600, shares: 4),
+            FundEntry(date: "2024-06-01", value: 1400, action: .WITHDRAW, amount: 500, expense: 5),
+            // Future-dated entries past asOfDate must be ignored for expectedTarget & cashAvailable
+            FundEntry(date: "2024-09-01", value: 1600, action: .BUY, amount: 800, shares: 5, dividend: 50, expense: 10),
+            FundEntry(date: "2024-10-01", value: 2500, action: .DEPOSIT, amount: 2000),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-07-01")
+    }
+
+    func testSinglePassMetricsParityBackdatedAndUnsortedEntries() {
+        let config = makeConfig(targetApy: 0.15, cashApy: 0.05, manageCash: true, accumulate: false)
+        // Intentionally unsorted with same-date ties
+        let entries = [
+            FundEntry(date: "2024-06-01", value: 1800, action: .SELL, amount: 400, shares: 3),
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 4000),
+            FundEntry(date: "2024-03-01", value: 1100, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-01", value: 1600, action: .HOLD, amount: 200, dividend: 20),
+            FundEntry(date: "2024-02-01", value: 1050, action: .WITHDRAW, amount: 300, expense: 2),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-08-01")
+    }
+
+    func testSinglePassMetricsParityFullLiquidationAndReentry() {
+        let config = makeConfig(targetApy: 0.20, cashApy: 0.04, manageCash: true, accumulate: false)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 3000),
+            FundEntry(date: "2024-01-02", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-01", value: 1200, action: .SELL, amount: 1200, shares: 10), // Full share+value exit
+            FundEntry(date: "2024-04-01", value: 0, action: .BUY, amount: 1500, shares: 15),
+            FundEntry(date: "2024-06-01", value: 1800, action: .SELL, amount: 600, shares: 5), // Partial exit
+            FundEntry(date: "2024-08-01", value: 1300, action: .SELL, amount: 1300), // Value-based full exit
+            FundEntry(date: "2024-09-01", value: 0, action: .BUY, amount: 800, shares: 8),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-12-01")
+    }
+
+    func testSinglePassMetricsParityAccumulateModeAndConfigFlags() {
+        var accumulateConfig = makeConfig(targetApy: 0.10, cashApy: 0.03, manageCash: true, accumulate: true)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 5000),
+            FundEntry(date: "2024-01-10", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-10", value: 1400, action: .SELL, amount: 300, shares: 2, dividend: 40, expense: 12),
+            FundEntry(date: "2024-05-10", value: 1300, action: .BUY, amount: 500, shares: 4, dividend: 25),
+            FundEntry(date: "2024-07-10", value: 2100, action: .SELL, amount: 400, shares: 2, expense: 8),
+        ]
+        assertSinglePassParity(config: accumulateConfig, entries: entries, asOfDate: "2024-10-01")
+
+        accumulateConfig.dividend_reinvest = false
+        accumulateConfig.interest_reinvest = false
+        accumulateConfig.expense_from_fund = false
+        accumulateConfig.target_apy = 0
+        assertSinglePassParity(config: accumulateConfig, entries: entries, asOfDate: "2024-10-01")
+    }
+
+    func testSinglePassMetricsParitySameDateCashInterestClamping() {
+        let config = makeConfig(targetApy: 0.10, cashApy: 0.08, manageCash: true, accumulate: false)
+
+        // Case 1: Same-day DEPOSIT before BUY — computeCashInterest processes trades before cashflows
+        // on the same date, clamping BUY to 0 before applying DEPOSIT.
+        let depositBeforeBuy = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 1100, action: .HOLD),
+        ]
+        assertSinglePassParity(config: config, entries: depositBeforeBuy, asOfDate: "2025-01-01")
+
+        // Case 2: Multiple interleaved same-day cashflows and trades with clamping
+        let complexSameDay = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 500),
+            FundEntry(date: "2024-01-01", value: 0, action: .WITHDRAW, amount: 900),
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 300),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 400, shares: 4),
+            FundEntry(date: "2024-04-01", value: 450, action: .SELL, amount: 200, shares: 2),
+            FundEntry(date: "2024-04-01", value: 250, action: .WITHDRAW, amount: 600),
+            FundEntry(date: "2024-04-01", value: 250, action: .HOLD, amount: 750),
+            FundEntry(date: "2024-04-01", value: 250, action: .BUY, amount: 150, shares: 1.5),
+            FundEntry(date: "2024-10-01", value: 500, action: .DEPOSIT, amount: 1000),
+        ]
+        assertSinglePassParity(config: config, entries: complexSameDay, asOfDate: "2025-01-01")
+    }
+
+    func testSinglePassAndSortedFastPathBenchmark() {
+        let config = makeConfig(targetApy: 0.12, cashApy: 0.045, manageCash: true, accumulate: false)
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(2000)
+
+        var year = 2020
+        var month = 1
+        var day = 1
+        var value = 1000.0
+        for i in 0..<2000 {
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            if i == 0 {
+                entries.append(FundEntry(date: date, value: 0, action: .DEPOSIT, amount: 50_000))
+            } else if i % 20 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: 150, shares: 1, dividend: 5))
+                value = max(100, value - 140)
+            } else if i % 7 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .DEPOSIT, amount: 200, expense: 0.5))
+            } else {
+                entries.append(FundEntry(date: date, value: value, action: .BUY, amount: 100, shares: 1))
+                value += 101
+            }
+            day += 1
+            if day > 28 {
+                day = 1
+                month += 1
+                if month > 12 {
+                    month = 1
+                    year += 1
+                }
+            }
+        }
+
+        let asOfDate = "2027-01-01"
+        let fund = FundData(platform: "bench", ticker: "FAST", config: config, entries: entries)
+
+        // Verify parity on the full 2,000-entry synthetic history
+        assertSinglePassParity(config: config, entries: entries, asOfDate: asOfDate)
+
+        // Measure pre-sorted sortedChronologically fast path vs unsorted stable sort
+        let unsorted = Array(entries.reversed())
+        let clock = ContinuousClock()
+        let iterations = 20
+
+        let sortedFastDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = sortedChronologically(entries)
+            }
+        }
+        let unsortedSortDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = sortedChronologically(unsorted)
+            }
+        }
+
+        // Measure single-pass computeFundMetricsForFund vs standalone multi-pass helpers
+        let singlePassDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = computeFundMetricsForFund(fund, asOfDate: asOfDate)
+            }
+        }
+        let multiPassHelpersDuration = clock.measure {
+            for _ in 0..<iterations {
+                let trades = entriesToTrades(entries)
+                let cashflows = entriesToCashFlows(entries)
+                let dividends = entriesToDividends(entries)
+                let expenses = entriesToExpenses(entries)
+                _ = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
+                _ = computeCashAvailable(
+                    config: config,
+                    trades: trades,
+                    cashflows: cashflows,
+                    dividends: dividends,
+                    expenses: expenses,
+                    asOfDate: asOfDate
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(sortedFastDuration, .zero)
+        XCTAssertGreaterThan(unsortedSortDuration, .zero)
+        XCTAssertGreaterThan(singlePassDuration, .zero)
+        XCTAssertGreaterThan(multiPassHelpersDuration, .zero)
+    }
 }

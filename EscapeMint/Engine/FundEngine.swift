@@ -403,6 +403,130 @@ func computeProjectedAnnualReturn(_ currentValue: Double, _ realizedAPY: Double)
     currentValue * realizedAPY
 }
 
+/// Single-pass cash-availability and cash-interest accumulator matching
+/// `computeCashAvailable` and `computeCashInterest` without allocating
+/// intermediate `[Trade]`, `[CashFlow]`, `[Dividend]`, `[Expense]`, or event arrays.
+/// Entries must be applied in chronological order and already filtered to `daysBetween(entry.date, asOfDate) >= 0`.
+private struct CashAvailableAccumulator {
+    private let dividendReinvest: Bool
+    private let interestReinvest: Bool
+    private let expenseFromFund: Bool
+    private let cashApy: Double
+
+    private var cash = 0.0
+
+    // Inline cash-interest state matching `computeCashInterest`.
+    // `computeCashInterest` appends all trades before all cashflows and stably sorts by date,
+    // so on any given date every trade runs before every cashflow with `max(0, currentCash)`
+    // clamping after each event. Because `x -> max(0, x + d)` composes into
+    // `x -> max(floor, x + sum)`, same-date cashflows are deferred in O(1) space
+    // and flushed before advancing to the next date (or `asOfDate`).
+    private var totalInterest = 0.0
+    private var currentCash = 0.0
+    private var lastEventDate: String?
+    private var pendingCashFlowFloor = 0.0
+    private var pendingCashFlowSum = 0.0
+    private var hasPendingCashFlows = false
+
+    init(config: FundConfig) {
+        self.dividendReinvest = config.dividend_reinvest != false
+        self.interestReinvest = config.interest_reinvest != false
+        self.expenseFromFund = config.expense_from_fund != false
+        self.cashApy = config.cash_apy ?? 0
+    }
+
+    mutating func apply(_ entry: FundEntry) {
+        if let amount = entry.amount, amount != 0 {
+            switch entry.action {
+            case .BUY:
+                cash -= amount
+                if interestReinvest && cashApy != 0 {
+                    applyInterestEvent(date: entry.date, delta: -amount, isTrade: true)
+                }
+            case .SELL:
+                cash += amount
+                if interestReinvest && cashApy != 0 {
+                    applyInterestEvent(date: entry.date, delta: amount, isTrade: true)
+                }
+            case .HOLD:
+                // Matches entriesToCashFlows: amount > 0 => deposit(+abs), amount < 0 => withdrawal(-abs).
+                cash += amount
+                if interestReinvest && cashApy != 0 {
+                    applyInterestEvent(date: entry.date, delta: amount, isTrade: false)
+                }
+            case .DEPOSIT:
+                cash += amount
+                if interestReinvest && cashApy != 0 {
+                    applyInterestEvent(date: entry.date, delta: amount, isTrade: false)
+                }
+            case .WITHDRAW:
+                cash -= amount
+                if interestReinvest && cashApy != 0 {
+                    applyInterestEvent(date: entry.date, delta: -amount, isTrade: false)
+                }
+            default:
+                break
+            }
+        }
+
+        if dividendReinvest, let dividend = entry.dividend, dividend > 0 {
+            cash += dividend
+        }
+
+        if expenseFromFund, let expense = entry.expense, expense > 0 {
+            cash -= expense
+        }
+    }
+
+    private mutating func flushPendingCashFlows() {
+        guard hasPendingCashFlows else { return }
+        currentCash = max(pendingCashFlowFloor, currentCash + pendingCashFlowSum)
+        pendingCashFlowFloor = 0
+        pendingCashFlowSum = 0
+        hasPendingCashFlows = false
+    }
+
+    private mutating func applyInterestEvent(date: String, delta: Double, isTrade: Bool) {
+        if let lastDate = lastEventDate {
+            if date != lastDate {
+                let periodDays = daysBetween(lastDate, date)
+                if periodDays < 0 { return }
+                flushPendingCashFlows()
+                if periodDays > 0 && currentCash > 0 {
+                    totalInterest += currentCash * (pow(1.0 + cashApy, Double(periodDays) / FundMath.daysPerYear) - 1.0)
+                }
+                lastEventDate = date
+            }
+        } else {
+            lastEventDate = date
+        }
+
+        if isTrade {
+            currentCash = max(0, currentCash + delta)
+        } else {
+            pendingCashFlowFloor = max(0, pendingCashFlowFloor + delta)
+            pendingCashFlowSum += delta
+            hasPendingCashFlows = true
+        }
+    }
+
+    func cashAvailable(asOf asOfDate: String) -> Double {
+        var totalCash = cash
+        if interestReinvest && cashApy != 0, let lastDate = lastEventDate {
+            let finalCash = hasPendingCashFlows
+                ? max(pendingCashFlowFloor, currentCash + pendingCashFlowSum)
+                : currentCash
+            var interest = totalInterest
+            let finalDays = daysBetween(lastDate, asOfDate)
+            if finalDays > 0 && finalCash > 0 {
+                interest += finalCash * (pow(1.0 + cashApy, Double(finalDays) / FundMath.daysPerYear) - 1.0)
+            }
+            totalCash += interest
+        }
+        return max(0, totalCash)
+    }
+}
+
 // MARK: - Full Fund Metrics
 
 func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: FundMetrics, state: FundState) {
@@ -414,8 +538,21 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
     }
 
     let isCash = isCashFund(config.fund_type)
+    // Only compute expectedTarget/cashAvailable for recommendation engine (active non-cash funds)
+    let needsRecommendation = config.status != .closed && !isCash && config.fund_type != .derivatives
     var acc = FundAccumulator(config: config)
-    for entry in sortedChronologically(fund.entries) { acc.apply(entry) }
+    var expectedTargetAcc = ExpectedTargetAccumulator(config: config)
+    var cashAvailableAcc = CashAvailableAccumulator(config: config)
+
+    for entry in sortedChronologically(fund.entries) {
+        acc.apply(entry)
+        if needsRecommendation && daysBetween(entry.date, asOfDate) >= 0 {
+            if let trade = entryToTrade(entry) {
+                expectedTargetAcc.apply(trade)
+            }
+            cashAvailableAcc.apply(entry)
+        }
+    }
 
     let position = acc.position(config: config, asOfDate: asOfDate)
     let currentValue = position.currentValue
@@ -443,20 +580,8 @@ func computeFundMetricsForFund(_ fund: FundData, asOfDate: String) -> (metrics: 
     let gainUsd = isCash ? realized : position.unrealized
     let projectedAnnualReturn = computeProjectedAnnualReturn(currentValue, realizedAPY)
 
-    // Only compute expectedTarget/cashAvailable for recommendation engine (active non-cash funds)
-    let needsRecommendation = config.status != .closed && !isCash && config.fund_type != .derivatives
-    var expectedTarget = 0.0
-    var cashAvailable = position.cash
-
-    if needsRecommendation {
-        let trades = entriesToTrades(fund.entries)
-        let cashflows = entriesToCashFlows(fund.entries)
-        let divs = entriesToDividends(fund.entries)
-        let exps = entriesToExpenses(fund.entries)
-        expectedTarget = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
-
-        cashAvailable = computeCashAvailable(config: config, trades: trades, cashflows: cashflows, dividends: divs, expenses: exps, asOfDate: asOfDate)
-    }
+    let expectedTarget = needsRecommendation ? expectedTargetAcc.target(asOf: asOfDate) : 0.0
+    let cashAvailable = needsRecommendation ? cashAvailableAcc.cashAvailable(asOf: asOfDate) : position.cash
 
     // Recommendation decisions must use the open position's cost basis, not net
     // invested after prior harvests. Otherwise realized profit can mask a current
