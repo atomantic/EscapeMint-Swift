@@ -1237,6 +1237,100 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertNil(store.lastDiskWriteError)
     }
 
+    func testReconcileDiskWriteBannerRetryFencesStaleRevisionAndHandoffSameMessageBanner() async throws {
+        let coordinator = BannerCoordinator()
+        let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
+        var bannerARetryCount = 0
+        var bannerBRetryCount = 0
+        var bannerCRetryCount = 0
+        var directStaleRetryCount = 0
+
+        // 1) Stale banner retry when a newer same-message error ALREADY arrived.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund A details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = {
+            bannerARetryCount += 1
+        }
+        let revA = store.diskWriteErrorRevision
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let staleDismissA = try XCTUnwrap(coordinator.activeBanner?.onDismiss)
+        let staleRetryA = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund B details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = {
+            bannerBRetryCount += 1
+        }
+        let revB = store.diskWriteErrorRevision
+        XCTAssertNotEqual(revA, revB)
+
+        // Direct stale runDiskWriteRetry calls must fence out execution and preserve Banner B.
+        let ranByRev = await store.runDiskWriteRetry(matchingRevision: revA)
+        XCTAssertFalse(ranByRev)
+        let ranExplicit = await store.runDiskWriteRetry({
+            directStaleRetryCount += 1
+        }, matchingRevision: revA)
+        XCTAssertFalse(ranExplicit)
+
+        // Firing Banner A's onDismiss + onRetry must NOT clear Banner B or invoke A/B actions.
+        staleDismissA()
+        staleRetryA()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(bannerARetryCount, 0)
+        XCTAssertEqual(bannerBRetryCount, 0)
+        XCTAssertEqual(directStaleRetryCount, 0)
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund B details")
+        XCTAssertEqual(store.diskWriteErrorRevision, revB)
+
+        // 2) Newer same-message banner arrives DURING the onDismiss -> onRetry Task handoff.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let retryB = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+        coordinator.dismiss()
+        retryB()
+
+        // Synchronously before the scheduled MainActor retry Task starts, Banner C arrives
+        // with the exact same message and severity.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund C details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = {
+            bannerCRetryCount += 1
+        }
+        let revC = store.diskWriteErrorRevision
+
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(
+            bannerBRetryCount,
+            0,
+            "Stale retry must not execute when a newer same-message error arrives during handoff"
+        )
+        XCTAssertEqual(bannerCRetryCount, 0)
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund C details")
+        XCTAssertEqual(store.diskWriteErrorRevision, revC)
+
+        // 3) Reconciling and retrying Banner C executes Banner C's action exactly once.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let retryC = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+        coordinator.dismiss()
+        retryC()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(bannerCRetryCount, 1)
+        XCTAssertNil(store.lastDiskWriteError)
+    }
+
     func testSyncConflictAlertMessageAndRecoveryGuidanceHelpers() {
         let urlA = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-11111111", isDirectory: true)
         let urlB = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-22222222", isDirectory: true)

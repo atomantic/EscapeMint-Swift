@@ -221,8 +221,8 @@ extension StorageFallbackTests {
         XCTAssertFalse(dataStore.isStartupTakingLonger)
     }
 
-    func testBatchAppendRollsBackEarlierRowsWhenSecondLegFailsOnDisk() async throws {
-        let fundsDir = tempDir.appending(path: "batch-rollback-funds", directoryHint: .isDirectory)
+    func testBatchAppendPrevalidatesMissingTargetsAndPreservesBoundedAppendPathOnPartialFailure() async throws {
+        let fundsDir = tempDir.appending(path: "batch-append-funds", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
         let store = FundStore(fundsDirectory: fundsDir, isICloud: false)
 
@@ -240,21 +240,34 @@ extension StorageFallbackTests {
         )
         try await store.writeFunds([tradeFund, cashFund])
 
-        // Make the cash leg TSV read-only so prevalidation succeeds (file exists),
-        // the trade leg appends to disk, and the cash leg fails when opening for write.
+        // 1) Prevalidation fails before writing any leg when a destination TSV is missing.
+        let tradeEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
+        let missingEntry = FundEntry(date: "2026-02-01", value: 400, cash: 400, action: .WITHDRAW, amount: 100)
+        do {
+            try await store.appendEntries([
+                (fundId: tradeFund.id, entry: tradeEntry),
+                (fundId: "coinbase-missing", entry: missingEntry),
+            ])
+            XCTFail("Expected batch append to fail prevalidation when a target TSV is missing")
+        } catch {
+            // Expected prevalidation error.
+        }
+        let tradeAfterMissing = try XCTUnwrap(store.readFundEntries(id: tradeFund.id))
+        XCTAssertEqual(tradeAfterMissing.count, 1, "Prevalidation must reject missing targets before appending earlier rows")
+
+        // 2) When the second leg fails during write (e.g. read-only TSV), FundStore throws
+        // without speculatively rewriting or truncating the already-appended first leg;
+        // FundDataStore reconciles partial failures via explicit reload.
         let cashTSVURL = fundsDir.appending(path: "\(cashFund.id).tsv", directoryHint: .notDirectory)
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
         }
 
-        let tradeEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
-        let cashEntry = FundEntry(date: "2026-02-01", value: 400, cash: 400, action: .WITHDRAW, amount: 100)
-
         do {
             try await store.appendEntries([
                 (fundId: tradeFund.id, entry: tradeEntry),
-                (fundId: cashFund.id, entry: cashEntry),
+                (fundId: cashFund.id, entry: missingEntry),
             ])
             XCTFail("Expected batch append to fail when second leg TSV is read-only")
         } catch {
@@ -265,8 +278,8 @@ extension StorageFallbackTests {
         let cashEntriesAfterFailure = try XCTUnwrap(store.readFundEntries(id: cashFund.id))
         XCTAssertEqual(
             tradeEntriesAfterFailure.count,
-            1,
-            "Batch append must roll back the already-written trade leg when the cash leg fails"
+            2,
+            "Bounded append path must not speculatively rewrite or truncate an already-appended TSV on later-leg failure"
         )
         XCTAssertEqual(cashEntriesAfterFailure.count, 1)
     }

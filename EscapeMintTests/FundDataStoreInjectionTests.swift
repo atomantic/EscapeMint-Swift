@@ -3444,4 +3444,67 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let details = try XCTUnwrap(store.lastDiskWriteDetails)
         XCTAssertTrue(details.contains("coinbase-cash"), "Copy Details should retain raw fund ID")
     }
+
+    func testRunDiskWriteRetryFencesActionSelectionAndExecutionByActualRevision() async throws {
+        let store = FundDataStore(store: FakeFundStore())
+        let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
+        var firstActionCalls = 0
+        var secondActionCalls = 0
+        var thirdActionCalls = 0
+        var explicitActionCalls = 0
+
+        // 1) Stale revision when a newer same-message error is active must not clear or run.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "First failure"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryAction = { firstActionCalls += 1 }
+        let rev1 = store.diskWriteErrorRevision
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Second failure"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryAction = { secondActionCalls += 1 }
+        let rev2 = store.diskWriteErrorRevision
+        XCTAssertNotEqual(rev1, rev2)
+
+        let ranStaleByRev = await store.runDiskWriteRetry(matchingRevision: rev1)
+        let ranStaleExplicit = await store.runDiskWriteRetry({ explicitActionCalls += 1 }, matchingRevision: rev1)
+        XCTAssertFalse(ranStaleByRev)
+        XCTAssertFalse(ranStaleExplicit)
+        XCTAssertEqual(firstActionCalls, 0)
+        XCTAssertEqual(secondActionCalls, 0)
+        XCTAssertEqual(explicitActionCalls, 0)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Second failure")
+        XCTAssertEqual(store.diskWriteErrorRevision, rev2)
+
+        // 2) Newer same-message error arriving after clearDiskWriteError(matchingRevision:)
+        //    during the banner dismiss -> retry handoff must fence out the stale retry.
+        XCTAssertTrue(store.clearDiskWriteError(matchingRevision: rev2))
+        XCTAssertNil(store.lastDiskWriteError)
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Third failure"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryAction = { thirdActionCalls += 1 }
+        let rev3 = store.diskWriteErrorRevision
+
+        let ranHandoffStale = await store.runDiskWriteRetry(matchingRevision: rev2)
+        XCTAssertFalse(ranHandoffStale)
+        XCTAssertEqual(secondActionCalls, 0)
+        XCTAssertEqual(thirdActionCalls, 0)
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Third failure")
+        XCTAssertEqual(store.diskWriteErrorRevision, rev3)
+
+        // 3) Matching handoff (clear rev3, then run rev3 with no intervening error) runs once.
+        XCTAssertTrue(store.clearDiskWriteError(matchingRevision: rev3))
+        let ranValidHandoff = await store.runDiskWriteRetry(matchingRevision: rev3)
+        XCTAssertTrue(ranValidHandoff)
+        XCTAssertEqual(thirdActionCalls, 1)
+
+        // 4) Re-invoking the already-consumed handoff revision is a no-op.
+        let ranDuplicate = await store.runDiskWriteRetry(matchingRevision: rev3)
+        XCTAssertFalse(ranDuplicate)
+        XCTAssertEqual(thirdActionCalls, 1)
+    }
 }

@@ -749,13 +749,12 @@ struct ContentView: View {
         let severity = store.lastDiskWriteSeverity
         let details = store.lastDiskWriteDetails ?? error
         let retryLabel = store.lastDiskWriteRetryLabel
-        let retryAction = store.lastDiskWriteRetryAction
         let errorRevision = store.diskWriteErrorRevision
         var onRetry: (@MainActor () -> Void)?
-        if let retryAction {
+        if store.hasDiskWriteRetryAction {
             onRetry = {
                 Task { @MainActor in
-                    await store.runDiskWriteRetry(retryAction, matchingRevision: errorRevision)
+                    await store.runDiskWriteRetry(matchingRevision: errorRevision)
                 }
             }
         }

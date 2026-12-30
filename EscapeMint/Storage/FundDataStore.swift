@@ -300,6 +300,7 @@ final class FundDataStore {
     var lastDiskWriteError: String? {
         didSet {
             if lastDiskWriteError != nil {
+                dismissedRetryHandoff = nil
                 diskWriteErrorRevision &+= 1
             }
         }
@@ -316,6 +317,9 @@ final class FundDataStore {
     @ObservationIgnored var lastDiskWriteRetryAction: (@MainActor () async -> Void)? {
         didSet {
             hasDiskWriteRetryAction = lastDiskWriteRetryAction != nil
+            if lastDiskWriteRetryAction != nil {
+                dismissedRetryHandoff = nil
+            }
             diskWriteErrorRevision &+= 1
         }
     }
@@ -326,6 +330,18 @@ final class FundDataStore {
     private(set) var diskWriteErrorRevision: Int = 0
     /// Guards against duplicate concurrent disk-write retries.
     private(set) var isRetryingDiskWrite: Bool = false
+
+    private struct DismissedDiskWriteRetryHandoff {
+        let bannerRevision: Int
+        let clearedAtRevision: Int
+        let action: @MainActor () async -> Void
+    }
+
+    /// Bridges `BannerCardView`'s synchronous `onDismiss()` -> `onRetry()` sequence
+    /// without capturing an unfenced closure outside the store. Cleared immediately if
+    /// any newer error, warning, or clear advances `diskWriteErrorRevision` before the
+    /// retry task executes.
+    @ObservationIgnored private var dismissedRetryHandoff: DismissedDiskWriteRetryHandoff?
 
     /// Unacknowledged funds edited here and on another device whose changes couldn't be
     /// combined. Drives the root sync conflict alert; acknowledging moves them into
@@ -371,26 +387,82 @@ final class FundDataStore {
         syncConflicts = []
     }
 
-    func clearDiskWriteError(matchingRevision expectedRevision: Int? = nil) {
+    @discardableResult
+    func clearDiskWriteError(matchingRevision expectedRevision: Int? = nil) -> Bool {
         if let expectedRevision, diskWriteErrorRevision != expectedRevision {
-            return
+            return false
         }
+        let clearedBannerRevision = diskWriteErrorRevision
+        let clearedRetryAction = lastDiskWriteRetryAction
+        dismissedRetryHandoff = nil
         lastDiskWriteError = nil
         lastDiskWriteDetails = nil
         lastDiskWriteSeverity = .error
         lastDiskWriteRetryLabel = "Retry"
         lastDiskWriteRetryAction = nil
+        // `lastDiskWriteRetryAction = nil` above already advances `diskWriteErrorRevision`.
+        if let expectedRevision, expectedRevision == clearedBannerRevision, let clearedRetryAction {
+            dismissedRetryHandoff = DismissedDiskWriteRetryHandoff(
+                bannerRevision: expectedRevision,
+                clearedAtRevision: diskWriteErrorRevision,
+                action: clearedRetryAction
+            )
+        }
+        return true
     }
 
+    /// Selects and executes the retry action bound to `expectedRevision`.
+    /// Returns `false` without clearing or invoking anything if a newer error or clear
+    /// has advanced `diskWriteErrorRevision` (including during the async handoff after
+    /// banner dismissal).
+    @discardableResult
+    func runDiskWriteRetry(matchingRevision expectedRevision: Int) async -> Bool {
+        guard !isRetryingDiskWrite else { return false }
+        let action: @MainActor () async -> Void
+        if diskWriteErrorRevision == expectedRevision,
+           let activeAction = lastDiskWriteRetryAction {
+            action = activeAction
+            clearDiskWriteError(matchingRevision: expectedRevision)
+            dismissedRetryHandoff = nil
+        } else if let handoff = dismissedRetryHandoff,
+                  handoff.bannerRevision == expectedRevision,
+                  diskWriteErrorRevision == handoff.clearedAtRevision {
+            action = handoff.action
+            dismissedRetryHandoff = nil
+        } else {
+            return false
+        }
+        isRetryingDiskWrite = true
+        defer { isRetryingDiskWrite = false }
+        await action()
+        return true
+    }
+
+    @discardableResult
     func runDiskWriteRetry(
         _ action: @MainActor () async -> Void,
         matchingRevision expectedRevision: Int? = nil
-    ) async {
-        guard !isRetryingDiskWrite else { return }
+    ) async -> Bool {
+        guard !isRetryingDiskWrite else { return false }
+        if let expectedRevision {
+            if diskWriteErrorRevision == expectedRevision {
+                clearDiskWriteError(matchingRevision: expectedRevision)
+                dismissedRetryHandoff = nil
+            } else if let handoff = dismissedRetryHandoff,
+                      handoff.bannerRevision == expectedRevision,
+                      diskWriteErrorRevision == handoff.clearedAtRevision {
+                dismissedRetryHandoff = nil
+            } else {
+                return false
+            }
+        } else {
+            clearDiskWriteError()
+            dismissedRetryHandoff = nil
+        }
         isRetryingDiskWrite = true
-        clearDiskWriteError(matchingRevision: expectedRevision)
         defer { isRetryingDiskWrite = false }
         await action()
+        return true
     }
 
     private func recordDiskWarning(_ message: String, details: String? = nil) {
