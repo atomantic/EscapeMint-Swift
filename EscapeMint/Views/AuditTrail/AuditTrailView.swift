@@ -1450,7 +1450,7 @@ struct AuditTrailEntriesTableView: View, Equatable {
                         .accessibilityHidden(true)
                 }
                 Text(column.rawValue)
-                    .lineLimit(1)
+                    .lineLimit(isAccessibilitySize ? nil : 1)
                 if alignment != .trailing, isActive {
                     Text(sortDirection.indicatorSymbol)
                         .font(.caption2)
@@ -1488,7 +1488,7 @@ struct AuditTrailEntriesTableView: View, Equatable {
         Text(ticker.uppercased())
             .font(.caption.weight(.semibold))
             .foregroundStyle(.mint)
-            .lineLimit(1)
+            .lineLimit(isAccessibilitySize ? nil : 1)
             .frame(width: width, alignment: .leading)
     }
 
