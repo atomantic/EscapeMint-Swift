@@ -2155,6 +2155,83 @@ final class FundMetricsTests: XCTestCase {
         )
     }
 
+    @MainActor func testAuditCSVExportLockFlipAtFinalCommitWithoutSuppressionPreventsDestinationPublish() async throws {
+        @MainActor
+        final class UnlockedState {
+            var isUnlocked = true
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "final commit lock flip"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-final-commit-lock-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-final-lock.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-final-lock.csv")
+        let unlockedState = UnlockedState()
+        let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let stagedFileVerified = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    try await Task.detached(priority: .userInitiated) {
+                        try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                        let exists = FileManager.default.fileExists(atPath: dest.path)
+                        capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                        stagedFileVerified.withLock { $0 = exists }
+                    }.value
+                    // Flip isUnlocked=false right after staging finishes, immediately before
+                    // final commit, without calling setPresentationSuppressed or invalidateActiveExport.
+                    await MainActor.run {
+                        unlockedState.isUnlocked = false
+                    }
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { unlockedState.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "final-lock.csv")
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertTrue(
+            stagedFileVerified.withLock { $0 },
+            "background staging must complete before testing the final-commit lock flip"
+        )
+        XCTAssertFalse(
+            coordinator.isPresentationSuppressed,
+            "isUnlocked flip alone must block final commit before SwiftUI updates presentationSuppressed"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "final-commit lock flip must not publish sensitive CSV file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+        if let stagingDir = capturedStagingDir.withLock({ $0 }) {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagingDir.path),
+                "staging directory must be cleaned up when final commit is blocked by lock"
+            )
+        } else {
+            XCTFail("Expected staging directory to be captured")
+        }
+    }
+
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
         let cashFund = FundData(
             platform: "robinhood",

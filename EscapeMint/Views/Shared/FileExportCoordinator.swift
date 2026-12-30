@@ -76,11 +76,6 @@ final class FileExportCoordinator {
         let generation: Int
     }
 
-    private struct WriteFenceState: Sendable {
-        var generation: Int = 0
-        var isPresentationSuppressed = false
-    }
-
     typealias SavePanelPresenter = @MainActor (
         _ suggestedFilename: String,
         _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
@@ -118,8 +113,8 @@ final class FileExportCoordinator {
     private let removeTemporaryFile: @Sendable (URL) -> Void
     private let isUnlocked: @MainActor () -> Bool
     private let savePanelPresenterOverride: SavePanelPresenter?
+    private let replaceStagedItem: @MainActor (URL, URL) throws -> Void
     private let pendingShareFile: PendingShareFileBox
-    private let writeFenceLock = OSAllocatedUnfairLock(initialState: WriteFenceState())
 
     init(
         savePanelTitle: String,
@@ -142,7 +137,10 @@ final class FileExportCoordinator {
             }
         },
         isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
-        presentSavePanel: SavePanelPresenter? = nil
+        presentSavePanel: SavePanelPresenter? = nil,
+        replaceStagedItem: @escaping @MainActor (URL, URL) throws -> Void = { stagedURL, destinationURL in
+            _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        }
     ) {
         self.savePanelTitle = savePanelTitle
         self.allowedContentTypes = allowedContentTypes
@@ -150,21 +148,12 @@ final class FileExportCoordinator {
         self.removeTemporaryFile = removeTemporaryFile
         self.isUnlocked = isUnlocked
         self.savePanelPresenterOverride = presentSavePanel
+        self.replaceStagedItem = replaceStagedItem
         self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: removeTemporaryFile)
-    }
-
-    private func syncWriteFence() {
-        let generation = exportGeneration
-        let suppressed = isPresentationSuppressed
-        writeFenceLock.withLock { state in
-            state.generation = generation
-            state.isPresentationSuppressed = suppressed
-        }
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
         isPresentationSuppressed = suppressed
-        syncWriteFence()
         if suppressed {
             invalidateActiveExport()
         }
@@ -174,7 +163,6 @@ final class FileExportCoordinator {
     /// owned temporary file, and bumps the generation token to invalidate in-flight exports.
     func invalidateActiveExport() {
         exportGeneration &+= 1
-        syncWriteFence()
         activeExportGeneration = nil
         activeShareItem = nil
         presentedShareIdentity = nil
@@ -227,7 +215,6 @@ final class FileExportCoordinator {
 
         exportGeneration &+= 1
         let generation = exportGeneration
-        syncWriteFence()
         activeExportGeneration = generation
         defer {
             if activeExportGeneration == generation {
@@ -334,43 +321,20 @@ final class FileExportCoordinator {
             throw error
         }
 
-        guard shouldAcceptExport(generation: generation) else {
-            await cleanupStaging()
-            return .blockedByLock
-        }
-        guard !Task.isCancelled else {
-            await cleanupStaging()
-            return .cancelled
-        }
-
-        let fenceLock = writeFenceLock
-        let committed: Bool
+        // Staging and heavy disk I/O finished off `@MainActor` above. Perform the
+        // final authoritative lock/suppression/generation/cancellation check and
+        // same-volume atomic replace synchronously on `@MainActor` with zero
+        // suspension points between them so `AuthManager.lock()` (also `@MainActor`)
+        // cannot interleave before `replaceItemAt`.
+        let outcome: FileExportOutcome
         do {
-            let commitTask = Task.detached(priority: .userInitiated) {
-                defer { try? FileManager.default.removeItem(at: stagingDir) }
-                return try fenceLock.withLock { state -> Bool in
-                    guard !Task.isCancelled,
-                          !state.isPresentationSuppressed,
-                          state.generation == generation else {
-                        return false
-                    }
-                    let stagedPath = stagedURL.path(percentEncoded: false)
-                    guard FileManager.default.fileExists(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    guard FileManager.default.isReadableFile(atPath: stagedPath) else {
-                        throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
-                    }
-                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
-                    return true
-                }
-            }
-            committed = try await withTaskCancellationHandler {
-                try await commitTask.value
-            } onCancel: {
-                commitTask.cancel()
-            }
+            outcome = try commitStagedFileSynchronously(
+                stagedURL: stagedURL,
+                to: destinationURL,
+                generation: generation
+            )
         } catch {
+            await cleanupStaging()
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
             }
@@ -380,13 +344,30 @@ final class FileExportCoordinator {
             throw error
         }
 
-        if committed {
-            return .saved(destinationURL)
-        }
+        await cleanupStaging()
+        return outcome
+    }
+
+    private func commitStagedFileSynchronously(
+        stagedURL: URL,
+        to destinationURL: URL,
+        generation: Int
+    ) throws -> FileExportOutcome {
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        return .cancelled
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        let stagedPath = stagedURL.path(percentEncoded: false)
+        guard FileManager.default.fileExists(atPath: stagedPath) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
+        }
+        guard FileManager.default.isReadableFile(atPath: stagedPath) else {
+            throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
+        }
+        try replaceStagedItem(stagedURL, destinationURL)
+        return .saved(destinationURL)
     }
 
     /// Produces a temporary file for the iOS share sheet, storing it as `activeShareItem`
@@ -405,7 +386,6 @@ final class FileExportCoordinator {
 
         exportGeneration &+= 1
         let generation = exportGeneration
-        syncWriteFence()
         activeShareItem = nil
         presentedShareIdentity = nil
         pendingShareFile.clearAndRemove()
