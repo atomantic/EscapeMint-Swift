@@ -2497,27 +2497,37 @@ extension FormValidationTests {
     }
 
     @MainActor
-    private func findAccessibilityButton(titled title: String, in object: Any?) -> NSAccessibilityElement? {
-        guard let object else { return nil }
-        if let element = object as? NSAccessibilityElement {
-            let role = element.accessibilityRole()
-            let elementTitle = element.accessibilityTitle()
-            let elementLabel = element.accessibilityLabel()
-            if role == .button && (elementTitle == title || elementLabel == title) {
-                return element
-            }
+    private func findAccessibilityButton(titled title: String, in object: Any?) -> NSObject? {
+        var visited: Set<ObjectIdentifier> = []
+        return findAccessibilityButton(titled: title, in: object, visited: &visited)
+    }
+
+    @MainActor
+    private func findAccessibilityButton(
+        titled title: String,
+        in object: Any?,
+        visited: inout Set<ObjectIdentifier>
+    ) -> NSObject? {
+        guard let nsObject = object as? NSObject else { return nil }
+        let identifier = ObjectIdentifier(nsObject)
+        guard visited.insert(identifier).inserted else { return nil }
+
+        let role = nsObject.accessibilityRole()
+        let elementTitle = nsObject.accessibilityTitle()
+        let elementLabel = nsObject.accessibilityLabel()
+        if role == .button && (elementTitle == title || elementLabel == title) {
+            return nsObject
         }
-        if let container = object as? NSAccessibilityProtocol,
-           let children = container.accessibilityChildren?() {
+        if let children = nsObject.accessibilityChildren() {
             for child in children {
-                if let match = findAccessibilityButton(titled: title, in: child) {
+                if let match = findAccessibilityButton(titled: title, in: child, visited: &visited) {
                     return match
                 }
             }
         }
-        if let view = object as? NSView {
+        if let view = nsObject as? NSView {
             for subview in view.subviews {
-                if let match = findAccessibilityButton(titled: title, in: subview) {
+                if let match = findAccessibilityButton(titled: title, in: subview, visited: &visited) {
                     return match
                 }
             }
@@ -2581,7 +2591,7 @@ private struct EditorSheetHarnessView: View {
                 EditFundView(
                     fund: controller.fund,
                     store: controller.store,
-                    onSaved: { savedId in
+                    onSaved: { (savedId: String) in
                         controller.savedFundIds.append(savedId)
                     }
                 )
