@@ -45,6 +45,21 @@ func roundedCurrency(_ value: Double, decimals: Int = 2) -> Double {
     return (value * factor).rounded() / factor
 }
 
+/// Format the live evaluated total for a formula input field, returning `nil` when
+/// the input is not a valid formula or currently has a validation error.
+func formattedFormulaTotal(
+    _ text: String,
+    hasError: Bool,
+    quantity: Bool = false,
+    dollarDecimals: Int = 2,
+    locale: Locale = .current
+) -> String? {
+    guard !hasError, isFormula(text), isValidFormulaInput(text, locale: locale) else { return nil }
+    let result = parseFormulaValue(text, locale: locale)
+    if quantity { return formatTrimmedDecimal(result) }
+    return formatCurrency(roundedCurrency(result, decimals: dollarDecimals), decimals: dollarDecimals)
+}
+
 /// Returns true when `Calc Price/Equity` has the inputs needed to compute a unit price:
 /// a non-HOLD action and positive amount and shares values.
 func canCalcPriceAndEquity(action: FundAction, amount: String, shares: String) -> Bool {
