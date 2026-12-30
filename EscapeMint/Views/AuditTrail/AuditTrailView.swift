@@ -1,8 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(macOS)
-import AppKit
-#endif
 
 struct AuditEntry: Identifiable, Sendable {
     let id: String
@@ -613,8 +610,7 @@ struct AuditTrailView: View {
     }
 
     nonisolated static func writeCSVAtomically(from sourceURL: URL, to destinationURL: URL) throws {
-        let data = try Data(contentsOf: sourceURL)
-        try data.write(to: destinationURL, options: .atomic)
+        try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
     }
 
     var body: some View {
@@ -1435,22 +1431,11 @@ struct AuditTrailView: View {
 
 }
 
-struct AuditCSVShareItem: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let url: URL
-    let generation: Int
-
-    init(id: UUID = UUID(), url: URL, generation: Int = 0) {
-        self.id = id
-        self.url = url
-        self.generation = generation
-    }
-}
+typealias AuditCSVShareItem = ExportShareItem
 
 /// Lock-aware coordinator for Audit Trail CSV export across macOS (`NSSavePanel`)
-/// and iOS (`ShareSheetView`). Tracks active export generation and share-item identity,
-/// bumps generation on lock or view disappearance so lock→unlock or teardown invalidates
-/// any in-flight detached write, and cleans up temporary CSV files deterministically.
+/// and iOS (`ShareSheetView`). Delegates state, lock gating, generation invalidation,
+/// save-panel presentation, and deterministic temporary file cleanup to `FileExportCoordinator`.
 @MainActor
 @Observable
 final class AuditCSVExportCoordinator {
@@ -1474,36 +1459,22 @@ final class AuditCSVExportCoordinator {
         )
     }
 
-    enum ExportOutcome: Equatable, Sendable {
-        case saved(URL)
-        case cancelled
-        case blockedByLock
-    }
+    typealias ExportOutcome = FileExportOutcome
 
     enum ShareOutcome: Equatable, Sendable {
         case ready(AuditCSVShareItem)
         case blockedByLock
     }
 
-    typealias SavePanelPresenter = @MainActor (
-        _ suggestedFilename: String,
-        _ registerCancel: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void
-    ) async -> URL?
+    typealias SavePanelPresenter = FileExportCoordinator.SavePanelPresenter
 
-    private(set) var isPresentationSuppressed = false
-    private(set) var exportGeneration = 0
-    private(set) var activeShareItem: AuditCSVShareItem?
-    private var activeExportGeneration: Int?
-    #if os(macOS)
-    private weak var activeSavePanel: NSSavePanel?
-    #endif
-    private var activeCancelHandler: (@MainActor () -> Void)?
-
-    var isExporting: Bool { activeExportGeneration != nil }
+    var isPresentationSuppressed: Bool { coordinator.isPresentationSuppressed }
+    var exportGeneration: Int { coordinator.exportGeneration }
+    var activeShareItem: AuditCSVShareItem? { coordinator.activeShareItem }
+    var isExporting: Bool { coordinator.isExporting }
 
     private let operations: Operations
-    private let isUnlocked: @MainActor () -> Bool
-    private let savePanelPresenterOverride: SavePanelPresenter?
+    private let coordinator: FileExportCoordinator
 
     init(
         operations: Operations = .live,
@@ -1511,178 +1482,46 @@ final class AuditCSVExportCoordinator {
         presentSavePanel: SavePanelPresenter? = nil
     ) {
         self.operations = operations
-        self.isUnlocked = isUnlocked
-        self.savePanelPresenterOverride = presentSavePanel
+        self.coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: operations.writeCSVAtomically,
+            removeTemporaryFile: operations.removeTemporaryFile,
+            isUnlocked: isUnlocked,
+            presentSavePanel: presentSavePanel
+        )
     }
 
     func setPresentationSuppressed(_ suppressed: Bool) {
-        isPresentationSuppressed = suppressed
-        if suppressed {
-            invalidateActiveExport()
-        }
+        coordinator.setPresentationSuppressed(suppressed)
     }
 
-    /// Cancels any active save panel, clears any active share item (removing its temp file),
-    /// and bumps the generation token to invalidate in-flight export operations.
     func invalidateActiveExport() {
-        exportGeneration &+= 1
-        activeExportGeneration = nil
-        #if os(macOS)
-        if let panel = activeSavePanel {
-            activeSavePanel = nil
-            panel.cancel(nil)
-        }
-        #endif
-        if let cancel = activeCancelHandler {
-            activeCancelHandler = nil
-            cancel()
-        }
-        clearActiveShareItem()
+        coordinator.invalidateActiveExport()
     }
 
-    /// Clears the active iOS share item and removes its temporary CSV file.
-    /// When `id` is provided, only clears if the current item matches `id` so stale
-    /// dismissal callbacks cannot remove a newer share item's file.
     func clearActiveShareItem(matching id: UUID? = nil) {
-        guard let item = activeShareItem else { return }
-        if let id, item.id != id { return }
-        activeShareItem = nil
-        operations.removeTemporaryFile(item.url)
+        coordinator.clearActiveShareItem(matching: id)
     }
 
     func shouldAcceptExport(generation: Int) -> Bool {
-        !isPresentationSuppressed && isUnlocked() && exportGeneration == generation
+        coordinator.shouldAcceptExport(generation: generation)
     }
 
     func exportCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ExportOutcome {
-        guard !isPresentationSuppressed && isUnlocked() else {
-            return .blockedByLock
+        try await coordinator.exportFile(suggestedFilename: suggestedFilename) { [operations] in
+            try await operations.writeTemporaryCSV(entries, suggestedFilename)
         }
-
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        activeExportGeneration = generation
-        defer {
-            if activeExportGeneration == generation {
-                activeExportGeneration = nil
-            }
-        }
-
-        let tempURL: URL
-        do {
-            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            throw error
-        }
-        defer {
-            operations.removeTemporaryFile(tempURL)
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-
-        let destinationURL: URL?
-        if let presenter = savePanelPresenterOverride {
-            destinationURL = await presenter(suggestedFilename) { [weak self] cancel in
-                guard let self, self.shouldAcceptExport(generation: generation) else {
-                    cancel()
-                    return
-                }
-                self.activeCancelHandler = cancel
-            }
-            if exportGeneration == generation {
-                activeCancelHandler = nil
-            }
-        } else {
-            #if os(macOS)
-            destinationURL = await presentLiveSavePanel(suggestedFilename: suggestedFilename)
-            #else
-            destinationURL = nil
-            #endif
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            return .blockedByLock
-        }
-        guard let destinationURL else {
-            return .cancelled
-        }
-
-        try operations.writeCSVAtomically(tempURL, destinationURL)
-        return .saved(destinationURL)
     }
 
-    /// Prepares a temporary CSV file for iOS share-sheet presentation under the same
-    /// generation and lock/suppression ownership rules as `exportCSV`.
     func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
-        guard !isPresentationSuppressed && isUnlocked() else {
+        guard let item = try await coordinator.prepareShare(produceTemporaryFile: { [operations] in
+            try await operations.writeTemporaryCSV(entries, suggestedFilename)
+        }) else {
             return .blockedByLock
         }
-
-        clearActiveShareItem()
-        exportGeneration &+= 1
-        let generation = exportGeneration
-        activeExportGeneration = generation
-        defer {
-            if activeExportGeneration == generation {
-                activeExportGeneration = nil
-            }
-        }
-
-        let tempURL: URL
-        do {
-            tempURL = try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            throw error
-        }
-
-        guard shouldAcceptExport(generation: generation) else {
-            operations.removeTemporaryFile(tempURL)
-            return .blockedByLock
-        }
-
-        clearActiveShareItem()
-        let item = AuditCSVShareItem(url: tempURL, generation: generation)
-        activeShareItem = item
         return .ready(item)
     }
-
-    #if os(macOS)
-    private func presentLiveSavePanel(suggestedFilename: String) async -> URL? {
-        await withCheckedContinuation { continuation in
-            let panel = NSSavePanel()
-            panel.title = "Export Audit Trail"
-            panel.nameFieldStringValue = suggestedFilename
-            panel.allowedContentTypes = [.commaSeparatedText]
-
-            activeSavePanel = panel
-
-            let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-                if let self, self.activeSavePanel === panel {
-                    self.activeSavePanel = nil
-                }
-                if response == .OK, let dest = panel.url {
-                    continuation.resume(returning: dest)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-
-            if let window = NSApp.keyWindow {
-                panel.beginSheetModal(for: window, completionHandler: handleResponse)
-            } else {
-                panel.begin(completionHandler: handleResponse)
-            }
-        }
-    }
-    #endif
 }
 
 #if DEBUG
