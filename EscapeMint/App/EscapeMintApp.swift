@@ -73,17 +73,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    static func showOrCreateMainWindow() {
+    static func preferredPortfolioWindow(
+        orderedWindows: [NSWindow],
+        portfolioWindows: [NSWindow]
+    ) -> NSWindow? {
+        if let visibleWindow = orderedWindows.first(where: { window in
+            window.isVisible && portfolioWindows.contains(where: { $0 === window })
+        }) {
+            return visibleWindow
+        }
+        if let orderedWindow = orderedWindows.first(where: { window in
+            portfolioWindows.contains(where: { $0 === window })
+        }) {
+            return orderedWindow
+        }
+        if let miniaturizedWindow = portfolioWindows.first(where: \.isMiniaturized) {
+            return miniaturizedWindow
+        }
+        return portfolioWindows.first
+    }
+
+    static func showOrCreateMainWindow(
+        isAppHidden: @MainActor () -> Bool = { NSApp.isHidden },
+        unhideApp: @MainActor () -> Void = { NSApp.unhide(nil) },
+        orderedWindows: @MainActor () -> [NSWindow] = { NSApp.orderedWindows },
+        trackedPortfolioWindows: @MainActor () -> [NSWindow] = { portfolioWindows.allObjects },
+        deminiaturizeWindow: @MainActor (NSWindow) -> Void = { $0.deminiaturize(nil) },
+        focusWindow: @MainActor (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) },
+        reopen: @MainActor () -> Void = { reopenWindow?() },
+        activateApp: @MainActor () -> Void = { NSApp.activate() }
+    ) {
+        if isAppHidden() {
+            unhideApp()
+        }
         // A standalone Settings window can also become main, but it cannot
-        // present the new-fund sheet. Prefer the frontmost portfolio window.
-        if let window = NSApp.orderedWindows.first(where: portfolioWindows.contains)
-            ?? portfolioWindows.anyObject {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+        // present the new-fund sheet or portfolio navigation. Prefer the
+        // frontmost visible portfolio window, then any minimized/hidden one.
+        if let window = preferredPortfolioWindow(
+            orderedWindows: orderedWindows(),
+            portfolioWindows: trackedPortfolioWindows()
+        ) {
+            if window.isMiniaturized {
+                deminiaturizeWindow(window)
+            }
+            focusWindow(window)
+            activateApp()
             return
         }
-        reopenWindow?()
-        NSApp.activate()
+        reopen()
+        activateApp()
     }
 
     @objc private func handleWorkspaceLockNotification(_ notification: Notification) {
@@ -99,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hasOtherVisibleWindow = NSApp.windows.contains { window in
             window !== closingWindow && window.isVisible && Self.isAppContentWindow(window)
         }
+        Self.portfolioWindows.remove(closingWindow)
         if !hasOtherVisibleWindow {
             AuthManager.shared.lock()
         }
@@ -823,22 +862,53 @@ struct ContentView: View {
         )
     }
 
-    private func handleDeepLink(_ url: URL) {
-        guard let deepLink = EscapeMintDeepLink(url: url) else { return }
+    #if os(macOS)
+    @MainActor
+    static func handleMacDeepLink(
+        _ deepLink: EscapeMintDeepLink,
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectDashboard: @MainActor () -> Void = { NotificationCenter.default.postSelectDashboard() },
+        postSelectFund: @MainActor (String) -> Void = { NotificationCenter.default.postSelectFund(id: $0) }
+    ) {
         switch deepLink {
         case .dashboard:
             _ = PendingFundLink.take()
-            #if os(iOS)
+            showMainWindow()
+            postSelectDashboard()
+        case .fund(let fundId):
+            // Queues through PendingFundLink so biometric lock stays enforced
+            // and navigation runs only after the user unlocks.
+            PendingFundLink.open(
+                id: fundId,
+                showMainWindow: showMainWindow,
+                postSelectFund: postSelectFund
+            )
+        }
+    }
+
+    @MainActor
+    private static func defaultShowMainWindow() {
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AppDelegate.showOrCreateMainWindow()
+    }
+    #endif
+
+    private func handleDeepLink(_ url: URL) {
+        guard let deepLink = EscapeMintDeepLink(url: url) else { return }
+        #if os(iOS)
+        switch deepLink {
+        case .dashboard:
+            _ = PendingFundLink.take()
             selectedTab = 0
             dashboardPath = []
-            #else
-            NotificationCenter.default.postSelectDashboard()
-            #endif
         case .fund(let fundId):
             // Queues through PendingFundLink so biometric lock stays enforced
             // and navigation runs only after the user unlocks.
             PendingFundLink.open(id: fundId)
         }
+        #else
+        Self.handleMacDeepLink(deepLink)
+        #endif
     }
 
     /// Resolves a launch argument (`flag value`) falling back to an environment variable.

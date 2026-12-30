@@ -299,12 +299,34 @@ private struct FundFormTipFieldView: View {
     private func applyFieldStyle<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         switch style {
         case .grouped:
-            content()
-                .numericKeyboard()
+            applyInputTraits(to: content())
         case .macCard:
             content()
                 .textFieldStyle(.plain)
                 .foregroundStyle(.textPrimary)
+        }
+    }
+
+    @ViewBuilder
+    private func applyInputTraits<Content: View>(to content: Content) -> some View {
+        let traits = kind.inputTraits
+        switch (traits.keyboard, traits.capitalization) {
+        case (.decimalPad, .standard):
+            content
+                .numericKeyboard()
+                .autocorrectionDisabled(traits.disablesAutocorrection)
+        case (.decimalPad, .uppercase):
+            content
+                .numericKeyboard()
+                .uppercaseCapitalization()
+                .autocorrectionDisabled(traits.disablesAutocorrection)
+        case (.standard, .uppercase):
+            content
+                .uppercaseCapitalization()
+                .autocorrectionDisabled(traits.disablesAutocorrection)
+        case (.standard, .standard):
+            content
+                .autocorrectionDisabled(traits.disablesAutocorrection)
         }
     }
 
@@ -452,7 +474,7 @@ struct FundFallbackFormSection: View {
             }
         if fields.fallbackEnabled {
             if style == .macCard { fundFormDivider }
-            fundFormTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fields.fallbackTicker, placeholder: "QQQ", kind: .text, style: style)
+            fundFormTipField("1x ticker", tip: DCAHelp.fallbackTicker, text: $fields.fallbackTicker, placeholder: "QQQ", kind: .ticker, style: style)
             if style == .macCard { fundFormDivider }
             fundFormTipField("Drawdown (%)", tip: DCAHelp.fallbackDrawdown, text: $fields.fallbackDrawdownPct, placeholder: "60", style: style)
             if style == .macCard { fundFormDivider }

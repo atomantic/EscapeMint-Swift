@@ -453,4 +453,59 @@ final class FundFormSharedTests: XCTestCase {
         XCTAssertTrue(nilFields.numericFieldsValid(isTradingFund: true, locale: usLocale))
         XCTAssertEqual(nilFields.resolvedCashApy(original: nil, locale: usLocale) ?? 0, 0.0425, accuracy: 1e-12)
     }
+
+    // MARK: - Field Input Traits
+
+    func testNumericFieldKindsRequestDecimalPadKeyboard() {
+        let numericKinds: [NumericFieldKind] = [
+            .decimal,
+            .nonNegativeDecimal,
+            .nonNegativeDecimalOrLegacy("-0.5"),
+            .integer,
+            .boundedInteger(),
+            .dollarDecimals,
+            .nonNegativeDays,
+            .positiveDays,
+        ]
+        let expected = FormFieldInputTraits(
+            keyboard: .decimalPad,
+            capitalization: .standard,
+            disablesAutocorrection: false
+        )
+
+        for kind in numericKinds {
+            XCTAssertEqual(kind.inputTraits, expected, "Expected decimalPad traits for \(kind)")
+        }
+    }
+
+    func testTickerFieldKindRequestsUppercaseStandardKeyboardWithoutAutocorrection() {
+        XCTAssertEqual(
+            NumericFieldKind.ticker.inputTraits,
+            FormFieldInputTraits(
+                keyboard: .standard,
+                capitalization: .uppercase,
+                disablesAutocorrection: true
+            )
+        )
+    }
+
+    func testGenericTextFieldKindRequestsStandardKeyboardWithoutForcedUppercase() {
+        XCTAssertEqual(
+            NumericFieldKind.text.inputTraits,
+            FormFieldInputTraits(
+                keyboard: .standard,
+                capitalization: .standard,
+                disablesAutocorrection: false
+            )
+        )
+    }
+
+    func testTickerAndTextFieldKindsAllowAlphabeticAndBlankInput() {
+        for sample in ["", "   ", "QQQ", "SPY", "BRK.B", "custom ticker"] {
+            XCTAssertNil(numericInputValidationError(sample, kind: .ticker, locale: usLocale))
+            XCTAssertTrue(isValidNumericInput(sample, kind: .ticker, locale: usLocale))
+            XCTAssertNil(numericInputValidationError(sample, kind: .text, locale: usLocale))
+            XCTAssertTrue(isValidNumericInput(sample, kind: .text, locale: usLocale))
+        }
+    }
 }

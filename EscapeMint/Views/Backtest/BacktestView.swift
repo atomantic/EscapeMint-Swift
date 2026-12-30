@@ -572,7 +572,7 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
-    // MARK: - Metrics Grid (8 cards)
+    // MARK: - Metrics Grid (9 cards)
 
     @ViewBuilder
     private var metricsGrid: some View {
@@ -581,7 +581,7 @@ struct BacktestView: View, SizeClassAware {
             LazyVGrid(columns: columns, spacing: 8) {
                 MetricCard(label: "Final Value",
                            value: formatCurrency(result.finalValue),
-                           sub: formatPercentSigned(result.liquidGain / max(1, config.initialCash)),
+                           sub: formatPercentSigned(result.liquidGain / max(1, result.initialCash)),
                            color: Color.gain(result.liquidGain),
                            tooltip: "Ending portfolio value, including remaining asset equity and cash balance",
                            trend: MetricTrend.forValue(result.liquidGain))
@@ -626,6 +626,12 @@ struct BacktestView: View, SizeClassAware {
                            color: .mint,
                            tooltip: "Total dollar proceeds taken out of positions across all simulated sells",
                            trend: result.totalExtracted > 0 ? .inflow : .neutral)
+                MetricCard(label: "Max Drawdown",
+                           value: result.maxDrawdown > 0 ? formatPercent(-result.maxDrawdown) : formatPercent(0),
+                           sub: "peak to trough",
+                           color: result.maxDrawdown > 0 ? .destructiveText : .textMuted,
+                           tooltip: "Largest peak-to-trough percentage drop in total liquid portfolio value (cash plus equity) during the backtest",
+                           trend: result.maxDrawdown > 0 ? .loss : .neutral)
             }
             .background(metricsGridWidthReader)
         } else if isRunning {
@@ -638,7 +644,8 @@ struct BacktestView: View, SizeClassAware {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: metricsColumnCount)
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(["Final Value", "Liquid APY", "Realized APY", "Unrealized Gain",
-                     "Realized Gain", "Liquid P&L", "Total Invested", "Total Extracted"], id: \.self) { label in
+                     "Realized Gain", "Liquid P&L", "Total Invested", "Total Extracted",
+                     "Max Drawdown"], id: \.self) { label in
                 MetricCard(label: label, value: "---", sub: "loading...", color: .textMuted)
                     .redacted(reason: .placeholder)
                     .shimmer()
