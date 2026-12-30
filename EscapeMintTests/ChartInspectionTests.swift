@@ -784,6 +784,8 @@ final class ChartInspectionTests: XCTestCase {
                 backing: .buffered,
                 defer: false
             )
+            // The Swift test owns this window; close() must not release it again.
+            window.isReleasedWhenClosed = false
             window.contentView = host
             host.layoutSubtreeIfNeeded()
             for _ in 0..<5 {
