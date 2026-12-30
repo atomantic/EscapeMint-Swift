@@ -87,6 +87,99 @@ struct ActiveFundStateCard: View {
     }
 }
 
+struct CashFundStateCard: View {
+    struct StatItem: Equatable {
+        let label: String
+        let value: String
+        var color: Color = .textPrimary
+        var trend: MetricTrend = .neutral
+    }
+
+    let summary: FundSummary
+    var dollarDecimals: Int = 2
+
+    nonisolated static func stats(for summary: FundSummary, dollarDecimals: Int = 2) -> [StatItem] {
+        let d = dollarDecimals
+        let expenses = summary.metrics.totalExpenses
+        let expenseAmount = expenses > 0 ? -expenses : 0
+        let apyColor: Color = if summary.realizedAPY > 0 {
+            .mint
+        } else if summary.realizedAPY < 0 {
+            .destructiveText
+        } else {
+            .textMuted
+        }
+        return [
+            StatItem(
+                label: "Balance",
+                value: formatCurrencyFull(summary.currentValue, decimals: d),
+                color: .textPrimary,
+                trend: .neutral
+            ),
+            StatItem(
+                label: "Interest",
+                value: "+\(formatCurrencyFull(summary.state.cashInterestUsd, decimals: d))",
+                color: .mint,
+                trend: summary.state.cashInterestUsd > 0 ? .inflow : .neutral
+            ),
+            StatItem(
+                label: "Realized APY",
+                value: formatPercent(summary.realizedAPY),
+                color: apyColor,
+                trend: MetricTrend.forValue(summary.realizedAPY)
+            ),
+            StatItem(
+                label: "Expenses",
+                value: formatCurrencyFull(expenseAmount, decimals: d),
+                color: expenses > 0 ? .destructiveText : .textPrimary,
+                trend: expenses > 0 ? .outflow : .neutral
+            ),
+        ]
+    }
+
+    var body: some View {
+        let items = Self.stats(for: summary, dollarDecimals: dollarDecimals)
+        StateCardContainer {
+            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
+                GridRow {
+                    StatBox(
+                        label: items[0].label,
+                        value: items[0].value,
+                        color: items[0].color,
+                        showCard: false,
+                        trend: items[0].trend
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    StatBox(
+                        label: items[1].label,
+                        value: items[1].value,
+                        color: items[1].color,
+                        showCard: false,
+                        trend: items[1].trend
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GridRow {
+                    StatBox(
+                        label: items[2].label,
+                        value: items[2].value,
+                        color: items[2].color,
+                        showCard: false,
+                        trend: items[2].trend
+                    )
+                    StatBox(
+                        label: items[3].label,
+                        value: items[3].value,
+                        color: items[3].color,
+                        showCard: false,
+                        trend: items[3].trend
+                    )
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Chart Bounds Editor
 
 enum ChartBoundsInputError: Error, Equatable {
