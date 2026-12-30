@@ -971,7 +971,10 @@ struct ModeComparisonChart: View {
                         .interpolationMethod(.monotone)
                 }
             }
-            .chartForegroundStyleScale(["Invested": Color.investedPurple, "Cash": Color.chartGreenAreaFill])
+            .chartForegroundStyleScale([
+                "Invested": Color.investedPurple.opacity(Color.chartAreaFillOpacity),
+                "Cash": Color.chartGreenAreaFill
+            ])
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { value in
                     AxisValueLabel {

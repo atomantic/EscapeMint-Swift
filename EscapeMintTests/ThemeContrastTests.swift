@@ -145,13 +145,15 @@ final class ThemeContrastTests: XCTestCase {
 
     private func contrastRatio(
         foreground: Color,
-        overOverlay overlay: Color,
+        overOverlays overlays: [Color],
         onBackground background: Color,
         mode: AppearanceMode
     ) -> Double {
-        let base = resolveSRGB(background, mode: mode)
-        let midRaw = resolveSRGB(overlay, mode: mode)
-        let compositeBg = midRaw.a < 1.0 ? composite(midRaw, over: base) : midRaw
+        var compositeBg = resolveSRGB(background, mode: mode)
+        for overlay in overlays {
+            let layer = resolveSRGB(overlay, mode: mode)
+            compositeBg = layer.a < 1.0 ? composite(layer, over: compositeBg) : layer
+        }
         let fgRaw = resolveSRGB(foreground, mode: mode)
         let fg = fgRaw.a < 1.0 ? composite(fgRaw, over: compositeBg) : fgRaw
         let l1 = relativeLuminance(fg)
@@ -159,6 +161,20 @@ final class ThemeContrastTests: XCTestCase {
         let lighter = max(l1, l2)
         let darker = min(l1, l2)
         return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    private func contrastRatio(
+        foreground: Color,
+        overOverlay overlay: Color,
+        onBackground background: Color,
+        mode: AppearanceMode
+    ) -> Double {
+        contrastRatio(
+            foreground: foreground,
+            overOverlays: [overlay],
+            onBackground: background,
+            mode: mode
+        )
     }
 
     // MARK: - WCAG 2.2 SC 1.4.3 (Normal Text >= 4.5:1)
@@ -555,27 +571,85 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    func testChartAreaFillTokensPassWCAGSC1411AcrossAllModes() {
-        let areaFills: [(String, Color)] = [
-            ("chartMintAreaFill", .chartMintAreaFill),
-            ("chartPurpleAreaFill", .chartPurpleAreaFill),
-            ("chartGreenAreaFill", .chartGreenAreaFill),
-            ("chartRedAreaFill", .chartRedAreaFill)
+    func testChartLineStrokesOverCompositedAreaFillsPassWCAGSC1411AcrossAllModes() {
+        let singleOverlayPairings: [(label: String, stroke: Color, fill: Color, strengthensInHC: Bool)] = [
+            // DashboardMarginChart: unstacked Avail/Borrow lines over their own and opposing area fills
+            ("Margin chartGreen on chartGreenAreaFill", .chartGreen, .chartGreenAreaFill, true),
+            ("Margin chartRed on chartRedAreaFill", .chartRed, .chartRedAreaFill, true),
+            ("Margin chartGreen on chartRedAreaFill", .chartGreen, .chartRedAreaFill, true),
+            ("Margin chartRed on chartGreenAreaFill", .chartRed, .chartGreenAreaFill, true),
+            // DashboardCashAssetStackedChart (Liquid Value & Cash vs Asset)
+            ("CashAsset brandMint on chartMintAreaFill", .brandMint, .chartMintAreaFill, true),
+            ("CashAsset chartPurple on chartPurpleAreaFill", .chartPurple, .chartPurpleAreaFill, true),
+            // BacktestChartsGrid.valueAllocationChart
+            ("Backtest chartPurple on chartPurpleAreaFill", .chartPurple, .chartPurpleAreaFill, true),
+            ("Backtest chartGreen on chartGreenAreaFill", .chartGreen, .chartGreenAreaFill, true),
+            ("Backtest chartOrange on chartPurpleAreaFill", .chartOrange, .chartPurpleAreaFill, true),
+            ("Backtest chartOrange on chartGreenAreaFill", .chartOrange, .chartGreenAreaFill, true),
+            ("Backtest chartCyan on chartPurpleAreaFill", .chartCyan, .chartPurpleAreaFill, true),
+            ("Backtest chartCyan on chartGreenAreaFill", .chartCyan, .chartGreenAreaFill, true),
+            // ModeComparisonChart (IntroCharts)
+            (
+                "Intro investedPurple on translucent investedPurple",
+                .investedPurple,
+                Color.investedPurple.opacity(Color.chartAreaFillOpacity),
+                false
+            ),
+            ("Intro brandMint on chartGreenAreaFill", .brandMint, .chartGreenAreaFill, true),
+            (
+                "Intro chartOrange on translucent investedPurple",
+                .chartOrange,
+                Color.investedPurple.opacity(Color.chartAreaFillOpacity),
+                true
+            ),
+            (
+                "Intro chartCyan on translucent investedPurple",
+                .chartCyan,
+                Color.investedPurple.opacity(Color.chartAreaFillOpacity),
+                true
+            )
         ]
+
         let backgrounds: [(String, Color)] = [
             ("bg", .bg),
             ("bgCard", .bgCard)
         ]
 
         for mode in AppearanceMode.allCases {
-            for (name, fill) in areaFills {
-                for (bgName, bg) in backgrounds {
-                    let ratio = contrastRatio(foreground: fill, background: bg, mode: mode)
+            for (bgName, bg) in backgrounds {
+                for pairing in singleOverlayPairings {
+                    let ratio = contrastRatio(
+                        foreground: pairing.stroke,
+                        overOverlay: pairing.fill,
+                        onBackground: bg,
+                        mode: mode
+                    )
                     XCTAssertGreaterThanOrEqual(
                         ratio,
                         3.0,
-                        "\(mode): \(name) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                        "\(mode): \(pairing.label) over \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
                     )
+                }
+
+                // DashboardMarginChart worst-case double-composited overlapping unstacked AreaMarks
+                let overlapOrders: [(String, [Color])] = [
+                    ("chartGreenAreaFill+chartRedAreaFill", [.chartGreenAreaFill, .chartRedAreaFill]),
+                    ("chartRedAreaFill+chartGreenAreaFill", [.chartRedAreaFill, .chartGreenAreaFill])
+                ]
+                for (orderName, overlays) in overlapOrders {
+                    for (strokeName, stroke) in [("chartGreen", Color.chartGreen), ("chartRed", Color.chartRed)] {
+                        let ratio = contrastRatio(
+                            foreground: stroke,
+                            overOverlays: overlays,
+                            onBackground: bg,
+                            mode: mode
+                        )
+                        XCTAssertGreaterThanOrEqual(
+                            ratio,
+                            3.0,
+                            "\(mode): Margin \(strokeName) over \(orderName) on \(bgName) contrast \(String(format: "%.2f", ratio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                        )
+                    }
                 }
             }
         }
@@ -585,16 +659,120 @@ final class ThemeContrastTests: XCTestCase {
             (.dark, .darkHighContrast)
         ]
         for (standard, highContrast) in pairs {
-            for (name, fill) in areaFills {
-                for (bgName, bg) in backgrounds {
-                    let standardRatio = contrastRatio(foreground: fill, background: bg, mode: standard)
-                    let highRatio = contrastRatio(foreground: fill, background: bg, mode: highContrast)
-                    XCTAssertGreaterThan(
-                        highRatio,
-                        standardRatio,
-                        "\(highContrast): \(name) on \(bgName) (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
-                    )
-                }
+            for pairing in singleOverlayPairings where pairing.strengthensInHC {
+                let standardRatio = contrastRatio(
+                    foreground: pairing.stroke,
+                    overOverlay: pairing.fill,
+                    onBackground: .bgCard,
+                    mode: standard
+                )
+                let highRatio = contrastRatio(
+                    foreground: pairing.stroke,
+                    overOverlay: pairing.fill,
+                    onBackground: .bgCard,
+                    mode: highContrast
+                )
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): \(pairing.label) on bgCard (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
+            }
+
+            for (strokeName, stroke) in [("chartGreen", Color.chartGreen), ("chartRed", Color.chartRed)] {
+                let overlays: [Color] = [.chartGreenAreaFill, .chartRedAreaFill]
+                let standardRatio = contrastRatio(
+                    foreground: stroke,
+                    overOverlays: overlays,
+                    onBackground: .bgCard,
+                    mode: standard
+                )
+                let highRatio = contrastRatio(
+                    foreground: stroke,
+                    overOverlays: overlays,
+                    onBackground: .bgCard,
+                    mode: highContrast
+                )
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): Margin \(strokeName) over overlap on bgCard (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
+            }
+        }
+    }
+
+    func testProgressMeterAdjacentPairingsPassWCAGSC1411AcrossAllModes() {
+        let filledTokens: [(String, Color)] = [
+            ("ValueComparison brandMint", .brandMint),
+            ("ReviewMeter chartBlue", .chartBlue),
+            ("ReviewMeter warningText", .warningText),
+            ("ReviewMeter destructiveText", .destructiveText)
+        ]
+        let backgrounds: [(String, Color)] = [
+            ("bg", .bg),
+            ("bgCard", .bgCard)
+        ]
+
+        for mode in AppearanceMode.allCases {
+            // Unfilled track outline (controlBorder) against card/page surfaces
+            for (bgName, bg) in backgrounds {
+                let borderRatio = contrastRatio(foreground: .controlBorder, background: bg, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    borderRatio,
+                    3.0,
+                    "\(mode): progress meter track border (controlBorder) on \(bgName) contrast \(String(format: "%.2f", borderRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+
+            // Filled bar directly adjacent to unfilled track interior (bgInput)
+            for (name, fillColor) in filledTokens {
+                let adjacentRatio = contrastRatio(foreground: fillColor, background: .bgInput, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    adjacentRatio,
+                    3.0,
+                    "\(mode): \(name) adjacent to unfilled track (bgInput) contrast \(String(format: "%.2f", adjacentRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+
+            // ReviewMeter day tick dividers (bgCard) against filled bar colors
+            for (name, fillColor) in [
+                ("chartBlue", Color.chartBlue),
+                ("warningText", Color.warningText),
+                ("destructiveText", Color.destructiveText)
+            ] {
+                let tickRatio = contrastRatio(foreground: .bgCard, background: fillColor, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    tickRatio,
+                    3.0,
+                    "\(mode): ReviewMeter day tick (bgCard) on \(name) contrast \(String(format: "%.2f", tickRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+
+            // ValueComparison reference tick (textPrimary) against card and unfilled track
+            for (surfaceName, surface) in [("bgCard", Color.bgCard), ("bgInput", Color.bgInput)] {
+                let refTickRatio = contrastRatio(foreground: .textPrimary, background: surface, mode: mode)
+                XCTAssertGreaterThanOrEqual(
+                    refTickRatio,
+                    3.0,
+                    "\(mode): ValueComparison reference tick (textPrimary) on \(surfaceName) contrast \(String(format: "%.2f", refTickRatio)):1 failed WCAG SC 1.4.11 (3.0:1)"
+                )
+            }
+        }
+
+        let pairs: [(standard: AppearanceMode, highContrast: AppearanceMode)] = [
+            (.light, .lightHighContrast),
+            (.dark, .darkHighContrast)
+        ]
+        for (standard, highContrast) in pairs {
+            for (name, fillColor) in filledTokens {
+                let standardRatio = contrastRatio(foreground: fillColor, background: .bgInput, mode: standard)
+                let highRatio = contrastRatio(foreground: fillColor, background: .bgInput, mode: highContrast)
+                XCTAssertGreaterThan(
+                    highRatio,
+                    standardRatio,
+                    "\(highContrast): \(name) vs bgInput (\(String(format: "%.2f", highRatio)):1) should exceed \(standard) (\(String(format: "%.2f", standardRatio)):1)"
+                )
             }
         }
     }
