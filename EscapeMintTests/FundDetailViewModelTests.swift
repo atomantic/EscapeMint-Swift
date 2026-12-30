@@ -178,21 +178,81 @@ final class FundDetailViewModelTests: XCTestCase {
     func testDerivativesLoadEvictsStaleSpotChartBundle() async {
         let cache = ChartCache.shared
         let vm = FundDetailViewModel(cache: cache)
-        var config = FundConfig()
-        config.fund_type = .derivatives
+        var spotConfig = FundConfig()
+        spotConfig.fund_type = .stock
+        await vm.loadComputedData(fundId: "deriv-fund", version: 1, entries: stockEntries(), config: spotConfig)
+        XCTAssertNotNil(cache.cachedSpotChartBundle(fundId: "deriv-fund", version: 1))
+        XCTAssertNotNil(vm.spotChartBundle(fundId: "deriv-fund", version: 1))
+
+        var derivConfig = FundConfig()
+        derivConfig.fund_type = .derivatives
         let entries = [
             FundEntry(date: "2025-01-01", value: 0, cash: 10000, action: .DEPOSIT, amount: 10000),
             FundEntry(date: "2025-01-02", value: 0, action: .BUY, amount: 1000, price: 1000, contracts: 1, fee: 0),
         ]
 
-        let staleBundle = SpotChartBundle(value: [], pl: [], apy: [], profit: [])
-        cache.cacheSpotChartBundle(staleBundle, fundId: "deriv-fund", version: 1)
-        XCTAssertNotNil(cache.cachedSpotChartBundle(fundId: "deriv-fund", version: 1))
-
-        await vm.loadComputedData(fundId: "deriv-fund", version: 1, entries: entries, config: config)
+        await vm.loadComputedData(fundId: "deriv-fund", version: 1, entries: entries, config: derivConfig)
 
         XCTAssertNil(cache.cachedSpotChartBundle(fundId: "deriv-fund", version: 1),
-                     "Loading a derivatives fund must evict any stale spot chart bundle")
+                     "Loading a derivatives fund must evict any stale spot chart bundle from cache")
+        XCTAssertNil(vm.spotChartBundle(fundId: "deriv-fund", version: 1),
+                     "Loading a derivatives fund must evict any stale spot chart bundle from view-model state")
+    }
+
+    func testMountedSpotChartBundleSurvivesNonEssentialCacheEviction() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entries = stockEntries()
+
+        vm.updateScope(fundId: "coinbase-btc")
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
+
+        let expectedBundle = cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1)
+        XCTAssertNotNil(expectedBundle)
+        XCTAssertEqual(vm.spotChartBundle(fundId: "coinbase-btc", version: 1), expectedBundle)
+
+        // Simulate iOS didReceiveMemoryWarningNotification evicting all non-essential caches
+        // while FundDetailView remains mounted at the same (fundId, contentVersion).
+        cache.clearNonEssentialCaches()
+
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1),
+                     "ChartCache must still evict spot bundles under memory pressure")
+        XCTAssertEqual(vm.spotChartBundle(fundId: "coinbase-btc", version: 1), expectedBundle,
+                       "Mounted current-version spot charts must retain their active bundle after cache eviction")
+        XCTAssertNil(vm.spotChartBundle(fundId: "coinbase-btc", version: 2),
+                     "Retained bundle must not be served for a newer content version")
+        XCTAssertNil(vm.spotChartBundle(fundId: "other-fund", version: 1),
+                     "Retained bundle must not be served for a different fund")
+
+        // Switching the mounted detail scope must release the retained bundle.
+        vm.updateScope(fundId: "other-fund")
+        XCTAssertNil(vm.spotChartBundle(fundId: "coinbase-btc", version: 1),
+                     "Switching fund scope must release the previous fund's retained bundle")
+    }
+
+    func testWarmCacheMountPreservesSpotChartBundleAcrossNonEssentialCacheEviction() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entries = stockEntries()
+        let ordered = sortedChronologically(entries)
+        let rows = computeEntryRows(entries: ordered, config: config)
+        let prewarmedBundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
+
+        cache.cacheRows(rows, fundId: "coinbase-btc", version: 3)
+        cache.cacheSpotChartBundle(prewarmedBundle, fundId: "coinbase-btc", version: 3)
+
+        // Warm-cache fast path: both rows and bundle are already present in ChartCache.
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 3, entries: entries, config: config)
+
+        cache.clearNonEssentialCaches()
+
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 3))
+        XCTAssertEqual(vm.spotChartBundle(fundId: "coinbase-btc", version: 3), prewarmedBundle,
+                       "Warm-cache mount must still preserve active bundle across non-essential cache eviction")
     }
 
     func testLoadComputedDataHonorsCancellationBeforeCachingSpotBundle() async {
@@ -210,6 +270,7 @@ final class FundDetailViewModelTests: XCTestCase {
 
         XCTAssertNil(cache.cachedRows(fundId: "cancelled-fund", version: 1))
         XCTAssertNil(cache.cachedSpotChartBundle(fundId: "cancelled-fund", version: 1))
+        XCTAssertNil(vm.spotChartBundle(fundId: "cancelled-fund", version: 1))
     }
 
     // MARK: - Entry Column Preferences

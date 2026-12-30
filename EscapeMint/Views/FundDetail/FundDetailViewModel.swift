@@ -10,13 +10,43 @@ import Foundation
 /// this type only sequences them and writes their output into the cache.
 @MainActor @Observable
 final class FundDetailViewModel {
+    private struct ActiveSpotChartBundle: Equatable {
+        let fundId: String
+        let version: Int
+        let bundle: SpotChartBundle
+    }
+
     private let cache: ChartCache
     private(set) var isReopening = false
     private var reopenGeneration = 0
     private var scopedFundId: String?
+    private var activeSpotChartBundle: ActiveSpotChartBundle?
 
     init(cache: ChartCache = .shared) {
         self.cache = cache
+    }
+
+    /// Returns the spot chart bundle for the given fund and content version, preferring
+    /// `ChartCache` and falling back to the active mounted bundle retained in view-model
+    /// state so visible charts survive `ChartCache.clearNonEssentialCaches()` on iOS
+    /// memory warnings without reverting to loading placeholders.
+    func spotChartBundle(fundId: String, version: Int) -> SpotChartBundle? {
+        if let cached = cache.cachedSpotChartBundle(fundId: fundId, version: version) {
+            return cached
+        }
+        if let active = activeSpotChartBundle,
+           active.fundId == fundId,
+           active.version == version {
+            return active.bundle
+        }
+        return nil
+    }
+
+    private func retainActiveSpotChartBundle(_ bundle: SpotChartBundle, fundId: String, version: Int) {
+        let next = ActiveSpotChartBundle(fundId: fundId, version: version, bundle: bundle)
+        if activeSpotChartBundle != next {
+            activeSpotChartBundle = next
+        }
     }
 
     /// Update the active fund scope for async view actions (such as reopen).
@@ -27,6 +57,9 @@ final class FundDetailViewModel {
         scopedFundId = fundId
         reopenGeneration += 1
         isReopening = false
+        if activeSpotChartBundle?.fundId != fundId {
+            activeSpotChartBundle = nil
+        }
     }
 
     /// Pure check for whether an async reopen completion still belongs to the
@@ -110,12 +143,18 @@ final class FundDetailViewModel {
 
             // Clear any stale spot chart bundle if the fund was reclassified.
             cache.cacheSpotChartBundle(nil, fundId: fundId, version: version)
+            if activeSpotChartBundle?.fundId == fundId {
+                activeSpotChartBundle = nil
+            }
         } else {
             // Clear any stale derivatives points if the fund was reclassified.
             cache.cacheDerivPoints(nil, fundId: fundId, version: version)
 
             let existingRows = cache.cachedRows(fundId: fundId, version: version)
             let existingBundle = cache.cachedSpotChartBundle(fundId: fundId, version: version)
+            if let existingBundle {
+                retainActiveSpotChartBundle(existingBundle, fundId: fundId, version: version)
+            }
             guard existingRows == nil || existingBundle == nil else { return }
 
             if let existingRows {
@@ -125,6 +164,7 @@ final class FundDetailViewModel {
                 }.value
                 guard !Task.isCancelled else { return }
                 cache.cacheSpotChartBundle(bundle, fundId: fundId, version: version)
+                retainActiveSpotChartBundle(bundle, fundId: fundId, version: version)
             } else {
                 let (rows, bundle) = await Task.detached(priority: .userInitiated) {
                     let ordered = sortedChronologically(entries)
@@ -141,6 +181,7 @@ final class FundDetailViewModel {
                 if existingBundle == nil {
                     cache.cacheSpotChartBundle(bundle, fundId: fundId, version: version)
                 }
+                retainActiveSpotChartBundle(bundle, fundId: fundId, version: version)
             }
         }
     }

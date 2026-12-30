@@ -97,7 +97,7 @@ struct FundDetailView: View {
     }
     private var spotChartBundle: SpotChartBundle? {
         guard let fund else { return nil }
-        return cache.cachedSpotChartBundle(fundId: fund.id, version: store.contentVersion(for: fund.id))
+        return viewModel.spotChartBundle(fundId: fund.id, version: store.contentVersion(for: fund.id))
     }
 
     var body: some View {
