@@ -862,104 +862,96 @@ struct ContentView: View {
         dashboardPath.append(FundDestination(fundId: id))
     }
 
-    @ViewBuilder
-    private var tabContent: some View {
-        if #available(iOS 18.0, *) {
-            TabView(selection: $selectedTab) {
-                Tab("Dashboard", systemImage: "chart.bar.fill", value: 0) {
-                    NavigationStack(path: $dashboardPath) {
-                        DashboardView()
-                            .navigationDestination(for: FundDestination.self) { destination in
-                                FundDetailView(
-                                    fundId: destination.fundId,
-                                    autoShowAddEntry: destination.autoShowAddEntry
-                                )
-                            }
-                    }
+    private var dashboardTab: some View {
+        NavigationStack(path: $dashboardPath) {
+            DashboardView()
+                .navigationDestination(for: FundDestination.self) { destination in
+                    FundDetailView(
+                        fundId: destination.fundId,
+                        autoShowAddEntry: destination.autoShowAddEntry
+                    )
                 }
-                Tab("Backtest", systemImage: "waveform.path.ecg", value: 1) {
-                    NavigationStack { BacktestView() }
-                }
-                Tab("Audit Trail", systemImage: "list.clipboard.fill", value: 2) {
-                    NavigationStack {
-                        AuditTrailView()
-                            .navigationDestination(for: FundDestination.self) { destination in
-                                FundDetailView(
-                                    fundId: destination.fundId,
-                                    autoShowAddEntry: destination.autoShowAddEntry
-                                )
-                            }
-                    }
-                }
-                Tab("Platforms", systemImage: "building.2.fill", value: 3) {
-                    NavigationStack {
-                        PlatformsView()
-                            .navigationDestination(for: PlatformDestination.self) { destination in
-                                PlatformDetailView(platform: destination.platform)
-                            }
-                            .navigationDestination(for: FundDestination.self) { destination in
-                                FundDetailView(
-                                    fundId: destination.fundId,
-                                    autoShowAddEntry: destination.autoShowAddEntry
-                                )
-                            }
-                    }
-                }
-                Tab("Settings", systemImage: "gear", value: 4) {
-                    NavigationStack { SettingsView() }
-                }
-            }
-            .liquidGlassTabBar()
-            .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
-            .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
-        } else {
-            TabView(selection: $selectedTab) {
-                NavigationStack(path: $dashboardPath) {
-                    DashboardView()
-                        .navigationDestination(for: FundDestination.self) { destination in
-                            FundDetailView(
-                                fundId: destination.fundId,
-                                autoShowAddEntry: destination.autoShowAddEntry
-                            )
-                        }
-                }
-                    .tabItem { Label("Dashboard", systemImage: "chart.bar.fill") }
-                    .tag(0)
-                NavigationStack { BacktestView() }
-                    .tabItem { Label("Backtest", systemImage: "waveform.path.ecg") }
-                    .tag(1)
-                NavigationStack {
-                    AuditTrailView()
-                        .navigationDestination(for: FundDestination.self) { destination in
-                            FundDetailView(
-                                fundId: destination.fundId,
-                                autoShowAddEntry: destination.autoShowAddEntry
-                            )
-                        }
-                }
-                    .tabItem { Label("Audit Trail", systemImage: "list.clipboard.fill") }
-                    .tag(2)
-                NavigationStack {
-                    PlatformsView()
-                        .navigationDestination(for: PlatformDestination.self) { destination in
-                            PlatformDetailView(platform: destination.platform)
-                        }
-                        .navigationDestination(for: FundDestination.self) { destination in
-                            FundDetailView(
-                                fundId: destination.fundId,
-                                autoShowAddEntry: destination.autoShowAddEntry
-                            )
-                        }
-                }
-                    .tabItem { Label("Platforms", systemImage: "building.2.fill") }
-                    .tag(3)
-                NavigationStack { SettingsView() }
-                    .tabItem { Label("Settings", systemImage: "gear") }
-                    .tag(4)
-            }
-            .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
-            .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
         }
+    }
+
+    private var backtestTab: some View {
+        NavigationStack { BacktestView() }
+    }
+
+    private var auditTrailTab: some View {
+        NavigationStack {
+            AuditTrailView()
+                .navigationDestination(for: FundDestination.self) { destination in
+                    FundDetailView(
+                        fundId: destination.fundId,
+                        autoShowAddEntry: destination.autoShowAddEntry
+                    )
+                }
+        }
+    }
+
+    private var platformsTab: some View {
+        NavigationStack {
+            PlatformsView()
+                .navigationDestination(for: PlatformDestination.self) { destination in
+                    PlatformDetailView(platform: destination.platform)
+                }
+                .navigationDestination(for: FundDestination.self) { destination in
+                    FundDetailView(
+                        fundId: destination.fundId,
+                        autoShowAddEntry: destination.autoShowAddEntry
+                    )
+                }
+        }
+    }
+
+    private var settingsTab: some View {
+        NavigationStack { SettingsView() }
+    }
+
+    private var tabContent: some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                TabView(selection: $selectedTab) {
+                    Tab("Dashboard", systemImage: "chart.bar.fill", value: 0) {
+                        dashboardTab
+                    }
+                    Tab("Backtest", systemImage: "waveform.path.ecg", value: 1) {
+                        backtestTab
+                    }
+                    Tab("Audit Trail", systemImage: "list.clipboard.fill", value: 2) {
+                        auditTrailTab
+                    }
+                    Tab("Platforms", systemImage: "building.2.fill", value: 3) {
+                        platformsTab
+                    }
+                    Tab("Settings", systemImage: "gear", value: 4) {
+                        settingsTab
+                    }
+                }
+                .liquidGlassTabBar()
+            } else {
+                TabView(selection: $selectedTab) {
+                    dashboardTab
+                        .tabItem { Label("Dashboard", systemImage: "chart.bar.fill") }
+                        .tag(0)
+                    backtestTab
+                        .tabItem { Label("Backtest", systemImage: "waveform.path.ecg") }
+                        .tag(1)
+                    auditTrailTab
+                        .tabItem { Label("Audit Trail", systemImage: "list.clipboard.fill") }
+                        .tag(2)
+                    platformsTab
+                        .tabItem { Label("Platforms", systemImage: "building.2.fill") }
+                        .tag(3)
+                    settingsTab
+                        .tabItem { Label("Settings", systemImage: "gear") }
+                        .tag(4)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.selectFundPublisher()) { showFund($0) }
+        .onAppear { if let id = PendingFundLink.take() { showFund(id) } }
     }
     #endif
 }
