@@ -1031,38 +1031,46 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertEqual(manager.scheduledReminderCount, 6)
     }
 
-    /// A slow `rescheduleAll` generation that finishes after a newer generation must not
-    /// overwrite `scheduledIdentifiers`, `scheduledReminderCount`, or `appliedSchedule`.
-    func testStaleRescheduleAllGenerationDoesNotOverwriteNewerGeneration() async {
-        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
-        actor Gate {
-            private var startedContinuation: CheckedContinuation<Void, Never>?
-            private var releaseContinuation: CheckedContinuation<Void, Never>?
-            private var hasStarted = false
-            private var isReleased = false
+    /// Reusable async gate for suspending fake-center `add(_:)` calls in race tests.
+    private actor AsyncGate {
+        private var startedContinuations: [CheckedContinuation<Void, Never>] = []
+        private var releaseContinuations: [CheckedContinuation<Void, Never>] = []
+        private var enteredCount = 0
+        private var isReleased = false
 
-            func enter() async {
-                hasStarted = true
-                startedContinuation?.resume()
-                startedContinuation = nil
-                if !isReleased {
-                    await withCheckedContinuation { releaseContinuation = $0 }
-                }
+        func enter() async {
+            enteredCount += 1
+            let waiters = startedContinuations
+            startedContinuations.removeAll()
+            for waiter in waiters {
+                waiter.resume()
             }
-
-            func waitUntilStarted() async {
-                guard !hasStarted else { return }
-                await withCheckedContinuation { startedContinuation = $0 }
-            }
-
-            func release() {
-                isReleased = true
-                releaseContinuation?.resume()
-                releaseContinuation = nil
+            if !isReleased {
+                await withCheckedContinuation { releaseContinuations.append($0) }
             }
         }
 
-        let gate = Gate()
+        func waitUntilEntered(count: Int = 1) async {
+            while enteredCount < count {
+                await withCheckedContinuation { startedContinuations.append($0) }
+            }
+        }
+
+        func release() {
+            isReleased = true
+            let waiters = releaseContinuations
+            releaseContinuations.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+    }
+
+    /// A slow `rescheduleAll` generation that finishes after a newer generation with
+    /// changed IDs must not overwrite manager state OR leave stale requests in `center`.
+    func testStaleRescheduleAllGenerationDoesNotOverwriteNewerGeneration() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let gate = AsyncGate()
         let center = FakeNotificationCenter()
         center.authorizationStatusValue = .authorized
         center.onAdd = { identifier in
@@ -1079,54 +1087,32 @@ final class DCANotificationSchedulingTests: XCTestCase {
         let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
 
         let staleTask = Task { await manager.rescheduleAll() }
-        await gate.waitUntilStarted()
+        await gate.waitUntilEntered()
 
         box.funds = [newFund]
-        await manager.rescheduleAll()
-        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-NEW"])
-        XCTAssertEqual(manager.scheduledReminderCount, 1)
+        let newerTask = Task { await manager.rescheduleAll() }
+        await Task.yield()
 
         await gate.release()
         await staleTask.value
+        await newerTask.value
 
         XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-NEW"],
                        "Stale rescheduleAll must not overwrite newer scheduledIdentifiers")
         XCTAssertEqual(manager.scheduledReminderCount, 1,
                        "Stale rescheduleAll must not overwrite newer scheduledReminderCount")
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-NEW"],
+                       "Fake center must contain only the authoritative newer identifier after stale drain")
+        XCTAssertEqual(center.addedRequests.first?.content.title, "DCA Reminder: NEW")
+        XCTAssertEqual(center.addedRequests.first?.content.body,
+                       "Time to review your NEW position on Coinbase")
     }
 
     /// A slow incremental `reconcile` generation that finishes after a newer generation
-    /// must not overwrite `scheduledIdentifiers` or `scheduledReminderCount`.
+    /// closing a fund must not overwrite manager state OR re-add the closed fund in `center`.
     func testStaleReconcileGenerationDoesNotOverwriteNewerGeneration() async {
         final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
-        actor Gate {
-            private var startedContinuation: CheckedContinuation<Void, Never>?
-            private var releaseContinuation: CheckedContinuation<Void, Never>?
-            private var hasStarted = false
-            private var isReleased = false
-
-            func enter() async {
-                hasStarted = true
-                startedContinuation?.resume()
-                startedContinuation = nil
-                if !isReleased {
-                    await withCheckedContinuation { releaseContinuation = $0 }
-                }
-            }
-
-            func waitUntilStarted() async {
-                guard !hasStarted else { return }
-                await withCheckedContinuation { startedContinuation = $0 }
-            }
-
-            func release() {
-                isReleased = true
-                releaseContinuation?.resume()
-                releaseContinuation = nil
-            }
-        }
-
-        let gate = Gate()
+        let gate = AsyncGate()
         let center = FakeNotificationCenter()
         center.authorizationStatusValue = .authorized
         let cal = Calendar.current
@@ -1152,22 +1138,210 @@ final class DCANotificationSchedulingTests: XCTestCase {
         // Gen 1 incremental reconcile modifies BTC and suspends inside add(_:).
         box.funds[0].entries[0].date = date2
         let staleTask = Task { await manager.reconcile(now: now) }
-        await gate.waitUntilStarted()
+        await gate.waitUntilEntered()
 
         // Gen 2 closes BTC and keeps only ETH.
         center.onAdd = nil
         box.funds[0].config.status = .closed
-        await manager.reconcile(now: now)
-        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"])
-        XCTAssertEqual(manager.scheduledReminderCount, 1)
+        let newerTask = Task { await manager.reconcile(now: now) }
+        await Task.yield()
 
-        // Release gen 1 and ensure it does not clobber gen 2's state.
+        // Release gen 1 and ensure neither manager state nor center has the closed fund.
         await gate.release()
         await staleTask.value
+        await newerTask.value
 
         XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"],
                        "Stale reconcile must not overwrite newer scheduledIdentifiers")
         XCTAssertEqual(manager.scheduledReminderCount, 1,
                        "Stale reconcile must not overwrite newer scheduledReminderCount")
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-ETH"],
+                       "Fake center must not retain closed BTC after stale reconcile drains")
+        XCTAssertEqual(center.addedRequests.first?.content.title, "DCA Reminder: ETH")
+        XCTAssertEqual(center.addedRequests.first?.content.body,
+                       "Time to review your ETH position on Coinbase")
+    }
+
+    /// An in-flight unlocked `rescheduleAll` for the same identifier must never overwrite
+    /// a newer locked `rescheduleAll` with unmasked title/body, nor delete the masked request.
+    func testStaleUnlockedRescheduleDoesNotOverwriteSameIDMaskedReminder() async {
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        let unlockedTask = Task { await manager.rescheduleAll(locked: false) }
+        await gate.waitUntilEntered()
+
+        center.onAdd = nil
+        let lockedTask = Task { await manager.rescheduleAll(locked: true) }
+        while center.removeAllDeliveredCallCount == 0 {
+            await Task.yield()
+        }
+
+        await gate.release()
+        await unlockedTask.value
+        await lockedTask.value
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-BTC"],
+                       "Masked same-ID reminder must remain scheduled after stale unlocked drain")
+        XCTAssertEqual(center.addedRequests.first?.content.title, "DCA Reminder",
+                       "Final pending request title must stay masked after stale unlocked drain")
+        XCTAssertEqual(center.addedRequests.first?.content.body, "You have a fund due for review",
+                       "Final pending request body must stay masked after stale unlocked drain")
+    }
+
+    /// An in-flight unlocked incremental `reconcile` must never overwrite a newer locked
+    /// `reconcile` for the same identifiers with unmasked content.
+    func testStaleUnlockedReconcileDoesNotOverwriteSameIDMaskedReminder() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.reconcile(now: now, locked: false)
+        XCTAssertEqual(Set(center.addedRequests.map(\.identifier)), ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+
+        box.funds[0].entries[0].date = date2
+        let unlockedTask = Task { await manager.reconcile(now: now, locked: false) }
+        await gate.waitUntilEntered()
+
+        center.onAdd = nil
+        let lockedTask = Task { await manager.reconcile(now: now, locked: true) }
+        while center.removeAllDeliveredCallCount == 0 {
+            await Task.yield()
+        }
+
+        await gate.release()
+        await unlockedTask.value
+        await lockedTask.value
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+        XCTAssertEqual(center.addedRequests.count, 2)
+        XCTAssertEqual(Set(center.addedRequests.map(\.identifier)), ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+        for request in center.addedRequests {
+            XCTAssertEqual(request.content.title, "DCA Reminder",
+                           "Pending request \(request.identifier) title must be masked after lock")
+            XCTAssertEqual(request.content.body, "You have a fund due for review",
+                           "Pending request \(request.identifier) body must be masked after lock")
+        }
+    }
+
+    /// Disabling notifications while a multi-wave batch is in flight stops admitting
+    /// subsequent waves and clears any already-in-flight adds once they drain.
+    func testDisableWhileBatchInFlightStopsStaleAdmissionsAndClearsCenter() async {
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { _ in
+            await gate.enter()
+        }
+
+        let funds = (0..<12).map { index in
+            fund(platform: "coinbase", ticker: "FUND\(index)", type: .crypto, intervalDays: 7,
+                 lastEntryDate: "2020-01-01")
+        }
+        let defaults = makeScratchDefaults()
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { funds },
+            defaults: defaults
+        )
+
+        let staleTask = Task { await manager.rescheduleAll() }
+        await gate.waitUntilEntered(count: DCANotificationManager.maxConcurrentAddOperations)
+
+        let disableTask = Task { await manager.setEnabled(false) }
+        while manager.isEnabled {
+            await Task.yield()
+        }
+
+        await gate.release()
+        await staleTask.value
+        await disableTask.value
+
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+        XCTAssertTrue(center.addedRequests.isEmpty,
+                      "Fake center must remain empty after disable and stale batch drain")
+        XCTAssertLessThanOrEqual(center.addCallCount, DCANotificationManager.maxConcurrentAddOperations,
+                                 "Superseded batch must stop admitting waves after cancellation")
+    }
+
+    /// Synchronous `cancelAll()` while an add batch is in flight cancels further admissions
+    /// and ensures the center is cleared once the already-in-flight add finishes draining.
+    func testCancelAllWhileBatchInFlightClearsCenterAfterStaleDrain() async {
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        let staleTask = Task { await manager.rescheduleAll() }
+        await gate.waitUntilEntered()
+
+        manager.cancelAll()
+
+        await gate.release()
+        await staleTask.value
+
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
+        XCTAssertEqual(manager.scheduledReminderCount, 0)
+        XCTAssertTrue(center.addedRequests.isEmpty,
+                      "Fake center must be cleared after synchronous cancelAll() and stale drain")
+    }
+
+    /// A pre-cancelled task calling `rescheduleAll()` must not admit even the first wave
+    /// of `add(_:)` operations.
+    func testPreCancelledTaskAdmitsZeroAddOperations() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let btc = fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7,
+                       lastEntryDate: "2020-01-01")
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { [btc] })
+
+        let task = Task {
+            await manager.rescheduleAll()
+        }
+        task.cancel()
+        await task.value
+
+        XCTAssertEqual(center.addCallCount, 0,
+                       "Cancelled task must not admit any notification add operations")
+        XCTAssertTrue(center.addedRequests.isEmpty)
     }
 }

@@ -259,6 +259,13 @@ final class DCANotificationManager {
             permissionDeniedMessage = nil
             defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
             cancelAll()
+            let generation = rescheduleGeneration
+            await drainActiveAddTask()
+            guard generation == rescheduleGeneration, !isEnabled else { return }
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
+            }
         }
     }
 
@@ -274,6 +281,10 @@ final class DCANotificationManager {
             if isEnabled {
                 isEnabled = false
                 defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
+            }
+            if let activeAddTask {
+                activeAddTask.cancel()
+                needsPostDrainClear = true
             }
             pendingIdentifiers = []
             appliedSchedule = nil
@@ -291,6 +302,15 @@ final class DCANotificationManager {
     }
 
     func cancelAll() {
+        rescheduleGeneration &+= 1
+        if let activeAddTask {
+            activeAddTask.cancel()
+            needsPostDrainClear = true
+        }
+        clearPendingState()
+    }
+
+    private func clearPendingState() {
         // DCA reminders are the only notifications this app schedules, so a full
         // clear is safe — and crucially this also removes requests scheduled in
         // a prior launch (the `pendingIdentifiers` in-memory array is empty on
@@ -317,6 +337,17 @@ final class DCANotificationManager {
 
     private var pendingIdentifiers: [String] = []
     private var rescheduleGeneration = 0
+    /// Active in-flight `addReminders` task, if any. Cancelled whenever a newer
+    /// generation supersedes it or `cancelAll()` is called, and drained before the
+    /// next generation issues any `center` writes so stale in-flight XPC `add(_:)`
+    /// calls cannot overwrite newer masked reminders or re-add removed/disabled ones.
+    private var activeAddTask: Task<Set<String>, Never>?
+    private var activeAddTaskGeneration = 0
+    /// Set when synchronous `cancelAll()` (or revoked authorization) runs while an
+    /// `activeAddTask` is in flight, so when that task finishes draining without a
+    /// newer generation taking over, any stale requests that landed mid-cancel are
+    /// cleared from `center`.
+    private var needsPostDrainClear = false
     /// Last schedule successfully applied to `center` during this session. `nil` before
     /// the first full sync, after `cancelAll()`, or after a day rollover.
     private var appliedSchedule: [String: ScheduledReminder]?
@@ -384,27 +415,44 @@ final class DCANotificationManager {
     func rescheduleAll(now: Date = Date(), locked: Bool? = nil) async {
         rescheduleGeneration &+= 1
         let generation = rescheduleGeneration
+        activeAddTask?.cancel()
 
         let isLocked = locked ?? isBiometricLockEnabled()
         if isLocked {
             clearDeliveredNotifications()
         }
 
-        guard isEnabled else { return }
+        await drainActiveAddTask()
+        guard generation == rescheduleGeneration else { return }
+
+        guard isEnabled else {
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
+            }
+            return
+        }
         await checkAuthorization(refreshPendingCount: false)
         guard generation == rescheduleGeneration else { return }
         guard isAuthorized else {
             appliedSchedule = nil
             appliedScheduleDay = nil
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
+            }
             return
         }
 
-        cancelAll()
+        guard !Task.isCancelled else { return }
+
+        needsPostDrainClear = false
+        clearPendingState()
 
         let desired = buildDesiredSchedule(now: now, isLocked: isLocked)
-        let succeededIds = await Self.addReminders(
+        let succeededIds = await runAddReminders(
             desired,
-            using: center,
+            generation: generation,
             successLogVerb: "Scheduled"
         )
 
@@ -435,7 +483,10 @@ final class DCANotificationManager {
         guard isEnabled else { return }
 
         let today = isoDateFormatter.string(from: now)
-        guard appliedScheduleDay == today, let previous = appliedSchedule else {
+        // If another add batch is currently in flight, `center` may have diverged
+        // from `appliedSchedule`. Delegate to `rescheduleAll` so the stale batch is
+        // cancelled, drained, and replaced with an authoritative full sync.
+        guard activeAddTask == nil, appliedScheduleDay == today, let previous = appliedSchedule else {
             await rescheduleAll(now: now, locked: isLocked)
             return
         }
@@ -447,6 +498,7 @@ final class DCANotificationManager {
         )
 
         if isAuthorized && desiredMap == previous {
+            rescheduleGeneration &+= 1
             return
         }
 
@@ -461,6 +513,7 @@ final class DCANotificationManager {
             return
         }
 
+        guard !Task.isCancelled else { return }
         guard desiredMap != previous else { return }
 
         let removedIds = previous.keys.filter { desiredMap[$0] == nil }.sorted()
@@ -474,9 +527,9 @@ final class DCANotificationManager {
         }
 
         let entriesToAdd = desired.filter { previous[$0.identifier] != $0 }
-        let succeededIds = await Self.addReminders(
+        let succeededIds = await runAddReminders(
             entriesToAdd,
-            using: center,
+            generation: generation,
             successLogVerb: "Updated"
         )
 
@@ -495,24 +548,68 @@ final class DCANotificationManager {
         scheduledReminderCount = pendingIdentifiers.count
     }
 
+    private func drainActiveAddTask() async {
+        while let task = activeAddTask {
+            let taskGen = activeAddTaskGeneration
+            _ = await task.value
+            if activeAddTaskGeneration == taskGen {
+                activeAddTask = nil
+            }
+        }
+    }
+
+    private func runAddReminders(
+        _ entries: [ScheduledReminder],
+        generation: Int,
+        successLogVerb: String
+    ) async -> Set<String> {
+        guard !entries.isEmpty, !Task.isCancelled else { return [] }
+        let center = self.center
+        let task = Task<Set<String>, Never> {
+            await Self.addReminders(
+                entries,
+                using: center,
+                successLogVerb: successLogVerb
+            )
+        }
+        activeAddTask = task
+        activeAddTaskGeneration = generation
+
+        let succeededIds = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+
+        if activeAddTaskGeneration == generation {
+            activeAddTask = nil
+        }
+        if needsPostDrainClear && generation != rescheduleGeneration && activeAddTask == nil {
+            needsPostDrainClear = false
+            center.removeAllPendingNotificationRequests()
+        }
+        return succeededIds
+    }
+
     private nonisolated static func addReminders(
         _ entries: [ScheduledReminder],
         using center: any NotificationScheduling,
         maxConcurrency: Int = maxConcurrentAddOperations,
         successLogVerb: String
     ) async -> Set<String> {
-        guard !entries.isEmpty else { return [] }
+        guard !entries.isEmpty, !Task.isCancelled else { return [] }
         let concurrencyLimit = max(1, min(maxConcurrency, entries.count))
         var succeededIdentifiers = Set<String>()
         succeededIdentifiers.reserveCapacity(entries.count)
 
         await withTaskGroup(of: (String, Bool).self) { group in
             var nextIndex = 0
-            while nextIndex < concurrencyLimit {
+            while !Task.isCancelled, nextIndex < concurrencyLimit {
                 let entry = entries[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    await addReminder(entry, using: center, successLogVerb: successLogVerb)
+                    guard !Task.isCancelled else { return (entry.identifier, false) }
+                    return await addReminder(entry, using: center, successLogVerb: successLogVerb)
                 }
             }
 
@@ -524,7 +621,8 @@ final class DCANotificationManager {
                     let entry = entries[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        await addReminder(entry, using: center, successLogVerb: successLogVerb)
+                        guard !Task.isCancelled else { return (entry.identifier, false) }
+                        return await addReminder(entry, using: center, successLogVerb: successLogVerb)
                     }
                 }
             }
