@@ -709,20 +709,30 @@ struct LabeledTextFieldRow: View {
     var disableAutocorrection: Bool = false
     var disableAutoCapitalization: Bool = false
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack {
+        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        AdaptiveStack(
+            horizontalAlignment: .leading,
+            verticalAlignment: .center,
+            horizontalSpacing: nil,
+            verticalSpacing: 4
+        ) {
             Text(label)
                 .foregroundStyle(.textPrimary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .lineLimit(isAccessibility ? nil : 1)
+                .fixedSize(horizontal: !isAccessibility, vertical: isAccessibility)
                 .accessibilityHidden(true)
-            Spacer()
+            if !isAccessibility {
+                Spacer()
+            }
             textField
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(isAccessibility ? .leading : .trailing)
                 .accessibilityLabel(label)
                 .accessibilityHint(accessibilityHint)
                 #if os(macOS)
-                .frame(maxWidth: 200)
+                .frame(maxWidth: isAccessibility ? .infinity : 200)
                 .textFieldStyle(.roundedBorder)
                 #endif
         }

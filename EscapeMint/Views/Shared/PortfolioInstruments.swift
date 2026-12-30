@@ -247,13 +247,16 @@ struct ReviewInterval: Equatable {
 struct ReviewMeter: View {
     let interval: ReviewInterval
     let due: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let color: Color = due ? (interval.elapsed > interval.days ? .destructiveText : .warningText) : .chartBlue
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 8, verticalSpacing: 2) {
                 Text("\(interval.days)-day interval")
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
                 Text(interval.status(due: due)).monospacedDigit().fontWeight(.semibold)
                     .foregroundStyle(due ? color : Color.textSecondary)
             }
