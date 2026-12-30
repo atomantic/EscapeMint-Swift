@@ -851,6 +851,7 @@ private final class PlatformFocusHarnessController {
     var isRenameFieldFocused = false
     var focusedPlatformCard: String? = nil
     var labelIsFocused: [String: Bool] = [:]
+    var activatedCards: [String] = []
 }
 
 private struct FocusEnvironmentProbeView: View {
@@ -908,12 +909,11 @@ private struct PlatformFocusHarnessView: View {
     }
 
     private func cardButton(_ name: String) -> some View {
-        Button {} label: {
+        MacPlatformCardButton(name: name, focus: $focusedPlatformCard) {
+            controller.activatedCards.append(name)
+        } label: {
             FocusEnvironmentProbeView(id: name, controller: controller)
         }
-        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
-        .focusable()
-        .focused($focusedPlatformCard, equals: name)
     }
 }
 
@@ -986,23 +986,7 @@ extension AccessibleTargetTests {
 
         // 3. Advance keyboard navigation to the next plain-styled card button via Tab key event.
         window.recalculateKeyViewLoop()
-        if let tabEvent = NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\t",
-            charactersIgnoringModifiers: "\t",
-            isARepeat: false,
-            keyCode: 48
-        ) {
-            window.sendEvent(tabEvent)
-        }
-        if !pumpRunLoopUntil(timeout: 0.5, condition: { controller.focusedPlatformCard == "coinbase" }) {
-            window.selectNextKeyView(nil)
-        }
+        sendKeyStroke(to: window, characters: "\t", keyCode: 48)
         XCTAssertTrue(
             pumpRunLoopUntil {
                 controller.focusedPlatformCard == "coinbase"
@@ -1017,6 +1001,56 @@ extension AccessibleTargetTests {
         XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
         XCTAssertEqual(controller.labelIsFocused["coinbase"], true)
         XCTAssertEqual(controller.labelIsFocused["robinhood"], false)
+
+        // Native keyboard activation must reach the same button action once.
+        // The focus surface must not swallow Space or double-activate.
+        sendKeyStroke(to: window, characters: " ", keyCode: 49)
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.activatedCards == ["coinbase"] },
+            "Expected one keyboard activation on the focused platform card"
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(controller.activatedCards, ["coinbase"])
+
+        // A single Shift-Tab must return to the previous card, not to a second
+        // focus target attached to the same button.
+        sendKeyStroke(to: window, characters: "\u{19}", keyCode: 48, modifiers: [.shift], ignoringModifiers: "\t")
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "robinhood"
+                    && controller.labelIsFocused["robinhood"] == true
+                    && controller.labelIsFocused["coinbase"] == false
+            },
+            "Expected one Shift-Tab to return to the previous platform card"
+        )
+    }
+
+    @MainActor
+    private func sendKeyStroke(
+        to window: NSWindow,
+        characters: String,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags = [],
+        ignoringModifiers: String? = nil
+    ) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: ignoringModifiers ?? characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ) else {
+                XCTFail("Could not create native keyboard event")
+                return
+            }
+            window.sendEvent(event)
+        }
     }
 }
 #endif
