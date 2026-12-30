@@ -407,7 +407,7 @@ struct PlatformDetailView: View {
 
             LazyVStack(alignment: .leading, spacing: 8) {
                 ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
-                    NavigationLink(value: FundDestination(fundId: s.fund.id)) {
+                    NavigationLink(value: PlatformTabDestination.fund(FundDestination(fundId: s.fund.id))) {
                         VStack(spacing: 6) {
                             HStack {
                                 CategoryBadge(category: s.fund.config.category, size: 10)

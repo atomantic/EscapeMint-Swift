@@ -280,7 +280,7 @@ struct PlatformsView: View {
                     platformCardContent(info)
                 }
                 #else
-                NavigationLink(value: PlatformDestination(platform: info.name)) {
+                NavigationLink(value: PlatformTabDestination.platform(PlatformDestination(platform: info.name))) {
                     platformCardContent(info)
                 }
                 .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
@@ -622,14 +622,16 @@ struct MacPlatformCardButton<Label: View>: View {
     PreviewData.seedStore()
     return NavigationStack {
         PlatformsView()
-            .navigationDestination(for: PlatformDestination.self) { destination in
-                PlatformDetailView(platform: destination.platform)
-            }
-            .navigationDestination(for: FundDestination.self) { destination in
-                FundDetailView(
-                    fundId: destination.fundId,
-                    autoShowAddEntry: destination.autoShowAddEntry
-                )
+            .navigationDestination(for: PlatformTabDestination.self) { destination in
+                switch destination {
+                case .platform(let platformDestination):
+                    PlatformDetailView(platform: platformDestination.platform)
+                case .fund(let fundDestination):
+                    FundDetailView(
+                        fundId: fundDestination.fundId,
+                        autoShowAddEntry: fundDestination.autoShowAddEntry
+                    )
+                }
             }
     }
 }
@@ -638,14 +640,16 @@ struct MacPlatformCardButton<Label: View>: View {
     PreviewData.seedStore()
     return NavigationStack {
         PlatformsView()
-            .navigationDestination(for: PlatformDestination.self) { destination in
-                PlatformDetailView(platform: destination.platform)
-            }
-            .navigationDestination(for: FundDestination.self) { destination in
-                FundDetailView(
-                    fundId: destination.fundId,
-                    autoShowAddEntry: destination.autoShowAddEntry
-                )
+            .navigationDestination(for: PlatformTabDestination.self) { destination in
+                switch destination {
+                case .platform(let platformDestination):
+                    PlatformDetailView(platform: platformDestination.platform)
+                case .fund(let fundDestination):
+                    FundDetailView(
+                        fundId: fundDestination.fundId,
+                        autoShowAddEntry: fundDestination.autoShowAddEntry
+                    )
+                }
             }
     }
     .preferredColorScheme(.dark)

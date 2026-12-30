@@ -1201,6 +1201,136 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(Set([first, duplicate, other]).count, 2)
     }
 
+    func testIOSTabNavigationPathsPrunesDeletedFundFromDashboardAndAuditTrail() {
+        let paths = IOSTabNavigationPaths(
+            dashboard: [FundDestination(fundId: "coinbase-btc", autoShowAddEntry: true)],
+            auditTrail: [FundDestination(fundId: "coinbase-btc")],
+            platforms: [
+                .platform(PlatformDestination(platform: "robinhood")),
+                .fund(FundDestination(fundId: "robinhood-vti")),
+            ]
+        )
+
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: ["robinhood-vti"],
+            validPlatforms: ["robinhood"]
+        )
+
+        XCTAssertEqual(pruned.dashboard, [])
+        XCTAssertEqual(pruned.auditTrail, [])
+        XCTAssertEqual(pruned.platforms, [
+            .platform(PlatformDestination(platform: "robinhood")),
+            .fund(FundDestination(fundId: "robinhood-vti")),
+        ])
+    }
+
+    func testIOSTabNavigationPathsMultiFundPlatformKeepsPlatformDestination() {
+        let paths = IOSTabNavigationPaths(
+            dashboard: [],
+            auditTrail: [],
+            platforms: [
+                .platform(PlatformDestination(platform: "coinbase")),
+                .fund(FundDestination(fundId: "coinbase-btc")),
+            ]
+        )
+
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: ["coinbase-eth"],
+            validPlatforms: ["coinbase"]
+        )
+
+        XCTAssertEqual(pruned.platforms, [
+            .platform(PlatformDestination(platform: "coinbase")),
+        ])
+    }
+
+    func testIOSTabNavigationPathsLastFundOnPlatformPopsPlatformAndFund() {
+        let paths = IOSTabNavigationPaths(
+            dashboard: [],
+            auditTrail: [],
+            platforms: [
+                .platform(PlatformDestination(platform: "coinbase")),
+                .fund(FundDestination(fundId: "coinbase-btc")),
+            ]
+        )
+
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: ["robinhood-vti"],
+            validPlatforms: ["robinhood"]
+        )
+
+        XCTAssertEqual(pruned.platforms, [])
+    }
+
+    func testIOSTabNavigationPathsCrossTabDeletionPrunesActiveAndBackgroundTabs() {
+        let paths = IOSTabNavigationPaths(
+            dashboard: [FundDestination(fundId: "coinbase-btc")],
+            auditTrail: [FundDestination(fundId: "coinbase-btc")],
+            platforms: [
+                .platform(PlatformDestination(platform: "coinbase")),
+                .fund(FundDestination(fundId: "coinbase-btc")),
+            ]
+        )
+
+        let multiFundPruned = paths.pruningDeletedDestinations(
+            validFundIds: ["coinbase-eth"],
+            validPlatforms: ["coinbase"]
+        )
+        XCTAssertEqual(multiFundPruned.dashboard, [])
+        XCTAssertEqual(multiFundPruned.auditTrail, [])
+        XCTAssertEqual(multiFundPruned.platforms, [
+            .platform(PlatformDestination(platform: "coinbase")),
+        ])
+
+        let lastFundPruned = paths.pruningDeletedDestinations(
+            validFundIds: [],
+            validPlatforms: []
+        )
+        XCTAssertEqual(lastFundPruned.dashboard, [])
+        XCTAssertEqual(lastFundPruned.auditTrail, [])
+        XCTAssertEqual(lastFundPruned.platforms, [])
+    }
+
+    func testIOSTabNavigationPathsPrunesOrphanedPlatformWithoutPushedFund() {
+        let paths = IOSTabNavigationPaths(
+            platforms: [.platform(PlatformDestination(platform: "coinbase"))]
+        )
+
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: ["robinhood-vti"],
+            validPlatforms: ["robinhood"]
+        )
+
+        XCTAssertEqual(pruned.platforms, [])
+    }
+
+    func testIOSTabNavigationPathsPreservesInFlightRenamesAndReplacesRenamedFundId() {
+        let paths = IOSTabNavigationPaths(
+            dashboard: [FundDestination(fundId: "coinbase-btc", autoShowAddEntry: true)],
+            auditTrail: [FundDestination(fundId: "coinbase-btc")],
+            platforms: [
+                .platform(PlatformDestination(platform: "coinbase")),
+                .fund(FundDestination(fundId: "coinbase-btc")),
+            ]
+        )
+
+        let duringRename = paths.pruningDeletedDestinations(
+            validFundIds: ["coinbase-eth"],
+            validPlatforms: ["kraken"],
+            renamingFundIds: ["coinbase-btc"],
+            renamingPlatforms: ["coinbase"]
+        )
+        XCTAssertEqual(duringRename, paths)
+
+        let afterRename = paths.replacingFundId(from: "coinbase-btc", to: "coinbase-eth")
+        XCTAssertEqual(afterRename.dashboard, [FundDestination(fundId: "coinbase-eth", autoShowAddEntry: false)])
+        XCTAssertEqual(afterRename.auditTrail, [FundDestination(fundId: "coinbase-eth", autoShowAddEntry: false)])
+        XCTAssertEqual(afterRename.platforms, [
+            .platform(PlatformDestination(platform: "coinbase")),
+            .fund(FundDestination(fundId: "coinbase-eth", autoShowAddEntry: false)),
+        ])
+    }
+
     /// No entries → schedule tomorrow at 09:00. Pinned relative to `now` as a fixed
     /// 1-day offset (and crypto skips trading-day shift, so it's exactly tomorrow).
     @MainActor

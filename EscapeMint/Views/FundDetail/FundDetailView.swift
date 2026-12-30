@@ -23,6 +23,8 @@ struct FundDetailView: View {
     #if os(macOS)
     @Environment(\.fundEditor) private var editor
     #else
+    private let onFundRemoved: (() -> Void)?
+    private let onFundRenamed: ((String, String) -> Void)?
     @State private var showEditFund = false
     @State private var editTarget: EditTarget?
     #endif
@@ -36,6 +38,23 @@ struct FundDetailView: View {
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @State private var viewModel = FundDetailViewModel()
 
+    #if os(iOS)
+    init(
+        fundId: String,
+        autoShowAddEntry: Bool = false,
+        onAutoShowAddEntryConsumed: (() -> Void)? = nil,
+        onFundRemoved: (() -> Void)? = nil,
+        onFundRenamed: ((String, String) -> Void)? = nil
+    ) {
+        self.fundId = fundId
+        self.autoShowAddEntry = autoShowAddEntry
+        self.onAutoShowAddEntryConsumed = onAutoShowAddEntryConsumed
+        self.onFundRemoved = onFundRemoved
+        self.onFundRenamed = onFundRenamed
+        _activeFundId = State(initialValue: fundId)
+        _pendingAutoShowAddEntry = State(initialValue: autoShowAddEntry)
+    }
+    #else
     init(
         fundId: String,
         autoShowAddEntry: Bool = false,
@@ -47,6 +66,7 @@ struct FundDetailView: View {
         _activeFundId = State(initialValue: fundId)
         _pendingAutoShowAddEntry = State(initialValue: autoShowAddEntry)
     }
+    #endif
 
     nonisolated static func canTakeAction(status: FundStatus?) -> Bool {
         status != .closed
@@ -118,7 +138,11 @@ struct FundDetailView: View {
                         // dismiss() is a no-op in the split-view detail column.
                         NotificationCenter.default.postSelectDashboard()
                         #else
-                        dismiss()
+                        if let onFundRemoved {
+                            onFundRemoved()
+                        } else {
+                            dismiss()
+                        }
                         #endif
                     }
             } else {
@@ -197,12 +221,17 @@ struct FundDetailView: View {
             if let fund {
                 EditFundView(fund: fund, onSaved: { newFundId in
                     if newFundId != activeFundId {
+                        let previousFundId = activeFundId
                         activeFundId = newFundId
+                        onFundRenamed?(previousFundId, newFundId)
                     }
                 }, onDeleted: {
                     wasDeleted = true
-                    NotificationCenter.default.postSelectDashboard()
-                    dismiss()
+                    if let onFundRemoved {
+                        onFundRemoved()
+                    } else {
+                        dismiss()
+                    }
                 })
             }
         }
