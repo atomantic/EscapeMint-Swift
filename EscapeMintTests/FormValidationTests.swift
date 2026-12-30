@@ -2505,11 +2505,12 @@ private struct EditorSheetHarnessView: View {
                     isDirty: controller.isDirty,
                     save: {
                         controller.activeFormSheet = nil
+                    },
+                    content: {
+                        Text("Editor body")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                ) {
-                    Text("Editor body")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                )
                 .frame(
                     minWidth: FundEditor.sheetMinWidth,
                     idealWidth: FundEditor.sheetIdealWidth,
