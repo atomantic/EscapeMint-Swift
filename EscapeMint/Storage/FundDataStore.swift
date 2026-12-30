@@ -755,19 +755,20 @@ final class FundDataStore {
     }
 
     /// Forces a targeted reload and recomputes summaries if `id` is loaded
-    /// but still missing a published summary.
+    /// but still missing a published summary, without invalidating a newer
+    /// concurrent reload generation.
     func refreshFund(id: String) async {
-        await reload(fundIds: [id])
-        if fund(byId: id) != nil, summary(byId: id) == nil {
-            let generation = beginMutation()
-            await recomputeCommittedState(generation: generation)
-        }
+        await reload(fundIds: [id], ensureSummariesFor: [id])
     }
 
     /// Reload either a targeted set of fund IDs (O(k) off-actor reads) or the full
     /// directory when `fundIds` is `nil`/empty, startup hasn't completed, or a prior
     /// reload was interrupted mid-flight.
     func reload(fundIds: Set<String>?) async {
+        await reload(fundIds: fundIds, ensureSummariesFor: [])
+    }
+
+    private func reload(fundIds: Set<String>?, ensureSummariesFor: Set<String>) async {
         await startupTask?.value
         // Memory commits precede disk I/O. A disk snapshot taken in that gap is
         // partial, even when it belongs to a newer reload generation.
@@ -796,7 +797,8 @@ final class FundDataStore {
             await performTargetedReload(
                 fundIds: targetIds,
                 generation: generation,
-                summariesMatchedAtEntry: summariesMatchedAtEntry
+                summariesMatchedAtEntry: summariesMatchedAtEntry,
+                ensureSummariesFor: ensureSummariesFor
             )
             return
         }
@@ -827,7 +829,10 @@ final class FundDataStore {
         // changes). Advance `publishedSummariesGeneration` to keep `hasSyncedSummaries`
         // settled for this no-op reload generation.
         let changedIds = isLoaded && !interruptedReload ? Self.changedFundIds(current: funds, loaded: loaded) : nil
-        if let changedIds, changedIds.isEmpty, summariesMatchedAtEntry {
+        let hasMissingRequiredSummary = ensureSummariesFor.contains { id in
+            loaded.contains(where: { $0.id == id }) && summaryMap[id] == nil
+        }
+        if let changedIds, changedIds.isEmpty, summariesMatchedAtEntry, !hasMissingRequiredSummary {
             publishedSummariesGeneration = generation
             return
         }
@@ -849,7 +854,8 @@ final class FundDataStore {
     private func performTargetedReload(
         fundIds targetIds: Set<String>,
         generation: Int,
-        summariesMatchedAtEntry: Bool
+        summariesMatchedAtEntry: Bool,
+        ensureSummariesFor: Set<String>
     ) async {
         let snapshots: [String: FundReadResult]
         do {
@@ -929,7 +935,10 @@ final class FundDataStore {
         downloadedPendingIDs = nextDownloadedPendingIDs
 
         let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
-        if changedIds.isEmpty, summariesMatchedAtEntry {
+        let hasMissingRequiredSummary = ensureSummariesFor.contains { id in
+            nextFunds.contains(where: { $0.id == id }) && summaryMap[id] == nil
+        }
+        if changedIds.isEmpty, summariesMatchedAtEntry, !hasMissingRequiredSummary {
             publishedSummariesGeneration = generation
             return
         }
@@ -1503,18 +1512,25 @@ final class FundDataStore {
         }
         beginMetadataMutation(for: id)
         defer { endMetadataMutation(for: id) }
-        let generation = beginPersistedMutation()
+        beginPersistenceBarrier()
+        do {
+            try await store.deleteFund(id: id)
+        } catch {
+            recordDiskError("deleting fund", error)
+            finishPersistedMutation()
+            await reload(fundIds: [id])
+            return false
+        }
         defer { finishPersistedMutation() }
+        let generation = beginMutation()
         funds.removeAll { $0.id == id }
+        pendingFunds.removeValue(forKey: id)
+        unavailableConfigIDs.remove(id)
+        downloadedPendingIDs.remove(id)
         invalidateAuditEntries()
         loadedFundCount = funds.count
         forgetFund(id: id)
-        do {
-            try await store.deleteFund(id: id)
-            ICloudSyncMonitor.shared.markLocalWrite()
-        } catch {
-            recordDiskError("deleting fund", error)
-        }
+        ICloudSyncMonitor.shared.markLocalWrite()
         await recomputeCommittedState(generation: generation)
         return true
     }

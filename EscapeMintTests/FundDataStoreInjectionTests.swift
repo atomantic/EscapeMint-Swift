@@ -469,6 +469,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var unreadableEntryIds: Set<String> = []
             var cloudEnabled = false
             var failDirectoryReads = false
+            var directoryReadGates: [BatchPersistenceGate] = []
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
             var events: [String] = []
@@ -480,6 +481,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         private let dataStatsGate: BatchPersistenceGate?
         let failRenames: Bool
         let failConfigUpdates: Bool
+        let failDeletes: Bool
         /// Holds a rename, and optionally makes every later directory read fail.
         let renameGate: BatchPersistenceGate?
         let failDirectoryReadsOnRenameGate: Bool
@@ -499,6 +501,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
              renameGate: BatchPersistenceGate? = nil,
              failDirectoryReadsOnRenameGate: Bool = true,
              failConfigUpdates: Bool = false,
+             failDeletes: Bool = false,
              configUpdateGate: BatchPersistenceGate? = nil,
              statusUpdateGate: BatchPersistenceGate? = nil,
              postStatusWriteGate: BatchPersistenceGate? = nil,
@@ -506,6 +509,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
              unreadableEntryIds: Set<String> = []) {
             self.failRenames = failRenames
             self.failConfigUpdates = failConfigUpdates
+            self.failDeletes = failDeletes
             self.renameGate = renameGate
             self.failDirectoryReadsOnRenameGate = failDirectoryReadsOnRenameGate
             self.configUpdateGate = configUpdateGate
@@ -552,6 +556,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func removeStoredFund(_ id: String) { lock.withLock { _ = $0.funds.removeValue(forKey: id) } }
         func setCloudEnabled(_ enabled: Bool) { lock.withLock { $0.cloudEnabled = enabled } }
         func setFailDirectoryReads(_ fail: Bool) { lock.withLock { $0.failDirectoryReads = fail } }
+        func enqueueDirectoryReadGate(_ gate: BatchPersistenceGate) {
+            lock.withLock { $0.directoryReadGates.append(gate) }
+        }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
         // iCloud lifecycle: this fake is purely local unless `cloudEnabled` is set.
@@ -606,6 +613,13 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
         }
         func readFundDirectory() async throws -> FundDirectorySnapshot {
+            let gate = lock.withLock { state -> BatchPersistenceGate? in
+                guard !state.directoryReadGates.isEmpty else { return nil }
+                return state.directoryReadGates.removeFirst()
+            }
+            if let gate {
+                await gate.hold()
+            }
             if (renameGate != nil && failDirectoryReadsOnRenameGate) || lock.withLock({ $0.failDirectoryReads }) {
                 throw CocoaError(.fileReadUnknown)
             }
@@ -783,6 +797,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
         }
         func deleteFund(id: String) async throws {
+            if failDeletes { throw CocoaError(.fileWriteNoPermission) }
             lock.withLock { state in
                 state.events.append("deleteFund")
                 if state.funds.removeValue(forKey: id) != nil { state.deleteCount += 1 }
@@ -3087,5 +3102,182 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.55)
         XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
         XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.55)
+    }
+
+    func testDeleteFundFailureReturnsFalseAndPreservesFundAndTabRoutes() async {
+        let fund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failDeletes: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let paths = IOSTabNavigationPaths(
+            dashboard: [FundDestination(fundId: fund.id)],
+            auditTrail: [FundDestination(fundId: fund.id)],
+            platforms: [
+                .platform(PlatformDestination(platform: fund.platform)),
+                .fund(FundDestination(fundId: fund.id)),
+            ]
+        )
+
+        let deleted = await store.deleteFund(id: fund.id)
+
+        XCTAssertFalse(deleted, "Failed disk deletion must return false so EditFundView never invokes verifiedDeleted pruning")
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .error)
+        XCTAssertEqual(fake.deleteCount, 0)
+        XCTAssertNotNil(fake.storedFund(fund.id))
+        XCTAssertNotNil(store.fund(byId: fund.id))
+        XCTAssertNotNil(store.summary(byId: fund.id))
+
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: Set(store.funds.map(\.id)),
+            validPlatforms: Set(store.funds.map(\.platform)),
+            pendingFundIds: store.pendingFundIds,
+            pendingPlatforms: Set(store.pendingFunds.values.map(\.platform)),
+            hasUnavailableConfigs: !store.pendingFundIds.subtracting(store.pendingFunds.keys).isEmpty,
+            fundPlatformsById: Dictionary(uniqueKeysWithValues: store.funds.map { ($0.id, $0.platform) }),
+            isAuthoritative: store.isLoaded && store.readError == nil && store.loadingPhase == .ready
+        )
+        XCTAssertEqual(pruned, paths, "All tab routes must remain intact after a failed deleteFund write")
+    }
+
+    func testDeleteFundFailureWithUnreadableRereadReturnsFalseAndPreservesTabRoutes() async {
+        let fund = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failDeletes: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let paths = IOSTabNavigationPaths(
+            dashboard: [FundDestination(fundId: fund.id)],
+            auditTrail: [FundDestination(fundId: fund.id)],
+            platforms: [
+                .platform(PlatformDestination(platform: fund.platform)),
+                .fund(FundDestination(fundId: fund.id)),
+            ]
+        )
+
+        fake.setFailDirectoryReads(true)
+        let deleted = await store.deleteFund(id: fund.id)
+
+        XCTAssertFalse(deleted)
+        XCTAssertNotNil(store.lastDiskWriteError)
+        XCTAssertNotNil(store.readError)
+        XCTAssertNotNil(store.fund(byId: fund.id))
+        XCTAssertNotNil(store.summary(byId: fund.id))
+
+        let isAuthoritative = store.isLoaded && store.readError == nil && store.loadingPhase == .ready
+        XCTAssertFalse(isAuthoritative)
+        let pruned = paths.pruningDeletedDestinations(
+            validFundIds: Set(store.funds.map(\.id)),
+            validPlatforms: Set(store.funds.map(\.platform)),
+            pendingFundIds: store.pendingFundIds,
+            pendingPlatforms: Set(store.pendingFunds.values.map(\.platform)),
+            isAuthoritative: isAuthoritative
+        )
+        XCTAssertEqual(pruned, paths)
+    }
+
+    func testRefreshFundSupersededByNewerReloadDoesNotDiscardNewerDiskSnapshot() async throws {
+        let fundA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fundB = makeFund(platform: "coinbase", ticker: "eth", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000),
+        ])
+        let fake = FakeFundStore(seed: [fundA])
+        let recomputeGate = RecomputeGate()
+        let shouldPauseRecompute = OSAllocatedUnfairLock(initialState: false)
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPauseRecompute.withLock({ $0 }) {
+                await recomputeGate.pauseOnce()
+            }
+        })
+        await store.loadIfNeeded()
+        XCTAssertEqual(store.funds.map(\.id), [fundA.id])
+
+        // Initial reload commits fundB into `funds` and pauses before publishing summaries.
+        fake.overwriteStoredFund(fundB)
+        shouldPauseRecompute.withLock { $0 = true }
+        let initialReload = Task { await store.reload() }
+        await recomputeGate.waitForCalls(1)
+        XCTAssertNotNil(store.fund(byId: fundB.id))
+        XCTAssertNil(store.summary(byId: fundB.id))
+
+        // Start refreshFund while initialReload is active and hold its directory read.
+        let refreshReadGate = BatchPersistenceGate()
+        fake.enqueueDirectoryReadGate(refreshReadGate)
+        let refreshTask = Task { await store.refreshFund(id: fundB.id) }
+        await refreshReadGate.waitUntilHeld()
+
+        // Release initialReload; it exits on its stale generation leaving fundB without a summary.
+        shouldPauseRecompute.withLock { $0 = false }
+        await recomputeGate.release()
+        await initialReload.value
+        XCTAssertNotNil(store.fund(byId: fundB.id))
+        XCTAssertNil(store.summary(byId: fundB.id))
+
+        // Disk advances with a newer snapshot and a newer concurrent reload starts.
+        var updatedFundB = fundB
+        updatedFundB.entries.append(FundEntry(date: "2025-01-15", value: 2500, action: .HOLD, amount: 0))
+        let fundC = makeFund(platform: "fidelity", ticker: "voo", entries: [
+            FundEntry(date: "2025-01-15", value: 4200, action: .BUY, amount: 4200),
+        ])
+        fake.overwriteStoredFund(updatedFundB)
+        fake.overwriteStoredFund(fundC)
+
+        let newerReloadGate = BatchPersistenceGate()
+        fake.enqueueDirectoryReadGate(newerReloadGate)
+        let newerReload = Task { await store.reload() }
+        await newerReloadGate.waitUntilHeld()
+
+        // Release the superseded refreshFund first; it must NOT bump mutationGeneration
+        // or invalidate the newer concurrent reload.
+        await refreshReadGate.release()
+        await refreshTask.value
+
+        // Release the newer reload and verify its disk snapshot is committed and summarized.
+        await newerReloadGate.release()
+        await newerReload.value
+
+        XCTAssertNotNil(store.fund(byId: fundC.id), "Newer concurrent reload snapshot must not be discarded")
+        XCTAssertNotNil(store.summary(byId: fundC.id))
+        XCTAssertEqual(try XCTUnwrap(store.summary(byId: fundB.id)).currentValue, 2500, accuracy: 0.01)
+        XCTAssertTrue(store.hasSyncedSummaries)
+    }
+
+    func testRefreshFundRepairsMissingSummaryWhenNotSuperseded() async throws {
+        let fundA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
+        let fundB = makeFund(platform: "coinbase", ticker: "eth", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000),
+        ])
+        let fake = FakeFundStore(seed: [fundA])
+        let recomputeGate = RecomputeGate()
+        let shouldPauseRecompute = OSAllocatedUnfairLock(initialState: false)
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPauseRecompute.withLock({ $0 }) {
+                await recomputeGate.pauseOnce()
+            }
+        })
+        await store.loadIfNeeded()
+
+        fake.overwriteStoredFund(fundB)
+        shouldPauseRecompute.withLock { $0 = true }
+        let initialReload = Task { await store.reload() }
+        await recomputeGate.waitForCalls(1)
+
+        let refreshReadGate = BatchPersistenceGate()
+        fake.enqueueDirectoryReadGate(refreshReadGate)
+        let refreshTask = Task { await store.refreshFund(id: fundB.id) }
+        await refreshReadGate.waitUntilHeld()
+
+        shouldPauseRecompute.withLock { $0 = false }
+        await recomputeGate.release()
+        await initialReload.value
+        XCTAssertNotNil(store.fund(byId: fundB.id))
+        XCTAssertNil(store.summary(byId: fundB.id))
+
+        await refreshReadGate.release()
+        await refreshTask.value
+
+        XCTAssertEqual(try XCTUnwrap(store.summary(byId: fundB.id)).currentValue, 1000, accuracy: 0.01)
+        XCTAssertTrue(store.hasSyncedSummaries)
     }
 }
