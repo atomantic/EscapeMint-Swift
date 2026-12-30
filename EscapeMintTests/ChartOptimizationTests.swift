@@ -201,13 +201,72 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(lastEntry.liquidPnL, -300, accuracy: 1e-12)
 
         let lastAPY = try XCTUnwrap(prepared.apyEntries.last)
-        let yearsElapsed = Double(daysBetween("2024-01-01", "2025-01-01")) / FundMath.daysPerYear
-        let expectedLossAPY = -300.0 / 10_000.0 / yearsElapsed
+        let daysElapsed = daysBetween("2024-01-01", "2025-01-01")
+        let expectedLossAPY = computeCompoundAPY(-300.0 / 10_000.0, daysElapsed)
         XCTAssertEqual(lastAPY.realizedAPY, expectedLossAPY, accuracy: 1e-12)
         XCTAssertEqual(lastAPY.liquidAPY, expectedLossAPY, accuracy: 1e-12)
         XCTAssertEqual(lastAPY.unrealizedAPY, 0, accuracy: 1e-12)
         XCTAssertTrue(prepared.hasNegativeGain)
         XCTAssertTrue(prepared.hasNegativeAPY)
+        XCTAssertTrue(prepared.apyDomain.lowerBound.isFinite)
+        XCTAssertTrue(prepared.apyDomain.upperBound.isFinite)
+
+        // Short-window APY spike is clamped by apyAutoBounds so chart domain stays readable
+        let spikeEntries = [
+            BacktestResult.BacktestEntry(
+                date: "2024-01-01",
+                equity: 1_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: .BUY,
+                amount: 1_000,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2024-01-08",
+                equity: 4_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2025-01-01",
+                equity: 2_500,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+        ]
+        let spikePrepared = BacktestPreparedData(entries: spikeEntries, initialCash: 10_000)
+        XCTAssertGreaterThan(spikePrepared.apyEntries[1].liquidAPY, 1.0)
+        XCTAssertTrue(spikePrepared.apyDomain.lowerBound.isFinite)
+        XCTAssertTrue(spikePrepared.apyDomain.upperBound.isFinite)
+        XCTAssertLessThanOrEqual(spikePrepared.apyDomain.upperBound, 1.0)
 
         // initialCash <= 0 returns 0 for all APY series
         for invalidCash in [0.0, -500.0] {
@@ -1121,6 +1180,7 @@ final class ChartOptimizationTests: XCTestCase {
         }
         let result = BacktestResult(
             entries: entries,
+            initialCash: 10_000,
             finalValue: entries.last?.equity ?? 0,
             totalInvested: entries.last?.totalInvested ?? 0,
             totalExtracted: 0,

@@ -1656,8 +1656,9 @@ final class EngineTests: XCTestCase {
             XCTAssertGreaterThan(result.totalInvested, 0)
             // DCA in a declining market: final value reflects cost averaging effect
             XCTAssertGreaterThan(result.finalValue, 0)
-            // maxDrawdown should be >= 0 (may be 0 if drawdown isn't measured this way)
-            XCTAssertGreaterThanOrEqual(result.maxDrawdown, 0)
+            XCTAssertEqual(result.initialCash, config.initialCash)
+            // Liquid drawdown tracks peak-to-trough drops in (cash + equity) even without sells
+            XCTAssertGreaterThan(result.maxDrawdown, 0)
         }
     }
 
@@ -1712,6 +1713,7 @@ final class EngineTests: XCTestCase {
         line: UInt = #line
     ) throws {
         let lastEntry = try XCTUnwrap(result.entries.last, file: file, line: line)
+        XCTAssertEqual(result.initialCash, initialCash, accuracy: 1e-12, "BacktestResult must snapshot initialCash", file: file, line: line)
         XCTAssertEqual(lastEntry.realized, result.realizedGain, accuracy: 1e-9, "Final entry realized must match summary realizedGain", file: file, line: line)
         XCTAssertEqual(lastEntry.unrealized, result.unrealizedGain, accuracy: 1e-9, "Final entry unrealized must match summary unrealizedGain", file: file, line: line)
         XCTAssertEqual(lastEntry.liquidPnL, result.liquidGain, accuracy: 1e-9, "Final entry liquidPnL must match summary liquidGain", file: file, line: line)
@@ -1720,6 +1722,15 @@ final class EngineTests: XCTestCase {
             let expectedLiquid = (entry.equity + entry.cash) - initialCash
             XCTAssertEqual(entry.liquidPnL, expectedLiquid, accuracy: 1e-6, "Entry liquidPnL on \(entry.date) must equal (equity + cash) - initialCash", file: file, line: line)
         }
+
+        let expectedRealizedAPY = initialCash > 0
+            ? computeCompoundAPY(result.realizedGain / initialCash, result.daysElapsed)
+            : 0
+        let expectedLiquidAPY = initialCash > 0
+            ? computeCompoundAPY(result.liquidGain / initialCash, result.daysElapsed)
+            : 0
+        XCTAssertEqual(result.realizedAPY, expectedRealizedAPY, accuracy: 1e-9, "Summary realizedAPY must match computeCompoundAPY", file: file, line: line)
+        XCTAssertEqual(result.liquidAPY, expectedLiquidAPY, accuracy: 1e-9, "Summary liquidAPY must match computeCompoundAPY", file: file, line: line)
 
         let prepared = BacktestPreparedData(entries: result.entries, initialCash: initialCash)
         let firstAPY = try XCTUnwrap(prepared.apyEntries.first, file: file, line: line)
@@ -1731,10 +1742,10 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(lastAPY.realizedAPY, result.realizedAPY, accuracy: 1e-9, "Final APY entry realizedAPY must match summary realizedAPY", file: file, line: line)
         XCTAssertEqual(lastAPY.liquidAPY, result.liquidAPY, accuracy: 1e-9, "Final APY entry liquidAPY must match summary liquidAPY", file: file, line: line)
 
-        let expectedUnrealizedAPY = result.daysElapsed > 0 && initialCash > 0
-            ? (result.unrealizedGain / initialCash) * (FundMath.daysPerYear / Double(result.daysElapsed))
+        let expectedUnrealizedAPY = initialCash > 0
+            ? computeCompoundAPY(result.unrealizedGain / initialCash, result.daysElapsed)
             : 0
-        XCTAssertEqual(lastAPY.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-9, "Final APY entry unrealizedAPY must match summary unrealizedGain annualized", file: file, line: line)
+        XCTAssertEqual(lastAPY.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-9, "Final APY entry unrealizedAPY must match summary unrealizedGain compound APY", file: file, line: line)
     }
 
     func testBacktestParityAccumulatePartialSellsWithDividendsAndInterest() throws {
@@ -1839,6 +1850,108 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(lastEntry.totalExtracted, 0, accuracy: 1e-9)
 
         try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
+    func testBacktestCompoundAPYMatchesLiveFundHelperAcrossMultiYearRun() throws {
+        // Multi-year uptrend (3 years) where linear annualization diverges significantly from compounding
+        let prices = (0..<156).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2022-01-01"),
+                value: 100.0 * pow(1.01, Double(i))
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "VTI", name: "VTI Test", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 1.0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.10
+        config.cashAPY = 0.04
+        config.accumulate = true
+
+        let result = try runBacktestResult(config: config, historicalData: ["VTI": hist]).get()
+        XCTAssertGreaterThan(result.daysElapsed, 1000)
+        XCTAssertGreaterThan(result.liquidGain, 0)
+
+        let expectedLiquidAPY = computeCompoundAPY(result.liquidGain / config.initialCash, result.daysElapsed)
+        let expectedRealizedAPY = computeCompoundAPY(result.realizedGain / config.initialCash, result.daysElapsed)
+        XCTAssertEqual(result.liquidAPY, expectedLiquidAPY, accuracy: 1e-12)
+        XCTAssertEqual(result.realizedAPY, expectedRealizedAPY, accuracy: 1e-12)
+
+        // Over >1 year with positive gain, compound APY is strictly lower than linear annualization
+        let linearLiquidAPY = (result.liquidGain / config.initialCash) * (FundMath.daysPerYear / Double(result.daysElapsed))
+        XCTAssertLessThan(result.liquidAPY, linearLiquidAPY)
+
+        try assertBacktestEntryAndAPYParity(result, initialCash: config.initialCash)
+    }
+
+    func testBacktestMaxDrawdownTracksLiquidPortfolioValueWithoutSells() throws {
+        // Declining market with no sells: cost-basis fundSize never drops, but liquid (cash + equity) does
+        let prices = (0..<40).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 200.0 - Double(i) * 3.0
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "BTC", name: "BTC Test", type: "crypto",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 1.0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+        config.targetAPY = 0.20
+        config.cashAPY = 0.0
+        config.accumulate = true
+
+        let result = try runBacktestResult(config: config, historicalData: ["BTC": hist]).get()
+        XCTAssertEqual(result.totalSells, 0, "Expected zero sells during steady decline")
+
+        var peakLiquid = 0.0
+        var expectedMaxDrawdown = 0.0
+        for entry in result.entries {
+            let liquid = entry.cash + entry.equity
+            peakLiquid = max(peakLiquid, liquid)
+            if peakLiquid > 0 {
+                expectedMaxDrawdown = max(expectedMaxDrawdown, (peakLiquid - liquid) / peakLiquid)
+            }
+        }
+
+        XCTAssertGreaterThan(expectedMaxDrawdown, 0)
+        XCTAssertEqual(result.maxDrawdown, expectedMaxDrawdown, accuracy: 1e-12)
+    }
+
+    func testBacktestResultSnapshotsInitialCashIndependentlyOfConfigEdits() throws {
+        let prices = (0..<20).map { i in
+            HistoricalData.PricePoint(
+                date: dateByAddingWeeks(i, from: "2024-01-01"),
+                value: 100.0 + Double(i) * 2.0
+            )
+        }
+        let hist = HistoricalData(
+            ticker: "VTI", name: "VTI Test", type: "stock",
+            startDate: prices.first!.date, endDate: prices.last!.date,
+            dataPoints: prices.count, prices: prices, dividends: nil
+        )
+
+        var config = BacktestConfig()
+        config.spxlPct = 0; config.vtiPct = 1.0; config.brgnxPct = 0
+        config.tqqqPct = 0; config.btcPct = 0; config.gldPct = 0; config.slvPct = 0
+        config.initialCash = 10_000
+
+        let result = try runBacktestResult(config: config, historicalData: ["VTI": hist]).get()
+        config.initialCash = 50_000
+
+        XCTAssertEqual(result.initialCash, 10_000, accuracy: 1e-12)
+        XCTAssertEqual(result.liquidGain / max(1, result.initialCash), result.liquidGain / 10_000, accuracy: 1e-12)
     }
 
     // MARK: - computeAvailableDateRange: Edge Cases
