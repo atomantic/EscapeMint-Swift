@@ -48,19 +48,48 @@ enum AccessibleTableRowSummary {
 }
 
 struct AccessibleTableRowModifier: ViewModifier {
-    let label: String
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    private let eagerLabel: String?
+    private let lazyColumns: (() -> [AccessibleTableColumn])?
     let isButton: Bool
 
+    init(label: String, isButton: Bool) {
+        self.eagerLabel = label
+        self.lazyColumns = nil
+        self.isButton = isButton
+    }
+
+    init(isButton: Bool, columns: @escaping () -> [AccessibleTableColumn]) {
+        self.eagerLabel = nil
+        self.lazyColumns = columns
+        self.isButton = isButton
+    }
+
+    func resolvedLabel(voiceOverEnabled: Bool) -> String? {
+        if let eagerLabel {
+            return eagerLabel
+        }
+        guard voiceOverEnabled, let lazyColumns else {
+            return nil
+        }
+        return AccessibleTableRowSummary.label(columns: lazyColumns())
+    }
+
+    @ViewBuilder
     func body(content: Content) -> some View {
-        if isButton {
-            content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
-                .accessibilityAddTraits(.isButton)
+        if let label = resolvedLabel(voiceOverEnabled: voiceOverEnabled) {
+            if isButton {
+                content
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label)
+                    .accessibilityAddTraits(.isButton)
+            } else {
+                content
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(label)
+            }
         } else {
             content
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(label)
         }
     }
 }
@@ -72,6 +101,19 @@ extension View {
         modifier(AccessibleTableRowModifier(
             label: AccessibleTableRowSummary.label(columns: columns),
             isButton: isButton
+        ))
+    }
+
+    /// Lazily combines a custom `Grid` or `HStack` table row into a single accessible
+    /// element only when VoiceOver is enabled, skipping column array construction and
+    /// duplicate cell formatting during normal rendering.
+    func accessibleTableRow(
+        isButton: Bool = true,
+        columns: @escaping () -> [AccessibleTableColumn]
+    ) -> some View {
+        modifier(AccessibleTableRowModifier(
+            isButton: isButton,
+            columns: columns
         ))
     }
 }

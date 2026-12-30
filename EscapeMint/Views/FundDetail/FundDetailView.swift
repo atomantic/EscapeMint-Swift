@@ -731,12 +731,15 @@ struct FundDetailView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 28)
             } else {
+                let version = store.contentVersion(for: fund.id)
+                let cachedRowsCount = cache.cachedRows(fundId: fund.id, version: version)?.count ?? -1
                 FundEntriesTableView(
                     fundId: fund.id,
                     entries: fund.entries,
-                    contentVersion: store.contentVersion(for: fund.id),
+                    contentVersion: version,
                     dollarDecimals: fund.config.dollarDec,
                     columns: orderedVisibleColumns(for: fund.config.fund_type),
+                    computedRowsCount: cachedRowsCount,
                     onEdit: { entry, index in
                         #if os(macOS)
                         editor.wrappedValue = .entry(fund, entry, index)
@@ -965,6 +968,28 @@ enum EntryTableLayout {
             + editColumnWidth
     }
 
+    static var maxViewportHeight: CGFloat {
+        #if os(macOS)
+        520
+        #else
+        440
+        #endif
+    }
+
+    /// Computes a finite vertical viewport height for the bidirectional entries table so
+    /// `LazyVStack` virtualizes rows on large datasets while keeping compact tables snug
+    /// and preserving outer scroll reachability on iOS.
+    static func viewportHeight(
+        rowCount: Int,
+        scale: CGFloat = 1,
+        maxHeight: CGFloat = maxViewportHeight
+    ) -> CGFloat {
+        let headerHeight = (28 * scale).rounded()
+        let rowHeight = max(Layout.minAccessibleTargetSize + 6, (34 * scale).rounded())
+        let estimatedContentHeight = headerHeight + CGFloat(max(rowCount, 1)) * rowHeight
+        return min(estimatedContentHeight, maxHeight)
+    }
+
     /// Resolves the displayed Unrealized P&L for a derivatives entry row:
     /// broker-supplied `entry.unrealized_pnl` takes precedence when present,
     /// otherwise falls back to the engine's mark-to-market `computed.unrealized`.
@@ -1144,12 +1169,13 @@ private extension View {
     }
 }
 
-private struct FundEntriesTableView: View, Equatable {
+struct FundEntriesTableView: View, Equatable {
     let fundId: String
     let entries: [FundEntry]
     let contentVersion: Int
     let dollarDecimals: Int
     let columns: [EntryTableColumn]
+    let computedRowsCount: Int
     let onEdit: (FundEntry, Int) -> Void
     @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
 
@@ -1158,9 +1184,10 @@ private struct FundEntriesTableView: View, Equatable {
     nonisolated static func == (lhs: FundEntriesTableView, rhs: FundEntriesTableView) -> Bool {
         lhs.fundId == rhs.fundId
             && lhs.contentVersion == rhs.contentVersion
+            && lhs.entries.count == rhs.entries.count
             && lhs.dollarDecimals == rhs.dollarDecimals
             && lhs.columns == rhs.columns
-            && lhs.entries == rhs.entries
+            && lhs.computedRowsCount == rhs.computedRowsCount
     }
 
     private var computedRows: [ComputedEntryRow] {
@@ -1172,31 +1199,19 @@ private struct FundEntriesTableView: View, Equatable {
         let contentWidth = EntryTableLayout.contentWidth(for: columns, scale: scale)
             + EntryTableLayout.columnSpacing + 2 * EntryTableLayout.rowInset
         let rows = computedRows
+        let viewportHeight = EntryTableLayout.viewportHeight(
+            rowCount: entries.count,
+            scale: scale
+        )
 
-        ScrollView(.horizontal, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
-                // Header
-                HStack(spacing: EntryTableLayout.columnSpacing) {
-                    ForEach(columns) { col in
-                        Text(col.label)
-                            .entryColumn(col, scale: scale)
-                    }
-                    Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
-                }
-                .font(.caption2).fontWeight(.semibold)
-                .foregroundStyle(.textMuted)
-                .padding(.vertical, 4)
-                .padding(.horizontal, EntryTableLayout.rowInset)
-                .accessibilityHidden(true)
-
-                Divider().background(Color.bgInput)
-
-                // Use entry.id (computed composite of date + value + action + amount + shares +
-                // cash) for ForEach identity. Stable across reloads because it's derived from
-                // durable content fields. Offset would NOT be stable here: since the array is
-                // reversed, appending a new entry shifts every existing row's offset and causes
-                // SwiftUI to rebuild the entire visible list.
-                LazyVStack(alignment: .leading, spacing: 0) {
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            // Use entry.id (computed composite of date + value + action + amount + shares +
+            // cash) for ForEach identity. Stable across reloads because it's derived from
+            // durable content fields. Offset would NOT be stable here: since the array is
+            // reversed, appending a new entry shifts every existing row's offset and causes
+            // SwiftUI to rebuild the entire visible list.
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
                     ForEach(ReversedFundEntries(entries)) { item in
                         let computed = item.actualIndex < rows.count ? rows[item.actualIndex] : nil
                         EntryRowView(
@@ -1211,10 +1226,29 @@ private struct FundEntriesTableView: View, Equatable {
                         )
                         .equatable()
                     }
+                } header: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: EntryTableLayout.columnSpacing) {
+                            ForEach(columns) { col in
+                                Text(col.label)
+                                    .entryColumn(col, scale: scale)
+                            }
+                            Text("").frame(width: EntryTableLayout.editColumnWidth) // Edit column
+                        }
+                        .font(.caption2).fontWeight(.semibold)
+                        .foregroundStyle(.textMuted)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, EntryTableLayout.rowInset)
+                        .accessibilityHidden(true)
+
+                        Divider().background(Color.bgInput)
+                    }
+                    .background(Color.bgCard)
                 }
             }
             .containerRelativeFrame(.horizontal) { width, _ in max(width, contentWidth) }
         }
+        .frame(height: viewportHeight)
         .scrollIndicators(.visible)
     }
 }
@@ -1241,15 +1275,6 @@ private struct EntryRowView: View, Equatable {
 
     private static let dash = Text("-").foregroundStyle(.textMuted)
 
-    private var accessibleColumns: [AccessibleTableColumn] {
-        EntryTableAccessibility.columns(
-            for: entry,
-            computed: computed,
-            columns: columns,
-            dollarDecimals: dollarDecimals
-        )
-    }
-
     var body: some View {
         Button {
             onEdit(entry, entryIndex)
@@ -1273,7 +1298,14 @@ private struct EntryRowView: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.accessiblePlain(alignment: .leading))
-        .accessibleTableRow(columns: accessibleColumns, isButton: true)
+        .accessibleTableRow(isButton: true) {
+            EntryTableAccessibility.columns(
+                for: entry,
+                computed: computed,
+                columns: columns,
+                dollarDecimals: dollarDecimals
+            )
+        }
         .accessibilityHint("Edit this entry")
         #if os(macOS)
         .help("Edit Entry for \(entry.date)")

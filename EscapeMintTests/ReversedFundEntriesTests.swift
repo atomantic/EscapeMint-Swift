@@ -1,3 +1,5 @@
+import Observation
+import os
 import XCTest
 @testable import EscapeMint
 
@@ -160,5 +162,295 @@ final class ReversedFundEntriesTests: XCTestCase {
 
         XCTAssertEqual(rowA, rowB)
         XCTAssertNotEqual(rowA, rowC)
+    }
+
+    // MARK: - O(1) FundEntriesTableView Equality & Viewport Bounds
+
+    @MainActor
+    func testFundEntriesTableViewEqualityIsO1AndSkipsEntriesDiff() {
+        let baseEntries: [FundEntry] = (0..<1_000).map { idx in
+            FundEntry(
+                date: "2025-01-\(String(format: "%02d", (idx % 28) + 1))",
+                value: Double(1_000 + idx),
+                cash: 500,
+                action: .HOLD
+            )
+        }
+        var mutatedEntries = baseEntries
+        mutatedEntries[500] = FundEntry(
+            date: "2025-01-15",
+            value: 999_999,
+            cash: 0,
+            action: .SELL,
+            amount: 500
+        )
+        let columns = [
+            EntryTableColumn(id: "date", label: "Date"),
+            EntryTableColumn(id: "value", label: "Value")
+        ]
+
+        let tableA = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: baseEntries,
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        let tableSameKeysDifferentElements = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: mutatedEntries,
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+
+        // O(1) equality checks version/count keys instead of diffing all 1,000 entries.
+        XCTAssertEqual(tableA, tableSameKeysDifferentElements)
+
+        // Must refresh when contentVersion increments (e.g. same-count edit).
+        let tableNewVersion = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: mutatedEntries,
+            contentVersion: 8,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableNewVersion)
+
+        // Must refresh when ChartCache.shared.cachedRows finishes populating (-1 -> 1_000).
+        let tableUnpopulatedCache = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: baseEntries,
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: -1,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableUnpopulatedCache)
+
+        // Must refresh when entry count, fundId, dollarDecimals, or columns change.
+        let tableDifferentCount = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: Array(baseEntries.dropLast()),
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentCount)
+
+        let tableDifferentFund = FundEntriesTableView(
+            fundId: "robinhood-qqq",
+            entries: baseEntries,
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentFund)
+
+        let tableDifferentDecimals = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: baseEntries,
+            contentVersion: 7,
+            dollarDecimals: 4,
+            columns: columns,
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentDecimals)
+
+        let tableReorderedColumns = FundEntriesTableView(
+            fundId: "coinbase-btc",
+            entries: baseEntries,
+            contentVersion: 7,
+            dollarDecimals: 2,
+            columns: Array(columns.reversed()),
+            computedRowsCount: 1_000,
+            onEdit: { _, _ in }
+        )
+        XCTAssertNotEqual(tableA, tableReorderedColumns)
+    }
+
+    func testEntryTableLayoutViewportHeightBoundsLargeDatasets() {
+        let oneRow = EntryTableLayout.viewportHeight(rowCount: 1, scale: 1)
+        let threeRows = EntryTableLayout.viewportHeight(rowCount: 3, scale: 1)
+        let thousandRows = EntryTableLayout.viewportHeight(rowCount: 1_000, scale: 1)
+
+        XCTAssertGreaterThan(oneRow, 0)
+        XCTAssertGreaterThan(threeRows, oneRow)
+        XCTAssertLessThan(threeRows, EntryTableLayout.maxViewportHeight)
+        XCTAssertEqual(thousandRows, EntryTableLayout.maxViewportHeight)
+    }
+
+    // MARK: - AuditTrail Keystroke Isolation & O(1) Table Equality
+
+    @MainActor
+    func testAuditTrailSearchModelIsolatesKeystrokesFromParentObservedState() {
+        let model = AuditTrailSearchModel()
+
+        // First keystroke flips isDebouncing & hasQueryText once while settledQuery stays empty.
+        model.updateDraftQuery("B")
+        XCTAssertEqual(model.draftQuery, "B")
+        XCTAssertEqual(model.settledQuery, "")
+        XCTAssertTrue(model.isDebouncing)
+        XCTAssertTrue(model.hasQueryText)
+
+        // Subsequent keystrokes while debouncing must NOT invalidate parent-observed properties.
+        let parentInvalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = model.settledQuery
+            _ = model.isDebouncing
+            _ = model.hasQueryText
+            _ = model.settleNonce
+        } onChange: {
+            parentInvalidated.withLock { $0 = true }
+        }
+
+        model.updateDraftQuery("BT")
+        model.updateDraftQuery("BTC")
+        model.updateDraftQuery("BTC ")
+        XCTAssertEqual(model.draftQuery, "BTC ")
+        XCTAssertEqual(model.settledQuery, "")
+        XCTAssertFalse(
+            parentInvalidated.withLock { $0 },
+            "Subsequent keystrokes before debounce settles must not invalidate AuditTrailView"
+        )
+
+        // Settling the debounced query updates settledQuery and clears isDebouncing.
+        model.applySettledQuery("BTC ")
+        XCTAssertEqual(model.settledQuery, "BTC ")
+        XCTAssertFalse(model.isDebouncing)
+        XCTAssertTrue(model.hasQueryText)
+        XCTAssertTrue(parentInvalidated.withLock { $0 })
+
+        // Typing and backspacing back to settledQuery clears isDebouncing and bumps settleNonce.
+        let nonceBefore = model.settleNonce
+        model.updateDraftQuery("BTC 2")
+        XCTAssertTrue(model.isDebouncing)
+        model.updateDraftQuery("BTC ")
+        XCTAssertFalse(model.isDebouncing)
+        XCTAssertEqual(model.settleNonce, nonceBefore + 1)
+
+        // Clearing resets all search state.
+        model.clear()
+        XCTAssertEqual(model.draftQuery, "")
+        XCTAssertEqual(model.settledQuery, "")
+        XCTAssertFalse(model.isDebouncing)
+        XCTAssertFalse(model.hasQueryText)
+    }
+
+    @MainActor
+    func testAuditTrailTableAndListEqualityIsO1() {
+        let entriesA: [AuditEntry] = (0..<1_000).map { idx in
+            AuditEntry(
+                id: "e-\(idx)",
+                date: "2026-01-01",
+                ticker: "BTC",
+                platform: "coinbase",
+                fundId: "coinbase-btc",
+                value: Double(1_000 + idx),
+                action: .HOLD,
+                amount: nil,
+                dividend: nil,
+                expense: nil,
+                notes: nil
+            )
+        }
+        var entriesB = entriesA
+        entriesB[500] = AuditEntry(
+            id: "e-500-mutated",
+            date: "2026-01-02",
+            ticker: "ETH",
+            platform: "coinbase",
+            fundId: "coinbase-eth",
+            value: 999_999,
+            action: .BUY,
+            amount: 500,
+            dividend: nil,
+            expense: nil,
+            notes: "mutated"
+        )
+
+        let key1 = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil
+        )
+        let key2 = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "BTC",
+            dateFrom: nil,
+            dateTo: nil
+        )
+
+        let tableA = AuditTrailEntriesTableView(
+            completedKey: key1,
+            entries: entriesA,
+            sortColumn: .date,
+            sortDirection: .descending,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: { _ in },
+            onSelectFund: { _ in }
+        )
+        let tableSameKeys = AuditTrailEntriesTableView(
+            completedKey: key1,
+            entries: entriesB,
+            sortColumn: .date,
+            sortDirection: .descending,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: { _ in },
+            onSelectFund: { _ in }
+        )
+        XCTAssertEqual(tableA, tableSameKeys)
+
+        let tableDifferentKey = AuditTrailEntriesTableView(
+            completedKey: key2,
+            entries: entriesA,
+            sortColumn: .date,
+            sortDirection: .descending,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: { _ in },
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentKey)
+
+        let tableDifferentScale = AuditTrailEntriesTableView(
+            completedKey: key1,
+            entries: entriesA,
+            sortColumn: .date,
+            sortDirection: .descending,
+            columnScale: 1.5,
+            isAccessibilitySize: false,
+            onToggleSort: { _ in },
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentScale)
+
+        let listA = AuditTrailEntriesListView(completedKey: key1, entries: entriesA)
+        let listSameKeys = AuditTrailEntriesListView(completedKey: key1, entries: entriesB)
+        let listDifferentKey = AuditTrailEntriesListView(completedKey: key2, entries: entriesA)
+        let listDifferentCount = AuditTrailEntriesListView(completedKey: key1, entries: Array(entriesA.dropLast()))
+
+        XCTAssertEqual(listA, listSameKeys)
+        XCTAssertNotEqual(listA, listDifferentKey)
+        XCTAssertNotEqual(listA, listDifferentCount)
     }
 }

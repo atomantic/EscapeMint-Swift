@@ -54,8 +54,7 @@ struct AuditTrailView: View {
     private var store: FundDataStore { .shared }
     @State private var platformFilter: String? = nil
     @State private var actionFilter: FundAction? = nil
-    @State private var tickerSearch: String = ""
-    @State private var debouncedTickerSearch: String = ""
+    @State private var searchModel = AuditTrailSearchModel()
     @State private var dateFrom: Date? = nil
     @State private var dateTo: Date? = nil
     @State private var sortColumn: SortColumn = .date
@@ -77,10 +76,6 @@ struct AuditTrailView: View {
     @ScaledMetric(relativeTo: .caption) private var columnScaleMetric: CGFloat = 100
 
     private var columnScale: CGFloat { columnScaleMetric / 100 }
-
-    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
-        (base * columnScale).rounded()
-    }
 
     static let tickerDebounceDelay: Duration = .milliseconds(200)
 
@@ -231,25 +226,12 @@ struct AuditTrailView: View {
         }
     }
 
-    private var visibleFilterKey: FilterKey {
-        FilterKey(
-            revision: store.revision,
-            platform: platformFilter,
-            action: actionFilter,
-            ticker: tickerSearch,
-            dateFrom: dateFrom,
-            dateTo: dateTo,
-            sortColumn: sortColumn,
-            sortDirection: sortDirection
-        )
-    }
-
     private var computeFilterKey: FilterKey {
         FilterKey(
             revision: store.revision,
             platform: platformFilter,
             action: actionFilter,
-            ticker: debouncedTickerSearch,
+            ticker: searchModel.settledQuery,
             dateFrom: dateFrom,
             dateTo: dateTo,
             sortColumn: sortColumn,
@@ -428,7 +410,12 @@ struct AuditTrailView: View {
     }
 
     private var hasActiveFilters: Bool {
-        platformFilter != nil || actionFilter != nil || !tickerSearch.isEmpty || dateFrom != nil || dateTo != nil
+        platformFilter != nil
+            || actionFilter != nil
+            || searchModel.hasQueryText
+            || !searchModel.settledQuery.isEmpty
+            || dateFrom != nil
+            || dateTo != nil
     }
 
     private var isDateRangeInverted: Bool {
@@ -618,14 +605,17 @@ struct AuditTrailView: View {
     }
 
     var body: some View {
-        let displayedReport = reportState.displayedReport(for: visibleFilterKey)
-        let isRefreshing = reportState.isRefreshing(for: visibleFilterKey)
-        let isExportDisabled = reportState.exportableEntries(for: visibleFilterKey) == nil
+        let filterKey = computeFilterKey
+        let displayedReport = reportState.displayedReport(for: filterKey)
+        let isRefreshing = reportState.isRefreshing(for: filterKey)
+            || (reportState.hasCompletedOnce && searchModel.isDebouncing)
+        let isExportDisabled = searchModel.isDebouncing
+            || reportState.exportableEntries(for: filterKey) == nil
             || csvExportCoordinator.isExporting
             || isAppLocked
-        ScrollView {
+        Group {
+            #if os(macOS)
             VStack(alignment: .leading, spacing: 10) {
-                #if os(macOS)
                 // Header
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -647,21 +637,14 @@ struct AuditTrailView: View {
                     .disabled(isExportDisabled)
                     .accessibilityHint("Exports the currently filtered and sorted audit entries as a CSV file")
                 }
-                #endif
 
                 // Stats Cards
-                #if os(macOS)
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 3 : 6),
                     spacing: 8
                 ) {
                     statsCards(displayedReport)
                 }
-                #else
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
-                    statsCards(displayedReport)
-                }
-                #endif
 
                 if showInstruments, let report = displayedReport, report.inflows > 0 || report.outflows > 0 {
                     ValueComparison(label: "Inflows", amount: report.inflows, referenceLabel: "Outflows", reference: report.outflows, showAmounts: false)
@@ -669,28 +652,68 @@ struct AuditTrailView: View {
                 }
 
                 // Filters
-                #if os(macOS)
                 macFilters(isRefreshing: isRefreshing)
-                #else
-                compactFilters(isRefreshing: isRefreshing)
-                #endif
 
                 // Entries
                 if let report = displayedReport {
                     if report.entries.isEmpty {
                         emptyStateCard
+                        Spacer(minLength: 0)
                     } else {
-                        #if os(macOS)
-                        macEntriesTable(report.entries)
-                        #else
-                        iosEntriesList(report.entries)
-                        #endif
+                        AuditTrailEntriesTableView(
+                            completedKey: reportState.completedKey,
+                            entries: report.entries,
+                            sortColumn: sortColumn,
+                            sortDirection: sortDirection,
+                            columnScale: columnScale,
+                            isAccessibilitySize: typeSize.isAccessibilitySize,
+                            onToggleSort: { toggleSort($0) },
+                            onSelectFund: { NotificationCenter.default.postSelectFund(id: $0) }
+                        )
+                        .equatable()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else {
                     loadingEntriesView
+                    Spacer(minLength: 0)
                 }
             }
             .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            #else
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Stats Cards
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 8) {
+                        statsCards(displayedReport)
+                    }
+
+                    if showInstruments, let report = displayedReport, report.inflows > 0 || report.outflows > 0 {
+                        ValueComparison(label: "Inflows", amount: report.inflows, referenceLabel: "Outflows", reference: report.outflows, showAmounts: false)
+                            .padding(.horizontal, 6)
+                    }
+
+                    // Filters
+                    compactFilters(isRefreshing: isRefreshing)
+
+                    // Entries
+                    if let report = displayedReport {
+                        if report.entries.isEmpty {
+                            emptyStateCard
+                        } else {
+                            AuditTrailEntriesListView(
+                                completedKey: reportState.completedKey,
+                                entries: report.entries
+                            )
+                            .equatable()
+                        }
+                    } else {
+                        loadingEntriesView
+                    }
+                }
+                .padding()
+            }
+            #endif
         }
         .background(Color.bg)
         .banner($activeBanner)
@@ -706,14 +729,9 @@ struct AuditTrailView: View {
         .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
             filterAnnouncementText
         }
-        .task(id: tickerSearch) {
-            guard let settled = await Self.debouncedQuery(for: tickerSearch) else { return }
-            if debouncedTickerSearch == settled {
-                if reportState.isUpdating(for: visibleFilterKey) {
-                    recomputeNonce &+= 1
-                }
-            } else {
-                debouncedTickerSearch = settled
+        .onChange(of: searchModel.settleNonce) { _, _ in
+            if reportState.isUpdating(for: computeFilterKey) {
+                recomputeNonce &+= 1
             }
         }
         .task(id: computeTaskID) {
@@ -730,8 +748,9 @@ struct AuditTrailView: View {
                 sortColumn: capturedKey.sortColumn,
                 sortDirection: capturedKey.sortDirection
             ) {
+                guard !searchModel.isDebouncing else { return }
                 let previousKey = reportState.completedKey
-                if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
+                if reportState.publish(computed, for: capturedKey, currentVisibleKey: computeFilterKey),
                    let previousKey,
                    !previousKey.hasSameFilters(as: capturedKey) {
                     filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
@@ -888,7 +907,7 @@ struct AuditTrailView: View {
             }
             .frame(maxWidth: 180)
 
-            tickerFilterField(maxFieldWidth: 220)
+            AuditTrailSearchField(model: searchModel, maxFieldWidth: 220)
 
             fromDateFilter
             toDateFilter
@@ -912,28 +931,9 @@ struct AuditTrailView: View {
     // MARK: - iOS Filters
 
     @ViewBuilder
-    private func tickerFilterField(maxFieldWidth: CGFloat? = nil) -> some View {
-        AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 6, verticalSpacing: 4) {
-            Text("Search")
-                .font(.subheadline)
-                .foregroundStyle(.textSecondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityHidden(true)
-
-            TextField("", text: $tickerSearch, prompt: Text("Search ticker or notes..."))
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: maxFieldWidth)
-                .autocorrectionDisabled()
-                .accessibilityLabel("Search")
-                .accessibilityHint("Filter audit entries by ticker symbol or notes")
-        }
-    }
-
-    @ViewBuilder
     private func compactFilters(isRefreshing: Bool) -> some View {
         VStack(spacing: 8) {
-            tickerFilterField(maxFieldWidth: .infinity)
+            AuditTrailSearchField(model: searchModel, maxFieldWidth: .infinity)
 
             HStack(spacing: 8) {
                 Picker("Platform", selection: $platformFilter) {
@@ -1117,77 +1117,7 @@ struct AuditTrailView: View {
         }
     }
 
-    // MARK: - macOS Entries Table
-
-    private func macEntriesTable(_ filteredEntries: [AuditEntry]) -> some View {
-        let dateW = scaledColumnWidth(100)
-        let fundW = scaledColumnWidth(80)
-        let platformW = scaledColumnWidth(100)
-        let valueW = scaledColumnWidth(100)
-        let actionW = scaledColumnWidth(80)
-        let amountW = scaledColumnWidth(100)
-        let dividendW = scaledColumnWidth(90)
-        let interestW = scaledColumnWidth(90)
-        let expenseW = scaledColumnWidth(90)
-        let feeW = scaledColumnWidth(80)
-        let notesMinW = scaledColumnWidth(140)
-        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + interestW + expenseW + feeW + notesMinW + 24
-
-        return ScrollView(.horizontal, showsIndicators: true) {
-            LazyVStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    sortableHeaderCell(.date, width: dateW)
-                    sortableHeaderCell(.fund, width: fundW)
-                    sortableHeaderCell(.platform, width: platformW)
-                    sortableHeaderCell(.value, width: valueW, alignment: .trailing)
-                    sortableHeaderCell(.action, width: actionW)
-                    sortableHeaderCell(.amount, width: amountW, alignment: .trailing)
-                    sortableHeaderCell(.dividend, width: dividendW, alignment: .trailing)
-                    sortableHeaderCell(.interest, width: interestW, alignment: .trailing)
-                    sortableHeaderCell(.expense, width: expenseW, alignment: .trailing)
-                    sortableHeaderCell(.fee, width: feeW, alignment: .trailing)
-                    headerCell("Notes", width: nil, minWidth: notesMinW)
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 12)
-                .background(Color.bgCard.opacity(0.8))
-
-                Divider()
-
-                ForEach(filteredEntries) { entry in
-                    Button {
-                        NotificationCenter.default.postSelectFund(id: entry.fundId)
-                    } label: {
-                        HStack(spacing: 0) {
-                            textCell(entry.date, width: dateW, color: .textSecondary)
-                            tickerCell(entry.ticker, width: fundW)
-                            textCell(entry.platform.capitalized, width: platformW, color: .textSecondary)
-                            textCell(formatCurrency(entry.value), width: valueW, alignment: .trailing)
-                            actionCell(entry.action, width: actionW)
-                            textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
-                            textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
-                            textCell(entry.cashInterest.map { formatCurrency($0) } ?? "-", width: interestW, alignment: .trailing, color: entry.cashInterest.map { $0 < 0 ? .destructiveText : .mint } ?? .textMuted)
-                            textCell(entry.expense.map { formatCurrency($0) } ?? "-", width: expenseW, alignment: .trailing, color: entry.expense != nil ? .destructiveText : .textMuted)
-                            textCell(entry.fee.map { formatCurrency($0) } ?? "-", width: feeW, alignment: .trailing, color: entry.fee != nil ? .destructiveText : .textMuted)
-                            textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
-                        }
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 12)
-                        .background(Color.bgCard)
-                    }
-                    .buttonStyle(.plain) // Full-row audit table button
-                    .accessibleTableRow(columns: Self.auditRowColumns(for: entry), isButton: true)
-
-                    Divider().opacity(0.5)
-                }
-            }
-            .frame(minWidth: minTableWidth)
-        }
-        .scrollIndicators(.visible)
-        .background(Color.bgCard)
-        .clipShape(.rect(cornerRadius: 8))
-    }
+    // MARK: - Accessible Row Columns
 
     nonisolated static func auditRowColumns(for entry: AuditEntry) -> [AccessibleTableColumn] {
         var columns: [AccessibleTableColumn] = [
@@ -1208,12 +1138,377 @@ struct AuditTrailView: View {
         return columns
     }
 
-    // MARK: - iOS Entries List
+    // MARK: - Actions
 
-    @ViewBuilder
-    private func iosEntriesList(_ filteredEntries: [AuditEntry]) -> some View {
+    private func toggleSort(_ column: SortColumn) {
+        if sortColumn == column {
+            sortDirection = sortDirection.toggled
+        } else {
+            sortColumn = column
+            sortDirection = column.defaultDirection
+        }
+    }
+
+    private func clearFilters() {
+        platformFilter = nil
+        actionFilter = nil
+        searchModel.clear()
+        dateFrom = nil
+        dateTo = nil
+    }
+
+    private func presentBanner(
+        _ message: String,
+        severity: BannerSeverity,
+        copyText: String? = nil,
+        copyLabel: String = "Copy"
+    ) {
+        let incoming = BannerMessage(
+            message: message,
+            severity: severity,
+            copyText: copyText,
+            copyLabel: copyLabel
+        )
+        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
+            activeBanner = incoming
+        }
+    }
+
+    #if os(iOS)
+    private var shareSheetBinding: Binding<AuditCSVShareItem?> {
+        Binding(
+            get: { csvExportCoordinator.activeShareItem },
+            set: { newValue in
+                if newValue == nil {
+                    csvExportCoordinator.clearActiveShareItem()
+                }
+            }
+        )
+    }
+
+    private func handleShareExportCompletion(
+        for item: AuditCSVShareItem,
+        completed: Bool,
+        error: Error?
+    ) {
+        guard csvExportCoordinator.shouldAcceptExport(generation: item.generation) else { return }
+        if let error, !SettingsView.isUserCancellation(error) {
+            let message = "CSV export failed. \(error.localizedDescription)"
+            presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
+        } else if completed {
+            presentBanner("Audit trail exported", severity: .success)
+        }
+    }
+    #endif
+
+    private func exportCurrentCSV() {
+        guard !searchModel.isDebouncing,
+              let entries = reportState.exportableEntries(for: computeFilterKey),
+              !csvExportCoordinator.isExporting,
+              !isAppLocked else { return }
+        let suggestedFilename = Self.defaultCSVFilename()
+        Task {
+            do {
+                #if os(macOS)
+                let outcome = try await csvExportCoordinator.exportCSV(
+                    entries: entries,
+                    suggestedFilename: suggestedFilename
+                )
+                if case .saved = outcome {
+                    presentBanner("Audit trail exported", severity: .success)
+                }
+                #else
+                _ = try await csvExportCoordinator.prepareShareCSV(
+                    entries: entries,
+                    suggestedFilename: suggestedFilename
+                )
+                #endif
+            } catch {
+                guard !isAppLocked else { return }
+                let message = "CSV export failed. \(error.localizedDescription)"
+                presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
+            }
+        }
+    }
+
+}
+
+// MARK: - Isolated Audit Trail Search & Tables
+
+/// Holds live search input separately from settled filter state so keystrokes
+/// only invalidate `AuditTrailSearchField` and never re-evaluate `AuditTrailView`
+/// or the entries table while the 200ms debounce is running.
+@MainActor
+@Observable
+final class AuditTrailSearchModel {
+    /// Live text bound to `AuditTrailSearchField`. Must NOT be read by `AuditTrailView.body`.
+    var draftQuery: String = ""
+    /// Debounced query consumed by `AuditTrailView` to trigger off-main report computation.
+    private(set) var settledQuery: String = ""
+    /// True while `draftQuery` differs from `settledQuery` awaiting debounce settlement.
+    private(set) var isDebouncing: Bool = false
+    /// True when `draftQuery` is non-empty, allowing Clear button visibility without
+    /// observing every character change in `AuditTrailView.body`.
+    private(set) var hasQueryText: Bool = false
+    /// Incremented when typing settles back onto the already-settled query so pending
+    /// report updates can resume if an earlier result was discarded mid-typing.
+    private(set) var settleNonce: Int = 0
+
+    func updateDraftQuery(_ newValue: String) {
+        if draftQuery != newValue {
+            draftQuery = newValue
+        }
+        let nonEmpty = !newValue.isEmpty
+        if hasQueryText != nonEmpty {
+            hasQueryText = nonEmpty
+        }
+        let pending = newValue != settledQuery
+        if isDebouncing != pending {
+            isDebouncing = pending
+            if !pending {
+                settleNonce &+= 1
+            }
+        }
+    }
+
+    func applySettledQuery(_ settled: String) {
+        guard settled == draftQuery else { return }
+        if settledQuery != settled {
+            settledQuery = settled
+        } else {
+            settleNonce &+= 1
+        }
+        if isDebouncing {
+            isDebouncing = false
+        }
+        let nonEmpty = !settled.isEmpty
+        if hasQueryText != nonEmpty {
+            hasQueryText = nonEmpty
+        }
+    }
+
+    func clear() {
+        if !draftQuery.isEmpty { draftQuery = "" }
+        if !settledQuery.isEmpty { settledQuery = "" }
+        if isDebouncing { isDebouncing = false }
+        if hasQueryText { hasQueryText = false }
+    }
+}
+
+struct AuditTrailSearchField: View {
+    let model: AuditTrailSearchModel
+    let maxFieldWidth: CGFloat?
+
+    private var queryBinding: Binding<String> {
+        Binding(
+            get: { model.draftQuery },
+            set: { model.updateDraftQuery($0) }
+        )
+    }
+
+    var body: some View {
+        AdaptiveStack(horizontalAlignment: .leading, verticalAlignment: .center, horizontalSpacing: 6, verticalSpacing: 4) {
+            Text("Search")
+                .font(.subheadline)
+                .foregroundStyle(.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityHidden(true)
+
+            TextField("", text: queryBinding, prompt: Text("Search ticker or notes..."))
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: maxFieldWidth)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Search")
+                .accessibilityHint("Filter audit entries by ticker symbol or notes")
+        }
+        .task(id: model.draftQuery) {
+            let query = model.draftQuery
+            guard query != model.settledQuery || model.isDebouncing else { return }
+            guard let settled = await AuditTrailView.debouncedQuery(for: query) else { return }
+            model.applySettledQuery(settled)
+        }
+    }
+}
+
+struct AuditTrailEntriesTableView: View, Equatable {
+    let completedKey: AuditTrailView.FilterKey?
+    let entries: [AuditEntry]
+    let sortColumn: AuditTrailView.SortColumn
+    let sortDirection: AuditTrailView.SortDirection
+    let columnScale: CGFloat
+    let isAccessibilitySize: Bool
+    let onToggleSort: (AuditTrailView.SortColumn) -> Void
+    let onSelectFund: (String) -> Void
+
+    nonisolated static func == (lhs: AuditTrailEntriesTableView, rhs: AuditTrailEntriesTableView) -> Bool {
+        lhs.completedKey == rhs.completedKey
+            && lhs.entries.count == rhs.entries.count
+            && lhs.sortColumn == rhs.sortColumn
+            && lhs.sortDirection == rhs.sortDirection
+            && lhs.columnScale == rhs.columnScale
+            && lhs.isAccessibilitySize == rhs.isAccessibilitySize
+    }
+
+    private func scaledColumnWidth(_ base: CGFloat) -> CGFloat {
+        (base * columnScale).rounded()
+    }
+
+    var body: some View {
+        let dateW = scaledColumnWidth(100)
+        let fundW = scaledColumnWidth(80)
+        let platformW = scaledColumnWidth(100)
+        let valueW = scaledColumnWidth(100)
+        let actionW = scaledColumnWidth(80)
+        let amountW = scaledColumnWidth(100)
+        let dividendW = scaledColumnWidth(90)
+        let interestW = scaledColumnWidth(90)
+        let expenseW = scaledColumnWidth(90)
+        let feeW = scaledColumnWidth(80)
+        let notesMinW = scaledColumnWidth(140)
+        let minTableWidth = dateW + fundW + platformW + valueW + actionW + amountW + dividendW + interestW + expenseW + feeW + notesMinW + 24
+
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(entries) { entry in
+                        Button {
+                            onSelectFund(entry.fundId)
+                        } label: {
+                            HStack(spacing: 0) {
+                                textCell(entry.date, width: dateW, color: .textSecondary)
+                                tickerCell(entry.ticker, width: fundW)
+                                textCell(entry.platform.capitalized, width: platformW, color: .textSecondary)
+                                textCell(formatCurrency(entry.value), width: valueW, alignment: .trailing)
+                                actionCell(entry.action, width: actionW)
+                                textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
+                                textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
+                                textCell(entry.cashInterest.map { formatCurrency($0) } ?? "-", width: interestW, alignment: .trailing, color: entry.cashInterest.map { $0 < 0 ? .destructiveText : .mint } ?? .textMuted)
+                                textCell(entry.expense.map { formatCurrency($0) } ?? "-", width: expenseW, alignment: .trailing, color: entry.expense != nil ? .destructiveText : .textMuted)
+                                textCell(entry.fee.map { formatCurrency($0) } ?? "-", width: feeW, alignment: .trailing, color: entry.fee != nil ? .destructiveText : .textMuted)
+                                textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
+                            }
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 12)
+                            .background(Color.bgCard)
+                        }
+                        .buttonStyle(.plain) // Full-row audit table button
+                        .accessibleTableRow(isButton: true) {
+                            AuditTrailView.auditRowColumns(for: entry)
+                        }
+
+                        Divider().opacity(0.5)
+                    }
+                } header: {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            sortableHeaderCell(.date, width: dateW)
+                            sortableHeaderCell(.fund, width: fundW)
+                            sortableHeaderCell(.platform, width: platformW)
+                            sortableHeaderCell(.value, width: valueW, alignment: .trailing)
+                            sortableHeaderCell(.action, width: actionW)
+                            sortableHeaderCell(.amount, width: amountW, alignment: .trailing)
+                            sortableHeaderCell(.dividend, width: dividendW, alignment: .trailing)
+                            sortableHeaderCell(.interest, width: interestW, alignment: .trailing)
+                            sortableHeaderCell(.expense, width: expenseW, alignment: .trailing)
+                            sortableHeaderCell(.fee, width: feeW, alignment: .trailing)
+                            headerCell("Notes", width: nil, minWidth: notesMinW)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 12)
+                        .background(Color.bgCard)
+
+                        Divider()
+                    }
+                }
+            }
+            .containerRelativeFrame(.horizontal) { width, _ in max(width, minTableWidth) }
+        }
+        .scrollIndicators(.visible)
+        .background(Color.bgCard)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+
+    private func sortableHeaderCell(
+        _ column: AuditTrailView.SortColumn,
+        width: CGFloat,
+        alignment: Alignment = .leading
+    ) -> some View {
+        let isActive = sortColumn == column
+        return Button {
+            onToggleSort(column)
+        } label: {
+            HStack(spacing: 3) {
+                if alignment == .trailing, isActive {
+                    Text(sortDirection.indicatorSymbol)
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                }
+                Text(column.rawValue)
+                    .lineLimit(1)
+                if alignment != .trailing, isActive {
+                    Text(sortDirection.indicatorSymbol)
+                        .font(.caption2)
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(isActive ? .textPrimary : .textMuted)
+            .frame(width: width, alignment: alignment)
+        }
+        .buttonStyle(.accessiblePlain(alignment: alignment))
+        .accessibilityLabel(column.rawValue)
+        .accessibilityValue(isActive ? sortDirection.accessibilityValue : "Not sorted")
+        .accessibilityHint(isActive ? "Toggles sort order" : "Sorts by \(column.rawValue.lowercased())")
+    }
+
+    private func headerCell(_ title: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.textMuted)
+            .frame(width: width, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+    }
+
+    private func textCell(_ text: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
+        Text(text)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(color)
+            .lineLimit(isAccessibilitySize ? nil : 1)
+            .frame(width: width, alignment: alignment)
+            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
+    }
+
+    private func tickerCell(_ ticker: String, width: CGFloat) -> some View {
+        Text(ticker.uppercased())
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.mint)
+            .lineLimit(1)
+            .frame(width: width, alignment: .leading)
+    }
+
+    private func actionCell(_ action: FundAction?, width: CGFloat) -> some View {
+        let resolved = action ?? .HOLD
+        return Text(resolved.rawValue)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.forAction(resolved))
+            .frame(width: width, alignment: .leading)
+    }
+}
+
+struct AuditTrailEntriesListView: View, Equatable {
+    let completedKey: AuditTrailView.FilterKey?
+    let entries: [AuditEntry]
+
+    nonisolated static func == (lhs: AuditTrailEntriesListView, rhs: AuditTrailEntriesListView) -> Bool {
+        lhs.completedKey == rhs.completedKey
+            && lhs.entries.count == rhs.entries.count
+    }
+
+    var body: some View {
         LazyVStack(spacing: 6) {
-            ForEach(filteredEntries) { entry in
+            ForEach(entries) { entry in
                 NavigationLink(value: FundDestination(fundId: entry.fundId)) {
                     let resolvedAction = entry.action ?? .HOLD
                     VStack(alignment: .leading, spacing: 4) {
@@ -1267,172 +1562,12 @@ struct AuditTrailView: View {
                     .clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain) // Full-surface audit card button
-                .accessibleTableRow(columns: Self.auditRowColumns(for: entry), isButton: true)
-            }
-        }
-    }
-
-    // MARK: - Cell Helpers
-
-    private func sortableHeaderCell(
-        _ column: SortColumn,
-        width: CGFloat,
-        alignment: Alignment = .leading
-    ) -> some View {
-        let isActive = sortColumn == column
-        return Button {
-            toggleSort(column)
-        } label: {
-            HStack(spacing: 3) {
-                if alignment == .trailing, isActive {
-                    Text(sortDirection.indicatorSymbol)
-                        .font(.caption2)
-                        .accessibilityHidden(true)
-                }
-                Text(column.rawValue)
-                    .lineLimit(1)
-                if alignment != .trailing, isActive {
-                    Text(sortDirection.indicatorSymbol)
-                        .font(.caption2)
-                        .accessibilityHidden(true)
+                .accessibleTableRow(isButton: true) {
+                    AuditTrailView.auditRowColumns(for: entry)
                 }
             }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(isActive ? .textPrimary : .textMuted)
-            .frame(width: width, alignment: alignment)
-        }
-        .buttonStyle(.accessiblePlain(alignment: alignment))
-        .accessibilityLabel(column.rawValue)
-        .accessibilityValue(isActive ? sortDirection.accessibilityValue : "Not sorted")
-        .accessibilityHint(isActive ? "Toggles sort order" : "Sorts by \(column.rawValue.lowercased())")
-    }
-
-    private func headerCell(_ title: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.textMuted)
-            .frame(width: width, alignment: alignment)
-            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
-    }
-
-    private func textCell(_ text: String, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading, color: Color = .textPrimary) -> some View {
-        Text(text)
-            .font(.system(.caption, design: .monospaced))
-            .foregroundStyle(color)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            .frame(width: width, alignment: alignment)
-            .frame(minWidth: minWidth, maxWidth: width == nil ? .infinity : nil, alignment: alignment)
-    }
-
-    private func tickerCell(_ ticker: String, width: CGFloat) -> some View {
-        Text(ticker.uppercased())
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.mint)
-            .lineLimit(1)
-            .frame(width: width, alignment: .leading)
-    }
-
-    private func actionCell(_ action: FundAction?, width: CGFloat) -> some View {
-        let resolved = action ?? .HOLD
-        return Text(resolved.rawValue)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(Color.forAction(resolved))
-            .frame(width: width, alignment: .leading)
-    }
-
-    // MARK: - Actions
-
-    private func toggleSort(_ column: SortColumn) {
-        if sortColumn == column {
-            sortDirection = sortDirection.toggled
-        } else {
-            sortColumn = column
-            sortDirection = column.defaultDirection
         }
     }
-
-    private func clearFilters() {
-        platformFilter = nil
-        actionFilter = nil
-        tickerSearch = ""
-        debouncedTickerSearch = ""
-        dateFrom = nil
-        dateTo = nil
-    }
-
-    private func presentBanner(
-        _ message: String,
-        severity: BannerSeverity,
-        copyText: String? = nil,
-        copyLabel: String = "Copy"
-    ) {
-        let incoming = BannerMessage(
-            message: message,
-            severity: severity,
-            copyText: copyText,
-            copyLabel: copyLabel
-        )
-        if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
-            activeBanner = incoming
-        }
-    }
-
-    #if os(iOS)
-    private var shareSheetBinding: Binding<AuditCSVShareItem?> {
-        Binding(
-            get: { csvExportCoordinator.activeShareItem },
-            set: { newValue in
-                if newValue == nil {
-                    csvExportCoordinator.clearActiveShareItem()
-                }
-            }
-        )
-    }
-
-    private func handleShareExportCompletion(
-        for item: AuditCSVShareItem,
-        completed: Bool,
-        error: Error?
-    ) {
-        guard csvExportCoordinator.shouldAcceptExport(generation: item.generation) else { return }
-        if let error, !SettingsView.isUserCancellation(error) {
-            let message = "CSV export failed. \(error.localizedDescription)"
-            presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
-        } else if completed {
-            presentBanner("Audit trail exported", severity: .success)
-        }
-    }
-    #endif
-
-    private func exportCurrentCSV() {
-        guard let entries = reportState.exportableEntries(for: visibleFilterKey),
-              !csvExportCoordinator.isExporting,
-              !isAppLocked else { return }
-        let suggestedFilename = Self.defaultCSVFilename()
-        Task {
-            do {
-                #if os(macOS)
-                let outcome = try await csvExportCoordinator.exportCSV(
-                    entries: entries,
-                    suggestedFilename: suggestedFilename
-                )
-                if case .saved = outcome {
-                    presentBanner("Audit trail exported", severity: .success)
-                }
-                #else
-                _ = try await csvExportCoordinator.prepareShareCSV(
-                    entries: entries,
-                    suggestedFilename: suggestedFilename
-                )
-                #endif
-            } catch {
-                guard !isAppLocked else { return }
-                let message = "CSV export failed. \(error.localizedDescription)"
-                presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
-            }
-        }
-    }
-
 }
 
 struct AuditCSVShareItem: Identifiable, Equatable, Sendable {
