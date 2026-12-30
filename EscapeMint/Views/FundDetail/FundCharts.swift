@@ -76,9 +76,13 @@ struct DualSeriesChartMetadata: Equatable {
         bounds: ChartBounds?,
         isPercent: Bool,
         primary: (Point) -> Double,
-        secondary: (Point) -> Double
+        secondary: ((Point) -> Double)? = nil
     ) {
-        let allValues = points.flatMap { [primary($0), secondary($0)] }
+        let allValues = if let secondary {
+            points.flatMap { [primary($0), secondary($0)] }
+        } else {
+            points.map(primary)
+        }
         self.init(values: allValues, bounds: bounds, isPercent: isPercent)
     }
 }
@@ -88,11 +92,30 @@ struct DualSeriesChartMetadata: Equatable {
 struct ValueChartView: View {
     let points: [ValuePoint]?
     var dollarDecimals: Int = 2
+    var showTarget: Bool = true
     var dataVersion: String? = nil
+
+    nonisolated static func readoutLines(
+        for point: ValuePoint,
+        dollarDecimals: Int,
+        showTarget: Bool = true
+    ) -> [ChartReadoutLine] {
+        var lines = [
+            ChartReadoutLine(label: "Value", value: formatCurrency(point.value, decimals: dollarDecimals), color: .mint, style: .solid),
+            ChartReadoutLine(label: "Invested", value: formatCurrency(point.invested, decimals: dollarDecimals), color: .chartPurple, style: .dotted),
+        ]
+        if showTarget {
+            lines.append(
+                ChartReadoutLine(label: "Target", value: formatCurrency(point.target, decimals: dollarDecimals), color: .chartGreen, style: .dashed)
+            )
+        }
+        return lines
+    }
 
     nonisolated static func makeChartDescriptor(
         points: [ValuePoint],
         dollarDecimals: Int,
+        showTarget: Bool = true,
         dataVersion: String? = nil
     ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
@@ -102,29 +125,40 @@ struct ValueChartView: View {
         let lastValue = last.value
         let lastInvested = last.invested
         let lastTarget = last.target
+        var series: [AccessibleSeriesSpec<ValuePoint>] = [
+            AccessibleSeriesSpec(name: "Value", value: \.value),
+            AccessibleSeriesSpec(name: "Invested", value: \.invested),
+        ]
+        if showTarget {
+            series.append(AccessibleSeriesSpec(name: "Target", value: \.target))
+        }
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
             summary: {
-                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastValue, decimals: d)), Invested \(formatCurrency(lastInvested, decimals: d)), Target \(formatCurrency(lastTarget, decimals: d))."
+                if showTarget {
+                    return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastValue, decimals: d)), Invested \(formatCurrency(lastInvested, decimals: d)), Target \(formatCurrency(lastTarget, decimals: d))."
+                }
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastValue, decimals: d)), Invested \(formatCurrency(lastInvested, decimals: d))."
             },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value",
             yFormat: .currency(decimals: d),
-            mode: "d=\(d)",
+            mode: "d=\(d),t=\(showTarget ? 1 : 0)",
             dataVersion: dataVersion,
-            series: [
-                AccessibleSeriesSpec(name: "Value", value: \.value),
-                AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                AccessibleSeriesSpec(name: "Target", value: \.target),
-            ]
+            series: series
         )
     }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let points else { return nil }
-        return Self.makeChartDescriptor(points: points, dollarDecimals: dollarDecimals, dataVersion: dataVersion)
+        return Self.makeChartDescriptor(
+            points: points,
+            dollarDecimals: dollarDecimals,
+            showTarget: showTarget,
+            dataVersion: dataVersion
+        )
     }
 
     var body: some View {
@@ -133,7 +167,9 @@ struct ValueChartView: View {
                 let d = dollarDecimals
                 LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
                 LegendLine(color: .chartPurple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
-                LegendLine(color: .chartGreen, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
+                if showTarget {
+                    LegendLine(color: .chartGreen, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
+                }
             }
         } chart: {
             if let points {
@@ -157,24 +193,25 @@ struct ValueChartView: View {
                                 .foregroundStyle(by: .value("Type", "Invested"))
                                 .lineStyle(ChartSeriesStyle.dotted.strokeStyle)
                                 .interpolationMethod(.monotone)
-                            LineMark(x: .value("Date", d), y: .value("Target", pt.target))
-                                .foregroundStyle(by: .value("Type", "Target"))
-                                .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
-                                .interpolationMethod(.monotone)
+                            if showTarget {
+                                LineMark(x: .value("Date", d), y: .value("Target", pt.target))
+                                    .foregroundStyle(by: .value("Type", "Target"))
+                                    .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
+                                    .interpolationMethod(.monotone)
+                            }
                         }
                     }
-                    .chartForegroundStyleScale(["Value": Color.mint, "Invested": Color.chartPurple, "Target": Color.chartGreen])
+                    .chartForegroundStyleScale(
+                        showTarget
+                            ? ["Value": Color.mint, "Invested": Color.chartPurple, "Target": Color.chartGreen]
+                            : ["Value": Color.mint, "Invested": Color.chartPurple]
+                    )
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
                     .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
-                        let d = dollarDecimals
-                        return [
-                            ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint, style: .solid),
-                            ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .chartPurple, style: .dotted),
-                            ChartReadoutLine(label: "Target", value: formatCurrency(pt.target, decimals: d), color: .chartGreen, style: .dashed),
-                        ]
+                        Self.readoutLines(for: pt, dollarDecimals: dollarDecimals, showTarget: showTarget)
                     }
                 } else {
                     EMChartEmptyState()
@@ -201,6 +238,7 @@ enum DualSeriesAreaMode {
 
 /// Shared dual-series chart card used by both spot (`PLChartView`, `APYChartView`)
 /// and derivatives (`DerivativesPLChart`, `DerivativesAPYChart`) charts.
+/// Supports omitting `secondary` for single-series charts (such as Cash funds).
 /// Applies `apyAutoBounds` when `isPercent` is true, clamps every plotted point to
 /// `domain`, displays latest formatted values in the legend, and shows consistent
 /// loading/empty states.
@@ -217,7 +255,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     let bounds: ChartBounds?
     let points: [Point]?
     let primary: DualSeriesSpec<Point>
-    let secondary: DualSeriesSpec<Point>
+    let secondary: DualSeriesSpec<Point>?
     let formatValue: @Sendable (Double) -> String
 
     @State private var cachedMeta: DualSeriesChartMetadata?
@@ -229,8 +267,35 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             bounds: bounds,
             isPercent: isPercent,
             primary: primary.value,
-            secondary: secondary.value
+            secondary: secondary?.value
         )
+    }
+
+    nonisolated static func readoutLines(
+        for point: Point,
+        primary: DualSeriesSpec<Point>,
+        secondary: DualSeriesSpec<Point>?,
+        formatValue: (Double) -> String
+    ) -> [ChartReadoutLine] {
+        var lines = [
+            ChartReadoutLine(
+                label: primary.label,
+                value: formatValue(primary.value(point)),
+                color: primary.color,
+                style: primary.style
+            ),
+        ]
+        if let secondary {
+            lines.append(
+                ChartReadoutLine(
+                    label: secondary.label,
+                    value: formatValue(secondary.value(point)),
+                    color: secondary.color,
+                    style: secondary.style
+                )
+            )
+        }
+        return lines
     }
 
     nonisolated static func makeChartDescriptor(
@@ -242,7 +307,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         points: [Point],
         domain: ClosedRange<Double>,
         primary: DualSeriesSpec<Point>,
-        secondary: DualSeriesSpec<Point>,
+        secondary: DualSeriesSpec<Point>?,
         formatValue: @escaping @Sendable (Double) -> String,
         dataVersion: String? = nil
     ) -> LazyAccessibleChartDescriptor? {
@@ -250,13 +315,21 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         let firstDate = first.date
         let lastDate = last.date
         let primaryLabel = primary.label
-        let secondaryLabel = secondary.label
         let lastPrimary = primary.value(last)
-        let lastSecondary = secondary.value(last)
+        let secondarySummary: (label: String, lastValue: Double)? = secondary.map { ($0.label, $0.value(last)) }
+        var series: [AccessibleSeriesSpec<Point>] = [
+            AccessibleSeriesSpec(name: "\(primaryLabel)\(seriesSuffix)", value: primary.value),
+        ]
+        if let secondary {
+            series.append(AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value))
+        }
         return LazyAccessibleChartDescriptor.timeSeries(
             title: title,
             summary: {
-                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(primaryLabel)\(seriesSuffix) \(formatValue(lastPrimary)), \(secondaryLabel)\(seriesSuffix) \(formatValue(lastSecondary))."
+                if let secondarySummary {
+                    return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(primaryLabel)\(seriesSuffix) \(formatValue(lastPrimary)), \(secondarySummary.label)\(seriesSuffix) \(formatValue(secondarySummary.lastValue))."
+                }
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(primaryLabel)\(seriesSuffix) \(formatValue(lastPrimary))."
             },
             points: points,
             date: \.dateValue,
@@ -266,10 +339,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             yDomain: domain,
             bounds: bounds,
             dataVersion: dataVersion,
-            series: [
-                AccessibleSeriesSpec(name: "\(primaryLabel)\(seriesSuffix)", value: primary.value),
-                AccessibleSeriesSpec(name: "\(secondaryLabel)\(seriesSuffix)", value: secondary.value),
-            ]
+            series: series
         )
     }
 
@@ -293,7 +363,9 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         EMChartCard(title: title) {
             if let last = points?.last {
                 LegendLine(color: primary.color, style: primary.style, label: "\(primary.label) \(formatValue(primary.value(last)))")
-                LegendLine(color: secondary.color, style: secondary.style, label: "\(secondary.label) \(formatValue(secondary.value(last)))")
+                if let secondary {
+                    LegendLine(color: secondary.color, style: secondary.style, label: "\(secondary.label) \(formatValue(secondary.value(last)))")
+                }
             }
             if !fundId.isEmpty {
                 ChartBoundsButton(fundId: fundId, boundsKey: boundsKey, isPercent: isPercent, bounds: bounds)
@@ -306,37 +378,59 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                         bounds: bounds,
                         isPercent: isPercent,
                         primary: primary.value,
-                        secondary: secondary.value
+                        secondary: secondary?.value
                     )
                     let domain = meta.domain
                     let descriptor = makeChartDescriptor(points: points, domain: domain)
+                    let foregroundScale: KeyValuePairs<String, Color> = if let secondary {
+                        [primary.label: primary.color, secondary.label: secondary.color]
+                    } else {
+                        [primary.label: primary.color]
+                    }
                     Chart {
                         ForEach(points) { pt in
                             let d = pt.dateValue
                             let rawPrimary = primary.value(pt)
-                            let rawSecondary = secondary.value(pt)
-                            if rawSecondary.isFinite {
-                                let sVal = domain.clamping(rawSecondary)
-                                if areaMode == .secondary {
-                                    AreaMark(x: .value("Date", d), y: .value(secondary.label, sVal))
-                                        .foregroundStyle(secondary.color.opacity(0.1))
-                                        .interpolationMethod(.linear)
-                                } else if areaMode == .secondaryBaseline {
-                                    AreaMark(
-                                        x: .value("Date", d),
-                                        yStart: .value("Baseline", domain.clamping(0)),
-                                        yEnd: .value(secondary.label, sVal)
-                                    )
-                                        .foregroundStyle(secondary.color.opacity(0.1))
-                                        .interpolationMethod(.linear)
+                            if let secondary {
+                                let rawSecondary = secondary.value(pt)
+                                if rawSecondary.isFinite {
+                                    let sVal = domain.clamping(rawSecondary)
+                                    if areaMode == .secondary {
+                                        AreaMark(x: .value("Date", d), y: .value(secondary.label, sVal))
+                                            .foregroundStyle(secondary.color.opacity(0.1))
+                                            .interpolationMethod(.linear)
+                                    } else if areaMode == .secondaryBaseline {
+                                        AreaMark(
+                                            x: .value("Date", d),
+                                            yStart: .value("Baseline", domain.clamping(0)),
+                                            yEnd: .value(secondary.label, sVal)
+                                        )
+                                            .foregroundStyle(secondary.color.opacity(0.1))
+                                            .interpolationMethod(.linear)
+                                    }
+                                    LineMark(x: .value("Date", d), y: .value(secondary.label, sVal))
+                                        .foregroundStyle(by: .value("Type", secondary.label))
+                                        .lineStyle(secondary.style.strokeStyle)
+                                        .interpolationMethod(.monotone)
                                 }
-                                LineMark(x: .value("Date", d), y: .value(secondary.label, sVal))
-                                    .foregroundStyle(by: .value("Type", secondary.label))
-                                    .lineStyle(secondary.style.strokeStyle)
-                                    .interpolationMethod(.monotone)
                             }
                             if rawPrimary.isFinite {
                                 let pVal = domain.clamping(rawPrimary)
+                                if secondary == nil {
+                                    if areaMode == .secondary {
+                                        AreaMark(x: .value("Date", d), y: .value(primary.label, pVal))
+                                            .foregroundStyle(primary.color.opacity(0.1))
+                                            .interpolationMethod(.linear)
+                                    } else if areaMode == .secondaryBaseline {
+                                        AreaMark(
+                                            x: .value("Date", d),
+                                            yStart: .value("Baseline", domain.clamping(0)),
+                                            yEnd: .value(primary.label, pVal)
+                                        )
+                                            .foregroundStyle(primary.color.opacity(0.1))
+                                            .interpolationMethod(.linear)
+                                    }
+                                }
                                 LineMark(x: .value("Date", d), y: .value(primary.label, pVal))
                                     .foregroundStyle(by: .value("Type", primary.label))
                                     .lineStyle(primary.style.strokeStyle)
@@ -345,7 +439,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                         }
                         if meta.hasNegative { emZeroLine() }
                     }
-                    .chartForegroundStyleScale([primary.label: primary.color, secondary.label: secondary.color])
+                    .chartForegroundStyleScale(foregroundScale)
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(points)) }
                     .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                     .chartYScale(domain: domain)
@@ -353,10 +447,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                     .chartLegend(.hidden)
                     .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: title, entries: points, lazyDescriptor: descriptor) { pt in
-                        [
-                            ChartReadoutLine(label: primary.label, value: formatValue(primary.value(pt)), color: primary.color, style: primary.style),
-                            ChartReadoutLine(label: secondary.label, value: formatValue(secondary.value(pt)), color: secondary.color, style: secondary.style),
-                        ]
+                        Self.readoutLines(for: pt, primary: primary, secondary: secondary, formatValue: formatValue)
                     }
                 } else {
                     EMChartEmptyState()
@@ -379,7 +470,47 @@ struct PLChartView: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
+    var isCash: Bool = false
     var dataVersion: String? = nil
+
+    nonisolated static func primarySeries() -> DualSeriesSpec<PLPoint> {
+        DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized)
+    }
+
+    nonisolated static func secondarySeries(isCash: Bool) -> DualSeriesSpec<PLPoint>? {
+        isCash ? nil : DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid)
+    }
+
+    nonisolated static func makeChartDescriptor(
+        points: [PLPoint],
+        dollarDecimals: Int = 2,
+        bounds: ChartBounds? = nil,
+        isCash: Bool = false,
+        dataVersion: String? = nil
+    ) -> LazyAccessibleChartDescriptor? {
+        let primary = primarySeries()
+        let secondary = secondarySeries(isCash: isCash)
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: bounds,
+            isPercent: false,
+            primary: primary.value,
+            secondary: secondary?.value
+        )
+        return DualSeriesChartCard<PLPoint>.makeChartDescriptor(
+            title: "P&L Over Time",
+            yAxisTitle: "P&L",
+            yFormat: .currency(decimals: dollarDecimals),
+            seriesSuffix: "",
+            bounds: bounds,
+            points: points,
+            domain: meta.domain,
+            primary: primary,
+            secondary: secondary,
+            formatValue: { formatCurrency($0, decimals: dollarDecimals) },
+            dataVersion: dataVersion
+        )
+    }
 
     var body: some View {
         let d = dollarDecimals
@@ -395,8 +526,8 @@ struct PLChartView: View {
             dataVersion: dataVersion,
             bounds: bounds,
             points: points,
-            primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
-            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
+            primary: Self.primarySeries(),
+            secondary: Self.secondarySeries(isCash: isCash),
             formatValue: { formatCurrency($0, decimals: d) }
         )
     }
@@ -406,7 +537,46 @@ struct APYChartView: View {
     let points: [APYPoint]?
     var fundId: String = ""
     var bounds: ChartBounds?
+    var isCash: Bool = false
     var dataVersion: String? = nil
+
+    nonisolated static func primarySeries() -> DualSeriesSpec<APYPoint> {
+        DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realizedAPY)
+    }
+
+    nonisolated static func secondarySeries(isCash: Bool) -> DualSeriesSpec<APYPoint>? {
+        isCash ? nil : DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquidAPY)
+    }
+
+    nonisolated static func makeChartDescriptor(
+        points: [APYPoint],
+        bounds: ChartBounds? = nil,
+        isCash: Bool = false,
+        dataVersion: String? = nil
+    ) -> LazyAccessibleChartDescriptor? {
+        let primary = primarySeries()
+        let secondary = secondarySeries(isCash: isCash)
+        let meta = DualSeriesChartMetadata(
+            points: points,
+            bounds: bounds,
+            isPercent: true,
+            primary: primary.value,
+            secondary: secondary?.value
+        )
+        return DualSeriesChartCard<APYPoint>.makeChartDescriptor(
+            title: "APY Over Time",
+            yAxisTitle: "APY",
+            yFormat: .percent,
+            seriesSuffix: " APY",
+            bounds: bounds,
+            points: points,
+            domain: meta.domain,
+            primary: primary,
+            secondary: secondary,
+            formatValue: { formatPercent($0) },
+            dataVersion: dataVersion
+        )
+    }
 
     var body: some View {
         DualSeriesChartCard(
@@ -421,8 +591,8 @@ struct APYChartView: View {
             dataVersion: dataVersion,
             bounds: bounds,
             points: points,
-            primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realizedAPY),
-            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquidAPY),
+            primary: Self.primarySeries(),
+            secondary: Self.secondarySeries(isCash: isCash),
             formatValue: { formatPercent($0) }
         )
     }
