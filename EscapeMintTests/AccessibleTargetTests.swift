@@ -390,37 +390,28 @@ private struct PlatformFocusHarnessView: View {
             FocusEnvironmentProbeView(id: name, controller: controller)
         }
         .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
-        .focusable()
         .focused($focusedPlatformCard, equals: name)
     }
 }
 
 extension AccessibleTargetTests {
     @MainActor
-    private func pumpRunLoop(duration: TimeInterval = 0.05) {
-        RunLoop.main.run(until: Date().addingTimeInterval(duration))
+    private func pumpRunLoopUntil(
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() {
+                return true
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
     }
 
     @MainActor
-    func testAccessiblePlainButtonPropagatesFocusAndPreservesOuterFocusRestoration() throws {
-        // Verify PlatformsView retains outer @FocusState card restoration alongside AccessiblePlainButtonStyle.
-        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let platformsURL = repoRoot.appending(
-            path: "EscapeMint/Views/Platforms/PlatformsView.swift",
-            directoryHint: .notDirectory
-        )
-        let platformsSource = try String(contentsOf: platformsURL, encoding: .utf8)
-        XCTAssertTrue(
-            platformsSource.contains(".buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))"),
-            "Expected PlatformsView card buttons to use AccessiblePlainButtonStyle with 12pt focus ring radius"
-        )
-        XCTAssertTrue(
-            platformsSource.contains(".focused($focusedPlatformCard, equals: info.name)"),
-            "Expected PlatformsView to retain outer focusedPlatformCard binding on platform cards"
-        )
-
+    func testAccessiblePlainButtonPropagatesFocusAndPreservesOuterFocusRestoration() {
         let controller = PlatformFocusHarnessController()
         let host = NSHostingView(rootView: PlatformFocusHarnessView(controller: controller))
         let window = KeyableFocusTestWindow(
@@ -430,7 +421,8 @@ extension AccessibleTargetTests {
             defer: false
         )
         window.contentView = host
-        window.orderFront(nil)
+        NSApplication.shared.activate()
+        window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
 
         defer {
@@ -438,26 +430,67 @@ extension AccessibleTargetTests {
             window.contentView = nil
         }
 
-        // Verify hosting layout renders cleanly in both card and inline-rename states.
-        pumpRunLoop()
-        XCTAssertGreaterThan(host.fittingSize.width, 0)
-        XCTAssertGreaterThan(host.fittingSize.height, 0)
-        XCTAssertEqual(controller.labelIsFocused["robinhood"], false)
-        XCTAssertEqual(controller.labelIsFocused["coinbase"], false)
+        XCTAssertTrue(
+            pumpRunLoopUntil { window.isKeyWindow },
+            "Expected macOS test window to become key window"
+        )
 
+        // 1. Enter inline rename mode (mirrors PlatformsView rename TextField focus).
         controller.editingPlatform = "robinhood"
-        pumpRunLoop()
-        window.layoutIfNeeded()
-        XCTAssertGreaterThan(host.fittingSize.width, 0)
-        XCTAssertGreaterThan(host.fittingSize.height, 0)
+        XCTAssertTrue(
+            pumpRunLoopUntil { controller.isRenameFieldFocused },
+            "Expected inline rename TextField to receive keyboard focus"
+        )
 
+        // 2. Exit rename and restore focus to the outer platform card binding.
         controller.focusReturnPlatform = "robinhood"
         controller.editingPlatform = nil
-        pumpRunLoop()
-        window.layoutIfNeeded()
-        XCTAssertNil(controller.focusReturnPlatform, "Expected focus return handoff to be consumed when leaving rename mode")
-        XCTAssertGreaterThan(host.fittingSize.width, 0)
-        XCTAssertGreaterThan(host.fittingSize.height, 0)
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "robinhood"
+                    && controller.labelIsFocused["robinhood"] == true
+            },
+            "Expected focus restoration to keep focusedPlatformCard bound and propagate @Environment(\\.isFocused) into the styled button " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "labelIsFocused=\(controller.labelIsFocused), " +
+            "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
+        XCTAssertEqual(controller.labelIsFocused["robinhood"], true)
+        XCTAssertEqual(controller.labelIsFocused["coinbase"], false)
+
+        // 3. Advance keyboard navigation to the next plain-styled card button via Tab key event.
+        if let tabEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\t",
+            charactersIgnoringModifiers: "\t",
+            isARepeat: false,
+            keyCode: 48
+        ) {
+            window.sendEvent(tabEvent)
+        }
+        if !pumpRunLoopUntil(timeout: 0.5, condition: { controller.focusedPlatformCard == "coinbase" }) {
+            window.selectNextKeyView(nil)
+        }
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "coinbase"
+                    && controller.labelIsFocused["coinbase"] == true
+                    && controller.labelIsFocused["robinhood"] == false
+            },
+            "Expected keyboard navigation to move outer focus binding and propagated @Environment(\\.isFocused) to the next card " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "labelIsFocused=\(controller.labelIsFocused), " +
+            "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
+        XCTAssertEqual(controller.labelIsFocused["coinbase"], true)
+        XCTAssertEqual(controller.labelIsFocused["robinhood"], false)
     }
 }
 #endif
