@@ -1923,6 +1923,106 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(reportState.exportableEntries(for: keyV2)?.count, 2)
     }
 
+    func testComputeOrResortReportFencesSortOnlyFastPathAndSnapshotFallbackOnAuditContentVersion() async throws {
+        let fundAlpha = makeFund(platform: "coinbase", ticker: "Álpha", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fundZebra = makeFund(platform: "robinhood", ticker: "Zebra", entries: [
+            FundEntry(date: "2025-02-01", value: 1200, action: .BUY, amount: 600),
+        ])
+        let fake = FakeFundStore(seed: [fundAlpha, fundZebra])
+        let gate = RecomputeGate()
+        let shouldPauseCache = OSAllocatedUnfairLock(initialState: false)
+        let store = FundDataStore(store: fake, beforeCachingAuditEntries: {
+            if shouldPauseCache.withLock({ $0 }) {
+                await gate.pauseOnce()
+            }
+        })
+        await store.loadIfNeeded()
+
+        // 1. Initial load uses snapshot path and publishes under V1.
+        var reportState = AuditTrailView.ReportState()
+        let keyV1DateDesc = AuditTrailView.makeFilterKey(store: store, sortColumn: .date, sortDirection: .descending)
+        let initialComputed = await AuditTrailView.computeOrResortReport(
+            from: store,
+            reportState: reportState,
+            for: keyV1DateDesc
+        )
+        let initialReport = try XCTUnwrap(initialComputed)
+        XCTAssertTrue(reportState.publish(initialReport, for: keyV1DateDesc, currentVisibleKey: keyV1DateDesc))
+        XCTAssertEqual(initialReport.entries.map(\.ticker), ["Zebra", "Álpha"])
+        XCTAssertEqual(initialReport.buys, 1100, accuracy: 0.0001)
+
+        // 2. Sort-only update for the same auditContentVersion & filters re-sorts with localized collation
+        // and preserves totals without reloading.
+        let keyV1FundAsc = AuditTrailView.makeFilterKey(store: store, sortColumn: .fund, sortDirection: .ascending)
+        let resortedComputed = await AuditTrailView.computeOrResortReport(
+            from: store,
+            reportState: reportState,
+            for: keyV1FundAsc
+        )
+        let resortedReport = try XCTUnwrap(resortedComputed)
+        XCTAssertEqual(resortedReport.entries.map(\.ticker), ["Álpha", "Zebra"])
+        XCTAssertEqual(resortedReport.buys, initialReport.buys, accuracy: 0.0001)
+        XCTAssertTrue(reportState.publish(resortedReport, for: keyV1FundAsc, currentVisibleKey: keyV1FundAsc))
+        XCTAssertEqual(reportState.exportableEntries(for: keyV1FundAsc)?.map(\.ticker), ["Álpha", "Zebra"])
+
+        // 3. Advance auditContentVersion; stale V1 sort-only key must be discarded and export disabled.
+        await store.appendEntry(
+            fundId: fundAlpha.id,
+            entry: FundEntry(date: "2025-03-01", value: 1400, action: .BUY, amount: 200)
+        )
+        let keyV2 = AuditTrailView.makeFilterKey(store: store, sortColumn: .fund, sortDirection: .ascending)
+        XCTAssertNotEqual(keyV2.revision, keyV1FundAsc.revision)
+        XCTAssertNil(reportState.exportableEntries(for: keyV2))
+
+        let staleSortOnlyKey = AuditTrailView.FilterKey(
+            revision: keyV1FundAsc.revision,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .fund,
+            sortDirection: .descending
+        )
+        let discardedStale = await AuditTrailView.computeOrResortReport(
+            from: store,
+            reportState: reportState,
+            for: staleSortOnlyKey
+        )
+        XCTAssertNil(discardedStale, "computeOrResortReport must discard sort-only requests for outdated auditContentVersion")
+
+        // 4. Mid-flight auditContentVersion advance during fallback snapshot load must discard V3 entries under V2 key.
+        shouldPauseCache.withLock { $0 = true }
+        let inFlightV2 = Task {
+            await AuditTrailView.computeOrResortReport(from: store, reportState: reportState, for: keyV2)
+        }
+        await gate.waitForCalls(1)
+        await store.appendEntry(
+            fundId: fundZebra.id,
+            entry: FundEntry(date: "2025-04-01", value: 1600, action: .BUY, amount: 300)
+        )
+        await gate.release()
+
+        let discardedMidFlight = await inFlightV2.value
+        XCTAssertNil(discardedMidFlight, "computeOrResortReport must discard fallback snapshots when auditContentVersion advances mid-flight")
+
+        // 5. Current V3 key computes fresh entries and restores exportability once published.
+        shouldPauseCache.withLock { $0 = false }
+        let keyV3 = AuditTrailView.makeFilterKey(store: store, sortColumn: .fund, sortDirection: .ascending)
+        let computedV3 = await AuditTrailView.computeOrResortReport(
+            from: store,
+            reportState: reportState,
+            for: keyV3
+        )
+        let reportV3 = try XCTUnwrap(computedV3)
+        XCTAssertEqual(reportV3.entries.count, 4)
+        XCTAssertEqual(reportV3.entries.map(\.ticker), ["Álpha", "Álpha", "Zebra", "Zebra"])
+        XCTAssertTrue(reportState.publish(reportV3, for: keyV3, currentVisibleKey: keyV3))
+        XCTAssertEqual(reportState.exportableEntries(for: keyV3)?.count, 4)
+    }
+
     // MARK: - Progressive Startup Concurrency
 
     /// Verifies `loadIfNeeded()` runs progressive TSV reads concurrently without

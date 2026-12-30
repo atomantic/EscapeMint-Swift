@@ -654,6 +654,33 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(lazyBuildsVoiceOverOn, rowCount)
     }
 
+    // MARK: - Loading Placeholder
+
+    @MainActor
+    func testLoadingPlaceholderNormalizesLabelAndFallsBackWhenBlank() {
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("  Loading backtest transactions  "),
+            "Loading backtest transactions"
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel(""),
+            AccessibleLoadingPlaceholder.defaultLabel
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("   \n\t  "),
+            AccessibleLoadingPlaceholder.defaultLabel
+        )
+    }
+
+    @MainActor
+    func testLoadingPlaceholderModifierStoresNormalizedLabel() {
+        let modifier = AccessibleLoadingPlaceholder(label: " Loading backtest transactions ")
+        XCTAssertEqual(modifier.label, "Loading backtest transactions")
+
+        let fallback = AccessibleLoadingPlaceholder(label: "   ")
+        XCTAssertEqual(fallback.label, "Loading")
+    }
+
     // MARK: - CardGridLayout Dynamic Type Reflow
 
     func testCardGridLayoutEffectiveMaxColumnsCollapsesAtAccessibilitySizes() {

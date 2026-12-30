@@ -16,6 +16,39 @@ extension View {
     }
 }
 
+// MARK: - Accessible Loading Placeholder (WCAG 2.2 SC 1.1.1, SC 1.3.1)
+
+/// Collapses decorative loading skeletons (shimmer bars, placeholder rows,
+/// and inline spinners) into a single concise VoiceOver loading element.
+struct AccessibleLoadingPlaceholder: ViewModifier {
+    let label: String
+
+    nonisolated static let defaultLabel = "Loading"
+
+    nonisolated static func normalizedLabel(_ label: String) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? defaultLabel : trimmed
+    }
+
+    init(label: String) {
+        self.label = Self.normalizedLabel(label)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+    }
+}
+
+extension View {
+    /// Collapses decorative loading skeleton children into a single accessible
+    /// element with a concise spoken loading label.
+    func accessibleLoadingPlaceholder(_ label: String) -> some View {
+        modifier(AccessibleLoadingPlaceholder(label: label))
+    }
+}
+
 // MARK: - Accessible Table Row (WCAG 2.2 SC 1.3.1: G117, G140, F2, F91)
 
 /// A single column entry in a spoken table-row summary.
