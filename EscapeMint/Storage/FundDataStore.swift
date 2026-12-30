@@ -1794,9 +1794,11 @@ final class FundDataStore {
             case .updated(let cashEntries):
                 writes.append((fundId: cashFund.id, entries: cashEntries, allowClearingEntries: true))
             case .needsReview:
-                if !isDeleting(fundId: cashFund.id) {
-                    cashReviewFundId = cashFund.id
+                if isDeleting(fundId: cashFund.id) {
+                    recordDeletionInFlightWarning(fundId: cashFund.id, primaryFundId: fundId)
+                    return false
                 }
+                cashReviewFundId = cashFund.id
             }
         }
         let wrote = await replaceEntries(writes: writes)

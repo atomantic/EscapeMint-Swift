@@ -488,6 +488,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let configUpdateGate: BatchPersistenceGate?
         let statusUpdateGate: BatchPersistenceGate?
         let postStatusWriteGate: BatchPersistenceGate?
+        let preDeleteGate: BatchPersistenceGate?
         let postDeleteGate: BatchPersistenceGate?
         let readGate: DispatchSemaphore?
         let downloadRequested: XCTestExpectation?
@@ -506,6 +507,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
              configUpdateGate: BatchPersistenceGate? = nil,
              statusUpdateGate: BatchPersistenceGate? = nil,
              postStatusWriteGate: BatchPersistenceGate? = nil,
+             preDeleteGate: BatchPersistenceGate? = nil,
              postDeleteGate: BatchPersistenceGate? = nil,
              entryReadDelay: TimeInterval = 0,
              unreadableEntryIds: Set<String> = []) {
@@ -517,6 +519,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             self.configUpdateGate = configUpdateGate
             self.statusUpdateGate = statusUpdateGate
             self.postStatusWriteGate = postStatusWriteGate
+            self.preDeleteGate = preDeleteGate
             self.postDeleteGate = postDeleteGate
             self.batchPersistenceGate = batchPersistenceGate
             self.writePersistenceGate = writePersistenceGate
@@ -800,6 +803,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
         }
         func deleteFund(id: String) async throws {
+            if let preDeleteGate { await preDeleteGate.hold() }
             if failDeletes { throw CocoaError(.fileWriteNoPermission) }
             lock.withLock { state in
                 state.events.append("deleteFund")
@@ -3508,5 +3512,93 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertNil(store.fund(byId: cash.id))
         XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy])
         XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy])
+    }
+
+    func testNeedsReviewTradeEditRejectedWhileLinkedCashDeleteFailsAndUnchangedAllowed() async {
+        let buy = FundEntry(date: "2025-02-01", value: 500, action: .BUY, amount: 300)
+        var imported = buy
+        imported.notes = "Imported"
+        var editedAmount = imported
+        editedAmount.amount = 350
+        var editedNotesOnly = imported
+        editedNotesOnly.notes = "Imported (annotated)"
+        let trading = FundData(
+            platform: "fakestore",
+            ticker: "vti",
+            config: FundConfig(fund_type: .stock, manage_cash: false),
+            entries: [buy, imported]
+        )
+        let cash = FundData(
+            platform: "fakestore",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1000, cash: 1000),
+                FundEntry(date: "2025-02-01", value: 700, cash: 700, action: .WITHDRAW, amount: 300, notes: "Auto: BUY VTI $300"),
+            ]
+        )
+        let preDeleteGate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [trading, cash], failDeletes: true, preDeleteGate: preDeleteGate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // Hold linked cash deletion before it fails on disk while the tombstone is active.
+        let deleteCashTask = Task { await store.deleteFund(id: cash.id) }
+        await preDeleteGate.waitUntilHeld()
+        XCTAssertTrue(store.isDeleting(fundId: cash.id))
+        XCTAssertNotNil(fake.storedFund(cash.id))
+
+        // `.needsReview` delete must be rejected without mutating the source fund.
+        let errorRevBeforeDelete = store.lastDiskWriteErrorRevision
+        let deleteOk = await store.deleteEntry(fundId: trading.id, original: imported, index: 1)
+        XCTAssertFalse(deleteOk)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy, imported])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy, imported])
+        XCTAssertEqual(fake.batchReplaceCallCount, 0)
+        XCTAssertEqual(fake.singleReplaceCallCount, 0)
+        XCTAssertGreaterThan(store.lastDiskWriteErrorRevision, errorRevBeforeDelete)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertTrue(store.lastDiskWriteError?.contains(cash.id) == true)
+
+        // `.needsReview` edit (changing amount) must also be rejected while cash deletion is pending.
+        let errorRevBeforeEdit = store.lastDiskWriteErrorRevision
+        let editOk = await store.replaceEntry(fundId: trading.id, original: imported, index: 1, with: editedAmount)
+        XCTAssertFalse(editOk)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy, imported])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy, imported])
+        XCTAssertEqual(fake.batchReplaceCallCount, 0)
+        XCTAssertEqual(fake.singleReplaceCallCount, 0)
+        XCTAssertGreaterThan(store.lastDiskWriteErrorRevision, errorRevBeforeEdit)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertTrue(store.lastDiskWriteError?.contains(cash.id) == true)
+
+        // `.unchanged` edit (same date/action/amount) is not blocked while linked cash deletion is pending.
+        let unchangedOk = await store.replaceEntry(fundId: trading.id, original: imported, index: 1, with: editedNotesOnly)
+        XCTAssertTrue(unchangedOk)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy, editedNotesOnly])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy, editedNotesOnly])
+
+        // Release cash deletion so it fails on disk and reconciles back with cash intact.
+        await preDeleteGate.release()
+        let cashDeleted = await deleteCashTask.value
+        XCTAssertFalse(cashDeleted)
+        XCTAssertFalse(store.isDeleting(fundId: cash.id))
+        XCTAssertEqual(store.fund(byId: cash.id)?.entries, cash.entries)
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries, cash.entries)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy, editedNotesOnly])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy, editedNotesOnly])
+
+        // Once the failed cash deletion has finished, retrying the `.needsReview` delete saves and emits the cash-review warning.
+        store.lastDiskWriteError = nil
+        let retryDeleted = await store.deleteEntry(fundId: trading.id, original: editedNotesOnly, index: 1)
+        XCTAssertTrue(retryDeleted)
+        XCTAssertEqual(store.fund(byId: trading.id)?.entries, [buy])
+        XCTAssertEqual(fake.storedFund(trading.id)?.entries, [buy])
+        XCTAssertEqual(fake.storedFund(cash.id)?.entries, cash.entries)
+        XCTAssertEqual(store.lastDiskWriteSeverity, .warning)
+        XCTAssertEqual(
+            store.lastDiskWriteError,
+            "Your change was saved. \(cash.id) was left as it was, so check its cash balance."
+        )
     }
 }
