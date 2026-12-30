@@ -345,6 +345,40 @@ struct CreateFundView: View {
         }
     }
 
+    /// Blocking validation issues surfaced at the top of `macForm` and via the Create button's disabled hint.
+    var blockingValidationMessages: [String] {
+        var messages: [String] = []
+        if let identityError {
+            messages.append(identityError)
+        }
+        if let creationConflict {
+            messages.append(creationConflict)
+        }
+        if isTradingFund {
+            let dcaInvalid = invalidFieldNames(in: 0)
+            if !dcaInvalid.isEmpty {
+                messages.append("DCA Strategy has invalid values: \(dcaInvalid.joined(separator: ", ")).")
+            }
+            let optionsInvalid = invalidFieldNames(in: 1)
+            if !optionsInvalid.isEmpty {
+                messages.append("Options has invalid values: \(optionsInvalid.joined(separator: ", ")).")
+            }
+        } else {
+            let cashInvalid = directCashChecks
+                .filter { !isValidNumericInput($0.value, kind: $0.kind) }
+                .map(\.label)
+            if !cashInvalid.isEmpty {
+                messages.append("Cash Settings has invalid values: \(cashInvalid.joined(separator: ", ")).")
+            }
+        }
+        return messages
+    }
+
+    private var createDisabledReason: String? {
+        if isSaving { return "Creating fund." }
+        return blockingValidationMessages.first
+    }
+
     /// Save is blocked while any visible number field can't be read. Blank fields keep their defaults.
     private var numericFieldsValid: Bool {
         if isTradingFund {
@@ -1208,6 +1242,8 @@ struct CreateFundView: View {
 
             ScrollView {
                 VStack(spacing: 16) {
+                    FormValidationBanner(messages: blockingValidationMessages, style: .card)
+
                     HStack(alignment: .top, spacing: 16) {
                         macPanel("Fund Identity") { fundIdentityFields(style: .macCard) }
                         macPanel("Type & Category") { typeCategoryFields(style: .macCard) }
@@ -1239,9 +1275,11 @@ struct CreateFundView: View {
                 Button("Cancel") { handleCancel() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(isSaving)
+                let createDisabled = !canCreate || isSaving
                 Button("Create Fund") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!canCreate || isSaving)
+                    .disabled(createDisabled)
+                    .disabledReasonHint(createDisabledReason, isDisabled: createDisabled)
                     .prominentMintButton()
             }
             .padding(16)
@@ -1302,8 +1340,10 @@ struct CreateFundView: View {
                     .disabled(isSaving)
             }
             ToolbarItem(placement: .confirmationAction) {
+                let createDisabled = !canCreate || isSaving
                 Button("Create") { save() }
-                    .disabled(!canCreate || isSaving)
+                    .disabled(createDisabled)
+                    .disabledReasonHint(createDisabledReason, isDisabled: createDisabled)
             }
         }
     }

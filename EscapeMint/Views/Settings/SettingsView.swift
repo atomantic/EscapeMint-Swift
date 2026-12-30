@@ -122,9 +122,7 @@ struct SettingsView: View {
                     message: message,
                     isPermissionDenied: notifications.isPermissionDenied
                 ) {
-                    if !presentBanner(message, severity: .warning) {
-                        postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
-                    }
+                    presentBannerOrAnnounce(message, severity: .warning)
                 } else {
                     postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
                 }
@@ -132,7 +130,7 @@ struct SettingsView: View {
             }
             .onChange(of: importCoordinator.bannerMessage?.id) { _, _ in
                 guard let incoming = importCoordinator.bannerMessage else { return }
-                presentBanner(incoming)
+                presentBannerOrAnnounce(incoming)
                 importCoordinator.bannerMessage = nil
             }
             .banner($activeBanner)
@@ -636,6 +634,37 @@ struct SettingsView: View {
     ) -> Bool {
         guard let message, !message.isEmpty else { return false }
         return !isPermissionDenied
+    }
+
+    private func presentBannerOrAnnounce(_ incoming: BannerMessage) {
+        if !presentBanner(incoming) {
+            postAccessibilityAnnouncement(
+                "\(incoming.severity.accessibilityPrefix): \(incoming.message)",
+                priority: incoming.severity.announcesImmediately ? .error : .info
+            )
+        }
+    }
+
+    private func presentBannerOrAnnounce(
+        _ message: String,
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        presentBannerOrAnnounce(BannerMessage(
+            message: message,
+            severity: severity,
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        ))
     }
 
     @discardableResult

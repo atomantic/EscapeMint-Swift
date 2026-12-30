@@ -100,6 +100,7 @@ struct FundEditorForm<Content: View>: View {
     let isSaving: Bool
     let canSave: Bool
     let isDirty: Bool
+    let saveDisabledReason: String?
     @State private var showDiscardConfirm = false
     #if os(macOS)
     @Environment(\.fundEditorCancelRequestCount) private var cancelRequestCount
@@ -109,11 +110,13 @@ struct FundEditorForm<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     init(title: String, isSaving: Bool, canSave: Bool, isDirty: Bool,
+         saveDisabledReason: String? = nil,
          save: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.isSaving = isSaving
         self.canSave = canSave
         self.isDirty = isDirty
+        self.saveDisabledReason = saveDisabledReason
         self.save = save
         self.content = content
     }
@@ -172,7 +175,13 @@ struct FundEditorForm<Content: View>: View {
     }
 
     private var saveButton: some View {
-        Button("Save", action: save).disabled(isSaving || !canSave)
+        let isSaveDisabled = isSaving || !canSave
+        let resolvedReason: String? = isSaving
+            ? "Saving changes."
+            : (saveDisabledReason ?? (!canSave ? "Fix invalid or missing fields to save." : nil))
+        return Button("Save", action: save)
+            .disabled(isSaveDisabled)
+            .disabledReasonHint(resolvedReason, isDisabled: isSaveDisabled)
     }
 }
 

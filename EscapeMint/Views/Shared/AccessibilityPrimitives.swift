@@ -124,6 +124,26 @@ enum StatusAnnouncementFormatter {
         let word = count == 1 ? "snoozed alert" : "snoozed alerts"
         return "Restored \(count) \(word)."
     }
+
+    /// Formats a table sort-order change announcement without moving focus.
+    static func sortChanged(column: String, direction: String) -> String {
+        let normalizedColumn = column.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedDirection = direction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "Sorted by \(normalizedColumn), \(normalizedDirection)."
+    }
+
+    /// Formats a background refresh start or completion announcement without moving focus.
+    static func refreshStatus(isUpdating: Bool, context: String) -> String {
+        let normalizedContext = context.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedContext.isEmpty else {
+            return isUpdating ? "Updating." : "Updated."
+        }
+        if isUpdating {
+            return "Updating \(normalizedContext)."
+        }
+        let capitalized = normalizedContext.prefix(1).uppercased() + normalizedContext.dropFirst()
+        return "\(capitalized) updated."
+    }
 }
 
 /// Announces concise status changes to VoiceOver without moving keyboard or
@@ -191,5 +211,30 @@ extension View {
             debounce: debounce,
             priority: priority
         ))
+    }
+}
+
+// MARK: - Disabled Reason Hint (WCAG 2.2 SC 3.3.1, SC 3.3.2)
+
+/// Exposes an accessibility hint explaining why a control is disabled,
+/// clearing the hint when the control is enabled.
+struct DisabledReasonHintModifier: ViewModifier {
+    let reason: String?
+    let isDisabled: Bool
+
+    nonisolated static func resolvedHint(reason: String?, isDisabled: Bool) -> String {
+        guard isDisabled, let reason else { return "" }
+        return reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func body(content: Content) -> some View {
+        content.accessibilityHint(Self.resolvedHint(reason: reason, isDisabled: isDisabled))
+    }
+}
+
+extension View {
+    /// Sets `.accessibilityHint` to `reason` while `isDisabled` is `true`, and clears it otherwise.
+    func disabledReasonHint(_ reason: String?, isDisabled: Bool) -> some View {
+        modifier(DisabledReasonHintModifier(reason: reason, isDisabled: isDisabled))
     }
 }

@@ -267,20 +267,63 @@ struct DerivativesEntryFormSection: View {
     @ViewBuilder
     private var actionRows: some View {
         if model.isDerivativesTradeAction {
-            NumericFieldRow(label: "Contracts", placeholder: "Number of contracts", text: $model.contracts, quantity: true)
-            NumericFieldRow(label: "Price ($)", placeholder: "Per contract", text: $model.price, quantity: true)
-            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
-            NumericFieldRow(label: "Fee ($)", placeholder: "Broker fee", text: $model.fee, sign: "-")
+            NumericFieldRow(
+                label: "Contracts",
+                placeholder: "Number of contracts",
+                text: $model.contracts,
+                allowNegative: false,
+                externalError: model.derivativesContractsValidationError,
+                quantity: true
+            )
+            NumericFieldRow(
+                label: "Price ($)",
+                placeholder: "Per contract",
+                text: $model.price,
+                allowNegative: false,
+                externalError: model.derivativesPriceValidationError,
+                quantity: true
+            )
+            NumericFieldRow(
+                label: "Amount ($)",
+                placeholder: amountPlaceholder,
+                text: $model.amount,
+                allowNegative: false,
+                externalError: model.derivativesAmountValidationError
+            )
+            NumericFieldRow(
+                label: "Fee ($)",
+                placeholder: "Broker fee",
+                text: $model.fee,
+                sign: "-",
+                allowNegative: false,
+                externalError: model.derivativesFeeValidationError
+            )
         } else {
-            NumericFieldRow(label: "Amount ($)", placeholder: amountPlaceholder, text: $model.amount)
+            let allowNegativeAmount = model.action == .FUNDING
+                || model.action == .INTEREST
+                || model.action == .REBATE
+                || model.action == .HOLD
+            NumericFieldRow(
+                label: "Amount ($)",
+                placeholder: amountPlaceholder,
+                text: $model.amount,
+                allowNegative: allowNegativeAmount,
+                externalError: model.derivativesAmountValidationError
+            )
         }
     }
 
     @ViewBuilder
     private var actionFooter: some View {
         if let error = model.derivativesValidationError {
-            Text(error)
-                .foregroundStyle(.textSecondary)
+            Label {
+                Text(error)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(.destructiveText)
         } else {
             switch model.action {
             case .FUNDING, .INTEREST, .REBATE:
@@ -503,20 +546,47 @@ struct TabValidationIssue: Identifiable, Equatable {
     var id: String { "\(tabIndex)-\(message)" }
 }
 
-/// A single item shown inside `FormValidationBanner` with an inline recovery action.
+/// A single item shown inside `FormValidationBanner` with an optional inline recovery action.
 struct FormValidationBannerItem: Identifiable, Equatable {
     let id: String
     let message: String
-    let actionTitle: String
+    let actionTitle: String?
     let actionIndex: Int
+
+    init(id: String, message: String, actionTitle: String? = nil, actionIndex: Int = 0) {
+        self.id = id
+        self.message = message
+        self.actionTitle = actionTitle
+        self.actionIndex = actionIndex
+    }
 }
 
-/// Inline validation summary banner rendered when an inactive tab or collapsed section has errors.
+/// Inline validation summary banner rendered when an inactive tab, collapsed section, or form card has errors.
 struct FormValidationBanner: View {
+    enum Style: Equatable, Sendable {
+        case section
+        case card
+    }
+
     let items: [FormValidationBannerItem]
+    let style: Style
     let onAction: (Int) -> Void
 
-    init(issues: [TabValidationIssue], onSelectTab: @escaping (Int) -> Void) {
+    init(
+        items: [FormValidationBannerItem],
+        style: Style = .section,
+        onAction: @escaping (Int) -> Void = { _ in }
+    ) {
+        self.items = items
+        self.style = style
+        self.onAction = onAction
+    }
+
+    init(
+        issues: [TabValidationIssue],
+        style: Style = .section,
+        onSelectTab: @escaping (Int) -> Void
+    ) {
         self.items = issues.map {
             FormValidationBannerItem(
                 id: $0.id,
@@ -525,10 +595,16 @@ struct FormValidationBanner: View {
                 actionIndex: $0.tabIndex
             )
         }
+        self.style = style
         self.onAction = onSelectTab
     }
 
-    init(message: String?, actionTitle: String, onAction: @escaping () -> Void) {
+    init(
+        message: String?,
+        actionTitle: String,
+        style: Style = .section,
+        onAction: @escaping () -> Void
+    ) {
         if let message, !message.isEmpty {
             self.items = [
                 FormValidationBannerItem(
@@ -541,7 +617,25 @@ struct FormValidationBanner: View {
         } else {
             self.items = []
         }
+        self.style = style
         self.onAction = { _ in onAction() }
+    }
+
+    init(messages: [String], style: Style = .section) {
+        self.items = messages
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .enumerated()
+            .map { index, message in
+                FormValidationBannerItem(
+                    id: "\(index)-\(message)",
+                    message: message,
+                    actionTitle: nil,
+                    actionIndex: index
+                )
+            }
+        self.style = style
+        self.onAction = { _ in }
     }
 
     var announcementMessage: String? {
@@ -552,28 +646,54 @@ struct FormValidationBanner: View {
         return messages.joined(separator: " ")
     }
 
-    var body: some View {
-        if !items.isEmpty {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(items) { item in
-                        HStack(alignment: .center, spacing: 8) {
-                            Label(item.message, systemImage: "exclamationmark.triangle.fill")
-                                .font(.callout)
-                                .foregroundStyle(.destructiveText)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button(item.actionTitle) {
-                                onAction(item.actionIndex)
-                            }
-                            .font(.callout.weight(.semibold))
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(Color.mint)
+    private var bannerRows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(items) { item in
+                HStack(alignment: .center, spacing: 8) {
+                    Label {
+                        Text(item.message)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .accessibilityHidden(true)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.destructiveText)
+                    if let actionTitle = item.actionTitle, !actionTitle.isEmpty {
+                        Spacer(minLength: 8)
+                        Button(actionTitle) {
+                            onAction(item.actionIndex)
                         }
+                        .font(.callout.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.mint)
                     }
                 }
-                .padding(.vertical, 2)
-                .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
+            }
+        }
+    }
+
+    var body: some View {
+        if !items.isEmpty {
+            switch style {
+            case .section:
+                Section {
+                    bannerRows
+                        .padding(.vertical, 2)
+                        .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
+                }
+            case .card:
+                bannerRows
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.destructiveText.opacity(0.45), lineWidth: 1)
+                    }
+                    .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
             }
         }
     }

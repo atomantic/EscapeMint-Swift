@@ -2048,4 +2048,100 @@ extension EntryFormModelTests {
         let exitEntry = try XCTUnwrap(exitModel.buildNewEntry())
         XCTAssertEqual(exitEntry.shares ?? 0, 9.75, accuracy: 0.0001)
     }
+
+    // MARK: - Per-Field Derivatives Validation & Disabled Hints
+
+    func testDerivativesPerFieldValidationErrorsAndAntiDuplicateSheetAnnouncement() {
+        let fund = derivativesFund()
+        let model = EntryFormModel.forCreate(fund: fund)
+
+        // Blank initial trade fields: sheet-level error is present, per-field errors stay nil.
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertNil(model.derivativesContractsValidationError)
+        XCTAssertNil(model.derivativesPriceValidationError)
+        XCTAssertNil(model.derivativesAmountValidationError)
+        XCTAssertNil(model.derivativesFeeValidationError)
+        XCTAssertFalse(model.hasDerivativesFieldValidationError)
+        XCTAssertEqual(model.derivativesSheetValidationError, model.derivativesValidationError)
+        XCTAssertEqual(model.saveDisabledReason, model.derivativesValidationError)
+
+        // Invalid contracts highlights Contracts field and suppresses duplicate sheet announcement.
+        model.contracts = "0"
+        XCTAssertEqual(model.derivativesContractsValidationError, "Must be greater than 0")
+        XCTAssertTrue(model.hasDerivativesFieldValidationError)
+        XCTAssertNil(model.derivativesSheetValidationError)
+
+        model.contracts = "2"
+        XCTAssertNil(model.derivativesContractsValidationError)
+
+        // Invalid price highlights Price field and suppresses duplicate sheet announcement.
+        model.price = "-100"
+        XCTAssertEqual(model.derivativesPriceValidationError, "Must be greater than 0")
+        XCTAssertNil(model.derivativesSheetValidationError)
+
+        model.price = "50000"
+        XCTAssertNil(model.derivativesPriceValidationError)
+
+        // Invalid amount highlights Amount field.
+        model.amount = "abc"
+        XCTAssertEqual(model.derivativesAmountValidationError, "Check number")
+        XCTAssertNil(model.derivativesSheetValidationError)
+
+        model.amount = "100000"
+        XCTAssertNil(model.derivativesAmountValidationError)
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.saveDisabledReason)
+
+        // Negative fee highlights Fee field and blocks Save.
+        model.fee = "-2.5"
+        XCTAssertEqual(model.derivativesFeeValidationError, "Cannot be negative")
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.saveDisabledReason, "Fee cannot be negative.")
+        XCTAssertNil(model.derivativesSheetValidationError)
+
+        model.fee = "2.5"
+        XCTAssertNil(model.derivativesFeeValidationError)
+        XCTAssertTrue(model.canSave)
+
+        // Funding action allows negative amounts and rejects zero.
+        model.action = .FUNDING
+        model.amount = "0"
+        XCTAssertEqual(model.derivativesAmountValidationError, "Must be non-zero")
+        XCTAssertNil(model.derivativesSheetValidationError)
+
+        model.amount = "-12.50"
+        XCTAssertNil(model.derivativesAmountValidationError)
+        XCTAssertTrue(model.canSave)
+
+        // Clearing Funding amount falls back to sheet-level announcement.
+        model.amount = ""
+        XCTAssertNil(model.derivativesAmountValidationError)
+        XCTAssertNotNil(model.derivativesSheetValidationError)
+    }
+
+    func testGuidedNextAndSaveDisabledReasonsExposeClearExplanations() {
+        let fund = stockFund()
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+
+        // Step 1: blank equity explains why Next is disabled.
+        model.equity = ""
+        XCTAssertFalse(model.canAdvanceFromStep1)
+        XCTAssertEqual(model.guidedNextDisabledReason, "Enter your current equity to continue.")
+
+        model.equity = "1200"
+        model.markEquityEdited()
+        XCTAssertTrue(model.canAdvanceFromStep1)
+        XCTAssertNil(model.guidedNextDisabledReason)
+
+        // Step 2: negative trade amount explains why Next is disabled.
+        model.advanceGuidedStep()
+        model.action = .BUY
+        model.amount = "-50"
+        XCTAssertFalse(model.canAdvanceFromStep2)
+        XCTAssertEqual(model.guidedNextDisabledReason, "Trade amount cannot be negative.")
+
+        model.amount = "150"
+        XCTAssertTrue(model.canAdvanceFromStep2)
+        XCTAssertNil(model.guidedNextDisabledReason)
+    }
 }

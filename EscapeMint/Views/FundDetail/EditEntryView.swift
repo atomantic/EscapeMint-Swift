@@ -61,7 +61,7 @@ struct EditEntryView: View {
 
     var body: some View {
         FundEditorForm(title: "Edit Entry", isSaving: isSaving, canSave: model.canSave,
-                       isDirty: model.isDirty, save: save) {
+                       isDirty: model.isDirty, saveDisabledReason: model.saveDisabledReason, save: save) {
             Form {
                 FormValidationBanner(
                     message: !showOptional ? model.collapsedOptionalValidationMessage : nil,
@@ -116,8 +116,15 @@ struct EditEntryView: View {
                 Button("Cancel", role: .cancel) {}
             }
             .banner($failureBanner)
-            .debouncedErrorAnnouncement(model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+            .debouncedErrorAnnouncement(sheetErrorAnnouncement)
         }
+    }
+
+    private var sheetErrorAnnouncement: String? {
+        if model.withdrawalIsTooLarge {
+            return cashWithdrawalTooLargeMessage
+        }
+        return model.derivativesSheetValidationError
     }
 
     // MARK: - Trading Fund Form

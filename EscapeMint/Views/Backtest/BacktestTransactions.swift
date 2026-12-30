@@ -108,6 +108,12 @@ struct BacktestTransactions: View {
                                 .accessibilityLabel("Date")
                                 .accessibilityValue(sortOrder == .asc ? "Ascending" : "Descending")
                                 .accessibilityHint("Toggles sort order")
+                                .statusAnnouncement(of: sortOrder) {
+                                    StatusAnnouncementFormatter.sortChanged(
+                                        column: "Date",
+                                        direction: sortOrder == .asc ? "Ascending" : "Descending"
+                                    )
+                                }
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)

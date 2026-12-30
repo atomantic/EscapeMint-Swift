@@ -450,4 +450,137 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: false), "Pause animation")
         XCTAssertEqual(MotionPauseButton.buttonTitle(isPaused: true), "Resume animation")
     }
+
+    // MARK: - Sort & Refresh Status Formatters
+
+    func testSortChangedAnnouncementFormatting() {
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.sortChanged(column: "Date", direction: "Ascending"),
+            "Sorted by Date, ascending."
+        )
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.sortChanged(column: " Amount ", direction: " DESCENDING "),
+            "Sorted by Amount, descending."
+        )
+    }
+
+    func testRefreshStatusAnnouncementFormatting() {
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: true, context: "audit trail"),
+            "Updating audit trail."
+        )
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: false, context: "audit trail"),
+            "Audit trail updated."
+        )
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: true, context: "   "),
+            "Updating."
+        )
+        XCTAssertEqual(
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: false, context: ""),
+            "Updated."
+        )
+    }
+
+    // MARK: - Disabled Reason Hint
+
+    func testDisabledReasonHintResolvesOnlyWhenDisabled() {
+        XCTAssertEqual(
+            DisabledReasonHintModifier.resolvedHint(reason: "Enter a platform name to save.", isDisabled: true),
+            "Enter a platform name to save."
+        )
+        XCTAssertEqual(
+            DisabledReasonHintModifier.resolvedHint(reason: "  Enter a platform name to save.  ", isDisabled: true),
+            "Enter a platform name to save."
+        )
+        XCTAssertEqual(
+            DisabledReasonHintModifier.resolvedHint(reason: "Enter a platform name to save.", isDisabled: false),
+            ""
+        )
+        XCTAssertEqual(
+            DisabledReasonHintModifier.resolvedHint(reason: nil, isDisabled: true),
+            ""
+        )
+    }
+
+    // MARK: - AuditTrailView Filter & Sort Change Announcements
+
+    func testAuditTrailReportChangeAnnouncementDetectsSortAndFilterChanges() {
+        let base = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .date,
+            sortDirection: .descending
+        )
+
+        // Revision-only change emits no filter/sort announcement.
+        let revisionOnly = AuditTrailView.FilterKey(
+            revision: 2,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .date,
+            sortDirection: .descending
+        )
+        XCTAssertTrue(base.hasSameSort(as: revisionOnly))
+        XCTAssertNil(AuditTrailView.reportChangeAnnouncement(
+            previousKey: base,
+            newKey: revisionOnly,
+            matchingCount: 10,
+            totalCount: 10,
+            hasActiveFilters: false
+        ))
+
+        // Sort-only change announces the new sort column and direction.
+        let sortOnly = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .amount,
+            sortDirection: .ascending
+        )
+        XCTAssertFalse(base.hasSameSort(as: sortOnly))
+        XCTAssertEqual(
+            AuditTrailView.reportChangeAnnouncement(
+                previousKey: base,
+                newKey: sortOnly,
+                matchingCount: 10,
+                totalCount: 10,
+                hasActiveFilters: false
+            ),
+            "Sorted by Amount, ascending."
+        )
+
+        // Filter + sort change announces both concisely.
+        let filterAndSort = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: "robinhood",
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .date,
+            sortDirection: .ascending
+        )
+        XCTAssertEqual(
+            AuditTrailView.reportChangeAnnouncement(
+                previousKey: base,
+                newKey: filterAndSort,
+                matchingCount: 4,
+                totalCount: 10,
+                hasActiveFilters: true
+            ),
+            "Showing 4 of 10 entries. Sorted by Date, ascending."
+        )
+    }
 }

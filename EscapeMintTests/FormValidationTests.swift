@@ -820,6 +820,29 @@ final class FormValidationTests: XCTestCase {
             multiBanner.announcementMessage,
             "DCA tab has invalid values: Min ($). Options tab has invalid values: Min profit ($)."
         )
+
+        let cardBanner = FormValidationBanner(
+            messages: ["  Platform is required.  ", "", "DCA Strategy has invalid values: Min ($)."],
+            style: .card
+        )
+        XCTAssertEqual(cardBanner.style, .card)
+        XCTAssertEqual(cardBanner.items.count, 2)
+        XCTAssertNil(cardBanner.items[0].actionTitle)
+        XCTAssertNil(cardBanner.items[1].actionTitle)
+        XCTAssertEqual(
+            cardBanner.announcementMessage,
+            "Platform is required. DCA Strategy has invalid values: Min ($)."
+        )
+
+        let emptyCardBanner = FormValidationBanner(messages: ["", "   "], style: .card)
+        XCTAssertTrue(emptyCardBanner.items.isEmpty)
+        XCTAssertNil(emptyCardBanner.announcementMessage)
+    }
+
+    @MainActor
+    func testCreateFundViewBlockingValidationMessagesCoverMissingIdentity() {
+        let view = CreateFundView(onCreated: { _ in })
+        XCTAssertEqual(view.blockingValidationMessages, ["Enter a platform and ticker."])
     }
 
     // MARK: - CreateFundView Stock Defaults
