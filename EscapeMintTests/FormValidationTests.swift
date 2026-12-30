@@ -2391,7 +2391,7 @@ extension FormValidationTests {
         window.contentView = formHost
         window.orderFront(nil)
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertGreaterThanOrEqual(formHost.fittingSize.width, FundEditor.sheetMinWidth - 1)
         XCTAssertGreaterThanOrEqual(formHost.fittingSize.height, FundEditor.sheetMinHeight - 1)
@@ -2402,7 +2402,7 @@ extension FormValidationTests {
             rootView: EditFundView(
                 fund: fund,
                 store: store,
-                onSaved: { _ in }
+                onSaved: { (_: String) in }
             )
             .frame(
                 minWidth: FundEditor.sheetMinWidth,
@@ -2413,7 +2413,7 @@ extension FormValidationTests {
         )
         window.contentView = editHost
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertGreaterThanOrEqual(editHost.fittingSize.width, FundEditor.sheetMinWidth - 1)
         XCTAssertGreaterThanOrEqual(editHost.fittingSize.height, FundEditor.sheetMinHeight - 1)
