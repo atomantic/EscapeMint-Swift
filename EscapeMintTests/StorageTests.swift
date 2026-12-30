@@ -224,6 +224,219 @@ final class StorageTests: XCTestCase {
     func testReadableTSVEmptyFileReturnsNil() {
         XCTAssertNil(readableTSV(""))
         XCTAssertNil(readableTSV("\n"))
+        XCTAssertNil(readableTSV("\r\n"))
+    }
+
+    func testReadableTSVCRLFAndMixedLineEndingsAndBareCarriageReturn() throws {
+        let crlfTSV = "date\tvalue\tcash\taction\tnotes\r\n"
+            + "2025-01-01\t1000\t250\tBUY\tfirst\r\n"
+            + "2025-01-08\t1050.50\t200\tHOLD\tplain\r\n"
+            + "2025-01-15\t1100.05\t\tSELL\tlast\r\n"
+        let parsedCRLF = try XCTUnwrap(readableTSV(crlfTSV))
+        XCTAssertEqual(parsedCRLF.count, 3)
+        XCTAssertEqual(parsedCRLF.map(\.date), ["2025-01-01", "2025-01-08", "2025-01-15"])
+        XCTAssertEqual(parsedCRLF.map(\.value), [1000, 1050.50, 1100.05])
+        XCTAssertEqual(parsedCRLF.map(\.notes), ["first", "plain", "last"])
+
+        // Mixed LF and CRLF, plus a bare \r inside notes must NOT split a row.
+        let mixedTSV = "date\tvalue\tnotes\r\n"
+            + "2025-01-01\t100\tkeep\rinside\n"
+            + "2025-01-02\t200\tnext\r\n"
+        let parsedMixed = try XCTUnwrap(readableTSV(mixedTSV))
+        XCTAssertEqual(parsedMixed.count, 2)
+        XCTAssertEqual(parsedMixed[0].notes, "keep\rinside")
+        XCTAssertEqual(parsedMixed[1].notes, "next")
+    }
+
+    func testReadableTSVReorderedLegacyAndMissingRequiredHeaders() throws {
+        // Reordered headers with an unknown legacy column in the middle.
+        let reordered = "notes\tlegacy_col\taction\tvalue\tdate\tcash\n"
+            + "noteA\tignored\tBUY\t1234.56\t2025-02-01\t789.01\n"
+        let parsed = try XCTUnwrap(readableTSV(reordered))
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].date, "2025-02-01")
+        XCTAssertEqual(parsed[0].value, 1234.56, accuracy: 0.001)
+        XCTAssertEqual(parsed[0].cash, 789.01)
+        XCTAssertEqual(parsed[0].action, .BUY)
+        XCTAssertEqual(parsed[0].notes, "noteA")
+
+        // Missing required date or value header must be rejected under readableTSV.
+        XCTAssertNil(readableTSV("value\tcash\n100\t50\n"))
+        XCTAssertNil(readableTSV("date\tcash\n2025-01-01\t50\n"))
+    }
+
+    func testReadableTSVIntentionallyBlankValueAndWhitespaceDate() throws {
+        // Full-width row with blank value and later populated column is accepted with value == 0.
+        let header = "date\tvalue\tcash\taction\tamount"
+        let blankValueFullWidth = "\(header)\n2025-01-01\t\t\tDEPOSIT\t500\n"
+        let parsed = try XCTUnwrap(readableTSV(blankValueFullWidth))
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].value, 0)
+        XCTAssertEqual(parsed[0].action, .DEPOSIT)
+        XCTAssertEqual(parsed[0].amount, 500)
+
+        // Short row with blank value is rejected as truncated.
+        XCTAssertNil(readableTSV("\(header)\n2025-01-01\t\t\tDEPOSIT\n"))
+
+        // Full-width row with blank value and NO populated trailing columns is rejected.
+        XCTAssertNil(readableTSV("\(header)\n2025-01-01\t\t\t\t\n"))
+
+        // Whitespace-only and invisible zero-width-space dates are rejected, matching
+        // Foundation's CharacterSet.whitespacesAndNewlines trimming behavior.
+        XCTAssertNil(readableTSV("\(header)\n   \t100\t50\tHOLD\t\n"))
+        XCTAssertNil(readableTSV("\(header)\n\u{200B}\t100\t50\tHOLD\t\n"))
+        XCTAssertNil(readableTSV("\(header)\n \u{200B} \t100\t50\tHOLD\t\n"))
+        XCTAssertNil(
+            parseEntryRow(
+                "\u{200B}\t100\t50\tHOLD\t",
+                headers: header.components(separatedBy: "\t"),
+                rowIndex: 1
+            )
+        )
+    }
+
+    func testTSVFormulaRowsRoundTripPrecisionAndDeterministicJSON() throws {
+        var first = FundEntry(date: "2025-01-01", value: 1000.12345678, dividend: 4.71234567, expense: 1.5)
+        first.formulas = ["expense": "=3/2", "dividend": "=1.26+3.45234567"]
+        var second = FundEntry(date: "2025-01-08", value: 1010.5, cash: 250.25, notes: "plain note")
+        second.formulas = ["value": "=1000+10.5", "cash": "=500.5/2"]
+        let plain = FundEntry(date: "2025-01-15", value: 1020.00, notes: "line1\tcol2\nline2")
+
+        let tsv = buildTSV([first, second, plain])
+        XCTAssertTrue(tsv.contains("\"expense\":\"=3/2\""), "Slashes must not be escaped and keys must be sorted")
+        let parsed = try XCTUnwrap(readableTSV(tsv))
+        XCTAssertEqual(parsed.count, 3)
+        XCTAssertEqual(parsed[0].value, 1000.12345678, accuracy: 1e-8)
+        XCTAssertEqual(parsed[0].dividend ?? 0, 4.71234567, accuracy: 1e-8)
+        XCTAssertEqual(parsed[0].formulas, first.formulas)
+        XCTAssertEqual(parsed[1].formulas, second.formulas)
+        XCTAssertNil(parsed[2].formulas)
+        XCTAssertEqual(parsed[2].notes, "line1\tcol2\nline2")
+    }
+
+    func testTSVNegativeZeroAndExtremeCurrencyFormatting() throws {
+        let entries = [
+            FundEntry(date: "2025-01-01", value: -0.50, cash: -0.05, unrealized_pnl: -12.00, fee: -12.30),
+            FundEntry(date: "2025-01-02", value: -0.0, cash: -0.001, unrealized_pnl: 0.0, fee: 0.05),
+            FundEntry(date: "2025-01-03", value: 1_000_000_000_000_000.0, cash: 245.55000000000001),
+        ]
+
+        let row0 = serializeEntry(entries[0]).split(separator: "\t", omittingEmptySubsequences: false)
+        XCTAssertEqual(row0[1], "-0.50")
+        XCTAssertEqual(row0[2], "-0.05")
+        XCTAssertEqual(row0[18], "-12")
+        XCTAssertEqual(row0[20], "-12.30")
+
+        let row1 = serializeEntry(entries[1]).split(separator: "\t", omittingEmptySubsequences: false)
+        XCTAssertEqual(row1[1], "-0")
+        XCTAssertEqual(row1[2], "-0")
+        XCTAssertEqual(row1[18], "0")
+        XCTAssertEqual(row1[20], "0.05")
+
+        let row2 = serializeEntry(entries[2]).split(separator: "\t", omittingEmptySubsequences: false)
+        XCTAssertEqual(row2[1], "1000000000000000")
+        XCTAssertEqual(row2[2], "245.55")
+
+        // Direct old-vs-new byte assertions for signed zero, tiny negatives, and half-cent boundaries.
+        func legacyFmtCurrency(_ val: Double) -> String {
+            let rounded = (val * 100.0).rounded() / 100.0
+            return rounded == rounded.rounded(.down) ? String(format: "%.0f", rounded) : String(format: "%.2f", rounded)
+        }
+        let boundaryValues: [Double] = [
+            0.0,
+            -0.0,
+            0.001,
+            0.004,
+            0.0049,
+            -0.001,
+            -0.002,
+            -0.003,
+            -0.004,
+            -0.0049,
+            -Double.leastNonzeroMagnitude,
+            0.005,
+            -0.005,
+            0.015,
+            -0.015,
+            0.025,
+            -0.025,
+            0.995,
+            -0.995,
+            1.005,
+            -1.005,
+            2.675,
+            -2.675,
+            99.995,
+            -99.995,
+            245.55000000000001,
+            -245.55000000000001,
+            -0.50,
+            -0.05,
+            -12.00,
+            -12.30,
+            1_000_000_000_000_000.0,
+            -1_000_000_000_000_000.0,
+        ]
+        for value in boundaryValues {
+            let serialized = serializeEntry(FundEntry(date: "2025-01-01", value: value))
+            let fields = serialized.split(separator: "\t", omittingEmptySubsequences: false)
+            let actual = String(fields[1])
+            let expected = legacyFmtCurrency(value)
+            XCTAssertEqual(
+                Array(actual.utf8),
+                Array(expected.utf8),
+                "Byte mismatch for value \(value): got '\(actual)', expected '\(expected)'"
+            )
+        }
+
+        let tsv = buildTSV(entries)
+        let parsed = try XCTUnwrap(readableTSV(tsv))
+        XCTAssertEqual(parsed.count, 3)
+        XCTAssertEqual(parsed[0].value, -0.50, accuracy: 1e-6)
+        XCTAssertEqual(parsed[0].cash ?? 0, -0.05, accuracy: 1e-6)
+        XCTAssertEqual(parsed[0].unrealized_pnl ?? 0, -12.0, accuracy: 1e-6)
+        XCTAssertEqual(parsed[0].fee ?? 0, -12.30, accuracy: 1e-6)
+        XCTAssertEqual(parsed[1].value, 0)
+        XCTAssertEqual(parsed[1].cash, 0)
+        XCTAssertEqual(parsed[2].value, 1_000_000_000_000_000.0, accuracy: 1.0)
+        XCTAssertEqual(parsed[2].cash ?? 0, 245.55, accuracy: 1e-6)
+    }
+
+    func testTSVPerformanceBuildAndParseMultiThousandRows() throws {
+        let rowCount = 3000
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(rowCount)
+        for i in 0..<rowCount {
+            let year = 2018 + (i / 365)
+            let dayOfYear = i % 365
+            let month = (dayOfYear / 30) + 1
+            let day = (dayOfYear % 30) + 1
+            let date = String(format: "%04d-%02d-%02d", year, min(month, 12), min(day, 28))
+            var entry = FundEntry(
+                date: date,
+                value: 10_000.0 + Double(i) * 1.37,
+                cash: 2_500.25 + Double(i % 100) * 0.15,
+                action: i.isMultiple(of: 3) ? .BUY : .HOLD,
+                amount: i.isMultiple(of: 3) ? 150.50 : nil,
+                shares: i.isMultiple(of: 3) ? 0.00251234 : nil,
+                price: i.isMultiple(of: 3) ? 60_123.45 : nil,
+                fund_size: 12_500.0 + Double(i) * 1.5,
+                notes: i.isMultiple(of: 50) ? "note\twith\nbreaks" : "regular note"
+            )
+            if i.isMultiple(of: 25) {
+                entry.formulas = ["value": "=10000+\(i)*1.37"]
+            }
+            entries.append(entry)
+        }
+        let sortedEntries = sortedChronologically(entries)
+        let tsv = buildTSV(sortedEntries)
+        XCTAssertEqual(try XCTUnwrap(readableTSV(tsv)).count, rowCount)
+
+        measure {
+            let built = buildTSV(sortedEntries)
+            let parsed = readableTSV(built)
+            XCTAssertEqual(parsed?.count, rowCount)
+        }
     }
 
     // MARK: - JSON Config Round-Trip
