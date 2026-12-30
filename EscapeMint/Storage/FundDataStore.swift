@@ -99,6 +99,15 @@ final class FundDataStore {
     /// (`updateConfig`, `setFundStatus`, `deleteFund`). Prevents a rename
     /// from starting while a metadata mutation for the same fund is awaiting disk.
     private var activeMetadataMutations: [String: Int] = [:]
+    /// Fund IDs with an in-flight `deleteFund(id:)` awaiting persisted removal.
+    /// Same-ID mutators and write-through fallbacks check this tombstone so they
+    /// cannot mutate or recreate a fund while its disk deletion is in flight.
+    private var deletingFundIds: Set<String> = []
+
+    /// True while `deleteFund(id:)` is awaiting persisted removal for `fundId`.
+    func isDeleting(fundId: String) -> Bool {
+        deletingFundIds.contains(fundId)
+    }
 
     private func hasActiveMetadataMutation(fundId: String) -> Bool {
         activeMetadataMutations[fundId, default: 0] > 0
@@ -1214,6 +1223,7 @@ final class FundDataStore {
             }
         }
         reserved.formUnion(pendingFundIds.map { $0.lowercased() })
+        reserved.formUnion(deletingFundIds.map { $0.lowercased() })
         for id in ids where !reserved.insert(id.lowercased()).inserted {
             return "A fund named \(id) already exists or is waiting to sync."
         }
@@ -1510,8 +1520,17 @@ final class FundDataStore {
             lastDiskWriteError = "Wait for the fund rename to finish before deleting this fund."
             return false
         }
+        if isDeleting(fundId: id) {
+            return false
+        }
+        deletingFundIds.insert(id)
+        defer { deletingFundIds.remove(id) }
         beginMetadataMutation(for: id)
         defer { endMetadataMutation(for: id) }
+        // Advance the per-fund config mutation token before suspending on disk so any
+        // already-in-flight `updateConfig` or `setFundStatus` whose storage call returns
+        // missing/false after deletion cannot fall back to `writeFund` and resurrect `id`.
+        _ = reserveConfigMutationToken(for: id)
         beginPersistenceBarrier()
         do {
             try await store.deleteFund(id: id)
@@ -1592,6 +1611,7 @@ final class FundDataStore {
     @discardableResult
     func appendEntries(writes: [(fundId: String, entry: FundEntry)]) async -> Bool {
         guard !writes.isEmpty else { return true }
+        guard !writes.contains(where: { isDeleting(fundId: $0.fundId) }) else { return false }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         var snapshot = funds
@@ -1646,6 +1666,7 @@ final class FundDataStore {
     /// Replace entries across one or more funds in one storage batch, one iCloud write
     /// marker, and one portfolio recompute pass.
     func replaceEntries(writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async {
+        guard !writes.contains(where: { isDeleting(fundId: $0.fundId) }) else { return }
         var resolvedWrites: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)] = []
         resolvedWrites.reserveCapacity(writes.count)
         for write in writes {
@@ -1746,7 +1767,7 @@ final class FundDataStore {
     /// Synchronous (no suspension) so the identity check and mutation can't interleave with a reload.
     /// Compare the entire saved entry because the UI id omits changes to notes, dividends and other fields.
     private func resolvedEntries(fundId: String, original: FundEntry, index: Int, mutate: ((inout FundEntry) -> Void)?) -> [FundEntry]? {
-        guard let fund = funds.first(where: { $0.id == fundId }) else { return nil }
+        guard !isDeleting(fundId: fundId), let fund = funds.first(where: { $0.id == fundId }) else { return nil }
         var entries = fund.entries
         let target: Int
         if entries.indices.contains(index), entries[index] == original {
@@ -1767,12 +1788,13 @@ final class FundDataStore {
             lastDiskWriteError = "Wait for the fund rename to finish before saving changes."
             return false
         }
-        guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
+        guard !isDeleting(fundId: fundId),
+              let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
         beginMetadataMutation(for: fundId)
         defer { endMetadataMutation(for: fundId) }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
-        _ = reserveConfigMutationToken(for: fundId)
+        let mutationToken = reserveConfigMutationToken(for: fundId)
         let oldIdentity = AuditFundIdentity(funds[idx])
         funds[idx].config = config
         bumpFundVersion(fundId)
@@ -1792,9 +1814,12 @@ final class FundDataStore {
                 ICloudSyncMonitor.shared.markLocalWrite()
                 wroteSuccessfully = true
             } else {
-                // Re-read after the suspension: a concurrent delete must not be
-                // recreated, while a concurrent edit should be materialized whole.
-                if let committedFund = funds.first(where: { $0.id == fundId }) {
+                // Re-read after the suspension: a concurrent delete (including one still
+                // awaiting disk removal) or newer config/status mutation must not recreate
+                // a deleted fund or overwrite a newer edit.
+                if !isDeleting(fundId: fundId),
+                   latestConfigMutationToken[fundId] == mutationToken,
+                   let committedFund = funds.first(where: { $0.id == fundId }) {
                     try await store.writeFund(committedFund)
                     ICloudSyncMonitor.shared.markLocalWrite()
                     wroteSuccessfully = true
@@ -1824,7 +1849,8 @@ final class FundDataStore {
             lastDiskWriteError = "Wait for the fund rename to finish before changing its status."
             return false
         }
-        guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
+        guard !isDeleting(fundId: fundId),
+              let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
         if let expected, (currentFund.config.status ?? .active) != expected {
             return false
         }
@@ -1850,7 +1876,8 @@ final class FundDataStore {
             case .missing:
                 // Re-read after the suspension: a concurrent delete must not be
                 // recreated, and a newer local edit must not be overwritten.
-                guard latestConfigMutationToken[fundId] == mutationToken,
+                guard !isDeleting(fundId: fundId),
+                      latestConfigMutationToken[fundId] == mutationToken,
                       var committedFund = funds.first(where: { $0.id == fundId }) else {
                     return false
                 }
@@ -1869,7 +1896,8 @@ final class FundDataStore {
         switch result {
         case .updated(let committedConfig):
             ICloudSyncMonitor.shared.markLocalWrite()
-            guard let idx = funds.firstIndex(where: { $0.id == fundId }),
+            guard !isDeleting(fundId: fundId),
+                  let idx = funds.firstIndex(where: { $0.id == fundId }),
                   latestConfigMutationToken[fundId] == mutationToken else {
                 // A newer mutation superseded this fund while persistence was in flight;
                 // preserve the newer in-memory config and status instead of overwriting it.
@@ -1895,7 +1923,8 @@ final class FundDataStore {
         case .statusMismatch(let currentConfig):
             // Disk status no longer matched `expected`; reconcile memory with the latest
             // on-disk config only if no newer local mutation has occurred for this fund.
-            if let idx = funds.firstIndex(where: { $0.id == fundId }),
+            if !isDeleting(fundId: fundId),
+               let idx = funds.firstIndex(where: { $0.id == fundId }),
                latestConfigMutationToken[fundId] == mutationToken,
                funds[idx].config != currentConfig {
                 let generation = beginMutation()
@@ -1924,7 +1953,7 @@ final class FundDataStore {
         fundId: String,
         operation: (FundData) async -> (success: Bool, message: String)
     ) async -> (success: Bool, message: String) {
-        guard let fund = fund(byId: fundId) else {
+        guard !isDeleting(fundId: fundId), let fund = fund(byId: fundId) else {
             return (false, "Fund not found")
         }
         let backupDir: URL
