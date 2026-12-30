@@ -10,8 +10,46 @@ final class StoreSideEffects {
     static let shared = StoreSideEffects()
 
     private var sideEffectTask: Task<Void, Never>?
+    private let debounceDuration: Duration
+    private let precomputeCharts: @MainActor ([FundData], [String: Int]) -> Void
+    private let isLockedProvider: @MainActor () -> Bool
+    private let reconcileNotifications: @MainActor (Bool) async -> Void
+    private let reconcileSpotlight: @Sendable ([FundData], Bool) async -> Void
+    private let updateWidgetSnapshot: (@MainActor (Bool) -> Void)?
 
-    private init() {}
+    #if os(iOS)
+    private static let defaultWidgetSnapshotUpdater: (@MainActor (Bool) -> Void)? = { isLocked in
+        WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: isLocked)
+    }
+    #else
+    // Widget extension is iOS-only. On macOS, touching the iOS-style
+    // (`group.*`) App Group container triggers the macOS 15 Sequoia
+    // "would like to access data from other apps" TCC prompt for no
+    // benefit, since nothing on macOS reads the snapshot.
+    private static let defaultWidgetSnapshotUpdater: (@MainActor (Bool) -> Void)? = nil
+    #endif
+
+    init(
+        debounceDuration: Duration = .seconds(2),
+        precomputeCharts: @escaping @MainActor ([FundData], [String: Int]) -> Void = { funds, versions in
+            ChartCache.shared.precomputeFundCharts(funds, versions: versions)
+        },
+        isLockedProvider: @escaping @MainActor () -> Bool = { AuthManager.shared.isEnabled },
+        reconcileNotifications: @escaping @MainActor (Bool) async -> Void = { isLocked in
+            await DCANotificationManager.shared.reconcile(locked: isLocked)
+        },
+        reconcileSpotlight: @escaping @Sendable ([FundData], Bool) async -> Void = { funds, isLocked in
+            await SpotlightIndexer.shared.reconcileAsync(funds: funds, locked: isLocked)
+        },
+        updateWidgetSnapshot: (@MainActor (Bool) -> Void)? = StoreSideEffects.defaultWidgetSnapshotUpdater
+    ) {
+        self.debounceDuration = debounceDuration
+        self.precomputeCharts = precomputeCharts
+        self.isLockedProvider = isLockedProvider
+        self.reconcileNotifications = reconcileNotifications
+        self.reconcileSpotlight = reconcileSpotlight
+        self.updateWidgetSnapshot = updateWidgetSnapshot
+    }
 
     /// React to a recompute: kick off chart precompute immediately and (re)arm the
     /// 2s-debounced services fan-out, cancelling any in-flight debounce. Mirrors the
@@ -20,31 +58,29 @@ final class StoreSideEffects {
         let funds = context.funds
 
         // Pre-compute chart data in background so fund detail pages load instantly.
-        ChartCache.shared.precomputeFundCharts(funds, versions: context.fundVersions)
+        precomputeCharts(funds, context.fundVersions)
 
         // Debounce expensive side effects (notifications, Spotlight, widget) so rapid
         // recomputes during progressive load don't trigger them repeatedly.
         sideEffectTask?.cancel()
         sideEffectTask = Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: debounceDuration)
             guard !Task.isCancelled else { return }
             // Read the lock from the in-process AuthManager (not the App Group flag) to
-            // avoid the macOS App Group TCC prompt. Run Spotlight item construction off
-            // MainActor on a serial worker so reconciliations apply in order without
-            // stalling UI interactions.
-            let isLocked = AuthManager.shared.isEnabled
-            await DCANotificationManager.shared.reconcile(locked: isLocked)
-            guard !Task.isCancelled else { return }
-            await SpotlightIndexer.shared.reconcileAsync(funds: funds, locked: isLocked)
-            guard !Task.isCancelled else { return }
-            // Widget extension is iOS-only. On macOS, touching the iOS-style
-            // (`group.*`) App Group container triggers the macOS 15 Sequoia
-            // "would like to access data from other apps" TCC prompt for no
-            // benefit, since nothing on macOS reads the snapshot.
-            #if os(iOS)
-            WidgetDataProvider.shared.updateSnapshot(externalAccessIsLocked: AuthManager.shared.isEnabled)
-            #endif
+            // avoid the macOS App Group TCC prompt. Launch notification reconciliation,
+            // Spotlight indexing, and iOS widget snapshots concurrently so a slow
+            // notification IPC batch never blocks downstream side effects.
+            let isLocked = isLockedProvider()
+            async let notifications: Void = reconcileNotifications(isLocked)
+            async let spotlight: Void = reconcileSpotlight(funds, isLocked)
+            updateWidgetSnapshot?(isLocked)
+            _ = await (notifications, spotlight)
         }
+    }
+
+    /// Awaits completion of any currently scheduled post-recompute side-effect task.
+    func waitForPendingSideEffects() async {
+        await sideEffectTask?.value
     }
 
     /// React to dismissed (snoozed) alert changes: update the macOS Dock badge and
