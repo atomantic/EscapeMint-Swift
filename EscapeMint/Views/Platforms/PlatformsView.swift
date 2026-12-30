@@ -590,7 +590,11 @@ struct MacPlatformCardButton<Label: View>: View {
     @ViewBuilder
     var body: some View {
         let button = Button(action: action, label: label)
-            .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
+            .buttonStyle(.accessiblePlain(
+                enforceMinTarget: false,
+                focusRingCornerRadius: 12,
+                isExternallyFocused: focus.wrappedValue == name
+            ))
 
         if NSApplication.shared.isFullKeyboardAccessEnabled {
             button.focused(focus, equals: name)

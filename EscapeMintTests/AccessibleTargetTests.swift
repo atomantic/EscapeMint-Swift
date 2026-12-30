@@ -99,7 +99,48 @@ final class AccessibleTargetTests: XCTestCase {
         )
         XCTAssertFalse(cardBody.enforceMinTarget)
         XCTAssertEqual(cardBody.focusRingCornerRadius, 12)
+        XCTAssertFalse(cardStyle.isExternallyFocused)
+        XCTAssertFalse(cardBody.isExternallyFocused)
+
+        let outerFocused = AccessiblePlainButtonStyle.accessiblePlain(isExternallyFocused: true)
+        XCTAssertTrue(outerFocused.isExternallyFocused)
     }
+
+    #if os(macOS)
+    @MainActor
+    func testAccessiblePlainButtonStyleExternalFocusRendersRingOnlyWhileEnabled() throws {
+        // Render the actual production style body, not an approximation of
+        // its focus expression. Only the external focus flag changes between
+        // each pair; enabled cards must draw something and disabled cards
+        // must remain pixel-identical.
+        func pixels(focused: Bool, disabled: Bool) throws -> Data {
+            let view = AccessiblePlainButtonStyle.BodyView(
+                label: Text("Card").foregroundStyle(Color.white).frame(width: 120, height: 60),
+                isPressed: false,
+                alignment: .center,
+                enforceMinTarget: false,
+                focusRingCornerRadius: 12,
+                isExternallyFocused: focused
+            )
+            .disabled(disabled)
+            .background(Color.black)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+
+        let unfocused = try pixels(focused: false, disabled: false)
+        let focused = try pixels(focused: true, disabled: false)
+        XCTAssertEqual(focused.count, unfocused.count)
+        XCTAssertNotEqual(focused, unfocused, "The actual styled focus ring must change the rendered pixels")
+        XCTAssertEqual(
+            try pixels(focused: true, disabled: true),
+            try pixels(focused: false, disabled: true),
+            "Disabled card must not draw a focus ring"
+        )
+    }
+    #endif
 
     func testAccessiblePlainButtonStyleUsesPropagatedFocusEnvironmentWithoutSuppressingNativeFocus() throws {
         let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
@@ -851,6 +892,7 @@ private final class PlatformFocusHarnessController {
     var isRenameFieldFocused = false
     var focusedPlatformCard: String? = nil
     var labelIsFocused: [String: Bool] = [:]
+    var ringOpacity: [String: Double] = [:]
     var activatedCards: [String] = []
 }
 
@@ -914,6 +956,9 @@ private struct PlatformFocusHarnessView: View {
         } label: {
             FocusEnvironmentProbeView(id: name, controller: controller)
         }
+        .onPreferenceChange(AccessiblePlainFocusRingOpacityKey.self) { opacity in
+            controller.ringOpacity[name] = opacity
+        }
     }
 }
 
@@ -968,61 +1013,109 @@ extension AccessibleTargetTests {
         )
 
         // 2. Exit rename and restore focus to the outer platform card binding.
+        // With no full keyboard access, the explicit focus surface is outside
+        // the native Button label. SwiftUI reports isFocused=false inside the
+        // label even when the outer interaction focus is genuinely active.
+        // Observe the actual style's rendered ring target instead of assuming
+        // that a nested environment value represents the outer focus state.
         controller.focusReturnPlatform = "robinhood"
         controller.editingPlatform = nil
         XCTAssertTrue(
+            pumpRunLoopUntil { controller.focusedPlatformCard == "robinhood" },
+            "Expected the actual outer focus binding to restore to Robinhood"
+        )
+        XCTAssertTrue(
             pumpRunLoopUntil {
-                controller.focusedPlatformCard == "robinhood"
-                    && controller.labelIsFocused["robinhood"] == true
+                controller.ringOpacity["robinhood"] == 1
+                    && controller.ringOpacity["coinbase"] == 0
             },
-            "Expected focus restoration to keep focusedPlatformCard bound and propagate @Environment(\\.isFocused) into the styled button " +
+            "Expected focus restoration to keep focusedPlatformCard bound and display the actual styled focus ring " +
             "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
-            "labelIsFocused=\(controller.labelIsFocused), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused), " +
             "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
         )
         XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
-        XCTAssertEqual(controller.labelIsFocused["robinhood"], true)
-        XCTAssertEqual(controller.labelIsFocused["coinbase"], false)
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 1)
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 0)
 
         // 3. Advance keyboard navigation to the next plain-styled card button via Tab key event.
         window.recalculateKeyViewLoop()
         sendKeyStroke(to: window, characters: "\t", keyCode: 48)
         XCTAssertTrue(
+            pumpRunLoopUntil { controller.focusedPlatformCard == "coinbase" },
+            "Expected one native Tab to move outer focus to Coinbase"
+        )
+        XCTAssertTrue(
             pumpRunLoopUntil {
-                controller.focusedPlatformCard == "coinbase"
-                    && controller.labelIsFocused["coinbase"] == true
-                    && controller.labelIsFocused["robinhood"] == false
+                controller.ringOpacity["coinbase"] == 1
+                    && controller.ringOpacity["robinhood"] == 0
             },
-            "Expected keyboard navigation to move outer focus binding and propagated @Environment(\\.isFocused) to the next card " +
+            "Expected keyboard navigation to move outer focus binding and the actual styled focus ring to the next card " +
             "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
-            "labelIsFocused=\(controller.labelIsFocused), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused), " +
             "fullKeyboardAccess=\(NSApplication.shared.isFullKeyboardAccessEnabled))"
         )
         XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
-        XCTAssertEqual(controller.labelIsFocused["coinbase"], true)
-        XCTAssertEqual(controller.labelIsFocused["robinhood"], false)
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 1)
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 0)
 
         // Native keyboard activation must reach the same button action once.
         // The focus surface must not swallow Space or double-activate.
-        sendKeyStroke(to: window, characters: " ", keyCode: 49)
+        let nativeFocus = NSApplication.shared.isFullKeyboardAccessEnabled
+        if nativeFocus {
+            sendKeyStroke(to: window, characters: " ", keyCode: 49)
+        } else {
+            // The explicit interaction surface consumes all phases and owns
+            // activation on release; repeated keyDown must never activate.
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyDown])
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyDown], isRepeat: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertTrue(controller.activatedCards.isEmpty, "Space down/repeat must not activate")
+            sendKeyStroke(to: window, characters: " ", keyCode: 49, types: [.keyUp])
+        }
         XCTAssertTrue(
             pumpRunLoopUntil { controller.activatedCards == ["coinbase"] },
-            "Expected one keyboard activation on the focused platform card"
+            "Expected one Space keyboard activation on the focused platform card"
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         XCTAssertEqual(controller.activatedCards, ["coinbase"])
+
+        if !nativeFocus {
+            // Return is an explicit shortcut on the fallback surface. Under
+            // full keyboard access the native Button keeps AppKit's own semantics.
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyDown])
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyDown], isRepeat: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.activatedCards, ["coinbase"], "Return down/repeat must not activate")
+            sendKeyStroke(to: window, characters: "\r", keyCode: 36, types: [.keyUp])
+            XCTAssertTrue(
+                pumpRunLoopUntil { controller.activatedCards == ["coinbase", "coinbase"] },
+                "Expected precisely one Return activation on release"
+            )
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.activatedCards, ["coinbase", "coinbase"])
+        }
 
         // A single Shift-Tab must return to the previous card, not to a second
         // focus target attached to the same button.
         sendKeyStroke(to: window, characters: "\u{19}", keyCode: 48, modifiers: [.shift], ignoringModifiers: "\t")
         XCTAssertTrue(
-            pumpRunLoopUntil {
-                controller.focusedPlatformCard == "robinhood"
-                    && controller.labelIsFocused["robinhood"] == true
-                    && controller.labelIsFocused["coinbase"] == false
-            },
-            "Expected one Shift-Tab to return to the previous platform card"
+            pumpRunLoopUntil { controller.focusedPlatformCard == "robinhood" },
+            "Expected one native Shift-Tab to return outer focus to Robinhood" +
+            " (focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)))"
         )
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.ringOpacity["robinhood"] == 1
+                    && controller.ringOpacity["coinbase"] == 0
+            },
+            "Expected the focus ring to move back with native Shift-Tab " +
+            "(focusedPlatformCard=\(String(describing: controller.focusedPlatformCard)), " +
+            "ringOpacity=\(controller.ringOpacity), labelIsFocused=\(controller.labelIsFocused))"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "robinhood")
+        XCTAssertEqual(controller.ringOpacity["robinhood"], 1)
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 0)
     }
 
     @MainActor
@@ -1031,9 +1124,11 @@ extension AccessibleTargetTests {
         characters: String,
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags = [],
-        ignoringModifiers: String? = nil
+        ignoringModifiers: String? = nil,
+        types: [NSEvent.EventType] = [.keyDown, .keyUp],
+        isRepeat: Bool = false
     ) {
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
+        for type in types {
             guard let event = NSEvent.keyEvent(
                 with: type,
                 location: .zero,
@@ -1043,7 +1138,7 @@ extension AccessibleTargetTests {
                 context: nil,
                 characters: characters,
                 charactersIgnoringModifiers: ignoringModifiers ?? characters,
-                isARepeat: false,
+                isARepeat: isRepeat,
                 keyCode: keyCode
             ) else {
                 XCTFail("Could not create native keyboard event")
