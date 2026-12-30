@@ -1344,4 +1344,134 @@ final class DCANotificationSchedulingTests: XCTestCase {
                        "Cancelled task must not admit any notification add operations")
         XCTAssertTrue(center.addedRequests.isEmpty)
     }
+
+    /// Independent `checkAuthorization()` returning `.denied` while an add batch is
+    /// blocked in flight must invalidate the stale generation, stop admitting later
+    /// waves, drain in-flight adds, clear `center`, and leave pending identifiers and
+    /// `scheduledReminderCount` empty.
+    func testCheckAuthorizationDeniedWhileAddInFlightClearsCenterAndPreventsRepublish() async {
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { _ in
+            await gate.enter()
+        }
+
+        let funds = (0..<8).map { index in
+            fund(platform: "coinbase", ticker: "FUND\(index)", type: .crypto, intervalDays: 7,
+                 lastEntryDate: "2020-01-01")
+        }
+        let defaults = makeScratchDefaults()
+        defaults.set(true, forKey: AppStorageKeys.dcaNotifications)
+        let manager = DCANotificationManager(
+            center: center,
+            isEnabled: true,
+            fundsProvider: { funds },
+            defaults: defaults
+        )
+
+        let staleTask = Task { await manager.rescheduleAll() }
+        await gate.waitUntilEntered(count: DCANotificationManager.maxConcurrentAddOperations)
+
+        // Revoke authorization independently while the first wave is blocked in center.add.
+        center.authorizationStatusValue = .denied
+        let authCheckTask = Task { await manager.checkAuthorization() }
+        while manager.isEnabled {
+            await Task.yield()
+        }
+
+        await gate.release()
+        await staleTask.value
+        await authCheckTask.value
+
+        XCTAssertFalse(manager.isAuthorized)
+        XCTAssertEqual(manager.authorizationStatus, .denied)
+        XCTAssertFalse(manager.isEnabled)
+        XCTAssertFalse(defaults.bool(forKey: AppStorageKeys.dcaNotifications))
+        XCTAssertTrue(manager.scheduledIdentifiers.isEmpty,
+                      "Stale add completion must not republish scheduledIdentifiers after denied checkAuthorization")
+        XCTAssertEqual(manager.scheduledReminderCount, 0,
+                       "Stale add completion must not republish scheduledReminderCount after denied checkAuthorization")
+        XCTAssertTrue(center.addedRequests.isEmpty,
+                      "Fake center must be empty after denied checkAuthorization drains blocked adds")
+        XCTAssertLessThanOrEqual(center.addCallCount, DCANotificationManager.maxConcurrentAddOperations,
+                                 "Denied checkAuthorization must stop admitting subsequent waves")
+    }
+
+    /// When `rescheduleAll` supersedes an in-flight incremental `reconcile` (which already
+    /// removed B and modified A) and the newer `rescheduleAll` is cancelled before
+    /// rebuilding, `appliedSchedule` must remain invalidated so a subsequent `reconcile`
+    /// restoring the original A+B state repairs actual pending requests in `center`.
+    func testCancelledRescheduleAllSupersedingIncrementalMutationRepairsRestoredSchedule() async throws {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let gate = AsyncGate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        // Seed initial A + B schedule.
+        await manager.reconcile(now: now)
+        let origBTC = try XCTUnwrap(center.addedRequests.first { $0.identifier == "dca-coinbase-BTC" })
+        let origETH = try XCTUnwrap(center.addedRequests.first { $0.identifier == "dca-coinbase-ETH" })
+        let origBTCComponents = try XCTUnwrap(origBTC.trigger as? UNCalendarNotificationTrigger).dateComponents
+        let origETHComponents = try XCTUnwrap(origETH.trigger as? UNCalendarNotificationTrigger).dateComponents
+
+        // Start incremental reconcile: remove B (ETH) immediately, suspend while adding modified A (BTC).
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+        box.funds[0].entries[0].date = date2
+        box.funds[1].config.status = .closed
+        let incrementalTask = Task { await manager.reconcile(now: now) }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(center.removedIdentifiers, [["dca-coinbase-ETH"]],
+                       "Incremental reconcile must have already removed B from center")
+
+        // Supersede with a full rescheduleAll, then cancel the successor before it rebuilds.
+        center.onAdd = nil
+        let cancelledRescheduleTask = Task { await manager.rescheduleAll(now: now) }
+        await Task.yield()
+        cancelledRescheduleTask.cancel()
+
+        await gate.release()
+        await incrementalTask.value
+        await cancelledRescheduleTask.value
+
+        // Center now has dirty state (B removed, A modified).
+        XCTAssertEqual(center.addedRequests.map(\.identifier), ["dca-coinbase-BTC"])
+
+        // Restore original A + B desired state; reconcile must not skip repair.
+        box.funds[0].entries[0].date = date1
+        box.funds[1].config.status = .active
+        await manager.reconcile(now: now)
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+        XCTAssertEqual(Set(center.addedRequests.map(\.identifier)),
+                       ["dca-coinbase-BTC", "dca-coinbase-ETH"],
+                       "Restoring original A+B after cancelled superseding rescheduleAll must repair center")
+
+        let repairedBTC = try XCTUnwrap(center.addedRequests.first { $0.identifier == "dca-coinbase-BTC" })
+        let repairedETH = try XCTUnwrap(center.addedRequests.first { $0.identifier == "dca-coinbase-ETH" })
+        XCTAssertEqual(repairedBTC.content.title, "DCA Reminder: BTC")
+        XCTAssertEqual(repairedBTC.content.body, "Time to review your BTC position on Coinbase")
+        XCTAssertEqual(try XCTUnwrap(repairedBTC.trigger as? UNCalendarNotificationTrigger).dateComponents,
+                       origBTCComponents,
+                       "BTC trigger must be restored to original fire date, not left at modified date")
+        XCTAssertEqual(repairedETH.content.title, "DCA Reminder: ETH")
+        XCTAssertEqual(repairedETH.content.body, "Time to review your ETH position on Coinbase")
+        XCTAssertEqual(try XCTUnwrap(repairedETH.trigger as? UNCalendarNotificationTrigger).dateComponents,
+                       origETHComponents,
+                       "ETH reminder must be re-added with its original fire date")
+    }
 }

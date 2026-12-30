@@ -282,19 +282,23 @@ final class DCANotificationManager {
                 isEnabled = false
                 defaults.set(false, forKey: AppStorageKeys.dcaNotifications)
             }
-            if let activeAddTask {
-                activeAddTask.cancel()
-                needsPostDrainClear = true
+            cancelAll()
+            let generation = rescheduleGeneration
+            await drainActiveAddTask()
+            guard generation == rescheduleGeneration, !isAuthorized else { return }
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
             }
-            pendingIdentifiers = []
-            appliedSchedule = nil
-            appliedScheduleDay = nil
-            scheduledReminderCount = 0
             return
         }
         guard refreshPendingCount else { return }
         if isEnabled {
             let ids = await center.pendingNotificationRequestIdentifiers()
+            guard isEnabled, isAuthorized else {
+                scheduledReminderCount = 0
+                return
+            }
             scheduledReminderCount = ids.filter { $0.hasPrefix("dca-") }.count
         } else {
             scheduledReminderCount = 0
@@ -416,6 +420,11 @@ final class DCANotificationManager {
         rescheduleGeneration &+= 1
         let generation = rescheduleGeneration
         activeAddTask?.cancel()
+        // Invalidate the cached schedule before awaiting any superseded in-flight
+        // mutation so a cancelled successor can never leave dirty external state
+        // falsely marked clean for the next incremental reconcile.
+        appliedSchedule = nil
+        appliedScheduleDay = nil
 
         let isLocked = locked ?? isBiometricLockEnabled()
         if isLocked {
@@ -424,6 +433,13 @@ final class DCANotificationManager {
 
         await drainActiveAddTask()
         guard generation == rescheduleGeneration else { return }
+        if Task.isCancelled {
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
+            }
+            return
+        }
 
         guard isEnabled else {
             if needsPostDrainClear {
@@ -444,7 +460,13 @@ final class DCANotificationManager {
             return
         }
 
-        guard !Task.isCancelled else { return }
+        if Task.isCancelled {
+            if needsPostDrainClear {
+                needsPostDrainClear = false
+                center.removeAllPendingNotificationRequests()
+            }
+            return
+        }
 
         needsPostDrainClear = false
         clearPendingState()
@@ -456,7 +478,7 @@ final class DCANotificationManager {
             successLogVerb: "Scheduled"
         )
 
-        guard generation == rescheduleGeneration else { return }
+        guard generation == rescheduleGeneration, !Task.isCancelled else { return }
         var identifiers: [String] = []
         var applied: [String: ScheduledReminder] = [:]
         identifiers.reserveCapacity(succeededIds.count)
@@ -519,6 +541,12 @@ final class DCANotificationManager {
         let removedIds = previous.keys.filter { desiredMap[$0] == nil }.sorted()
         var nextApplied = previous
 
+        // Invalidate the cached schedule before mutating `center` so an
+        // interrupted or superseded incremental update can never leave
+        // `appliedSchedule` falsely claiming the pre-mutation state is clean.
+        appliedSchedule = nil
+        appliedScheduleDay = nil
+
         if !removedIds.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: removedIds)
             for id in removedIds {
@@ -533,7 +561,7 @@ final class DCANotificationManager {
             successLogVerb: "Updated"
         )
 
-        guard generation == rescheduleGeneration else { return }
+        guard generation == rescheduleGeneration, !Task.isCancelled else { return }
         for entry in entriesToAdd {
             if succeededIds.contains(entry.identifier) {
                 nextApplied[entry.identifier] = entry
