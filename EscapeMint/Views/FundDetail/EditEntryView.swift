@@ -131,16 +131,7 @@ struct EditEntryView: View {
 
     @ViewBuilder
     private var tradingForm: some View {
-        tradingEntryFormSections(
-            features: model.features, existingEntries: existingEntries, dollarDecimals: model.dd,
-            showOptionalChevron: true,
-            date: $model.date, action: $model.action, value: $model.equity, amount: $model.amount,
-            shares: $model.shares, price: $model.price, dividend: $model.dividend,
-            marginAvailable: $model.marginAvailable, marginBorrowed: $model.marginBorrowed,
-            notes: $model.notes, showOptional: $showOptional,
-            afterDividend: { NumericFieldRow(label: "Fee ($)", text: $model.fee, sign: "-") },
-            afterMargin: { NumericFieldRow(label: "Fund Size ($)", text: $model.fundSizeText) }
-        )
+        TradingEntryFormSection(model: model, showOptional: $showOptional)
         if !model.deposit.isEmpty || !model.withdrawal.isEmpty {
             Section("Cash movements in notes") {
                 if !model.deposit.isEmpty {

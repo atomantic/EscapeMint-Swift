@@ -295,6 +295,7 @@ final class BackupRoundTripTests: XCTestCase {
             ("cr-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\r2025-01-02","value":100}]}]}"#),
             ("crlf-in-date", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01\r\n2025-01-02","value":100}]}]}"#),
             ("overflow-value", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01","value":1e307}]}]}"#),
+            ("formula-overflow-value", #"{"funds":[{"id":"real-btc","platform":"real","ticker":"btc","config":{},"entries":[{"date":"2025-01-01","value":1e301,"formulas":{"value":"1e301"}}]}]}"#),
         ]
 
         for sample in invalidPayloads {
