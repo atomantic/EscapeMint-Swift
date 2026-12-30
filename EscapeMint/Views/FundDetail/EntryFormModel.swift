@@ -57,14 +57,40 @@ final class EntryFormModel {
         return [seededAction] + Self.derivativesActions
     }
 
+    /// Required Futures input fields tracked for two-tier validation presentation.
+    enum DerivativesRequiredField: Hashable, Sendable {
+        case contracts
+        case price
+        case amount
+        case fee
+    }
+
     /// Pre-action equity (trading funds) or pre-action cash balance (cash funds).
     var equity: String = ""
     /// Unsigned trade/cash amount in trading & Guided cash layouts; signed (`+` deposit, `-` withdraw)
     /// in Quick & Edit cash layouts; signed for derivatives `FUNDING`/`INTEREST`/`REBATE`.
-    var amount: String = ""
+    var amount: String = "" {
+        didSet {
+            if amount != oldValue {
+                recordDerivativesFieldInteraction(.amount)
+            }
+        }
+    }
     var shares: String = ""
-    var contracts: String = ""
-    var price: String = ""
+    var contracts: String = "" {
+        didSet {
+            if contracts != oldValue {
+                recordDerivativesFieldInteraction(.contracts)
+            }
+        }
+    }
+    var price: String = "" {
+        didSet {
+            if price != oldValue {
+                recordDerivativesFieldInteraction(.price)
+            }
+        }
+    }
 
     /// Guided Step 1 shares-price input.
     var sharesForDca: String = ""
@@ -84,7 +110,13 @@ final class EntryFormModel {
     /// Optional fields shared across Guided, Quick, and Edit flows.
     var dividend: String = ""
     var cashInterest: String = ""
-    var fee: String = ""
+    var fee: String = "" {
+        didSet {
+            if fee != oldValue {
+                recordDerivativesFieldInteraction(.fee)
+            }
+        }
+    }
     var marginAvailable: String = ""
     var marginBorrowed: String = ""
     /// Optional derivatives override fields.
@@ -103,6 +135,12 @@ final class EntryFormModel {
     private var seededShares: String = ""
     private var didSeedStep2: Bool = false
     private var userEditedEquity: Bool = false
+    private(set) var touchedDerivativesFields: Set<DerivativesRequiredField> = []
+
+    private func recordDerivativesFieldInteraction(_ field: DerivativesRequiredField) {
+        guard isDerivatives, baselineSnapshot != nil, !touchedDerivativesFields.contains(field) else { return }
+        touchedDerivativesFields.insert(field)
+    }
     @ObservationIgnored private var cachedBaseFundState: (asOfDate: String, state: FundState)? = nil
     @ObservationIgnored var todayDateProvider: () -> String = todayString
 
@@ -637,6 +675,29 @@ final class EntryFormModel {
     /// Action-specific validation error for derivatives entries (`nil` when required fields are valid).
     var derivativesValidationError: String? {
         derivativesValidationError(amountOverride: nil)
+    }
+
+    /// Two-tier presentation tone for `DerivativesEntryFormSection.actionFooter`.
+    /// Untouched blank required fields on create render as calm `.guidance` (Tier 1);
+    /// invalid input, incomplete edits, cleared fields, and edit mode render as `.error` (Tier 2).
+    var derivativesValidationTier: FormValidationTier {
+        guard isDerivatives, derivativesValidationError != nil else { return .guidance }
+        if mode.isEditing {
+            return .error
+        }
+        let activeFields: Set<DerivativesRequiredField> = isDerivativesTradeAction
+            ? [.contracts, .price, .amount, .fee]
+            : [.amount]
+        let hasInteracted = !touchedDerivativesFields.isDisjoint(with: activeFields)
+        let activeValues: [String] = isDerivativesTradeAction
+            ? [contracts, price, amount, fee]
+            : [amount]
+        let allBlank = activeValues.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return FormValidationTier.resolve(
+            isBlank: allBlank,
+            hasInteracted: hasInteracted,
+            isConflictOrInvalidFormat: hasDerivativesFieldValidationError
+        )
     }
 
     private func derivativesValidationError(amountOverride: String?) -> String? {

@@ -908,6 +908,226 @@ final class FormValidationTests: XCTestCase {
         XCTAssertEqual(view.blockingValidationMessages, ["Enter a platform and ticker."])
     }
 
+    // MARK: - Two-Tier Form Validation Feedback
+
+    func testFormValidationTierResolvesUntouchedBlankAsGuidanceAndEditedOrInvalidAsError() {
+        XCTAssertEqual(
+            FormValidationTier.resolve(isBlank: true, hasInteracted: false),
+            .guidance
+        )
+        XCTAssertEqual(FormValidationTier.guidance.systemImage, "info.circle")
+        XCTAssertEqual(FormValidationTier.guidance.filledSystemImage, "info.circle")
+
+        XCTAssertEqual(
+            FormValidationTier.resolve(isBlank: true, hasInteracted: true),
+            .error
+        )
+        XCTAssertEqual(
+            FormValidationTier.resolve(isBlank: false, hasInteracted: false),
+            .error
+        )
+        XCTAssertEqual(
+            FormValidationTier.resolve(isBlank: true, hasInteracted: false, isConflictOrInvalidFormat: true),
+            .error
+        )
+        XCTAssertEqual(FormValidationTier.error.systemImage, "exclamationmark.triangle")
+        XCTAssertEqual(FormValidationTier.error.filledSystemImage, "exclamationmark.triangle.fill")
+    }
+
+    @MainActor
+    func testCreateFundViewSeparatesUntouchedIdentityGuidanceFromMacBannerErrors() {
+        // Blank untouched form: calm inline guidance, no macOS red banner, Create button still disabled with reason.
+        let blankView = CreateFundView(onCreated: { _ in })
+        XCTAssertEqual(blankView.identityValidationTier, .guidance)
+        XCTAssertTrue(blankView.bannerValidationMessages.isEmpty)
+        XCTAssertEqual(blankView.createDisabledReason, "Enter a platform and ticker.")
+
+        // Prefilled valid platform with untouched blank ticker also stays in Tier 1 guidance.
+        let prefilledPlatformView = CreateFundView(initialPlatform: "robinhood", onCreated: { _ in })
+        XCTAssertEqual(prefilledPlatformView.identityValidationTier, .guidance)
+        XCTAssertTrue(prefilledPlatformView.bannerValidationMessages.isEmpty)
+        XCTAssertEqual(prefilledPlatformView.createDisabledReason, "Ticker is required.")
+
+        // Unsafe characters immediately escalate to Tier 2 error and surface in the banner.
+        let unsafePlatformView = CreateFundView(initialPlatform: "robin/hood", onCreated: { _ in })
+        XCTAssertEqual(unsafePlatformView.identityValidationTier, .error)
+        XCTAssertEqual(unsafePlatformView.bannerValidationMessages, ["Ticker is required."])
+
+        // Post-edit blank identity fields escalate to Tier 2 error.
+        XCTAssertEqual(
+            CreateFundView.identityValidationTier(platform: "", ticker: "", hasEditedIdentity: false),
+            .guidance
+        )
+        XCTAssertEqual(
+            CreateFundView.identityValidationTier(platform: "", ticker: "", hasEditedIdentity: true),
+            .error
+        )
+        XCTAssertEqual(
+            CreateFundView.identityValidationTier(platform: "robinhood", ticker: "", hasEditedIdentity: true),
+            .error
+        )
+        XCTAssertEqual(
+            CreateFundView.identityValidationTier(platform: "robin/hood", ticker: "TQQQ", hasEditedIdentity: false),
+            .error
+        )
+    }
+
+    @MainActor
+    func testBigDollarInputTwoTierValidationHandlesUntouchedBlankBlurredAndInvalidStates() {
+        let label = "Shares for $150.00"
+        let missingShares = "Enter the number of shares to continue."
+
+        // Initial untouched blank sharesForDca: Tier 1 guidance, no red border, no spoken error announcement.
+        let untouched = BigDollarInput.resolveValidation(
+            text: "",
+            externalError: missingShares,
+            hasInteracted: false
+        )
+        XCTAssertEqual(untouched.message, missingShares)
+        XCTAssertEqual(untouched.tier, .guidance)
+        XCTAssertFalse(untouched.showsErrorBorder)
+        XCTAssertNil(untouched.announcementMessage(accessibilityLabel: label))
+
+        // Focused-and-blurred or cleared after interaction: Tier 2 error with border and announcement.
+        let blurredBlank = BigDollarInput.resolveValidation(
+            text: "",
+            externalError: missingShares,
+            hasInteracted: true
+        )
+        XCTAssertEqual(blurredBlank.message, missingShares)
+        XCTAssertEqual(blurredBlank.tier, .error)
+        XCTAssertTrue(blurredBlank.showsErrorBorder)
+        XCTAssertEqual(
+            blurredBlank.announcementMessage(accessibilityLabel: label),
+            "\(label): \(missingShares)"
+        )
+
+        // Entering 0: Tier 2 error with border even regardless of focus blur.
+        let zeroShares = BigDollarInput.resolveValidation(
+            text: "0",
+            externalError: "Enter a share count greater than 0 to continue.",
+            hasInteracted: true
+        )
+        XCTAssertEqual(zeroShares.tier, .error)
+        XCTAssertTrue(zeroShares.showsErrorBorder)
+
+        // Entering non-numeric text: Tier 2 error with border.
+        let invalidText = BigDollarInput.resolveValidation(
+            text: "abc",
+            externalError: "Enter a valid number of shares to continue.",
+            hasInteracted: true
+        )
+        XCTAssertEqual(invalidText.tier, .error)
+        XCTAssertTrue(invalidText.showsErrorBorder)
+
+        // Valid share count clears caption and border.
+        let valid = BigDollarInput.resolveValidation(
+            text: "2.5",
+            externalError: nil,
+            hasInteracted: true
+        )
+        XCTAssertNil(valid.message)
+        XCTAssertNil(valid.tier)
+        XCTAssertFalse(valid.showsErrorBorder)
+        XCTAssertNil(valid.announcementMessage(accessibilityLabel: label))
+    }
+
+    @MainActor
+    func testEditFundViewSaveDisabledReasonPriorityOrder() async {
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        await store.loadIfNeeded()
+
+        let existingFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(
+                fund_type: .crypto,
+                status: .active,
+                target_apy: 0.20,
+                interval_days: 7,
+                input_min_usd: 100,
+                input_mid_usd: 150,
+                input_max_usd: 200,
+                max_at_pct: -0.25,
+                min_profit_usd: 100
+            ),
+            entries: []
+        )
+        let added = await store.addFunds([existingFund])
+        XCTAssertTrue(added)
+
+        let view = EditFundView(fund: existingFund, store: store, onSaved: {})
+        XCTAssertTrue(view.canSave)
+        XCTAssertNil(view.saveDisabledReason)
+
+        // 1. Active rename takes highest priority even when numeric fields are invalid.
+        var badAllTabs = FundFormFields(from: existingFund)
+        badAllTabs.targetApy = "bad"
+        badAllTabs.minProfit = "bad"
+        XCTAssertEqual(
+            view.saveDisabledReason(isRenamingFund: true, fields: badAllTabs, dollarDecimals: "99"),
+            "Fund rename in progress."
+        )
+
+        // 2. Identity conflict takes priority over numeric tab errors, while active rename still beats identity conflict.
+        var conflictingConfig = existingFund.config
+        conflictingConfig.fund_id = "coinbase-other"
+        let conflictingFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: conflictingConfig,
+            entries: []
+        )
+        let conflictingView = EditFundView(fund: conflictingFund, store: store, onSaved: {})
+        XCTAssertEqual(
+            conflictingView.saveDisabledReason(isRenamingFund: true, fields: badAllTabs, dollarDecimals: "99"),
+            "Fund rename in progress."
+        )
+        let identityReason = conflictingView.saveDisabledReason(
+            isRenamingFund: false,
+            fields: badAllTabs,
+            dollarDecimals: "99"
+        )
+        XCTAssertNotNil(identityReason)
+        XCTAssertNotEqual(identityReason, "Fix invalid or missing fields to save.")
+        XCTAssertFalse(identityReason?.hasPrefix("General tab") ?? true)
+
+        // 3. Invalid General tab field takes priority over DCA and Options tabs.
+        XCTAssertEqual(
+            view.saveDisabledReason(isRenamingFund: false, fields: badAllTabs, dollarDecimals: "99"),
+            "General tab has invalid values: Dollar decimals."
+        )
+
+        // 4. Invalid DCA tab field takes priority over Options tab.
+        XCTAssertEqual(
+            view.saveDisabledReason(isRenamingFund: false, fields: badAllTabs, dollarDecimals: "2"),
+            "DCA tab has invalid values: Target APY."
+        )
+
+        // 5. Invalid Options tab field is reported when General and DCA are valid.
+        var badOptionsOnly = FundFormFields(from: existingFund)
+        badOptionsOnly.minProfit = "bad"
+        XCTAssertEqual(
+            view.saveDisabledReason(isRenamingFund: false, fields: badOptionsOnly, dollarDecimals: "2"),
+            "Options tab has invalid values: Min profit."
+        )
+
+        // 6. Cash fund reports specific invalid General/Cash fields without trading tab labels.
+        let cashFund = FundData(
+            platform: "robinhood",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.04),
+            entries: []
+        )
+        let cashView = EditFundView(fund: cashFund, store: store, onSaved: {})
+        var badCashFields = FundFormFields(from: cashFund)
+        badCashFields.cashApy = "bad"
+        XCTAssertEqual(
+            cashView.saveDisabledReason(isRenamingFund: false, fields: badCashFields, dollarDecimals: "99"),
+            "Invalid values: Dollar decimals, Cash APY."
+        )
+    }
+
     // MARK: - CreateFundView Stock Defaults
 
     @MainActor

@@ -270,7 +270,18 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
 
 // MARK: - Big dollar-amount input
 
-private struct BigDollarInput: View {
+struct BigDollarInputValidationPresentation: Equatable, Sendable {
+    let message: String?
+    let tier: FormValidationTier?
+    let showsErrorBorder: Bool
+
+    func announcementMessage(accessibilityLabel: String) -> String? {
+        guard tier == .error, let message else { return nil }
+        return "\(accessibilityLabel): \(message)"
+    }
+}
+
+struct BigDollarInput: View {
     @Binding var text: String
     var prefix: String = "$"
     var suffix: String? = nil
@@ -278,23 +289,45 @@ private struct BigDollarInput: View {
     let accessibilityLabel: String
     var externalError: String? = nil
     @FocusState private var focused: Bool
+    @State private var hasInteracted = false
     // Scale the hero point sizes with Dynamic Type (anchored to the largeTitle style)
     // so the primary input grows at accessibility text sizes like the rest of the UI.
     @ScaledMetric(relativeTo: .largeTitle) private var prefixSize: CGFloat = 34
     @ScaledMetric(relativeTo: .largeTitle) private var fieldSize: CGFloat = 40
 
-    private var isValid: Bool { isValidFormulaInput(text) }
-
-    private var displayError: String? {
-        if let externalError { return externalError }
-        return isValid ? nil : "Check number"
+    static func resolveValidation(
+        text: String,
+        externalError: String?,
+        hasInteracted: Bool
+    ) -> BigDollarInputValidationPresentation {
+        let isValid = isValidFormulaInput(text)
+        let message = externalError ?? (isValid ? nil : "Check number")
+        guard let message else {
+            return BigDollarInputValidationPresentation(message: nil, tier: nil, showsErrorBorder: false)
+        }
+        let isBlank = text.trimmingCharacters(in: .whitespaces).isEmpty
+        let tier = FormValidationTier.resolve(
+            isBlank: isBlank,
+            hasInteracted: hasInteracted,
+            isConflictOrInvalidFormat: !isValid
+        )
+        return BigDollarInputValidationPresentation(
+            message: message,
+            tier: tier,
+            showsErrorBorder: tier == .error
+        )
     }
 
-    private var showsErrorBorder: Bool {
-        !isValid || (externalError != nil && !text.trimmingCharacters(in: .whitespaces).isEmpty)
+    private var validationPresentation: BigDollarInputValidationPresentation {
+        Self.resolveValidation(
+            text: text,
+            externalError: externalError,
+            hasInteracted: hasInteracted
+        )
     }
 
     var body: some View {
+        let presentation = validationPresentation
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(prefix)
@@ -309,7 +342,7 @@ private struct BigDollarInput: View {
                     .focused($focused)
                     .textFieldStyle(.plain)
                     .accessibilityLabel(accessibilityLabel)
-                    .accessibilityHint(displayError ?? "")
+                    .accessibilityHint(presentation.message ?? "")
                 if let suffix {
                     Text(suffix)
                         .font(.title3)
@@ -325,25 +358,38 @@ private struct BigDollarInput: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(showsErrorBorder ? Color.errorBorder : Color.clear, lineWidth: 1)
+                    .strokeBorder(presentation.showsErrorBorder ? Color.errorBorder : Color.clear, lineWidth: 1)
             }
 
-            if let displayError {
-                Text(displayError)
-                    .font(.caption)
-                    .foregroundStyle(.destructiveText)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
+            if let message = presentation.message, let tier = presentation.tier {
+                Label {
+                    Text(message)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: tier.systemImage)
+                        .accessibilityHidden(true)
+                }
+                .font(.caption)
+                .foregroundStyle(tier.foregroundColor)
+                .padding(.horizontal, 4)
             }
         }
-        .debouncedErrorAnnouncement(displayError.map { "\(accessibilityLabel): \($0)" })
-        #if os(iOS)
-        .onChange(of: focused) { _, isFocused in
+        .debouncedErrorAnnouncement(presentation.announcementMessage(accessibilityLabel: accessibilityLabel))
+        .onChange(of: text) { oldValue, newValue in
+            if newValue != oldValue {
+                hasInteracted = true
+            }
+        }
+        .onChange(of: focused) { wasFocused, isFocused in
+            if wasFocused && !isFocused {
+                hasInteracted = true
+            }
+            #if os(iOS)
             if isFocused {
                 UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
             }
+            #endif
         }
-        #endif
     }
 }
 
