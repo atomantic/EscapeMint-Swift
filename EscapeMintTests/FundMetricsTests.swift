@@ -1994,13 +1994,14 @@ final class FundMetricsTests: XCTestCase {
 
     // MARK: - Single-Pass Fund Metrics Parity & Benchmark
 
+    @discardableResult
     private func assertSinglePassParity(
         config: FundConfig,
         entries: [FundEntry],
         asOfDate: String,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) {
+    ) -> (state: FundState, recommendation: Recommendation?) {
         let fund = FundData(platform: "test", ticker: "PARITY", config: config, entries: entries)
         let state = computeFundMetricsForFund(fund, asOfDate: asOfDate).state
 
@@ -2019,8 +2020,102 @@ final class FundMetricsTests: XCTestCase {
             asOfDate: asOfDate
         )
 
-        XCTAssertEqual(state.expectedTargetUsd, expectedTarget, accuracy: 1e-6, "expectedTarget parity mismatch", file: file, line: line)
-        XCTAssertEqual(state.cashAvailableUsd, expectedCash, accuracy: 1e-6, "cashAvailable parity mismatch", file: file, line: line)
+        XCTAssertEqual(state.expectedTargetUsd, expectedTarget, "expectedTarget exact parity mismatch", file: file, line: line)
+        XCTAssertEqual(state.cashAvailableUsd, expectedCash, "cashAvailable exact parity mismatch", file: file, line: line)
+
+        var legacyState = FundState(
+            cashAvailableUsd: expectedCash,
+            expectedTargetUsd: expectedTarget,
+            startInputUsd: state.startInputUsd,
+            cashInterestUsd: state.cashInterestUsd,
+            realizedGainsUsd: state.realizedGainsUsd
+        )
+        legacyState.setActualValue(state.actualValueUsd)
+
+        let singlePassRec = computeRecommendation(config: config, state: state)
+        let legacyRec = computeRecommendation(config: config, state: legacyState)
+        XCTAssertEqual(singlePassRec?.action, legacyRec?.action, "recommendation action parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.amount, legacyRec?.amount, "recommendation amount parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.reasoning, legacyRec?.reasoning, "recommendation reasoning parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.routeTicker, legacyRec?.routeTicker, "recommendation routeTicker parity mismatch", file: file, line: line)
+
+        return (state, singlePassRec)
+    }
+
+    func testSinglePassParityStrictMinProfitThreshold() {
+        // Strict `>` boundary: target APY 1%, BUY $100 (2021-01-01), BUY $2,000 (2022-01-01),
+        // HOLD value $2,222.01 (2023-01-01), min_profit $100.
+        // Per-trade asOf arithmetic gives expectedTarget == 2122.01 exactly => targetDiff == 100.0
+        // (not > 100.0), so recommendation must NOT be SELL.
+        var config = makeConfig(targetApy: 0.01, cashApy: 0, manageCash: true, accumulate: false)
+        config.min_profit_usd = 100
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2222.01, action: .HOLD),
+        ]
+
+        let result = assertSinglePassParity(config: config, entries: entries, asOfDate: "2023-01-01")
+        XCTAssertEqual(result.state.expectedTargetUsd, 2122.01)
+        XCTAssertEqual(result.state.targetDiffUsd, 100.0)
+        XCTAssertEqual(result.recommendation?.action, .HOLD)
+
+        // Also verify with spendable cash present: must recommend BUY, never SELL.
+        let entriesWithCash = [
+            FundEntry(date: "2021-01-01", value: 0, action: .DEPOSIT, amount: 2500),
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2222.01, action: .HOLD),
+        ]
+        let resultWithCash = assertSinglePassParity(config: config, entries: entriesWithCash, asOfDate: "2023-01-01")
+        XCTAssertEqual(resultWithCash.recommendation?.action, .BUY)
+    }
+
+    func testSinglePassParityNegative100PercentTargetApy() {
+        // target_apy == -1.0 (-100%) is accepted by the fund form.
+        // Per-trade asOf arithmetic yields finite 0.0 (tradeDays > 0) and trade.amountUsd (tradeDays == 0),
+        // never infinity * 0 == NaN.
+        var config = makeConfig(targetApy: -1.0, cashApy: 0, manageCash: true, accumulate: false)
+        config.min_profit_usd = 100
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2250, action: .HOLD),
+        ]
+
+        let afterResult = assertSinglePassParity(config: config, entries: entries, asOfDate: "2023-01-01")
+        XCTAssertTrue(afterResult.state.expectedTargetUsd.isFinite)
+        XCTAssertEqual(afterResult.state.expectedTargetUsd, 0.0)
+        XCTAssertEqual(afterResult.recommendation?.action, .SELL)
+
+        // Same-day asOfDate (tradeDays == 0 for the second BUY): pow(0, 0) == 1.0 => expectedTarget == 2000.0
+        let sameDayResult = assertSinglePassParity(config: config, entries: entries, asOfDate: "2022-01-01")
+        XCTAssertTrue(sameDayResult.state.expectedTargetUsd.isFinite)
+        XCTAssertEqual(sameDayResult.state.expectedTargetUsd, 2000.0)
+    }
+
+    func testSinglePassParityInterleavedCashOrderingThreshold() {
+        // Interleaved deposits ($1, $0.01, $0.01) and BUYs ($1, $0.01) at cash_apy 0.
+        // Category-ordered cash summation (all trades then all cashflows) yields 0.009999999999999992 (< 0.01),
+        // so recommendation must be HOLD (matching legacy computeCashAvailable), not BUY.
+        var config = makeConfig(targetApy: 0, cashApy: 0, manageCash: true, accumulate: false)
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 1.0),
+            FundEntry(date: "2024-01-01", value: 1.0, action: .BUY, amount: 1.0),
+            FundEntry(date: "2024-01-02", value: 1.0, action: .DEPOSIT, amount: 0.01),
+            FundEntry(date: "2024-01-02", value: 1.01, action: .BUY, amount: 0.01),
+            FundEntry(date: "2024-01-03", value: 1.01, action: .DEPOSIT, amount: 0.01),
+        ]
+
+        let result = assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-01-03")
+        XCTAssertLessThan(result.state.cashAvailableUsd, FundMath.currencyTolerance)
+        XCTAssertEqual(result.recommendation?.action, .HOLD)
     }
 
     func testSinglePassMetricsParityNormalAndFutureDatedEntries() {
