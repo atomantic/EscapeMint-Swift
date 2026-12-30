@@ -1708,6 +1708,221 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
     }
 
+    func testConfigReconciliationInvalidatesAuditEntriesOnlyWhenAuditIdentityChanges() async throws {
+        let fund = makeFund(platform: "audit", ticker: "identity", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let initial = await store.loadAuditEntries()
+        XCTAssertEqual(initial.map(\.fundId), [fund.id])
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        let versionAfterLoad = store.auditContentVersion
+
+        // Changing non-identity config fields (even unused config.ticker/platform when
+        // FundData's actual (id, ticker, platform) tuple does not change) keeps cache valid.
+        var nonIdentityConfig = fund.config
+        nonIdentityConfig.target_apy = 0.35
+        nonIdentityConfig.ticker = "ignored"
+        nonIdentityConfig.platform = "ignored"
+        _ = await store.updateConfig(fundId: fund.id, config: nonIdentityConfig)
+        XCTAssertEqual(store.auditContentVersion, versionAfterLoad)
+        XCTAssertTrue(store.hasCachedAuditEntries)
+
+        // Status-only transition with unchanged audit identity keeps cache valid.
+        let closed = await store.setFundStatus(fundId: fund.id, expected: .active, to: .closed)
+        XCTAssertTrue(closed)
+        XCTAssertEqual(store.auditContentVersion, versionAfterLoad)
+        XCTAssertTrue(store.hasCachedAuditEntries)
+
+        // Reconciling a config change that alters FundData.id (via config.fund_id)
+        // must advance auditContentVersion and invalidate the cached audit entries.
+        var updatedIdentityConfig = nonIdentityConfig
+        updatedIdentityConfig.status = .closed
+        updatedIdentityConfig.fund_id = "audit-reconciled-id"
+        _ = await store.updateConfig(fundId: fund.id, config: updatedIdentityConfig)
+        XCTAssertGreaterThan(store.auditContentVersion, versionAfterLoad)
+        XCTAssertFalse(store.hasCachedAuditEntries)
+        let afterIdentityUpdate = await store.loadAuditEntries()
+        XCTAssertEqual(afterIdentityUpdate.map(\.fundId), ["audit-reconciled-id"])
+
+        // Status mismatch reconciliation carrying a changed on-disk fund_id must also invalidate.
+        let mismatchFund = makeFund(platform: "audit", ticker: "mismatch", entries: [
+            FundEntry(date: "2025-01-01", value: 500, action: .BUY, amount: 500),
+        ])
+        let mismatchFake = FakeFundStore(seed: [mismatchFund])
+        let mismatchStore = FundDataStore(store: mismatchFake)
+        await mismatchStore.loadIfNeeded()
+        _ = await mismatchStore.loadAuditEntries()
+        XCTAssertTrue(mismatchStore.hasCachedAuditEntries)
+        let mismatchVersionBefore = mismatchStore.auditContentVersion
+
+        var diskConfig = mismatchFund.config
+        diskConfig.status = .closed
+        diskConfig.fund_id = "audit-disk-id"
+        _ = try await mismatchFake.updateConfig(fundId: mismatchFund.id, config: diskConfig)
+        let mismatchResult = await mismatchStore.setFundStatus(
+            fundId: mismatchFund.id,
+            expected: .active,
+            to: .closed
+        )
+        XCTAssertFalse(mismatchResult)
+        XCTAssertNotNil(mismatchStore.fund(byId: "audit-disk-id"))
+        XCTAssertGreaterThan(mismatchStore.auditContentVersion, mismatchVersionBefore)
+        XCTAssertFalse(mismatchStore.hasCachedAuditEntries)
+    }
+
+    func testAuditDefaultFromDateUsesStoreEarliestMetadataWithoutMaterializingAuditEntries() async throws {
+        let btc = makeFund(platform: "coinbase", ticker: "BTC", entries: [
+            FundEntry(date: "2021-03-15", value: 1000, action: .BUY, amount: 500),
+            FundEntry(date: "2024-06-01", value: 1500, action: .HOLD),
+        ])
+        let aapl = makeFund(platform: "robinhood", ticker: "AAPL", entries: [
+            FundEntry(date: "2025-02-10", value: 400, action: .BUY, amount: 400),
+        ])
+        let fake = FakeFundStore(seed: [btc, aapl])
+        let store = FundDataStore(store: fake)
+        let reference = parseISODate("2025-03-15")
+
+        // Before initial load completes, From-date filter must be disabled so clicking
+        // cannot fall back to 30 days and silently filter older history.
+        XCTAssertTrue(AuditTrailView.isFromDateFilterDisabled(for: store))
+
+        await store.loadIfNeeded()
+        XCTAssertFalse(AuditTrailView.isFromDateFilterDisabled(for: store))
+        XCTAssertFalse(store.hasCachedAuditEntries)
+
+        // Even before loadAuditEntries() runs, From-date must pick the exact earliest
+        // fund entry (2021-03-15), NOT the 30-day fallback, without populating _auditEntries.
+        let initialDefault = AuditTrailView.defaultFromDate(for: store, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: initialDefault), "2021-03-15")
+        XCTAssertFalse(store.hasCachedAuditEntries, "earliestAuditEntryDate must not materialize [AuditEntry]")
+
+        // Even when AuditTrailView holds a narrowed filtered completedReport (AAPL only -> 2025-02-10),
+        // From-date must still derive from the full store metadata (2021-03-15), not the filtered report.
+        var reportState = AuditTrailView.ReportState()
+        let filteredKey = AuditTrailView.makeFilterKey(store: store, ticker: "AAPL")
+        let computedFiltered = await AuditTrailView.loadAndComputeReport(from: store, for: filteredKey)
+        let filteredReport = try XCTUnwrap(computedFiltered)
+        XCTAssertTrue(reportState.publish(filteredReport, for: filteredKey, currentVisibleKey: filteredKey))
+        XCTAssertEqual(filteredReport.entries.map(\.date), ["2025-02-10"])
+        let defaultWithFilteredReport = AuditTrailView.defaultFromDate(for: store, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: defaultWithFilteredReport), "2021-03-15")
+
+        // Adding an earlier entry updates the default immediately.
+        await store.appendEntry(
+            fundId: btc.id,
+            entry: FundEntry(date: "2019-06-01", value: 250, action: .BUY, amount: 250)
+        )
+        let afterEarlierAdd = AuditTrailView.defaultFromDate(for: store, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: afterEarlierAdd), "2019-06-01")
+
+        // Deleting the earliest fund advances default From-date to the remaining fund's earliest entry.
+        await store.deleteFund(id: btc.id)
+        let afterDeleteBTC = AuditTrailView.defaultFromDate(for: store, referenceDate: reference)
+        XCTAssertEqual(isoDateFormatter.string(from: afterDeleteBTC), "2025-02-10")
+
+        // Emptying the ledger falls back to 30 days before referenceDate instead of stale retained entries.
+        await store.deleteFund(id: aapl.id)
+        let emptyDefault = AuditTrailView.defaultFromDate(for: store, referenceDate: reference)
+        let expectedFallback = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -30, to: reference))
+        XCTAssertEqual(isoDateFormatter.string(from: emptyDefault), isoDateFormatter.string(from: expectedFallback))
+    }
+
+    func testAuditReportExportDisabledAndPublicationFencedDuringInFlightMutations() async throws {
+        let fundA = makeFund(platform: "coinbase", ticker: "BTC", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fundA])
+        let gate = RecomputeGate()
+        let shouldPause = OSAllocatedUnfairLock(initialState: false)
+        let store = FundDataStore(store: fake, beforeApplyingRecompute: {
+            if shouldPause.withLock({ $0 }) {
+                await gate.pauseOnce()
+            }
+        })
+        await store.loadIfNeeded()
+
+        var reportState = AuditTrailView.ReportState()
+        let settledKey = AuditTrailView.makeFilterKey(store: store)
+        let computedInitial = await AuditTrailView.loadAndComputeReport(from: store, for: settledKey)
+        let initialReport = try XCTUnwrap(computedInitial)
+        XCTAssertTrue(reportState.publish(initialReport, for: settledKey, currentVisibleKey: settledKey))
+        XCTAssertEqual(reportState.exportableEntries(for: AuditTrailView.makeFilterKey(store: store))?.count, 1)
+
+        // Pause recomputeWith before store.revision increments while deleteFund is in flight.
+        let revisionBeforeDelete = store.revision
+        shouldPause.withLock { $0 = true }
+        let deleteTask = Task { await store.deleteFund(id: fundA.id) }
+        await gate.waitForCalls(1)
+
+        // store.revision has not incremented yet, but auditContentVersion has already advanced.
+        XCTAssertEqual(store.revision, revisionBeforeDelete)
+        let visibleDuringDelete = AuditTrailView.makeFilterKey(store: store)
+        XCTAssertNotEqual(visibleDuringDelete.revision, settledKey.revision)
+        XCTAssertNil(
+            reportState.exportableEntries(for: visibleDuringDelete),
+            "export must be disabled immediately during deleteFund before store.revision increments"
+        )
+        XCTAssertTrue(reportState.isRefreshing(for: visibleDuringDelete))
+        XCTAssertFalse(
+            reportState.publish(initialReport, for: settledKey, currentVisibleKey: visibleDuringDelete),
+            "stale pre-delete report must not publish once auditContentVersion advances"
+        )
+
+        await gate.release()
+        let deleted = await deleteTask.value
+        XCTAssertTrue(deleted)
+        XCTAssertGreaterThan(store.revision, revisionBeforeDelete)
+    }
+
+    func testLoadAndComputeReportDiscardsNewEntriesWhenAuditContentVersionAdvancesMidFlight() async throws {
+        let fund = makeFund(platform: "audit", ticker: "fence", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let gate = RecomputeGate()
+        let store = FundDataStore(store: fake, beforeCachingAuditEntries: {
+            await gate.pauseOnce()
+        })
+        await store.loadIfNeeded()
+
+        var reportState = AuditTrailView.ReportState()
+        let keyV1 = AuditTrailView.makeFilterKey(store: store)
+        let inFlightV1 = Task { await AuditTrailView.loadAndComputeReport(from: store, for: keyV1) }
+        await gate.waitForCalls(1)
+
+        // Advance auditContentVersion while keyV1's snapshot load is suspended.
+        await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-02-01", value: 1300, action: .BUY, amount: 300)
+        )
+        await gate.release()
+
+        // Newer V2 entries must never be computed or published under keyV1.
+        let discardedReport = await inFlightV1.value
+        XCTAssertNil(discardedReport, "loadAndComputeReport must discard results when snapshot version != capturedKey.revision")
+        XCTAssertNil(reportState.completedReport)
+
+        // Computing for the current V2 key succeeds and preserves debounce/current-key fencing.
+        let keyV2 = AuditTrailView.makeFilterKey(store: store)
+        let computedV2 = await AuditTrailView.loadAndComputeReport(from: store, for: keyV2)
+        let reportV2 = try XCTUnwrap(computedV2)
+        XCTAssertEqual(reportV2.entries.map(\.date), ["2025-02-01", "2025-01-01"])
+
+        let typingVisibleKey = AuditTrailView.makeFilterKey(store: store, ticker: "F")
+        XCTAssertFalse(
+            reportState.publish(reportV2, for: keyV2, currentVisibleKey: typingVisibleKey),
+            "settled report must not publish while visible search query differs during debounce"
+        )
+        XCTAssertNil(reportState.exportableEntries(for: typingVisibleKey))
+
+        XCTAssertTrue(reportState.publish(reportV2, for: keyV2, currentVisibleKey: keyV2))
+        XCTAssertEqual(reportState.exportableEntries(for: keyV2)?.count, 2)
+    }
+
     // MARK: - Progressive Startup Concurrency
 
     /// Verifies `loadIfNeeded()` runs progressive TSV reads concurrently without

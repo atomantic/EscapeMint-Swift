@@ -273,17 +273,38 @@ final class FundDataStore {
         notifyFundInvalidated(fundId)
     }
 
-    private struct CachedAuditEntries {
+    /// Version-bound snapshot returned by `loadAuditEntriesSnapshot()` so callers can
+    /// fence report computation and publication against the exact `auditContentVersion`
+    /// that produced `entries`.
+    struct AuditEntriesSnapshot: Sendable {
         let version: Int
         let entries: [AuditEntry]
     }
 
+    private struct CachedEarliestAuditEntryDate {
+        let version: Int
+        let date: Date?
+    }
+
+    private struct AuditFundIdentity: Equatable {
+        let id: String
+        let ticker: String
+        let platform: String
+
+        init(_ fund: FundData) {
+            self.id = fund.id
+            self.ticker = fund.ticker
+            self.platform = fund.platform
+        }
+    }
+
     /// Monotonic version advanced whenever fund content that affects audit entries
-    /// changes (entries, fund additions/deletions/reloads, ticker/platform updates,
+    /// changes (entries, fund additions/deletions/reloads, audit identity updates,
     /// or preview seeding). Date-only `refreshForNewDay` recomputes leave this
     /// unchanged so cached audit entries remain valid across day rollovers.
     private(set) var auditContentVersion: Int = 0
-    private var _auditEntries: CachedAuditEntries?
+    private var _auditEntries: AuditEntriesSnapshot?
+    private var _earliestAuditEntryDate: CachedEarliestAuditEntryDate?
 
     /// True when `_auditEntries` is populated for the current `auditContentVersion`.
     var hasCachedAuditEntries: Bool {
@@ -295,21 +316,37 @@ final class FundDataStore {
         funds.reduce(0) { $0 + $1.entries.count }
     }
 
-    /// Advances `auditContentVersion` and clears any cached `[AuditEntry]` so stale
-    /// entries are never returned after a content mutation.
+    /// Earliest valid ISO entry date across all loaded funds for the current
+    /// `auditContentVersion`, computed lazily on demand without materializing `[AuditEntry]`.
+    var earliestAuditEntryDate: Date? {
+        if let cached = _earliestAuditEntryDate, cached.version == auditContentVersion {
+            return cached.date
+        }
+        let date = Self.computeEarliestEntryDate(from: funds)
+        _earliestAuditEntryDate = CachedEarliestAuditEntryDate(version: auditContentVersion, date: date)
+        return date
+    }
+
+    /// Advances `auditContentVersion` and clears cached audit rows and earliest-date
+    /// metadata so stale values are never observed after a content mutation.
     private func invalidateAuditEntries() {
         auditContentVersion += 1
         _auditEntries = nil
+        _earliestAuditEntryDate = nil
     }
 
-    /// Returns cached audit entries when `auditContentVersion` matches, or builds
-    /// and sorts them off the main actor on demand. Discards stale builds if a
-    /// concurrent mutation advances `auditContentVersion` while detached work runs.
-    func loadAuditEntries() async -> [AuditEntry] {
+    /// Returns a version-bound snapshot of audit entries when `auditContentVersion` matches,
+    /// or builds and sorts them off the main actor on demand. Discards stale builds if a
+    /// concurrent mutation advances `auditContentVersion` while detached work runs, and
+    /// returns `nil` if cancelled before a matching version can be installed.
+    func loadAuditEntriesSnapshot() async -> AuditEntriesSnapshot? {
         while true {
+            if Task.isCancelled {
+                return nil
+            }
             let version = auditContentVersion
             if let cached = _auditEntries, cached.version == version {
-                return cached.entries
+                return cached
             }
             let snapshot = funds
             let entries = await Task.detached(priority: .userInitiated) {
@@ -319,13 +356,21 @@ final class FundDataStore {
                 await beforeCachingAuditEntries()
             }
             if auditContentVersion == version {
-                _auditEntries = CachedAuditEntries(version: version, entries: entries)
-                return entries
+                let result = AuditEntriesSnapshot(version: version, entries: entries)
+                _auditEntries = result
+                return result
             }
             if Task.isCancelled {
-                return []
+                return nil
             }
         }
+    }
+
+    /// Returns cached audit entries when `auditContentVersion` matches, or builds
+    /// and sorts them off the main actor on demand. Discards stale builds if a
+    /// concurrent mutation advances `auditContentVersion` while detached work runs.
+    func loadAuditEntries() async -> [AuditEntry] {
+        await loadAuditEntriesSnapshot()?.entries ?? []
     }
 
     /// Version-checked synchronous fallback for SwiftUI previews and direct callers.
@@ -334,8 +379,52 @@ final class FundDataStore {
             return cached.entries
         }
         let entries = Self.buildAuditEntries(from: funds)
-        _auditEntries = CachedAuditEntries(version: auditContentVersion, entries: entries)
+        _auditEntries = AuditEntriesSnapshot(version: auditContentVersion, entries: entries)
         return entries
+    }
+
+    /// Computes the earliest valid ISO date across `funds` in a single pass without
+    /// allocating `AuditEntry` values or sorting, matching `AuditTrailView.defaultFromDate`
+    /// semantics for canonical and non-canonical ISO date strings.
+    nonisolated static func computeEarliestEntryDate(from funds: [FundData]) -> Date? {
+        var earliestCanonical: String?
+        var earliestNonCanonical: Date?
+
+        for fund in funds {
+            for entry in fund.entries {
+                if parseISODateComponents(entry.date) != nil {
+                    if let current = earliestCanonical {
+                        if entry.date < current {
+                            earliestCanonical = entry.date
+                        }
+                    } else {
+                        earliestCanonical = entry.date
+                    }
+                } else {
+                    let parsed = parseISODate(entry.date, fallback: .distantFuture)
+                    if parsed != .distantFuture {
+                        if let current = earliestNonCanonical {
+                            if parsed < current {
+                                earliestNonCanonical = parsed
+                            }
+                        } else {
+                            earliestNonCanonical = parsed
+                        }
+                    }
+                }
+            }
+        }
+
+        if let earliestCanonical {
+            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
+            if canonicalDate != .distantFuture {
+                if let earliestNonCanonical {
+                    return min(canonicalDate, earliestNonCanonical)
+                }
+                return canonicalDate
+            }
+        }
+        return earliestNonCanonical
     }
 
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "FundDataStore")
@@ -1682,10 +1771,10 @@ final class FundDataStore {
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         _ = reserveConfigMutationToken(for: fundId)
-        let oldConfig = funds[idx].config
+        let oldIdentity = AuditFundIdentity(funds[idx])
         funds[idx].config = config
         bumpFundVersion(fundId)
-        if oldConfig.ticker != config.ticker || oldConfig.platform != config.platform {
+        if AuditFundIdentity(funds[idx]) != oldIdentity {
             invalidateAuditEntries()
         }
         var wroteSuccessfully = false
@@ -1792,8 +1881,12 @@ final class FundDataStore {
                 reconciledConfig.history_cache = liveCache
             }
             let generation = beginMutation()
+            let oldIdentity = AuditFundIdentity(funds[idx])
             funds[idx].config = reconciledConfig
             bumpFundVersion(fundId)
+            if AuditFundIdentity(funds[idx]) != oldIdentity {
+                invalidateAuditEntries()
+            }
             await recomputeCommittedState(generation: generation)
             return true
 
@@ -1804,8 +1897,12 @@ final class FundDataStore {
                latestConfigMutationToken[fundId] == mutationToken,
                funds[idx].config != currentConfig {
                 let generation = beginMutation()
+                let oldIdentity = AuditFundIdentity(funds[idx])
                 funds[idx].config = currentConfig
                 bumpFundVersion(fundId)
+                if AuditFundIdentity(funds[idx]) != oldIdentity {
+                    invalidateAuditEntries()
+                }
                 await recomputeCommittedState(generation: generation)
             }
             return false
