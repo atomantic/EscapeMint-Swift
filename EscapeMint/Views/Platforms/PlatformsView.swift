@@ -623,17 +623,25 @@ struct MacPlatformCardButton<Label: View>: View {
                 focus.wrappedValue = name
             }
             .onChange(of: focus.wrappedValue) { _, focused in
-                // Acknowledge the request when focus reaches its destination,
-                // not when the parent initiates a rename dismissal.
-                if focused == name && pendingFocusRestoration == name {
+                // Acknowledge restoration when its destination receives focus,
+                // or cancel it when a different card gains focus. Nil during
+                // editor dismissal must not discard the pending destination.
+                if focused == name && !renameFieldFocused && pendingFocusRestoration != nil {
                     pendingFocusRestoration = nil
                 }
             }
     }
 
+    private func activate() {
+        // A clicked/activated card may not receive keyboard focus first.
+        // Never let a later lazy mount override that explicit selection.
+        pendingFocusRestoration = nil
+        action()
+    }
+
     @ViewBuilder
     private var keyboardButton: some View {
-        let button = Button(action: action, label: label)
+        let button = Button(action: activate, label: label)
             .buttonStyle(.accessiblePlain(
                 enforceMinTarget: false,
                 focusRingCornerRadius: 12,
@@ -653,7 +661,7 @@ struct MacPlatformCardButton<Label: View>: View {
                 // are still handled by the native Button.
                 .onKeyPress(keys: [.space, .return], phases: [.down, .repeat, .up]) { press in
                     guard isEnabled else { return .ignored }
-                    if press.phase == .up { action() }
+                    if press.phase == .up { activate() }
                     return .handled
                 }
         }

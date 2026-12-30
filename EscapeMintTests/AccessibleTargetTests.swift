@@ -890,6 +890,8 @@ private final class PlatformFocusHarnessController {
     var editingPlatform: String? = nil
     var focusReturnPlatform: String? = nil
     var robinhoodCardAvailable = true
+    var requestedCardFocus: String? = nil
+    var mountedCards: Set<String> = []
     var isRenameFieldFocused = false
     var focusedPlatformCard: String? = nil
     var labelIsFocused: [String: Bool] = [:]
@@ -937,6 +939,11 @@ private struct PlatformFocusHarnessView: View {
         .onChange(of: focusedPlatformCard, initial: true) { _, focused in
             controller.focusedPlatformCard = focused
         }
+        .onChange(of: controller.requestedCardFocus) { _, requested in
+            if let requested {
+                focusedPlatformCard = requested
+            }
+        }
         .onChange(of: controller.editingPlatform) { _, newPlatform in
             if newPlatform != nil {
                 Task { @MainActor in
@@ -963,6 +970,8 @@ private struct PlatformFocusHarnessView: View {
         .onPreferenceChange(AccessiblePlainFocusRingOpacityKey.self) { opacity in
             controller.ringOpacity[name] = opacity
         }
+        .onAppear { controller.mountedCards.insert(name) }
+        .onDisappear { controller.mountedCards.remove(name) }
     }
 }
 
@@ -1166,6 +1175,58 @@ extension AccessibleTargetTests {
             },
             "Expected the pending restoration to be consumed by the newly mounted card"
         )
+    }
+
+    @MainActor
+    func testPlatformFocusRestorationDoesNotStealAlternativeCardFocus() {
+        let controller = PlatformFocusHarnessController()
+        let host = NSHostingView(rootView: PlatformFocusHarnessView(controller: controller))
+        let window = KeyableFocusTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1024, height: 768),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = host
+        window.autorecalculatesKeyViewLoop = true
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+
+        controller.robinhoodCardAvailable = false
+        controller.editingPlatform = "robinhood"
+        XCTAssertTrue(pumpRunLoopUntil { controller.isRenameFieldFocused })
+        controller.focusReturnPlatform = "robinhood"
+        controller.editingPlatform = nil
+        XCTAssertTrue(pumpRunLoopUntil { !controller.isRenameFieldFocused })
+        XCTAssertEqual(controller.focusReturnPlatform, "robinhood", "Nil focus during dismissal must retain the request")
+        XCTAssertFalse(controller.mountedCards.contains("robinhood"))
+
+        // An actual alternative card focus, without delivering a native key
+        // event (the existing keyboard regression covers that path).
+        controller.requestedCardFocus = "coinbase"
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.focusedPlatformCard == "coinbase"
+                    && controller.ringOpacity["coinbase"] == 1
+                    && controller.focusReturnPlatform == nil
+            },
+            "Focusing another card must retire the pending return request"
+        )
+        controller.robinhoodCardAvailable = true
+        XCTAssertTrue(
+            pumpRunLoopUntil {
+                controller.mountedCards.contains("robinhood")
+                    && controller.ringOpacity["robinhood"] == 0
+            },
+            "The originally requested card must actually mount without regaining focus"
+        )
+        XCTAssertEqual(controller.focusedPlatformCard, "coinbase")
+        XCTAssertEqual(controller.ringOpacity["coinbase"], 1)
+        XCTAssertNil(controller.focusReturnPlatform)
     }
 
     @MainActor
