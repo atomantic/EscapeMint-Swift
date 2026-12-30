@@ -754,6 +754,16 @@ final class FundDataStore {
         await reload(fundIds: nil)
     }
 
+    /// Forces a targeted reload and recomputes summaries if `id` is loaded
+    /// but still missing a published summary.
+    func refreshFund(id: String) async {
+        await reload(fundIds: [id])
+        if fund(byId: id) != nil, summary(byId: id) == nil {
+            let generation = beginMutation()
+            await recomputeCommittedState(generation: generation)
+        }
+    }
+
     /// Reload either a targeted set of fund IDs (O(k) off-actor reads) or the full
     /// directory when `fundIds` is `nil`/empty, startup hasn't completed, or a prior
     /// reload was interrupted mid-flight.

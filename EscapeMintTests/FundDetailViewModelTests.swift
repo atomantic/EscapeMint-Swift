@@ -572,6 +572,87 @@ final class FundDetailViewModelTests: XCTestCase {
             hasSummary: true,
             isRenaming: false
         ))
+        // Existing fund whose summary is not ready yet must NOT be treated as externally deleted.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: true,
+            hasSummary: false,
+            isRenaming: false
+        ))
+        // Pending/evicted fund or active read error must NOT trigger external-deletion fallback.
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false,
+            isPending: true
+        ))
+        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
+            isLoaded: true,
+            wasDeleted: false,
+            hasFund: false,
+            hasSummary: false,
+            isRenaming: false,
+            hasReadError: true
+        ))
+    }
+
+    func testUnavailableStateTransitionsForMissingSummaryPendingAndReadError() {
+        // Fund exists but summary isn't ready: bounded loading first, then retryable summaryUnavailable.
+        XCTAssertEqual(
+            FundDetailView.unavailableState(
+                hasFund: true,
+                isPending: false,
+                isUnreadablePending: false,
+                readError: nil,
+                summaryLoadTimedOut: false
+            ),
+            .loading
+        )
+        XCTAssertEqual(
+            FundDetailView.unavailableState(
+                hasFund: true,
+                isPending: false,
+                isUnreadablePending: false,
+                readError: nil,
+                summaryLoadTimedOut: true
+            ),
+            .summaryUnavailable
+        )
+        // Pending fund waiting on iCloud vs unreadable local pending fund.
+        XCTAssertEqual(
+            FundDetailView.unavailableState(
+                hasFund: false,
+                isPending: true,
+                isUnreadablePending: false,
+                readError: nil,
+                summaryLoadTimedOut: false
+            ),
+            .waitingForICloud
+        )
+        XCTAssertEqual(
+            FundDetailView.unavailableState(
+                hasFund: false,
+                isPending: true,
+                isUnreadablePending: true,
+                readError: nil,
+                summaryLoadTimedOut: false
+            ),
+            .unreadablePending
+        )
+        // Read error takes precedence and surfaces retryable error state.
+        XCTAssertEqual(
+            FundDetailView.unavailableState(
+                hasFund: false,
+                isPending: false,
+                isUnreadablePending: false,
+                readError: "Couldn’t read your portfolio files.",
+                summaryLoadTimedOut: false
+            ),
+            .readError("Couldn’t read your portfolio files.")
+        )
     }
 
     func testCanReopenDisablesWhileReopeningOrRenaming() {

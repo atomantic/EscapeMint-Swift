@@ -23,7 +23,7 @@ struct FundDetailView: View {
     #if os(macOS)
     @Environment(\.fundEditor) private var editor
     #else
-    private let onFundRemoved: (() -> Void)?
+    private let onFundRemoved: ((String, Bool) -> Void)?
     private let onFundRenamed: ((String, String) -> Void)?
     @State private var showEditFund = false
     @State private var editTarget: EditTarget?
@@ -35,6 +35,9 @@ struct FundDetailView: View {
     @State private var isRecalculating = false
     @State private var showReopenConfirm = false
     @State private var activeBanner: BannerMessage?
+    @State private var summaryLoadTimedOut = false
+    @State private var summaryRetryToken = 0
+    @State private var isRetryingLoad = false
     @AppStorage(AppStorageKeys.advancedTools) private var advancedToolsEnabled = false
     @State private var viewModel = FundDetailViewModel()
 
@@ -43,7 +46,7 @@ struct FundDetailView: View {
         fundId: String,
         autoShowAddEntry: Bool = false,
         onAutoShowAddEntryConsumed: (() -> Void)? = nil,
-        onFundRemoved: (() -> Void)? = nil,
+        onFundRemoved: ((String, Bool) -> Void)? = nil,
         onFundRenamed: ((String, String) -> Void)? = nil
     ) {
         self.fundId = fundId
@@ -92,18 +95,52 @@ struct FundDetailView: View {
         !isReopening && !isRenaming
     }
 
+    enum DetailUnavailableState: Equatable, Sendable {
+        case loading
+        case waitingForICloud
+        case summaryUnavailable
+        case unreadablePending
+        case readError(String)
+    }
+
     nonisolated static func shouldHandleExternalDeletion(
         isLoaded: Bool,
         wasDeleted: Bool,
         hasFund: Bool,
         hasSummary: Bool,
-        isRenaming: Bool
+        isRenaming: Bool,
+        isPending: Bool = false,
+        hasReadError: Bool = false
     ) -> Bool {
-        !wasDeleted && !(hasFund && hasSummary) && isLoaded && !isRenaming
+        !wasDeleted && !hasFund && isLoaded && !isRenaming && !isPending && !hasReadError
+    }
+
+    nonisolated static func unavailableState(
+        hasFund: Bool,
+        isPending: Bool,
+        isUnreadablePending: Bool,
+        readError: String?,
+        summaryLoadTimedOut: Bool
+    ) -> DetailUnavailableState {
+        if let readError {
+            return .readError(readError)
+        }
+        if isPending {
+            return isUnreadablePending ? .unreadablePending : .waitingForICloud
+        }
+        if hasFund, summaryLoadTimedOut {
+            return .summaryUnavailable
+        }
+        return .loading
     }
 
     private var fund: FundData? { store.fund(byId: activeFundId) }
     private var summary: FundSummary? { store.summary(byId: activeFundId) }
+    private var isPendingFund: Bool { store.pendingFundIds.contains(activeFundId) }
+    private var isUnreadablePendingFund: Bool {
+        guard isPendingFund else { return false }
+        return store.isICloud ? store.unreadableFundIds.contains(activeFundId) : true
+    }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
     private var derivSeries: VersionedChartSeries<DerivativesChartPoint>? {
         guard let fund else { return nil }
@@ -129,7 +166,9 @@ struct FundDetailView: View {
                 wasDeleted: wasDeleted,
                 hasFund: fund != nil,
                 hasSummary: summary != nil,
-                isRenaming: store.isRenaming(fundId: activeFundId)
+                isRenaming: store.isRenaming(fundId: activeFundId),
+                isPending: isPendingFund,
+                hasReadError: store.readError != nil
             ) {
                 // Fund doesn't exist (was deleted externally)
                 Color.bg.ignoresSafeArea()
@@ -139,17 +178,25 @@ struct FundDetailView: View {
                         NotificationCenter.default.postSelectDashboard()
                         #else
                         if let onFundRemoved {
-                            onFundRemoved()
+                            onFundRemoved(activeFundId, false)
                         } else {
                             dismiss()
                         }
                         #endif
                     }
             } else {
-                EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
-                    .padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .background(Color.bg, ignoresSafeAreaEdges: .all)
+                unavailableContent
+                    .task(id: summaryWaitTaskID) {
+                        guard fund != nil, summary == nil, !summaryLoadTimedOut else { return }
+                        do {
+                            try await Task.sleep(for: .seconds(3))
+                        } catch {
+                            return
+                        }
+                        if fund != nil, summary == nil {
+                            summaryLoadTimedOut = true
+                        }
+                    }
             }
         }
         .navigationTitle(fund.map { "\($0.ticker.uppercased()) (\($0.platform))" } ?? "Fund")
@@ -174,11 +221,18 @@ struct FundDetailView: View {
             // A still-pending auto-open belonged to the previous fund.
             pendingAutoShowAddEntry = false
             showReopenConfirm = false
+            summaryLoadTimedOut = false
             viewModel.updateScope(fundId: newId)
         }
         .onChange(of: activeFundId, initial: true) { _, newId in
             showReopenConfirm = false
+            summaryLoadTimedOut = false
             viewModel.updateScope(fundId: newId)
+        }
+        .onChange(of: summary != nil) { _, hasSummary in
+            if hasSummary {
+                summaryLoadTimedOut = false
+            }
         }
         .onChange(of: autoShowAddEntry) { _, shouldAutoShow in
             if shouldAutoShow {
@@ -228,7 +282,7 @@ struct FundDetailView: View {
                 }, onDeleted: {
                     wasDeleted = true
                     if let onFundRemoved {
-                        onFundRemoved()
+                        onFundRemoved(activeFundId, true)
                     } else {
                         dismiss()
                     }
@@ -240,6 +294,84 @@ struct FundDetailView: View {
         }
         #endif
         .banner($activeBanner)
+    }
+
+    private var summaryWaitTaskID: String {
+        "\(activeFundId)-\(summaryRetryToken)-\(fund != nil)-\(summary == nil)"
+    }
+
+    @ViewBuilder
+    private var unavailableContent: some View {
+        let state = Self.unavailableState(
+            hasFund: fund != nil,
+            isPending: isPendingFund,
+            isUnreadablePending: isUnreadablePendingFund,
+            readError: store.readError,
+            summaryLoadTimedOut: summaryLoadTimedOut
+        )
+        VStack(alignment: .leading, spacing: 12) {
+            switch state {
+            case .loading:
+                EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
+            case .waitingForICloud:
+                EscapeMintLoadingBanner(message: "Waiting for fund in iCloud Drive\u{2026}")
+                HStack {
+                    Spacer()
+                    Button("Retry") {
+                        retryFundLoad(fullSync: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isRetryingLoad)
+                }
+            case .summaryUnavailable:
+                retryCard(
+                    message: "Couldn’t prepare this fund’s summary. Try reloading the fund.",
+                    fullSync: false
+                )
+            case .unreadablePending:
+                retryCard(
+                    message: "Couldn’t read this fund’s files. Check storage or iCloud Drive and try again.",
+                    fullSync: false
+                )
+            case .readError(let message):
+                retryCard(message: message, fullSync: true)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Color.bg, ignoresSafeAreaEdges: .all)
+    }
+
+    private func retryCard(message: String, fullSync: Bool) -> some View {
+        HStack(spacing: 12) {
+            Label(message, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button("Retry") {
+                retryFundLoad(fullSync: fullSync)
+            }
+            .buttonStyle(.bordered)
+            .disabled(isRetryingLoad || (fullSync && ICloudSyncMonitor.shared.isSyncing))
+        }
+        .padding(12)
+        .cardStyle()
+    }
+
+    private func retryFundLoad(fullSync: Bool) {
+        guard !isRetryingLoad else { return }
+        isRetryingLoad = true
+        summaryLoadTimedOut = false
+        summaryRetryToken += 1
+        let targetId = activeFundId
+        Task {
+            defer { isRetryingLoad = false }
+            if fullSync {
+                await ICloudSyncMonitor.shared.syncNow()
+            } else {
+                await store.refreshFund(id: targetId)
+            }
+        }
     }
 
     @ViewBuilder
