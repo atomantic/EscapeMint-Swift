@@ -242,6 +242,7 @@ struct FundSummary {
     // Effective values — prefer closedMetrics for closed funds, fall back to state/metrics
     var effectiveRealized: Double { closedMetrics?.netGainUsd ?? state.realizedGainsUsd }
     var effectiveRealizedAPY: Double { closedMetrics?.apy ?? realizedAPY }
+    var effectiveLiquidGain: Double { closedMetrics?.netGainUsd ?? liquidGain }
     var effectiveLiquidAPY: Double { closedMetrics?.apy ?? liquidAPY }
 
     /// Whether this fund is due for its next DCA action (interval elapsed since last entry)
