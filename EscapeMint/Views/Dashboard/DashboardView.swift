@@ -1135,6 +1135,7 @@ struct DashboardView: View, SizeClassAware {
                     .accessibilityHidden(true)
 
                     ForEach(summaries, id: \.fund.id) { s in
+                        let rowMetrics = Self.fundTableRowMetrics(for: s)
                         Button {
                             navigateToFund(s.fund.id)
                         } label: {
@@ -1167,27 +1168,27 @@ struct DashboardView: View, SizeClassAware {
                                         .monospacedDigit()
                                         .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
                                     TrendTableCell(
-                                        value: formatCurrencySigned(s.metrics.realizedGains),
-                                        color: Color.gain(s.metrics.realizedGains, includingZero: false),
-                                        trend: MetricTrend.forValue(s.metrics.realizedGains),
+                                        value: formatCurrencySigned(rowMetrics.realized),
+                                        color: Color.gain(rowMetrics.realized, includingZero: false),
+                                        trend: MetricTrend.forValue(rowMetrics.realized),
                                         minWidth: scaledWidths[5]
                                     )
                                     TrendTableCell(
-                                        value: formatPercentSigned(s.realizedAPY),
-                                        color: Color.gain(s.realizedAPY, includingZero: false),
-                                        trend: MetricTrend.forValue(s.realizedAPY),
+                                        value: formatPercentSigned(rowMetrics.realizedAPY),
+                                        color: Color.gain(rowMetrics.realizedAPY, includingZero: false),
+                                        trend: MetricTrend.forValue(rowMetrics.realizedAPY),
                                         minWidth: scaledWidths[6]
                                     )
                                     TrendTableCell(
-                                        value: formatCurrencySigned(s.liquidGain),
-                                        color: Color.gain(s.liquidGain),
-                                        trend: MetricTrend.forValue(s.liquidGain),
+                                        value: formatCurrencySigned(rowMetrics.liquidGain),
+                                        color: Color.gain(rowMetrics.liquidGain),
+                                        trend: MetricTrend.forValue(rowMetrics.liquidGain),
                                         minWidth: scaledWidths[7]
                                     )
                                     TrendTableCell(
-                                        value: formatPercentSigned(s.liquidAPY),
-                                        color: Color.gain(s.liquidAPY, includingZero: false),
-                                        trend: MetricTrend.forValue(s.liquidAPY),
+                                        value: formatPercentSigned(rowMetrics.liquidAPY),
+                                        color: Color.gain(rowMetrics.liquidAPY, includingZero: false),
+                                        trend: MetricTrend.forValue(rowMetrics.liquidAPY),
                                         minWidth: scaledWidths[8]
                                     )
                                     Text("\(s.fund.entries.count)")
@@ -1205,7 +1206,7 @@ struct DashboardView: View, SizeClassAware {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
-                        .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
+                        .accessibleTableRow(columns: Self.fundTableRowColumns(s), isButton: true)
 
                         Divider().background(Color.bgInput)
                     }
@@ -1219,7 +1220,24 @@ struct DashboardView: View, SizeClassAware {
         }
     }
 
-    private func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+    struct FundTableRowMetrics: Equatable, Sendable {
+        let realized: Double
+        let realizedAPY: Double
+        let liquidGain: Double
+        let liquidAPY: Double
+    }
+
+    nonisolated static func fundTableRowMetrics(for s: FundSummary) -> FundTableRowMetrics {
+        FundTableRowMetrics(
+            realized: s.effectiveRealized,
+            realizedAPY: s.effectiveRealizedAPY,
+            liquidGain: s.effectiveLiquidGain,
+            liquidAPY: s.effectiveLiquidAPY
+        )
+    }
+
+    nonisolated static func fundTableRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+        let rowMetrics = fundTableRowMetrics(for: s)
         var columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased()),
             AccessibleTableColumn("Platform", value: s.fund.platform),
@@ -1231,10 +1249,10 @@ struct DashboardView: View, SizeClassAware {
             AccessibleTableColumn("Type", value: s.features.label),
             AccessibleTableColumn("Size", value: formatCurrency(s.metrics.fundSize)),
             AccessibleTableColumn("Value", value: formatCurrency(s.currentValue)),
-            .signed("Realized", formattedValue: formatCurrencySigned(s.metrics.realizedGains), numericValue: s.metrics.realizedGains),
-            .signed("Realized APY", formattedValue: formatPercentSigned(s.realizedAPY), numericValue: s.realizedAPY),
-            .signed("Liquid", formattedValue: formatCurrencySigned(s.liquidGain), numericValue: s.liquidGain),
-            .signed("Liquid APY", formattedValue: formatPercentSigned(s.liquidAPY), numericValue: s.liquidAPY),
+            .signed("Realized", formattedValue: formatCurrencySigned(rowMetrics.realized), numericValue: rowMetrics.realized),
+            .signed("Realized APY", formattedValue: formatPercentSigned(rowMetrics.realizedAPY), numericValue: rowMetrics.realizedAPY),
+            .signed("Liquid", formattedValue: formatCurrencySigned(rowMetrics.liquidGain), numericValue: rowMetrics.liquidGain),
+            .signed("Liquid APY", formattedValue: formatPercentSigned(rowMetrics.liquidAPY), numericValue: rowMetrics.liquidAPY),
             AccessibleTableColumn("Entries", value: "\(s.fund.entries.count)")
         ])
         return columns
