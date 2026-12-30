@@ -2134,13 +2134,30 @@ final class FormValidationTests: XCTestCase {
 }
 #if os(macOS)
 extension FormValidationTests {
-    func testEditorFitsNarrowWindowsAndLeavesContextOnWideWindows() {
-        XCTAssertEqual(FundEditor.width(in: 375), 375)
-        XCTAssertEqual(FundEditor.width(in: 900), 480)
-        XCTAssertEqual(FundEditor.width(in: 1400), 644, accuracy: 0.01)
-        XCTAssertEqual(FundEditor.width(in: 2000), 680)
-        XCTAssertGreaterThan(FundEditor.backdropOpacity, 0)
-        XCTAssertLessThan(FundEditor.backdropOpacity, 1)
+    func testEditorSheetSizingAndIdentifiableIds() {
+        XCTAssertEqual(FundEditor.sheetMinWidth, 480)
+        XCTAssertEqual(FundEditor.sheetIdealWidth, 560)
+        XCTAssertEqual(FundEditor.sheetMinHeight, 520)
+        XCTAssertEqual(FundEditor.sheetIdealHeight, 620)
+        XCTAssertLessThanOrEqual(FundEditor.sheetMinWidth, FundEditor.sheetIdealWidth)
+        XCTAssertLessThanOrEqual(FundEditor.sheetMinHeight, FundEditor.sheetIdealHeight)
+
+        let entry = FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 100)
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: "tqqq",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [entry]
+        )
+
+        let fundEditor = FundEditor.fund(fund)
+        let entryEditorZero = FundEditor.entry(fund, entry, 0)
+        let entryEditorOne = FundEditor.entry(fund, entry, 1)
+
+        XCTAssertEqual(fundEditor.id, "fund:\(fund.id)")
+        XCTAssertEqual(entryEditorZero.id, "entry:\(fund.id):0:\(entry.id)")
+        XCTAssertNotEqual(fundEditor.id, entryEditorZero.id)
+        XCTAssertNotEqual(entryEditorZero.id, entryEditorOne.id)
     }
 
     func testNewFundCommandBlockedWhileEditorOrSheetIsActive() {

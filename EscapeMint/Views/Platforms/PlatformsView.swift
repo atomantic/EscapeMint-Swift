@@ -265,13 +265,13 @@ struct PlatformsView: View {
                 } label: {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain) // Full-surface platform card button
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                 .focused($focusedPlatformCard, equals: info.name)
                 #else
                 NavigationLink(value: PlatformDestination(platform: info.name)) {
                     platformCardContent(info)
                 }
-                .buttonStyle(.plain) // Full-surface platform card link
+                .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                 .focused($focusedPlatformCard, equals: info.name)
                 #endif
             }

@@ -474,7 +474,7 @@ struct BacktestView: View, SizeClassAware {
                 }
                 .minAccessibleTarget()
         }
-        .buttonStyle(.plain) // .minAccessibleTarget() applied
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: cornerRadius))
         .accessibilityLabel("\(preset.rawValue) date range")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(identifier)

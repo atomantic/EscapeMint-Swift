@@ -469,7 +469,7 @@ private struct BannerCardView: View {
                             .foregroundStyle(severity.foregroundColor)
                             .minAccessibleTarget()
                     }
-                    .buttonStyle(.plain) // .minAccessibleTarget() applied
+                    .buttonStyle(.accessiblePlain(enforceMinTarget: false))
                     .accessibilityLabel("Dismiss")
                     .help("Dismiss")
                 }

@@ -1056,7 +1056,7 @@ struct CreateFundView: View {
                             }
                             .minAccessibleTarget()
                         }
-                        .buttonStyle(.plain) // Pre-guarded with .minAccessibleTarget()
+                        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 6))
                         .accessibilityLabel(existingPlatform.capitalized)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .accessibilityHint("Selects \(existingPlatform.capitalized) as the platform")

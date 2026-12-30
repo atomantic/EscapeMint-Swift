@@ -602,7 +602,7 @@ struct FundDetailView: View {
         }
         .disabled(isRecalculating)
         #if os(macOS)
-        .buttonStyle(.plain) // .actionBadge(interactive: true) applied
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 6))
         #endif
 
         Menu {

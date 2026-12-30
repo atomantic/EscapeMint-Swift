@@ -1039,7 +1039,7 @@ struct DashboardView: View, SizeClassAware {
                                     FundCardView(summary: summary)
                                         .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain) // Full-surface FundCardView button
+                                .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                             }
                         }
                         #else
@@ -1049,7 +1049,7 @@ struct DashboardView: View, SizeClassAware {
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
-                                    .buttonStyle(.plain) // Full-surface FundCardView link
+                                    .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                                 }
                             }
                         } else {
@@ -1058,7 +1058,7 @@ struct DashboardView: View, SizeClassAware {
                                     NavigationLink(value: FundDestination(fundId: summary.fund.id)) {
                                         FundCardView(summary: summary)
                                     }
-                                    .buttonStyle(.plain) // Full-surface FundCardView link
+                                    .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
                                 }
                             }
                         }
@@ -1188,7 +1188,7 @@ struct DashboardView: View, SizeClassAware {
                             .background(Color.bgCard)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain) // Full-row fund table button
+                        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
                         .accessibleTableRow(columns: fundTableRowColumns(s), isButton: true)
 
                         Divider().background(Color.bgInput)

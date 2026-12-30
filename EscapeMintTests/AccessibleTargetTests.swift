@@ -63,8 +63,81 @@ final class AccessibleTargetTests: XCTestCase {
         )
         XCTAssertFalse(restBody.isPressed)
         XCTAssertEqual(restBody.alignment, .center)
+        XCTAssertTrue(restBody.enforceMinTarget)
+        XCTAssertEqual(restBody.focusRingCornerRadius, 6)
         XCTAssertTrue(pressedBody.isPressed)
         XCTAssertEqual(pressedBody.alignment, .leading)
+    }
+
+    @MainActor
+    func testAccessiblePlainButtonStyleFocusRingConfigurationAndOpacity() {
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingLineWidth, 2)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: true, isEnabled: true), 1.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: false, isEnabled: true), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: true, isEnabled: false), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(AccessiblePlainButtonStyle.focusRingOpacity(isFocused: false, isEnabled: false), 0.0, accuracy: 0.0001)
+
+        let cardStyle = AccessiblePlainButtonStyle.accessiblePlain(
+            alignment: .leading,
+            enforceMinTarget: false,
+            focusRingCornerRadius: 12
+        )
+        XCTAssertEqual(cardStyle.alignment, .leading)
+        XCTAssertFalse(cardStyle.enforceMinTarget)
+        XCTAssertEqual(cardStyle.focusRingCornerRadius, 12)
+
+        let cardBody = AccessiblePlainButtonStyle.BodyView(
+            label: Text("Card"),
+            isPressed: false,
+            alignment: cardStyle.alignment,
+            enforceMinTarget: cardStyle.enforceMinTarget,
+            focusRingCornerRadius: cardStyle.focusRingCornerRadius
+        )
+        XCTAssertFalse(cardBody.enforceMinTarget)
+        XCTAssertEqual(cardBody.focusRingCornerRadius, 12)
+    }
+
+    func testNoRawPlainButtonStyleRemainsInAppViews() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let rootPath = repoRoot.standardizedFileURL.path(percentEncoded: false)
+        let normalizedRoot = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let auditDirs = ["EscapeMint/App", "EscapeMint/Views", "EscapeMint/Theme"]
+
+        var violations: [String] = []
+
+        for dir in auditDirs {
+            let dirURL = repoRoot.appending(path: dir, directoryHint: .isDirectory)
+            guard let enumerator = FileManager.default.enumerator(
+                at: dirURL,
+                includingPropertiesForKeys: nil
+            ) else {
+                XCTFail("Could not enumerate \(dirURL.path(percentEncoded: false))")
+                return
+            }
+
+            while let fileURL = enumerator.nextObject() as? URL {
+                guard fileURL.pathExtension == "swift" else { continue }
+                let filePath = fileURL.standardizedFileURL.path(percentEncoded: false)
+                let relativePath = filePath.hasPrefix(normalizedRoot)
+                    ? String(filePath.dropFirst(normalizedRoot.count))
+                    : filePath
+                let source = try String(contentsOf: fileURL, encoding: .utf8)
+                for (index, line) in source.components(separatedBy: .newlines).enumerated() {
+                    let code = Self.stripLineComment(line)
+                    if code.contains(".buttonStyle(.plain)") {
+                        violations.append("\(relativePath):\(index + 1)")
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Use .buttonStyle(.accessiblePlain(...)) instead of .buttonStyle(.plain) so all plain buttons render keyboard focus rings:\n" +
+                violations.joined(separator: "\n")
+        )
     }
 
     func testPlainButtonsUseAccessibleTargets() throws {

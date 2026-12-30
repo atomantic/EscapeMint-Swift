@@ -127,7 +127,7 @@ struct MetricCard: View {
             } label: {
                 cardContent
             }
-            .buttonStyle(.plain) // Full-surface MetricCard button
+            .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 10))
             #if os(macOS)
             .help(tooltip)
             #endif
