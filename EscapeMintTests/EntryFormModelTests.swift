@@ -2279,4 +2279,93 @@ extension EntryFormModelTests {
         XCTAssertTrue(model.canAdvanceFromStep2)
         XCTAssertNil(model.guidedNextDisabledReason)
     }
+
+    func testDerivativesValidationTierStartsCalmOnCreateAndEscalatesAfterInteraction() {
+        let fund = derivativesFund()
+        let model = EntryFormModel.forCreate(fund: fund)
+
+        // Initial untouched blank Futures create form: Tier 1 guidance while Save remains disabled with specific reason.
+        XCTAssertEqual(model.action, .BUY)
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.derivativesValidationTier, .guidance)
+        XCTAssertEqual(model.saveDisabledReason, "Enter positive contracts, price, and amount to save.")
+
+        // Switching to a cash-flow action while inputs remain untouched stays calm Tier 1 guidance.
+        model.action = .DEPOSIT
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.derivativesValidationTier, .guidance)
+        XCTAssertEqual(model.saveDisabledReason, "Enter a positive amount to save.")
+
+        // Entering invalid amount escalates to Tier 2 error.
+        model.amount = "0"
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.derivativesValidationTier, .error)
+
+        // Clearing amount after interaction stays Tier 2 error.
+        model.amount = ""
+        XCTAssertFalse(model.canSave)
+        XCTAssertEqual(model.derivativesValidationTier, .error)
+
+        // Separate create model: partial trade edit (contracts filled, price & amount blank) escalates to Tier 2 error.
+        let tradeModel = EntryFormModel.forCreate(fund: fund)
+        XCTAssertEqual(tradeModel.derivativesValidationTier, .guidance)
+        tradeModel.contracts = "2"
+        XCTAssertFalse(tradeModel.canSave)
+        XCTAssertEqual(tradeModel.derivativesValidationTier, .error)
+
+        // Clearing contracts after interaction remains Tier 2 error.
+        tradeModel.contracts = ""
+        XCTAssertEqual(tradeModel.derivativesValidationTier, .error)
+
+        // Completing all required fields clears validation error and enables Save.
+        tradeModel.contracts = "2"
+        tradeModel.price = "50000"
+        tradeModel.amount = "100000"
+        XCTAssertTrue(tradeModel.canSave)
+        XCTAssertNil(tradeModel.derivativesValidationError)
+
+        // Negative fee escalates to Tier 2 error.
+        tradeModel.fee = "-2.5"
+        XCTAssertFalse(tradeModel.canSave)
+        XCTAssertEqual(tradeModel.derivativesValidationTier, .error)
+
+        // Edit mode always uses Tier 2 error styling when a validation error is present.
+        let original = FundEntry(date: "2026-02-10", value: 1000, action: .HOLD)
+        let editModel = EntryFormModel.forEdit(
+            entry: original,
+            entryIndex: 0,
+            fundId: fund.id,
+            fundType: .derivatives,
+            fundConfig: fund.config
+        )
+        editModel.action = .DEPOSIT
+        XCTAssertNotNil(editModel.derivativesValidationError)
+        XCTAssertEqual(editModel.derivativesValidationTier, .error)
+    }
+
+    func testGuidedStep1SharesPriceUntouchedBlankBlocksAdvanceWithClearReason() {
+        let fund = stockFund(equityInput: .shares_price)
+        let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)
+
+        // Untouched blank sharesForDca keeps Next disabled with a specific reason.
+        XCTAssertEqual(model.sharesForDca, "")
+        XCTAssertFalse(model.canAdvanceFromStep1)
+        XCTAssertEqual(model.step1ValidationError, "Enter the number of shares to continue.")
+        XCTAssertEqual(model.guidedNextDisabledReason, "Enter the number of shares to continue.")
+
+        // Entering 0 or non-numeric input keeps Next disabled with specific errors.
+        model.sharesForDca = "0"
+        XCTAssertFalse(model.canAdvanceFromStep1)
+        XCTAssertEqual(model.step1ValidationError, "Enter a share count greater than 0 to continue.")
+
+        model.sharesForDca = "abc"
+        XCTAssertFalse(model.canAdvanceFromStep1)
+        XCTAssertEqual(model.step1ValidationError, "Enter a valid number of shares to continue.")
+
+        // Positive share count enables Next.
+        model.sharesForDca = "2.5"
+        XCTAssertTrue(model.canAdvanceFromStep1)
+        XCTAssertNil(model.step1ValidationError)
+        XCTAssertNil(model.guidedNextDisabledReason)
+    }
 }

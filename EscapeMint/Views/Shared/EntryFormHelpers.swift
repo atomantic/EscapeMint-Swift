@@ -327,14 +327,15 @@ struct DerivativesEntryFormSection: View {
     @ViewBuilder
     private var actionFooter: some View {
         if let error = model.derivativesValidationError {
+            let tier = model.derivativesValidationTier
             Label {
                 Text(error)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: tier.filledSystemImage)
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(.destructiveText)
+            .foregroundStyle(tier.foregroundColor)
         } else {
             switch model.action {
             case .FUNDING, .INTEREST, .REBATE:
@@ -622,6 +623,47 @@ struct TabValidationIssue: Identifiable, Equatable {
     let message: String
 
     var id: String { "\(tabIndex)-\(message)" }
+}
+
+/// Shared two-tier validation presentation tone for form feedback.
+/// - `guidance` (Tier 1): calm neutral guidance (`info.circle`, `.textSecondary`) for untouched blank required fields.
+/// - `error` (Tier 2): destructive error styling (`exclamationmark.triangle`, `.destructiveText`) for invalid input,
+///   conflicts, or required fields left blank after user interaction.
+enum FormValidationTier: Equatable, Sendable {
+    case guidance
+    case error
+
+    static func resolve(
+        isBlank: Bool,
+        hasInteracted: Bool,
+        isConflictOrInvalidFormat: Bool = false
+    ) -> FormValidationTier {
+        if isConflictOrInvalidFormat || !isBlank || hasInteracted {
+            return .error
+        }
+        return .guidance
+    }
+
+    var systemImage: String {
+        switch self {
+        case .guidance: "info.circle"
+        case .error: "exclamationmark.triangle"
+        }
+    }
+
+    var filledSystemImage: String {
+        switch self {
+        case .guidance: "info.circle"
+        case .error: "exclamationmark.triangle.fill"
+        }
+    }
+
+    var foregroundColor: Color {
+        switch self {
+        case .guidance: .textSecondary
+        case .error: .destructiveText
+        }
+    }
 }
 
 /// A single item shown inside `FormValidationBanner` with an optional inline recovery action.

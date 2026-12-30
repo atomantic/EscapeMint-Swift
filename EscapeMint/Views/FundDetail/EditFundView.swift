@@ -130,8 +130,14 @@ struct EditFundView: View {
 
     var body: some View {
         let isRenamingFund = activeStore.isRenaming(fundId: fund.id)
-        FundEditorForm(title: "Edit \(fund.ticker.uppercased())", isSaving: isSaving, canSave: canSave && !isRenamingFund,
-                       isDirty: isDirty, save: save) {
+        FundEditorForm(
+            title: "Edit \(fund.ticker.uppercased())",
+            isSaving: isSaving,
+            canSave: canSave && !isRenamingFund,
+            isDirty: isDirty,
+            saveDisabledReason: saveDisabledReason(isRenamingFund: isRenamingFund),
+            save: save
+        ) {
             #if os(macOS)
             if isTradingFund {
                 sectionPicker
@@ -288,24 +294,82 @@ struct EditFundView: View {
         fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: ticker)
     }
 
-    private func invalidNumericFieldNames(in tab: Int) -> [String] {
+    private func invalidNumericFieldNames(
+        in tab: Int,
+        fields activeFields: FundFormFields,
+        dollarDecimals activeDollarDecimals: String
+    ) -> [String] {
         switch tab {
         case 0:
             var invalid: [String] = []
-            if !isValidNumericInput(dollarDecimals, kind: .dollarDecimals) {
+            if !isValidNumericInput(activeDollarDecimals, kind: .dollarDecimals) {
                 invalid.append("Dollar decimals")
             }
-            if !isTradingFund && !isValidNumericInput(fields.cashApy, kind: fields.cashApyValidationKind) {
+            if !isTradingFund && !isValidNumericInput(activeFields.cashApy, kind: activeFields.cashApyValidationKind) {
                 invalid.append("Cash APY")
             }
             return invalid
         case 1:
-            return fields.invalidDCAFieldNames()
+            return activeFields.invalidDCAFieldNames()
         case 2:
-            return fields.invalidOptionsFieldNames(isTradingFund: isTradingFund)
+            return activeFields.invalidOptionsFieldNames(isTradingFund: isTradingFund)
         default:
             return []
         }
+    }
+
+    private func invalidNumericFieldNames(in tab: Int) -> [String] {
+        invalidNumericFieldNames(in: tab, fields: fields, dollarDecimals: dollarDecimals)
+    }
+
+    /// Explains why Save is disabled, prioritizing active rename, identity errors,
+    /// and specific invalid numeric fields by tab before any generic fallback.
+    var saveDisabledReason: String? {
+        saveDisabledReason(isRenamingFund: activeStore.isRenaming(fundId: fund.id))
+    }
+
+    func saveDisabledReason(
+        isRenamingFund: Bool? = nil,
+        fields overrideFields: FundFormFields? = nil,
+        dollarDecimals overrideDollarDecimals: String? = nil
+    ) -> String? {
+        let renaming = isRenamingFund ?? activeStore.isRenaming(fundId: fund.id)
+        if renaming {
+            return "Fund rename in progress."
+        }
+        if let identityError {
+            return identityError
+        }
+        let activeFields = overrideFields ?? fields
+        let activeDollarDecimals = overrideDollarDecimals ?? dollarDecimals
+        let invalidGeneral = invalidNumericFieldNames(
+            in: 0,
+            fields: activeFields,
+            dollarDecimals: activeDollarDecimals
+        )
+        if !invalidGeneral.isEmpty {
+            let prefix = isTradingFund ? "General tab has invalid values" : "Invalid values"
+            return "\(prefix): \(invalidGeneral.joined(separator: ", "))."
+        }
+        if isTradingFund {
+            let invalidDCA = invalidNumericFieldNames(
+                in: 1,
+                fields: activeFields,
+                dollarDecimals: activeDollarDecimals
+            )
+            if !invalidDCA.isEmpty {
+                return "DCA tab has invalid values: \(invalidDCA.joined(separator: ", "))."
+            }
+            let invalidOptions = invalidNumericFieldNames(
+                in: 2,
+                fields: activeFields,
+                dollarDecimals: activeDollarDecimals
+            )
+            if !invalidOptions.isEmpty {
+                return "Options tab has invalid values: \(invalidOptions.joined(separator: ", "))."
+            }
+        }
+        return nil
     }
 
     private var offTabIssues: [TabValidationIssue] {

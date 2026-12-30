@@ -270,13 +270,38 @@ struct CreateFundView: View {
         fundIdentityFieldAccessibilityHint(fieldName: "Ticker", value: ticker)
     }
 
+    static func identityValidationTier(
+        platform: String,
+        ticker: String,
+        hasEditedIdentity: Bool
+    ) -> FormValidationTier {
+        let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTicker = ticker.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasUnsafeCharacters = (!cleanPlatform.isEmpty && !FundStore.isSafeFundID(cleanPlatform))
+            || (!cleanTicker.isEmpty && !FundStore.isSafeFundID(cleanTicker))
+        let hasBlankRequired = cleanPlatform.isEmpty || cleanTicker.isEmpty
+        return FormValidationTier.resolve(
+            isBlank: hasBlankRequired,
+            hasInteracted: hasEditedIdentity,
+            isConflictOrInvalidFormat: hasUnsafeCharacters
+        )
+    }
+
+    var identityValidationTier: FormValidationTier {
+        Self.identityValidationTier(
+            platform: platform,
+            ticker: ticker,
+            hasEditedIdentity: hasEditedIdentity
+        )
+    }
+
     @ViewBuilder
     private var identityErrorMessage: some View {
         if let identityError {
-            let showAsError = hasEditedIdentity || (preset == nil && (!platform.isEmpty || !ticker.isEmpty))
-            Label(identityError, systemImage: showAsError ? "exclamationmark.triangle" : "info.circle")
+            let tier = identityValidationTier
+            Label(identityError, systemImage: tier.systemImage)
                 .font(.callout)
-                .foregroundStyle(showAsError ? Color.destructiveText : Color.textSecondary)
+                .foregroundStyle(tier.foregroundColor)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -345,10 +370,21 @@ struct CreateFundView: View {
         }
     }
 
-    /// Blocking validation issues surfaced at the top of `macForm` and via the Create button's disabled hint.
+    /// All blocking validation issues (including untouched blank required identity fields),
+    /// used to explain why the Create button is disabled.
     var blockingValidationMessages: [String] {
+        validationMessages(includeGuidanceIdentity: true)
+    }
+
+    /// Tier 2 destructive blocking errors surfaced in the macOS top `FormValidationBanner`.
+    /// Untouched blank identity fields remain in the calm inline `identityErrorMessage` hint.
+    var bannerValidationMessages: [String] {
+        validationMessages(includeGuidanceIdentity: false)
+    }
+
+    private func validationMessages(includeGuidanceIdentity: Bool) -> [String] {
         var messages: [String] = []
-        if let identityError {
+        if let identityError, includeGuidanceIdentity || identityValidationTier == .error {
             messages.append(identityError)
         }
         if let creationConflict {
@@ -374,7 +410,7 @@ struct CreateFundView: View {
         return messages
     }
 
-    private var createDisabledReason: String? {
+    var createDisabledReason: String? {
         if isSaving { return "Creating fund." }
         return blockingValidationMessages.first
     }
@@ -1249,7 +1285,7 @@ struct CreateFundView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     FormValidationBanner(
-                        messages: blockingValidationMessages,
+                        messages: bannerValidationMessages,
                         style: .card,
                         announceChanges: false
                     )
