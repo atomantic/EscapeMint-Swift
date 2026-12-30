@@ -714,6 +714,80 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(summary.closedMetrics!.totalReturnedUsd, 1200, accuracy: 0.01)
     }
 
+    func testFundSummaryEffectiveMetricsPreferClosedMetricsAndFallBackForActiveOrNilClosedMetrics() throws {
+        // 1. Closed fund with closedMetrics: asOfDate far after close causes active APY to diverge
+        // from lifetime closedMetrics.apy, and effective properties must prefer closedMetrics.
+        let closedConfig = makeConfig(status: .closed)
+        let closedEntries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-06-01", value: 1200, action: .SELL, amount: 1200, shares: 10),
+        ]
+        let closedFund = FundData(platform: "test", ticker: "AAPL", config: closedConfig, entries: closedEntries)
+        let closedSummary = FundSummary(closedFund, asOfDate: "2026-01-01")
+        let closedMetrics = try XCTUnwrap(closedSummary.closedMetrics)
+
+        XCTAssertNotEqual(closedMetrics.apy, closedSummary.realizedAPY)
+        XCTAssertEqual(closedSummary.effectiveRealized, closedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(closedSummary.effectiveRealizedAPY, closedMetrics.apy, accuracy: 0.0001)
+        XCTAssertEqual(closedSummary.effectiveLiquidGain, closedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(closedSummary.effectiveLiquidAPY, closedMetrics.apy, accuracy: 0.0001)
+
+        // 2. Closed fund without closedMetrics (empty entries): falls back to state/metrics values.
+        let emptyClosedFund = FundData(platform: "test", ticker: "EMPTY", config: closedConfig, entries: [])
+        let fallbackMetrics = FundMetrics(
+            id: emptyClosedFund.id,
+            platform: emptyClosedFund.platform,
+            ticker: emptyClosedFund.ticker,
+            status: .closed,
+            fundType: .stock,
+            category: nil,
+            fundSize: 5_000,
+            currentValue: 0,
+            startInput: 5_000,
+            daysActive: 120,
+            timeWeightedFundSize: 5_000,
+            realizedGains: 320,
+            unrealizedGains: -40,
+            realizedAPY: 0.14,
+            liquidAPY: 0.11,
+            projectedAnnualReturn: 0,
+            gainUsd: -40,
+            gainPct: 0,
+            totalDividends: 0,
+            totalExpenses: 0,
+            totalCashInterest: 0
+        )
+        var fallbackState = FundState()
+        fallbackState.realizedGainsUsd = 320
+        let nilClosedSummary = FundSummary(
+            emptyClosedFund,
+            metrics: fallbackMetrics,
+            state: fallbackState,
+            asOfDate: "2026-01-01"
+        )
+
+        XCTAssertNil(nilClosedSummary.closedMetrics)
+        XCTAssertEqual(nilClosedSummary.effectiveRealized, 320, accuracy: 0.0001)
+        XCTAssertEqual(nilClosedSummary.effectiveRealizedAPY, 0.14, accuracy: 0.0001)
+        XCTAssertEqual(nilClosedSummary.effectiveLiquidGain, 280, accuracy: 0.0001)
+        XCTAssertEqual(nilClosedSummary.effectiveLiquidAPY, 0.11, accuracy: 0.0001)
+
+        // 3. Active fund: closedMetrics is nil and effective metrics match active state/metrics.
+        let activeConfig = makeConfig(status: .active)
+        let activeEntries = [
+            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 1250, action: .HOLD, dividend: 50),
+        ]
+        let activeFund = FundData(platform: "test", ticker: "MSFT", config: activeConfig, entries: activeEntries)
+        let activeSummary = FundSummary(activeFund, asOfDate: "2025-01-01")
+
+        XCTAssertNil(activeSummary.closedMetrics)
+        XCTAssertEqual(activeSummary.effectiveRealized, activeSummary.state.realizedGainsUsd, accuracy: 0.0001)
+        XCTAssertEqual(activeSummary.effectiveRealizedAPY, activeSummary.realizedAPY, accuracy: 0.0001)
+        XCTAssertEqual(activeSummary.effectiveLiquidGain, activeSummary.liquidGain, accuracy: 0.0001)
+        XCTAssertEqual(activeSummary.effectiveLiquidAPY, activeSummary.liquidAPY, accuracy: 0.0001)
+    }
+
     func testFundSummaryIsDueForAction() {
         var config = makeConfig()
         config.interval_days = 7

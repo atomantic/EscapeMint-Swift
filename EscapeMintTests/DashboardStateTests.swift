@@ -523,6 +523,151 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertFalse(labels.contains("L.APY"))
     }
 
+    func testDashboardTableClosedFundUsesEffectiveMetricsAndMatchesGridAndVoiceOver() throws {
+        // Positive closed fund evaluated well after close so closedMetrics diverges from active-fund metrics.
+        let closedEntries = [
+            FundEntry(date: "2024-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+            FundEntry(date: "2024-06-01", value: 1_200, action: .SELL, amount: 1_200, shares: 10),
+        ]
+        let closedFund = FundData(
+            platform: "robinhood",
+            ticker: "nvda",
+            config: FundConfig(fund_type: .stock, status: .closed, category: .volatility),
+            entries: closedEntries
+        )
+        let summary = FundSummary(closedFund, asOfDate: "2026-01-01")
+        let closedMetrics = try XCTUnwrap(summary.closedMetrics)
+
+        let rowMetrics = DashboardView.fundTableRowMetrics(for: summary)
+        XCTAssertEqual(rowMetrics.realized, closedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.realizedAPY, closedMetrics.apy, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.liquidGain, closedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.liquidAPY, closedMetrics.apy, accuracy: 0.0001)
+        XCTAssertNotEqual(rowMetrics.realizedAPY, summary.realizedAPY)
+
+        // Dashboard Grid (FundCardView) and Dashboard Table produce identical Realized gain and Realized APY.
+        let cardStats = FundCardView.stats(for: summary)
+        XCTAssertEqual(cardStats.first(where: { $0.label == "Realized $" })?.value, formatCurrencySigned(rowMetrics.realized))
+        XCTAssertEqual(cardStats.first(where: { $0.label == "Realized %" })?.value, formatPercentSigned(rowMetrics.realizedAPY))
+
+        // VoiceOver table row columns match the same four effective values and gain signs.
+        let columns = DashboardView.fundTableRowColumns(summary)
+        let columnsByName = Dictionary(uniqueKeysWithValues: columns.map { ($0.name, $0.value) })
+        XCTAssertEqual(columnsByName["Status"], "Closed")
+        XCTAssertEqual(columnsByName["Realized"], "\(formatCurrencySigned(closedMetrics.netGainUsd)), gain")
+        XCTAssertEqual(columnsByName["Realized APY"], "\(formatPercentSigned(closedMetrics.apy)), gain")
+        XCTAssertEqual(columnsByName["Liquid"], "\(formatCurrencySigned(closedMetrics.netGainUsd)), gain")
+        XCTAssertEqual(columnsByName["Liquid APY"], "\(formatPercentSigned(closedMetrics.apy)), gain")
+
+        // Negative closed fund verifies loss wording in VoiceOver matches negative effective metrics.
+        let lossEntries = [
+            FundEntry(date: "2024-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 800, action: .SELL, amount: 800, shares: 10),
+        ]
+        let lossFund = FundData(
+            platform: "robinhood",
+            ticker: "pypl",
+            config: FundConfig(fund_type: .stock, status: .closed, category: .volatility),
+            entries: lossEntries
+        )
+        let lossSummary = FundSummary(lossFund, asOfDate: "2026-01-01")
+        let lossClosedMetrics = try XCTUnwrap(lossSummary.closedMetrics)
+        let lossRowMetrics = DashboardView.fundTableRowMetrics(for: lossSummary)
+        XCTAssertEqual(lossRowMetrics.realized, lossClosedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(lossRowMetrics.realizedAPY, lossClosedMetrics.apy, accuracy: 0.0001)
+        XCTAssertEqual(lossRowMetrics.liquidGain, lossClosedMetrics.netGainUsd, accuracy: 0.0001)
+        XCTAssertEqual(lossRowMetrics.liquidAPY, lossClosedMetrics.apy, accuracy: 0.0001)
+
+        let lossColumns = Dictionary(
+            uniqueKeysWithValues: DashboardView.fundTableRowColumns(lossSummary).map { ($0.name, $0.value) }
+        )
+        XCTAssertEqual(lossColumns["Realized"], "\(formatCurrencySigned(lossClosedMetrics.netGainUsd)), loss")
+        XCTAssertEqual(lossColumns["Realized APY"], "\(formatPercentSigned(lossClosedMetrics.apy)), loss")
+        XCTAssertEqual(lossColumns["Liquid"], "\(formatCurrencySigned(lossClosedMetrics.netGainUsd)), loss")
+        XCTAssertEqual(lossColumns["Liquid APY"], "\(formatPercentSigned(lossClosedMetrics.apy)), loss")
+    }
+
+    func testDashboardTableClosedFundWithoutClosedMetricsFallsBackToStateAndMetrics() {
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "sol",
+            config: FundConfig(fund_type: .crypto, status: .closed, category: .volatility),
+            entries: []
+        )
+        let metrics = FundMetrics(
+            id: fund.id,
+            platform: fund.platform,
+            ticker: fund.ticker,
+            status: .closed,
+            fundType: .crypto,
+            category: .volatility,
+            fundSize: 4_000,
+            currentValue: 0,
+            startInput: 4_000,
+            daysActive: 100,
+            timeWeightedFundSize: 4_000,
+            realizedGains: 250,
+            unrealizedGains: -50,
+            realizedAPY: 0.12,
+            liquidAPY: 0.09,
+            projectedAnnualReturn: 0,
+            gainUsd: -50,
+            gainPct: 0,
+            totalDividends: 0,
+            totalExpenses: 0,
+            totalCashInterest: 0
+        )
+        var state = FundState()
+        state.realizedGainsUsd = 250
+        let summary = FundSummary(fund, metrics: metrics, state: state, asOfDate: "2026-01-15")
+
+        XCTAssertNil(summary.closedMetrics)
+        let rowMetrics = DashboardView.fundTableRowMetrics(for: summary)
+        XCTAssertEqual(rowMetrics, DashboardView.FundTableRowMetrics(
+            realized: 250,
+            realizedAPY: 0.12,
+            liquidGain: 200,
+            liquidAPY: 0.09
+        ))
+
+        let columns = Dictionary(
+            uniqueKeysWithValues: DashboardView.fundTableRowColumns(summary).map { ($0.name, $0.value) }
+        )
+        XCTAssertEqual(columns["Status"], "Closed")
+        XCTAssertEqual(columns["Realized"], "\(formatCurrencySigned(250)), gain")
+        XCTAssertEqual(columns["Realized APY"], "\(formatPercentSigned(0.12)), gain")
+        XCTAssertEqual(columns["Liquid"], "\(formatCurrencySigned(200)), gain")
+        XCTAssertEqual(columns["Liquid APY"], "\(formatPercentSigned(0.09)), gain")
+    }
+
+    func testDashboardTableActiveFundPreservesActiveMetricsAndVoiceOverColumns() {
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto, status: .active, category: .sov),
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 0.01),
+                FundEntry(date: "2025-07-01", value: 1_300, action: .HOLD, dividend: 40),
+            ]
+        )
+        let summary = FundSummary(fund, asOfDate: "2026-01-01")
+
+        XCTAssertNil(summary.closedMetrics)
+        let rowMetrics = DashboardView.fundTableRowMetrics(for: summary)
+        XCTAssertEqual(rowMetrics.realized, summary.state.realizedGainsUsd, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.realizedAPY, summary.realizedAPY, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.liquidGain, summary.liquidGain, accuracy: 0.0001)
+        XCTAssertEqual(rowMetrics.liquidAPY, summary.liquidAPY, accuracy: 0.0001)
+
+        let columns = DashboardView.fundTableRowColumns(summary)
+        let columnsByName = Dictionary(uniqueKeysWithValues: columns.map { ($0.name, $0.value) })
+        XCTAssertNil(columnsByName["Status"])
+        XCTAssertEqual(columnsByName["Realized"], AccessibleTableColumn.signed("Realized", formattedValue: formatCurrencySigned(summary.state.realizedGainsUsd), numericValue: summary.state.realizedGainsUsd).value)
+        XCTAssertEqual(columnsByName["Realized APY"], AccessibleTableColumn.signed("Realized APY", formattedValue: formatPercentSigned(summary.realizedAPY), numericValue: summary.realizedAPY).value)
+        XCTAssertEqual(columnsByName["Liquid"], AccessibleTableColumn.signed("Liquid", formattedValue: formatCurrencySigned(summary.liquidGain), numericValue: summary.liquidGain).value)
+        XCTAssertEqual(columnsByName["Liquid APY"], AccessibleTableColumn.signed("Liquid APY", formattedValue: formatPercentSigned(summary.liquidAPY), numericValue: summary.liquidAPY).value)
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int) -> Date {
