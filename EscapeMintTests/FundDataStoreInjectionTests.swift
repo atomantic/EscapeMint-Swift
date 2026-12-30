@@ -1544,7 +1544,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(interruptedStore.summary(byId: a.id)?.currentValue ?? 0, 1600, accuracy: 0.01)
     }
 
-    func testRecomputePrepopulatesAuditEntriesOffMain() async {
+    func testRecomputeLeavesAuditEntriesLazyUntilRequested() async {
         let fund = makeFund(platform: "audit", ticker: "pre", entries: [
             FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
             FundEntry(date: "2025-01-10", value: 1150, action: .HOLD, dividend: 12),
@@ -1552,21 +1552,61 @@ final class FundDataStoreInjectionTests: XCTestCase {
         let fake = FakeFundStore(seed: [fund])
         let store = FundDataStore(store: fake)
 
-        XCTAssertFalse(store.hasCachedAuditEntries, "cache should start empty before first recompute")
+        XCTAssertFalse(store.hasCachedAuditEntries, "cache should start empty before first load")
 
         await store.loadIfNeeded()
-        XCTAssertTrue(store.hasCachedAuditEntries, "recomputeWith must pre-populate _auditEntries off-main")
-        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
+        XCTAssertFalse(store.hasCachedAuditEntries, "recomputeWith must not eagerly populate _auditEntries")
+        XCTAssertEqual(store.totalAuditEntryCount, 2)
+        XCTAssertFalse(store.hasCachedAuditEntries, "reading totalAuditEntryCount must not materialize _auditEntries")
 
+        let loaded = await store.loadAuditEntries()
+        XCTAssertTrue(store.hasCachedAuditEntries, "loadAuditEntries must populate the cache on demand")
+        XCTAssertEqual(loaded.map(\.date), ["2025-01-10", "2025-01-01"])
+        let versionAfterLoad = store.auditContentVersion
+
+        let cachedAgain = await store.loadAuditEntries()
+        XCTAssertEqual(cachedAgain.map(\.date), ["2025-01-10", "2025-01-01"])
+        XCTAssertEqual(store.auditContentVersion, versionAfterLoad)
+
+        // Date-only day rollover must not invalidate auditContentVersion or the cached entries.
+        await store.refreshForNewDay(today: "2099-01-01")
+        XCTAssertEqual(store.auditContentVersion, versionAfterLoad, "refreshForNewDay must not advance auditContentVersion")
+        XCTAssertTrue(store.hasCachedAuditEntries, "refreshForNewDay must preserve cached audit entries")
+
+        // Config update that does not change ticker or platform preserves the audit cache.
+        var nonAuditConfig = fund.config
+        nonAuditConfig.target_apy = 0.42
+        _ = await store.updateConfig(fundId: fund.id, config: nonAuditConfig)
+        XCTAssertEqual(store.auditContentVersion, versionAfterLoad, "non-ticker/platform config edit must not advance auditContentVersion")
+        XCTAssertTrue(store.hasCachedAuditEntries)
+
+        // Single-fund entry mutation must advance auditContentVersion and leave cache empty until requested.
         await store.appendEntry(
             fundId: fund.id,
             entry: FundEntry(date: "2025-01-20", value: 1300, action: .BUY, amount: 150)
         )
-        XCTAssertTrue(store.hasCachedAuditEntries, "mutation recompute must pre-populate _auditEntries off-main")
-        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-20", "2025-01-10", "2025-01-01"])
+        XCTAssertGreaterThan(store.auditContentVersion, versionAfterLoad)
+        XCTAssertFalse(store.hasCachedAuditEntries, "mutation recompute must not eagerly populate _auditEntries")
+        XCTAssertEqual(store.totalAuditEntryCount, 3)
+
+        let afterAppend = await store.loadAuditEntries()
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        XCTAssertEqual(afterAppend.map(\.date), ["2025-01-20", "2025-01-10", "2025-01-01"])
+        let versionAfterAppend = store.auditContentVersion
+
+        // Rename affecting ticker/platform must invalidate audit entries.
+        let renamed = await store.renameFund(from: fund.id, platform: "audit2", ticker: "post", config: nonAuditConfig)
+        XCTAssertTrue(renamed)
+        XCTAssertGreaterThan(store.auditContentVersion, versionAfterAppend)
+        XCTAssertFalse(store.hasCachedAuditEntries)
+        let afterRename = await store.loadAuditEntries()
+        XCTAssertEqual(afterRename.first?.ticker, "post")
+        XCTAssertEqual(afterRename.first?.platform, "audit2")
 
         #if DEBUG
+        let versionBeforePreview = store.auditContentVersion
         store.seedForPreview([fund], asOfDate: "2025-01-20")
+        XCTAssertGreaterThan(store.auditContentVersion, versionBeforePreview)
         XCTAssertFalse(store.hasCachedAuditEntries, "seedForPreview leaves _auditEntries nil for lazy fallback")
         XCTAssertEqual(store.auditEntries.count, 2)
         XCTAssertTrue(store.hasCachedAuditEntries, "accessing auditEntries after seedForPreview populates fallback cache")
@@ -1601,8 +1641,71 @@ final class FundDataStoreInjectionTests: XCTestCase {
         await gate.release()
         _ = await older.value
 
+        XCTAssertFalse(store.hasCachedAuditEntries)
+        let loaded = await store.loadAuditEntries()
         XCTAssertTrue(store.hasCachedAuditEntries)
-        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-05", "2025-01-01"])
+        XCTAssertEqual(loaded.map(\.date), ["2025-01-10", "2025-01-05", "2025-01-01"])
+    }
+
+    func testConcurrentMutationDuringLoadAuditEntriesDiscardsStaleBuild() async {
+        let fund = makeFund(platform: "audit", ticker: "concurrent", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let fake = FakeFundStore(seed: [fund])
+        let gate = RecomputeGate()
+        let store = FundDataStore(store: fake, beforeCachingAuditEntries: {
+            await gate.pauseOnce()
+        })
+        await store.loadIfNeeded()
+
+        let inFlight = Task { await store.loadAuditEntries() }
+        await gate.waitForCalls(1)
+
+        // Commit a mutation while the detached build for the older snapshot is suspended.
+        _ = await store.appendEntry(
+            fundId: fund.id,
+            entry: FundEntry(date: "2025-01-10", value: 1200, action: .BUY, amount: 200)
+        )
+        XCTAssertFalse(store.hasCachedAuditEntries)
+
+        await gate.release()
+        let result = await inFlight.value
+
+        XCTAssertTrue(store.hasCachedAuditEntries)
+        XCTAssertEqual(result.map(\.date), ["2025-01-10", "2025-01-01"])
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
+    }
+
+    func testOptimisticAppendInvalidatesAuditCacheBeforeRecomputeCompletes() async {
+        let fund = makeFund(platform: "audit", ticker: "optimistic", entries: [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),
+        ])
+        let gate = BatchPersistenceGate()
+        let fake = FakeFundStore(seed: [fund], batchPersistenceGate: gate)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let initial = await store.loadAuditEntries()
+        XCTAssertEqual(initial.map(\.date), ["2025-01-01"])
+        XCTAssertTrue(store.hasCachedAuditEntries)
+
+        let pending = Task {
+            await store.appendEntry(
+                fundId: fund.id,
+                entry: FundEntry(date: "2025-01-10", value: 1250, action: .BUY, amount: 250)
+            )
+        }
+        await gate.waitUntilHeld()
+
+        // Even before disk persistence and recomputeWith finish, the optimistic write
+        // must have invalidated the old cache so callers never observe stale audit entries.
+        XCTAssertFalse(store.hasCachedAuditEntries)
+        XCTAssertEqual(store.totalAuditEntryCount, 2)
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
+
+        await gate.release()
+        _ = await pending.value
+        XCTAssertEqual(store.auditEntries.map(\.date), ["2025-01-10", "2025-01-01"])
     }
 
     // MARK: - Progressive Startup Concurrency

@@ -62,6 +62,7 @@ struct AuditTrailView: View {
     @State private var sortDirection: SortDirection = .descending
     @AppStorage(AppStorageKeys.showInstruments) private var showInstruments = true
     @State private var reportState = ReportState()
+    @State private var loadedAuditEntries: [AuditEntry] = []
     @State private var recomputeNonce: Int = 0
     @State private var filterAnnouncementText: String? = nil
     @State private var filterAnnouncementToken: Int = 0
@@ -69,7 +70,6 @@ struct AuditTrailView: View {
     @State private var activeBanner: BannerMessage? = nil
     @State private var auth = AuthManager.shared
 
-    private var allEntries: [AuditEntry] { store.auditEntries }
     private var platforms: [String] { store.platforms }
     private var isAppLocked: Bool { auth.isEnabled && !auth.isUnlocked }
 
@@ -632,7 +632,7 @@ struct AuditTrailView: View {
                         Text("Audit Trail")
                             .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
                             .sectionHeading()
-                        Text("\(allEntries.count) total entries")
+                        Text("\(store.totalAuditEntryCount) total entries")
                             .font(.subheadline).foregroundStyle(.textSecondary)
                     }
                     Spacer()
@@ -720,8 +720,11 @@ struct AuditTrailView: View {
             let capturedKey = computeFilterKey
             let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
             let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
+            let entries = await store.loadAuditEntries()
+            guard !Task.isCancelled else { return }
+            loadedAuditEntries = entries
             if let computed = await Self.computeReportOffMain(
-                entries: allEntries,
+                entries: entries,
                 platform: capturedKey.platform,
                 action: capturedKey.action,
                 ticker: capturedKey.ticker,
@@ -736,7 +739,7 @@ struct AuditTrailView: View {
                    !previousKey.hasSameFilters(as: capturedKey) {
                     filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
                         matching: computed.entries.count,
-                        total: allEntries.count,
+                        total: store.totalAuditEntryCount,
                         singular: "entry",
                         plural: "entries",
                         hasActiveFilters: hasActiveFilters
@@ -1016,7 +1019,7 @@ struct AuditTrailView: View {
     @ViewBuilder
     private var emptyStateCard: some View {
         VStack(spacing: 12) {
-            if allEntries.isEmpty {
+            if store.totalAuditEntryCount == 0 {
                 Image(systemName: "list.clipboard")
                     .font(.largeTitle).foregroundStyle(.mint)
                     .accessibilityHidden(true)
@@ -1060,7 +1063,10 @@ struct AuditTrailView: View {
     @ViewBuilder
     private var fromDateFilter: some View {
         dateFilter("From", selection: $dateFrom, maxDate: dateTo) {
-            Self.defaultFromDate(for: allEntries, dateTo: dateTo)
+            let sourceEntries = loadedAuditEntries.isEmpty
+                ? (reportState.completedReport?.entries ?? [])
+                : loadedAuditEntries
+            return Self.defaultFromDate(for: sourceEntries, dateTo: dateTo)
         }
     }
 

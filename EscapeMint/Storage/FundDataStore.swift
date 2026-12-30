@@ -15,6 +15,9 @@ final class FundDataStore {
     /// Test seam used to force the suspension window between detached computation
     /// and main-actor application. Production passes `nil`.
     private let beforeApplyingRecompute: (@MainActor () async -> Void)?
+    /// Test seam used to force the suspension window between detached audit entry
+    /// construction and cache installation. Production passes `nil`.
+    private let beforeCachingAuditEntries: (@MainActor () async -> Void)?
     private let startupNoticeDelay: Duration
     private let downloadRetryInterval: Duration
     private let onLocalWrite: @MainActor () -> Void
@@ -270,14 +273,68 @@ final class FundDataStore {
         notifyFundInvalidated(fundId)
     }
 
-    /// Pre-computed during background recompute; falls back synchronously only if
-    /// accessed before the first recompute or after `seedForPreview`.
-    private var _auditEntries: [AuditEntry]?
-    var hasCachedAuditEntries: Bool { _auditEntries != nil }
+    private struct CachedAuditEntries {
+        let version: Int
+        let entries: [AuditEntry]
+    }
+
+    /// Monotonic version advanced whenever fund content that affects audit entries
+    /// changes (entries, fund additions/deletions/reloads, ticker/platform updates,
+    /// or preview seeding). Date-only `refreshForNewDay` recomputes leave this
+    /// unchanged so cached audit entries remain valid across day rollovers.
+    private(set) var auditContentVersion: Int = 0
+    private var _auditEntries: CachedAuditEntries?
+
+    /// True when `_auditEntries` is populated for the current `auditContentVersion`.
+    var hasCachedAuditEntries: Bool {
+        _auditEntries?.version == auditContentVersion
+    }
+
+    /// Total number of audit entries across all loaded funds without materializing `[AuditEntry]`.
+    var totalAuditEntryCount: Int {
+        funds.reduce(0) { $0 + $1.entries.count }
+    }
+
+    /// Advances `auditContentVersion` and clears any cached `[AuditEntry]` so stale
+    /// entries are never returned after a content mutation.
+    private func invalidateAuditEntries() {
+        auditContentVersion += 1
+        _auditEntries = nil
+    }
+
+    /// Returns cached audit entries when `auditContentVersion` matches, or builds
+    /// and sorts them off the main actor on demand. Discards stale builds if a
+    /// concurrent mutation advances `auditContentVersion` while detached work runs.
+    func loadAuditEntries() async -> [AuditEntry] {
+        while true {
+            let version = auditContentVersion
+            if let cached = _auditEntries, cached.version == version {
+                return cached.entries
+            }
+            let snapshot = funds
+            let entries = await Task.detached(priority: .userInitiated) {
+                Self.buildAuditEntries(from: snapshot)
+            }.value
+            if let beforeCachingAuditEntries {
+                await beforeCachingAuditEntries()
+            }
+            if auditContentVersion == version {
+                _auditEntries = CachedAuditEntries(version: version, entries: entries)
+                return entries
+            }
+            if Task.isCancelled {
+                return []
+            }
+        }
+    }
+
+    /// Version-checked synchronous fallback for SwiftUI previews and direct callers.
     var auditEntries: [AuditEntry] {
-        if let cached = _auditEntries { return cached }
+        if let cached = _auditEntries, cached.version == auditContentVersion {
+            return cached.entries
+        }
         let entries = Self.buildAuditEntries(from: funds)
-        _auditEntries = entries
+        _auditEntries = CachedAuditEntries(version: auditContentVersion, entries: entries)
         return entries
     }
 
@@ -288,11 +345,13 @@ final class FundDataStore {
         beforeApplyingRecompute: (@MainActor () async -> Void)? = nil,
         startupNoticeDelay: Duration = .seconds(8),
         downloadRetryInterval: Duration = .seconds(15),
-        onLocalWrite: @escaping @MainActor () -> Void = { ICloudSyncMonitor.shared.markLocalWrite() }
+        onLocalWrite: @escaping @MainActor () -> Void = { ICloudSyncMonitor.shared.markLocalWrite() },
+        beforeCachingAuditEntries: (@MainActor () async -> Void)? = nil
     ) {
         self.store = store
         self.isICloud = store.isICloud
         self.beforeApplyingRecompute = beforeApplyingRecompute
+        self.beforeCachingAuditEntries = beforeCachingAuditEntries
         self.startupNoticeDelay = startupNoticeDelay
         self.downloadRetryInterval = downloadRetryInterval
         self.onLocalWrite = onLocalWrite
@@ -441,6 +500,7 @@ final class FundDataStore {
         unavailableConfigIDs = listing.unavailableIDs
         let configs = listing.configs
         funds = configs
+        invalidateAuditEntries()
         loadedFundCount = 0
         platforms = Array(Set(configs.map(\.platform))).sorted()
         isConfigLoaded = true
@@ -525,6 +585,7 @@ final class FundDataStore {
         let unreadableIds = Set(pendingFunds.keys)
         if !unreadableIds.isEmpty {
             funds.removeAll { unreadableIds.contains($0.id) }
+            invalidateAuditEntries()
             loadedFundCount = funds.count
             requestICloudDownloads()
         }
@@ -545,13 +606,18 @@ final class FundDataStore {
     /// Attach streamed entries. A `nil` read marks the fund pending; it stays in
     /// `funds` (still empty, as every fund is mid-stream) until streaming finishes.
     private func applyLoadedEntries(_ loaded: [(String, [FundEntry]?)]) {
+        var appliedEntries = false
         for (id, entries) in loaded {
             guard let idx = funds.firstIndex(where: { $0.id == id }) else { continue }
             if let entries {
                 funds[idx].entries = entries
+                appliedEntries = true
             } else {
                 pendingFunds[id] = funds[idx]
             }
+        }
+        if appliedEntries {
+            invalidateAuditEntries()
         }
     }
 
@@ -667,6 +733,9 @@ final class FundDataStore {
             return
         }
         funds = loaded
+        if changedIds?.isEmpty != true {
+            invalidateAuditEntries()
+        }
         loadedFundCount = loaded.count
         // Only funds that were added, removed, or changed lose their cached metrics.
         for id in changedIds ?? Set(loaded.map(\.id)) {
@@ -767,6 +836,9 @@ final class FundDataStore {
         }
 
         funds = nextFunds
+        if !changedIds.isEmpty {
+            invalidateAuditEntries()
+        }
         loadedFundCount = nextFunds.count
         for id in changedIds {
             fundMetricsCache.removeValue(forKey: id)
@@ -1126,6 +1198,7 @@ final class FundDataStore {
         }
         let generation = beginPersistedMutation()
         funds.append(contentsOf: newFunds)
+        invalidateAuditEntries()
         loadedFundCount = funds.count
         for fund in newFunds {
             _ = reserveConfigMutationToken(for: fund.id)
@@ -1140,6 +1213,7 @@ final class FundDataStore {
             if isCurrentMutation(generation) {
                 let ids = Set(newFunds.map(\.id))
                 funds.removeAll { ids.contains($0.id) }
+                invalidateAuditEntries()
                 loadedFundCount = funds.count
             }
             finishPersistedMutation()
@@ -1165,6 +1239,7 @@ final class FundDataStore {
         defer { finishPersistedMutation() }
         _ = reserveConfigMutationToken(for: fund.id)
         funds[idx] = fund
+        invalidateAuditEntries()
         bumpFundVersion(fund.id)
         do {
             try await store.writeFund(fund)
@@ -1265,6 +1340,7 @@ final class FundDataStore {
             bumpFundVersion(newFund.id)
         }
         funds = snapshot
+        invalidateAuditEntries()
         loadedFundCount = funds.count
         if !entriesToSync.isEmpty {
             do {
@@ -1355,6 +1431,7 @@ final class FundDataStore {
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         funds.removeAll { $0.id == id }
+        invalidateAuditEntries()
         loadedFundCount = funds.count
         forgetFund(id: id)
         do {
@@ -1390,6 +1467,9 @@ final class FundDataStore {
             forgetFund(id: id)
         }
         funds = snapshot
+        if !removedIds.isEmpty {
+            invalidateAuditEntries()
+        }
         loadedFundCount = min(loadedFundCount, snapshot.count)
 
         do {
@@ -1441,6 +1521,9 @@ final class FundDataStore {
         // the full-portfolio recompute's detached hop to complete. Portfolio
         // aggregates lag by one write until `recomputeWith` finishes below.
         funds = snapshot
+        if !touched.isEmpty {
+            invalidateAuditEntries()
+        }
         for fundId in touched {
             if let fund = snapshot.first(where: { $0.id == fundId }) {
                 summaryMap[fundId] = FundSummary(fund, allFunds: snapshot)
@@ -1493,6 +1576,7 @@ final class FundDataStore {
                 bumpFundVersion(write.fundId)
             }
         }
+        invalidateAuditEntries()
         do {
             try await store.replaceEntries(resolvedWrites)
             ICloudSyncMonitor.shared.markLocalWrite()
@@ -1598,8 +1682,12 @@ final class FundDataStore {
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
         _ = reserveConfigMutationToken(for: fundId)
+        let oldConfig = funds[idx].config
         funds[idx].config = config
         bumpFundVersion(fundId)
+        if oldConfig.ticker != config.ticker || oldConfig.platform != config.platform {
+            invalidateAuditEntries()
+        }
         var wroteSuccessfully = false
         do {
             // updateConfig returns false when the fund pair doesn't exist yet — this happens
@@ -1805,7 +1893,6 @@ final class FundDataStore {
         let summaryMap: [String: FundSummary]
         let actionableFunds: [ActionableFund]
         let platforms: [String]
-        let auditEntries: [AuditEntry]
         let freshMetrics: [(FundMetrics, FundState)]
         let freshDateBounds: [(earliest: String?, latest: String?)]
     }
@@ -1856,7 +1943,7 @@ final class FundDataStore {
         summaryMap = map
         actionableFunds = computeActionableFunds(sampleFunds, asOfDate: asOfDate)
         platforms = Array(Set(sampleFunds.map(\.platform))).sorted()
-        _auditEntries = nil
+        invalidateAuditEntries()
         isLoaded = true
         isConfigLoaded = true
         loadingPhase = .ready
@@ -1927,14 +2014,12 @@ final class FundDataStore {
             for s in summaries { map[s.fund.id] = s }
             let actionable = computeActionableFunds(snapshot, asOfDate: today)
             let platforms = Array(Set(snapshot.map(\.platform))).sorted()
-            let auditEntries = FundDataStore.buildAuditEntries(from: snapshot)
             return ComputeResult(
                 portfolio: portfolio,
                 summaries: summaries,
                 summaryMap: map,
                 actionableFunds: actionable,
                 platforms: platforms,
-                auditEntries: auditEntries,
                 freshMetrics: fresh,
                 freshDateBounds: freshBounds
             )
@@ -2011,7 +2096,6 @@ final class FundDataStore {
         summaryMap = publishedSummaryMap
         actionableFunds = result.actionableFunds
         platforms = result.platforms
-        _auditEntries = result.auditEntries
         publishedSummariesGeneration = expectedGeneration
 
         revision += 1
