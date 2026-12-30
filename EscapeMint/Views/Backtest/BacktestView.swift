@@ -194,6 +194,7 @@ struct BacktestView: View, SizeClassAware {
             .accessibilityLabel("Create Fund from Backtest")
             .accessibilityIdentifier("btn-backtest-create-fund")
         } else {
+            let isCreateDisabled = config.allocations.isEmpty
             Button {
                 fundCreationPreset = FundCreationPreset(from: config, ticker: allocations.first?.ticker)
             } label: {
@@ -203,7 +204,11 @@ struct BacktestView: View, SizeClassAware {
             .prominentMintButton()
             .controlSize(compact ? .small : .regular)
             .minAccessibleTarget()
-            .disabled(config.allocations.isEmpty)
+            .disabled(isCreateDisabled)
+            .disabledReasonHint(
+                "Add at least one asset allocation to create a fund from this backtest.",
+                isDisabled: isCreateDisabled
+            )
             .accessibilityLabel("Create Fund from Backtest")
             .accessibilityIdentifier("btn-backtest-create-fund")
         }

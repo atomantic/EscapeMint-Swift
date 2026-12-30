@@ -154,6 +154,11 @@ struct AuditTrailView: View {
                 && dateFrom == other.dateFrom
                 && dateTo == other.dateTo
         }
+
+        func hasSameSort(as other: FilterKey) -> Bool {
+            sortColumn == other.sortColumn
+                && sortDirection == other.sortDirection
+        }
     }
 
     private struct ComputeTaskID: Equatable {
@@ -1008,6 +1013,9 @@ struct AuditTrailView: View {
         .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
             filterAnnouncementText
         }
+        .statusAnnouncement(of: isRefreshing, debounce: .milliseconds(300)) {
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: isRefreshing, context: "audit trail")
+        }
         .onChange(of: searchModel.settleNonce) { _, _ in
             if reportState.isUpdating(for: computeFilterKey) {
                 recomputeNonce &+= 1
@@ -1024,14 +1032,14 @@ struct AuditTrailView: View {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: computeFilterKey),
                    let previousKey,
-                   !previousKey.hasSameFilters(as: capturedKey) {
-                    filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
-                        matching: computed.entries.count,
-                        total: store.totalAuditEntryCount,
-                        singular: "entry",
-                        plural: "entries",
-                        hasActiveFilters: hasActiveFilters
-                    )
+                   let announcement = Self.reportChangeAnnouncement(
+                       previousKey: previousKey,
+                       newKey: capturedKey,
+                       matchingCount: computed.entries.count,
+                       totalCount: store.totalAuditEntryCount,
+                       hasActiveFilters: hasActiveFilters
+                   ) {
+                    filterAnnouncementText = announcement
                     filterAnnouncementToken &+= 1
                 }
             }
@@ -1060,6 +1068,35 @@ struct AuditTrailView: View {
     }
 
     // MARK: - Inline Updating Badge
+
+    nonisolated static func reportChangeAnnouncement(
+        previousKey: FilterKey,
+        newKey: FilterKey,
+        matchingCount: Int,
+        totalCount: Int,
+        hasActiveFilters: Bool
+    ) -> String? {
+        let filtersChanged = !previousKey.hasSameFilters(as: newKey)
+        let sortChanged = !previousKey.hasSameSort(as: newKey)
+        guard filtersChanged || sortChanged else { return nil }
+        var parts: [String] = []
+        if filtersChanged {
+            parts.append(StatusAnnouncementFormatter.filteredCount(
+                matching: matchingCount,
+                total: totalCount,
+                singular: "entry",
+                plural: "entries",
+                hasActiveFilters: hasActiveFilters
+            ))
+        }
+        if sortChanged {
+            parts.append(StatusAnnouncementFormatter.sortChanged(
+                column: newKey.sortColumn.rawValue,
+                direction: newKey.sortDirection.accessibilityValue
+            ))
+        }
+        return parts.joined(separator: ". ")
+    }
 
     private func updatingBadge(isVisible: Bool) -> some View {
         HStack(spacing: 6) {

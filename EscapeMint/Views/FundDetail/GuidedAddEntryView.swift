@@ -137,6 +137,10 @@ struct GuidedAddEntryContent: View {
             }
             Spacer()
             if model.step < 3 {
+                let nextDisabled = isSaving
+                    || !model.currentStepNumbersValid
+                    || (model.step == 1 && !model.canAdvanceFromStep1)
+                    || (model.step == 2 && !model.canAdvanceFromStep2)
                 Button {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                         model.advanceGuidedStep()
@@ -151,13 +155,13 @@ struct GuidedAddEntryContent: View {
                     .padding(.horizontal, 6)
                 }
                 .prominentMintButton()
-                .disabled(
-                    isSaving
-                        || !model.currentStepNumbersValid
-                        || (model.step == 1 && !model.canAdvanceFromStep1)
-                        || (model.step == 2 && !model.canAdvanceFromStep2)
+                .disabled(nextDisabled)
+                .disabledReasonHint(
+                    isSaving ? "Saving entry." : model.guidedNextDisabledReason,
+                    isDisabled: nextDisabled
                 )
             } else {
+                let saveDisabled = isSaving || !model.canSave
                 Button {
                     onSave()
                 } label: {
@@ -166,7 +170,11 @@ struct GuidedAddEntryContent: View {
                         .padding(.horizontal, 6)
                 }
                 .prominentMintButton()
-                .disabled(isSaving || !model.canSave)
+                .disabled(saveDisabled)
+                .disabledReasonHint(
+                    isSaving ? "Saving entry." : model.saveDisabledReason,
+                    isDisabled: saveDisabled
+                )
             }
         }
         .padding(.horizontal)
