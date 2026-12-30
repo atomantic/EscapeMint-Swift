@@ -2624,15 +2624,65 @@ actor FundStore {
     /// Append a logical multi-fund transaction (for example, a primary entry and
     /// its cash-fund counterpart) in one non-suspending actor operation. Validate
     /// every destination before writing the first row so another mutation cannot
-    /// interleave between members of the batch.
-    func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) throws {
+    /// interleave between members of the batch, and perform best-effort rollback
+    /// of earlier rows if a subsequent row fails.
+    func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
         resolveStorageLocation()
         try withStorageMutation {
+            var targets: [(fundId: String, tsvURL: URL)] = []
+            targets.reserveCapacity(writes.count)
             for write in writes {
-                _ = try existingTSVURL(fundId: write.fundId)
+                let tsvURL = try existingTSVURL(fundId: write.fundId)
+                targets.append((fundId: write.fundId, tsvURL: tsvURL))
             }
-            for write in writes {
-                try appendEntry(fundId: write.fundId, entry: write.entry)
+
+            var snapshotsByURL: [URL: (fundId: String, originalData: Data)] = [:]
+            if writes.count > 1 {
+                for target in targets where snapshotsByURL[target.tsvURL] == nil {
+                    let data = try Data(contentsOf: target.tsvURL)
+                    snapshotsByURL[target.tsvURL] = (fundId: target.fundId, originalData: data)
+                }
+            }
+
+            var attemptedURLs: [URL] = []
+            do {
+                for (write, target) in zip(writes, targets) {
+                    if !attemptedURLs.contains(target.tsvURL) {
+                        attemptedURLs.append(target.tsvURL)
+                    }
+                    try appendEntry(fundId: write.fundId, entry: write.entry)
+                }
+            } catch {
+                for url in attemptedURLs {
+                    guard let snapshot = snapshotsByURL[url] else { continue }
+                    restoreTSVAfterFailedBatchAppend(
+                        url: url,
+                        fundId: snapshot.fundId,
+                        originalData: snapshot.originalData
+                    )
+                }
+                throw error
+            }
+        }
+    }
+
+    private func restoreTSVAfterFailedBatchAppend(url: URL, fundId: String, originalData: Data) {
+        do {
+            try originalData.write(to: url, options: .atomic)
+            applyCompleteProtection(to: url)
+            recordFundMutation(id: fundId)
+        } catch {
+            // Fallback when atomic replacement fails (e.g. ENOSPC): if the file only grew
+            // via an in-place append, truncating back to its original length frees blocks
+            // without requiring extra disk space.
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                if let currentSize = try? handle.seekToEnd(),
+                   currentSize > UInt64(originalData.count) {
+                    try? handle.truncate(atOffset: UInt64(originalData.count))
+                    applyCompleteProtection(to: url)
+                    recordFundMutation(id: fundId)
+                }
             }
         }
     }

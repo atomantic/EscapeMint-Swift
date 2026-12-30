@@ -220,6 +220,56 @@ extension StorageFallbackTests {
         XCTAssertTrue(dataStore.startupUsesICloud)
         XCTAssertFalse(dataStore.isStartupTakingLonger)
     }
+
+    func testBatchAppendRollsBackEarlierRowsWhenSecondLegFailsOnDisk() async throws {
+        let fundsDir = tempDir.appending(path: "batch-rollback-funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        let store = FundStore(fundsDirectory: fundsDir, isICloud: false)
+
+        let tradeFund = FundData(
+            platform: "coinbase",
+            ticker: "btc",
+            config: FundConfig(fund_type: .crypto),
+            entries: [FundEntry(date: "2026-01-01", value: 1000, action: .BUY, amount: 1000)]
+        )
+        let cashFund = FundData(
+            platform: "coinbase",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash),
+            entries: [FundEntry(date: "2026-01-01", value: 500, cash: 500, action: .DEPOSIT, amount: 500)]
+        )
+        try await store.writeFunds([tradeFund, cashFund])
+
+        // Make the cash leg TSV read-only so prevalidation succeeds (file exists),
+        // the trade leg appends to disk, and the cash leg fails when opening for write.
+        let cashTSVURL = fundsDir.appending(path: "\(cashFund.id).tsv", directoryHint: .notDirectory)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: cashTSVURL.path(percentEncoded: false))
+        }
+
+        let tradeEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
+        let cashEntry = FundEntry(date: "2026-02-01", value: 400, cash: 400, action: .WITHDRAW, amount: 100)
+
+        do {
+            try await store.appendEntries([
+                (fundId: tradeFund.id, entry: tradeEntry),
+                (fundId: cashFund.id, entry: cashEntry),
+            ])
+            XCTFail("Expected batch append to fail when second leg TSV is read-only")
+        } catch {
+            // Expected failure on the read-only cash leg.
+        }
+
+        let tradeEntriesAfterFailure = try XCTUnwrap(store.readFundEntries(id: tradeFund.id))
+        let cashEntriesAfterFailure = try XCTUnwrap(store.readFundEntries(id: cashFund.id))
+        XCTAssertEqual(
+            tradeEntriesAfterFailure.count,
+            1,
+            "Batch append must roll back the already-written trade leg when the cash leg fails"
+        )
+        XCTAssertEqual(cashEntriesAfterFailure.count, 1)
+    }
 }
 
 /// Records how a stand-in ubiquity provider is called. Thread-safe because the provider

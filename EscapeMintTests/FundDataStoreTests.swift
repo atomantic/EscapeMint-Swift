@@ -1209,6 +1209,34 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(retryInvocations, 1)
     }
 
+    func testReconcileDiskWriteBannerDismissUsesErrorRevisionNotMessageEquality() throws {
+        let coordinator = BannerCoordinator()
+        let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund A details"
+        store.lastDiskWriteError = sharedMessage
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let staleDismiss = try XCTUnwrap(coordinator.activeBanner?.onDismiss)
+
+        // A newer error arrives with the exact same message and severity, advancing diskWriteErrorRevision.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund B details"
+        store.lastDiskWriteError = sharedMessage
+        let newerRevision = store.diskWriteErrorRevision
+
+        // Firing the older banner's onDismiss must NOT clear the newer error.
+        staleDismiss()
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund B details")
+        XCTAssertEqual(store.diskWriteErrorRevision, newerRevision)
+
+        // Reconciling and dismissing the newer banner clears the error.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+    }
+
     func testSyncConflictAlertMessageAndRecoveryGuidanceHelpers() {
         let urlA = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-11111111", isDirectory: true)
         let urlB = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-22222222", isDirectory: true)

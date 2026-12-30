@@ -471,6 +471,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
             var failDirectoryReads = false
             var failConfigUpdatesOverride: Bool?
             var failAppendEntries = false
+            var failAppendEntriesAtIndex: Int?
+            var failReplaceEntries = false
+            var failDeletes = false
             var failHistoryCacheUpdates = false
             /// Ordered log of storage calls, so tests can assert that resolution
             /// completes before anything reads or writes fund files.
@@ -557,6 +560,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
         func setFailDirectoryReads(_ fail: Bool) { lock.withLock { $0.failDirectoryReads = fail } }
         func setFailConfigUpdates(_ fail: Bool) { lock.withLock { $0.failConfigUpdatesOverride = fail } }
         func setFailAppendEntries(_ fail: Bool) { lock.withLock { $0.failAppendEntries = fail } }
+        func setFailAppendEntriesAtIndex(_ index: Int?) { lock.withLock { $0.failAppendEntriesAtIndex = index } }
+        func setFailReplaceEntries(_ fail: Bool) { lock.withLock { $0.failReplaceEntries = fail } }
+        func setFailDeletes(_ fail: Bool) { lock.withLock { $0.failDeletes = fail } }
         func setFailHistoryCacheUpdates(_ fail: Bool) { lock.withLock { $0.failHistoryCacheUpdates = fail } }
         private func record(_ event: String) { lock.withLock { $0.events.append(event) } }
 
@@ -676,8 +682,24 @@ final class FundDataStoreInjectionTests: XCTestCase {
         }
         func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
             record("appendEntries")
-            if lock.withLock({ $0.failAppendEntries }) {
+            let (failAll, failAtIndex) = lock.withLock { ($0.failAppendEntries, $0.failAppendEntriesAtIndex) }
+            if failAll {
                 throw CocoaError(.fileWriteOutOfSpace)
+            }
+            if let failAtIndex {
+                try lock.withLock { state in
+                    state.batchAppendCallCount += 1
+                    for (index, write) in writes.enumerated() {
+                        if index == failAtIndex {
+                            throw CocoaError(.fileWriteOutOfSpace)
+                        }
+                        if state.funds[write.fundId] != nil {
+                            state.funds[write.fundId]?.entries.append(write.entry)
+                            state.appendCount += 1
+                        }
+                    }
+                }
+                return
             }
             guard let batchPersistenceGate else {
                 lock.withLock { state in
@@ -718,6 +740,9 @@ final class FundDataStoreInjectionTests: XCTestCase {
             try await applyReplaceEntries(writes)
         }
         private func applyReplaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws {
+            if lock.withLock({ $0.failReplaceEntries }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
             var waitedForBatch = false
             if let batchPersistenceGate {
                 let mustWait = lock.withLock { $0.batchInFlight }
@@ -797,13 +822,19 @@ final class FundDataStoreInjectionTests: XCTestCase {
             }
         }
         func deleteFund(id: String) async throws {
-            lock.withLock { state in
+            try lock.withLock { state in
                 state.events.append("deleteFund")
+                if state.failDeletes {
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
                 if state.funds.removeValue(forKey: id) != nil { state.deleteCount += 1 }
             }
         }
         func deletePlatform(named platform: String) async throws -> Int {
-            lock.withLock { state in
+            try lock.withLock { state in
+                if state.failDeletes {
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
                 let ids = state.funds.values.filter { $0.platform == platform }.map(\.id)
                 for id in ids { state.funds.removeValue(forKey: id) }
                 return ids.count
@@ -3160,32 +3191,201 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.25)
     }
 
-    func testAppendEntriesRetryPersistsWithoutDuplicatingInMemoryEntries() async throws {
-        let fund = FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
-        let fake = FakeFundStore(seed: [fund])
-        fake.setFailAppendEntries(true)
+    func testAppendEntriesPartialDiskSuccessRoutesToReloadWithoutDuplicatingTrade() async throws {
+        let tradeFund = FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
+        let cashFund = FundData(platform: "coinbase", ticker: "cash", config: FundConfig(fund_type: .cash), entries: sampleEntries())
+        let fake = FakeFundStore(seed: [tradeFund, cashFund])
+        // Simulate partial disk write: trade leg (index 0) hits disk, cash leg (index 1) fails.
+        fake.setFailAppendEntriesAtIndex(1)
         let store = FundDataStore(store: fake)
         await store.loadIfNeeded()
-        let initialCount = try XCTUnwrap(store.fund(byId: fund.id)?.entries.count)
+        let initialTradeCount = try XCTUnwrap(store.fund(byId: tradeFund.id)?.entries.count)
+        let initialCashCount = try XCTUnwrap(store.fund(byId: cashFund.id)?.entries.count)
 
-        let newEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
-        let firstOk = await store.appendEntries(writes: [(fundId: fund.id, entry: newEntry)])
+        let tradeEntry = FundEntry(date: "2026-02-01", value: 1200, action: .BUY, amount: 100)
+        let cashEntry = FundEntry(date: "2026-02-01", value: 900, cash: 900, action: .WITHDRAW, amount: 100)
+        let firstOk = await store.appendEntries(writes: [
+            (fundId: tradeFund.id, entry: tradeEntry),
+            (fundId: cashFund.id, entry: cashEntry),
+        ])
         XCTAssertFalse(firstOk)
-        XCTAssertEqual(store.fund(byId: fund.id)?.entries.count, initialCount + 1)
+        XCTAssertEqual(fake.storedFund(tradeFund.id)?.entries.count, initialTradeCount + 1)
+        XCTAssertEqual(fake.storedFund(cashFund.id)?.entries.count, initialCashCount)
         let errorMessage = try XCTUnwrap(store.lastDiskWriteError)
         XCTAssertFalse(errorMessage.contains("saving entries"))
-        let retryAction = try XCTUnwrap(store.lastDiskWriteRetryAction)
+        XCTAssertEqual(store.lastDiskWriteRetryLabel, "Reload Data")
+        let recoveryAction = try XCTUnwrap(store.lastDiskWriteRetryAction)
 
-        fake.setFailAppendEntries(false)
-        await store.runDiskWriteRetry(retryAction)
+        fake.setFailAppendEntriesAtIndex(nil)
+        await store.runDiskWriteRetry(recoveryAction)
 
         XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(fake.batchAppendCallCount, 1, "Recovery must reload instead of re-appending rows")
         XCTAssertEqual(
-            store.fund(byId: fund.id)?.entries.count,
-            initialCount + 1,
-            "Retrying a failed append must not duplicate the entry already in memory"
+            fake.storedFund(tradeFund.id)?.entries.count,
+            initialTradeCount + 1,
+            "Partial disk write recovery must not duplicate the already-written trade leg on disk"
         )
-        XCTAssertEqual(fake.storedFund(fund.id)?.entries.count, initialCount + 1)
+        XCTAssertEqual(store.fund(byId: tradeFund.id)?.entries.count, initialTradeCount + 1)
+        XCTAssertEqual(store.fund(byId: cashFund.id)?.entries.count, initialCashCount)
+    }
+
+    func testReplaceEntriesRetryPersistsWhenUnchangedAndSkipsAfterInterleavedEdit() async throws {
+        let fund = FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund])
+        fake.setFailReplaceEntries(true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // 1) Normal retry when no interleaved edit occurred persists cleanly.
+        var firstEntries = try XCTUnwrap(store.fund(byId: fund.id)?.entries)
+        firstEntries[firstEntries.count - 1].value = 1500
+        await store.replaceEntries(fundId: fund.id, entries: firstEntries)
+        let firstRetry = try XCTUnwrap(store.lastDiskWriteRetryAction)
+        fake.setFailReplaceEntries(false)
+        await store.runDiskWriteRetry(firstRetry)
+        XCTAssertNil(store.lastDiskWriteError)
+        XCTAssertEqual(fake.storedFund(fund.id)?.entries.last?.value, 1500)
+
+        // 2) Stale retry after a newer successful edit must NOT overwrite the newer edit.
+        fake.setFailReplaceEntries(true)
+        var staleEntries = firstEntries
+        staleEntries[staleEntries.count - 1].value = 1800
+        await store.replaceEntries(fundId: fund.id, entries: staleEntries)
+        let staleRetry = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailReplaceEntries(false)
+        var newerEntries = firstEntries
+        newerEntries[newerEntries.count - 1].value = 2500
+        await store.replaceEntries(fundId: fund.id, entries: newerEntries)
+        XCTAssertEqual(fake.storedFund(fund.id)?.entries.last?.value, 2500)
+
+        await store.runDiskWriteRetry(staleRetry)
+        XCTAssertEqual(
+            fake.storedFund(fund.id)?.entries.last?.value,
+            2500,
+            "Stale replaceEntries retry must not overwrite a newer successful edit"
+        )
+        XCTAssertEqual(store.fund(byId: fund.id)?.entries.last?.value, 2500)
+    }
+
+    func testUpdateConfigStaleRetryDoesNotOverwriteInterleavedEditOrRecreatedFund() async throws {
+        var config = FundConfig(fund_type: .stock, status: .active)
+        config.target_apy = 0.15
+        let fund = FundData(platform: "fidelity", ticker: "spy", config: config, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failConfigUpdates: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // Interleaved edit: failed update (0.25) followed by succeeded update (0.40).
+        var staleConfig = config
+        staleConfig.target_apy = 0.25
+        let failedOk = await store.updateConfig(fundId: fund.id, config: staleConfig)
+        XCTAssertFalse(failedOk)
+        let staleRetry = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailConfigUpdates(false)
+        var newerConfig = config
+        newerConfig.target_apy = 0.40
+        let newerOk = await store.updateConfig(fundId: fund.id, config: newerConfig)
+        XCTAssertTrue(newerOk)
+
+        await store.runDiskWriteRetry(staleRetry)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.40)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.40)
+
+        // Recreated-ID: failed update (0.30) followed by delete + recreate with same ID (0.88).
+        fake.setFailConfigUpdates(true)
+        var preDeleteConfig = newerConfig
+        preDeleteConfig.target_apy = 0.30
+        _ = await store.updateConfig(fundId: fund.id, config: preDeleteConfig)
+        let preDeleteRetry = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailConfigUpdates(false)
+        _ = await store.deleteFund(id: fund.id)
+        var recreatedConfig = FundConfig(fund_type: .stock, status: .active)
+        recreatedConfig.target_apy = 0.88
+        let recreated = FundData(platform: "fidelity", ticker: "spy", config: recreatedConfig, entries: sampleEntries())
+        let added = await store.addFunds([recreated])
+        XCTAssertTrue(added)
+
+        await store.runDiskWriteRetry(preDeleteRetry)
+        XCTAssertEqual(
+            fake.storedFund(fund.id)?.config.target_apy,
+            0.88,
+            "Stale config retry from before deletion must not overwrite a recreated fund with the same ID"
+        )
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.target_apy, 0.88)
+    }
+
+    func testSetFundStatusStaleRetryDoesNotOverwriteInterleavedEdit() async throws {
+        var config = FundConfig(fund_type: .stock, status: .active)
+        config.target_apy = 0.15
+        let fund = FundData(platform: "fidelity", ticker: "qqq", config: config, entries: sampleEntries())
+        let fake = FakeFundStore(seed: [fund], failConfigUpdates: true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        let closedOk = await store.setFundStatus(fundId: fund.id, expected: .active, to: .closed)
+        XCTAssertFalse(closedOk)
+        let staleStatusRetry = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailConfigUpdates(false)
+        var editedConfig = config
+        editedConfig.target_apy = 0.50
+        let editOk = await store.updateConfig(fundId: fund.id, config: editedConfig)
+        XCTAssertTrue(editOk)
+
+        await store.runDiskWriteRetry(staleStatusRetry)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.status, .active)
+        XCTAssertEqual(fake.storedFund(fund.id)?.config.target_apy, 0.50)
+        XCTAssertEqual(store.fund(byId: fund.id)?.config.status, .active)
+    }
+
+    func testFailedDeleteFundAndPlatformRecoveryDoesNotDeleteRecreatedRecords() async throws {
+        let original = FundData(platform: "coinbase", ticker: "btc", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
+        let fake = FakeFundStore(seed: [original])
+        fake.setFailDeletes(true)
+        let store = FundDataStore(store: fake)
+        await store.loadIfNeeded()
+
+        // 1) Failed deleteFund followed by recreating the same fund ID.
+        _ = await store.deleteFund(id: original.id)
+        XCTAssertEqual(store.lastDiskWriteRetryLabel, "Reload Data")
+        let deleteFundRecovery = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailDeletes(false)
+        var recreatedConfig = FundConfig(fund_type: .crypto, status: .active)
+        recreatedConfig.target_apy = 0.99
+        let recreated = FundData(platform: "coinbase", ticker: "btc", config: recreatedConfig, entries: sampleEntries())
+        let recreatedOk = await store.addFunds([recreated])
+        XCTAssertTrue(recreatedOk)
+
+        await store.runDiskWriteRetry(deleteFundRecovery)
+        XCTAssertEqual(
+            fake.storedFund(original.id)?.config.target_apy,
+            0.99,
+            "Recovery after failed deleteFund must not delete a recreated fund with the same ID"
+        )
+        XCTAssertEqual(store.fund(byId: original.id)?.config.target_apy, 0.99)
+
+        // 2) Failed deletePlatform followed by creating a new fund on the same platform.
+        fake.setFailDeletes(true)
+        _ = await store.deletePlatform(named: "coinbase")
+        XCTAssertEqual(store.lastDiskWriteRetryLabel, "Reload Data")
+        let deletePlatformRecovery = try XCTUnwrap(store.lastDiskWriteRetryAction)
+
+        fake.setFailDeletes(false)
+        let newPlatformFund = FundData(platform: "coinbase", ticker: "eth", config: FundConfig(fund_type: .crypto), entries: sampleEntries())
+        let addedEth = await store.addFunds([newPlatformFund])
+        XCTAssertTrue(addedEth)
+
+        await store.runDiskWriteRetry(deletePlatformRecovery)
+        XCTAssertNotNil(
+            fake.storedFund(newPlatformFund.id),
+            "Recovery after failed deletePlatform must not delete a newly created fund on that platform"
+        )
+        XCTAssertNotNil(store.fund(byId: newPlatformFund.id))
     }
 
     func testHistoryCacheFailureUsesPlainLanguageCopyAndRetryPersists() async throws {
