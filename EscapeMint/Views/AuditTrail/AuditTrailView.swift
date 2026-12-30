@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1530,7 +1531,7 @@ struct AuditTrailView: View {
                     entries: entries,
                     suggestedFilename: suggestedFilename
                 )
-                if case .saved = outcome {
+                if case .saved = outcome, !isAppLocked {
                     presentBanner("Audit trail exported", severity: .success)
                 }
                 #else
@@ -1540,7 +1541,7 @@ struct AuditTrailView: View {
                 )
                 #endif
             } catch {
-                guard !isAppLocked else { return }
+                guard !isAppLocked, !(error is CancellationError) else { return }
                 let message = "CSV export failed. \(error.localizedDescription)"
                 presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
             }
@@ -1900,22 +1901,52 @@ typealias AuditCSVShareItem = ExportShareItem
 final class AuditCSVExportCoordinator {
     struct Operations: Sendable {
         var writeTemporaryCSV: @Sendable ([AuditEntry], String) async throws -> URL
-        var writeCSVAtomically: @Sendable (URL, URL) throws -> Void
+        var writeCSVAtomically: @Sendable (URL, URL) async throws -> Void
         var removeTemporaryFile: @Sendable (URL) -> Void
 
-        static let live = Operations(
-            writeTemporaryCSV: { entries, filename in
-                try await Task.detached(priority: .userInitiated) {
-                    try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
-                }.value
+        static func makeLive(
+            writeTemporaryCSV: @escaping @Sendable ([AuditEntry], String) async throws -> URL = { entries, filename in
+                try Task.checkCancellation()
+                let writeTask = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
+                }
+                return try await withTaskCancellationHandler {
+                    try await writeTask.value
+                } onCancel: {
+                    writeTask.cancel()
+                }
             },
-            writeCSVAtomically: { sourceURL, destinationURL in
+            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try AuditTrailView.writeCSVAtomically(from: sourceURL, to: destinationURL)
             },
-            removeTemporaryFile: { url in
+            removeFile: @escaping @Sendable (URL) -> Void = { url in
                 try? FileManager.default.removeItem(at: url)
             }
-        )
+        ) -> Operations {
+            Operations(
+                writeTemporaryCSV: writeTemporaryCSV,
+                writeCSVAtomically: { sourceURL, destinationURL in
+                    try Task.checkCancellation()
+                    let writeTask = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        try writeFile(sourceURL, destinationURL)
+                    }
+                    try await withTaskCancellationHandler {
+                        try await writeTask.value
+                    } onCancel: {
+                        writeTask.cancel()
+                    }
+                },
+                removeTemporaryFile: { url in
+                    Task.detached(priority: .utility) {
+                        removeFile(url)
+                    }
+                }
+            )
+        }
+
+        static let live = makeLive()
     }
 
     typealias ExportOutcome = FileExportOutcome
@@ -1974,9 +2005,11 @@ final class AuditCSVExportCoordinator {
     }
 
     func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
+        try Task.checkCancellation()
         guard let item = try await coordinator.prepareShare(produceTemporaryFile: { [operations] in
             try await operations.writeTemporaryCSV(entries, suggestedFilename)
         }) else {
+            try Task.checkCancellation()
             return .blockedByLock
         }
         return .ready(item)

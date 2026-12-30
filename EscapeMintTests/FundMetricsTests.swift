@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 /// Tests for fund metrics computation: derivatives, cash funds, portfolio aggregates,
@@ -1806,6 +1807,296 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
     }
 
+    @MainActor func testAuditCSVExportRunsLiveWriteAndCleanupOffMainThread() async throws {
+        actor RemovalGate {
+            private var isOpen = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            func wait() async {
+                guard !isOpen else { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+
+            func open() {
+                isOpen = true
+                waiters.forEach { $0.resume() }
+                waiters = []
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "off-main test"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-live-offmain-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let destinationURL = tempDir.appendingPathComponent("exported-live.csv")
+        let writeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removedURL = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let removeGate = RemovalGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .makeLive(
+                writeFile: { source, dest in
+                    let isOffMain = !Thread.isMainThread
+                    writeOffMain.withLock { $0 = isOffMain }
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    removedURL.withLock { $0 = url }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeGate.open() }
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportCSV(
+            entries: sampleEntries,
+            suggestedFilename: "audit-live.csv"
+        )
+        await removeGate.wait()
+
+        XCTAssertEqual(outcome, .saved(destinationURL))
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeCSVAtomically must run off the main thread")
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
+        let written = try String(contentsOf: destinationURL, encoding: .utf8)
+        XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
+        if let tempURL = removedURL.withLock({ $0 }) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path))
+        } else {
+            XCTFail("Expected temporary CSV file to be removed")
+        }
+    }
+
+    @MainActor func testAuditCSVExportLockDuringBackgroundWriteBlocksStaleSuccessBanner() async throws {
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "lock during write"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-lock-write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-lock-write.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-lock-write.csv")
+        let writeGate = WriteGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    await writeGate.waitForRelease()
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task { @MainActor in
+            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "lock-write.csv")
+        }
+
+        await writeGate.waitUntilStarted()
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        await writeGate.release()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "locked CSV export must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportCancellationDuringBackgroundWritePreventsDestinationWriteAndCleansUp() async throws {
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "cancel during write"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-cancel-write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-cancel-write.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-cancel-write.csv")
+        let writeGate = WriteGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    await writeGate.waitForRelease()
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task { @MainActor in
+            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "cancel-write.csv")
+        }
+
+        await writeGate.waitUntilStarted()
+        exportTask.cancel()
+        await writeGate.release()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "cancelled CSV export must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportMissingStagedFileThrowsFailureAndDoesNotClaimSaved() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "missing stage"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-missing-stage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-missing-stage.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-missing-stage.csv")
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { _, _ in
+                    // Intentionally produce no staged file to verify commit fails loudly.
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        do {
+            let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "missing-stage.csv")
+            XCTFail("Expected missing staged file to throw failure, got \(outcome)")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        } catch {
+            XCTFail("Expected CocoaError.fileReadNoSuchFile, got \(error)")
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "missing stage must not create destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
     @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
         let sampleEntries = [
             AuditEntry(
@@ -1861,6 +2152,83 @@ final class FundMetricsTests: XCTestCase {
             FileManager.default.fileExists(atPath: unrelatedCSVURL.path),
             "deinit must preserve unrelated temporary files"
         )
+    }
+
+    @MainActor func testAuditCSVExportLockFlipAtFinalCommitWithoutSuppressionPreventsDestinationPublish() async throws {
+        @MainActor
+        final class UnlockedState {
+            var isUnlocked = true
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "final commit lock flip"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-final-commit-lock-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-final-lock.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-final-lock.csv")
+        let unlockedState = UnlockedState()
+        let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let stagedFileVerified = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    try await Task.detached(priority: .userInitiated) {
+                        try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                        let exists = FileManager.default.fileExists(atPath: dest.path)
+                        capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                        stagedFileVerified.withLock { $0 = exists }
+                    }.value
+                    // Flip isUnlocked=false right after staging finishes, immediately before
+                    // final commit, without calling setPresentationSuppressed or invalidateActiveExport.
+                    await MainActor.run {
+                        unlockedState.isUnlocked = false
+                    }
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { unlockedState.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "final-lock.csv")
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertTrue(
+            stagedFileVerified.withLock { $0 },
+            "background staging must complete before testing the final-commit lock flip"
+        )
+        XCTAssertFalse(
+            coordinator.isPresentationSuppressed,
+            "isUnlocked flip alone must block final commit before SwiftUI updates presentationSuppressed"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "final-commit lock flip must not publish sensitive CSV file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+        if let stagingDir = capturedStagingDir.withLock({ $0 }) {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagingDir.path),
+                "staging directory must be cleaned up when final commit is blocked by lock"
+            )
+        } else {
+            XCTFail("Expected staging directory to be captured")
+        }
     }
 
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {

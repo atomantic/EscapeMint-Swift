@@ -109,23 +109,38 @@ final class FileExportCoordinator {
 
     let savePanelTitle: String
     let allowedContentTypes: [UTType]
-    private let writeFileAtomically: @Sendable (URL, URL) throws -> Void
+    private let writeFileAtomically: @Sendable (URL, URL) async throws -> Void
     private let removeTemporaryFile: @Sendable (URL) -> Void
     private let isUnlocked: @MainActor () -> Bool
     private let savePanelPresenterOverride: SavePanelPresenter?
+    private let replaceStagedItem: @MainActor (URL, URL) throws -> Void
     private let pendingShareFile: PendingShareFileBox
 
     init(
         savePanelTitle: String,
         allowedContentTypes: [UTType],
-        writeFileAtomically: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
-            try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
+        writeFileAtomically: @escaping @Sendable (URL, URL) async throws -> Void = { sourceURL, destinationURL in
+            try Task.checkCancellation()
+            let writeTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
+            }
+            try await withTaskCancellationHandler {
+                try await writeTask.value
+            } onCancel: {
+                writeTask.cancel()
+            }
         },
         removeTemporaryFile: @escaping @Sendable (URL) -> Void = { url in
-            try? FileManager.default.removeItem(at: url)
+            Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: url)
+            }
         },
         isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
-        presentSavePanel: SavePanelPresenter? = nil
+        presentSavePanel: SavePanelPresenter? = nil,
+        replaceStagedItem: @escaping @MainActor (URL, URL) throws -> Void = { stagedURL, destinationURL in
+            _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+        }
     ) {
         self.savePanelTitle = savePanelTitle
         self.allowedContentTypes = allowedContentTypes
@@ -133,6 +148,7 @@ final class FileExportCoordinator {
         self.removeTemporaryFile = removeTemporaryFile
         self.isUnlocked = isUnlocked
         self.savePanelPresenterOverride = presentSavePanel
+        self.replaceStagedItem = replaceStagedItem
         self.pendingShareFile = PendingShareFileBox(removeTemporaryFile: removeTemporaryFile)
     }
 
@@ -193,6 +209,9 @@ final class FileExportCoordinator {
         guard !isPresentationSuppressed && isUnlocked() else {
             return .blockedByLock
         }
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
 
         exportGeneration &+= 1
         let generation = exportGeneration
@@ -210,6 +229,9 @@ final class FileExportCoordinator {
             guard shouldAcceptExport(generation: generation) else {
                 return .blockedByLock
             }
+            if Task.isCancelled || Self.isUserCancellation(error) {
+                return .cancelled
+            }
             throw error
         }
         defer {
@@ -218,6 +240,9 @@ final class FileExportCoordinator {
 
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            return .cancelled
         }
 
         let panelFilename = suggestedFilename ?? tempURL.lastPathComponent
@@ -244,11 +269,104 @@ final class FileExportCoordinator {
         guard shouldAcceptExport(generation: generation) else {
             return .blockedByLock
         }
-        guard let destinationURL else {
+        guard !Task.isCancelled, let destinationURL else {
             return .cancelled
         }
 
-        try writeFileAtomically(tempURL, destinationURL)
+        // Stage the detached write into a sandbox-approved item-replacement directory so
+        // a lock or cancellation during background I/O never exposes sensitive bytes at
+        // `destinationURL`. Only the fenced atomic replace publishes to `destinationURL`.
+        let stagingDir: URL
+        do {
+            let createStagingTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try FileManager.default.url(
+                    for: .itemReplacementDirectory,
+                    in: .userDomainMask,
+                    appropriateFor: destinationURL,
+                    create: true
+                )
+            }
+            stagingDir = try await withTaskCancellationHandler {
+                try await createStagingTask.value
+            } onCancel: {
+                createStagingTask.cancel()
+            }
+        } catch {
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || Self.isUserCancellation(error) {
+                return .cancelled
+            }
+            throw error
+        }
+        let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
+        let cleanupStaging: @Sendable () async -> Void = {
+            await Task.detached(priority: .utility) {
+                try? FileManager.default.removeItem(at: stagingDir)
+            }.value
+        }
+
+        do {
+            try await writeFileAtomically(tempURL, stagedURL)
+        } catch {
+            await cleanupStaging()
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || Self.isUserCancellation(error) {
+                return .cancelled
+            }
+            throw error
+        }
+
+        // Staging and heavy disk I/O finished off `@MainActor` above. Perform the
+        // final authoritative lock/suppression/generation/cancellation check and
+        // same-volume atomic replace synchronously on `@MainActor` with zero
+        // suspension points between them so `AuthManager.lock()` (also `@MainActor`)
+        // cannot interleave before `replaceItemAt`.
+        let outcome: FileExportOutcome
+        do {
+            outcome = try commitStagedFileSynchronously(
+                stagedURL: stagedURL,
+                to: destinationURL,
+                generation: generation
+            )
+        } catch {
+            await cleanupStaging()
+            guard shouldAcceptExport(generation: generation) else {
+                return .blockedByLock
+            }
+            if Task.isCancelled || Self.isUserCancellation(error) {
+                return .cancelled
+            }
+            throw error
+        }
+
+        await cleanupStaging()
+        return outcome
+    }
+
+    private func commitStagedFileSynchronously(
+        stagedURL: URL,
+        to destinationURL: URL,
+        generation: Int
+    ) throws -> FileExportOutcome {
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
+        guard !Task.isCancelled else {
+            return .cancelled
+        }
+        let stagedPath = stagedURL.path(percentEncoded: false)
+        guard FileManager.default.fileExists(atPath: stagedPath) else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
+        }
+        guard FileManager.default.isReadableFile(atPath: stagedPath) else {
+            throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
+        }
+        try replaceStagedItem(stagedURL, destinationURL)
         return .saved(destinationURL)
     }
 
@@ -260,6 +378,9 @@ final class FileExportCoordinator {
         produceTemporaryFile: @Sendable () async throws -> URL
     ) async throws -> ExportShareItem? {
         guard !isPresentationSuppressed && isUnlocked() else {
+            return nil
+        }
+        guard !Task.isCancelled else {
             return nil
         }
 
@@ -282,10 +403,13 @@ final class FileExportCoordinator {
             guard shouldAcceptExport(generation: generation) else {
                 return nil
             }
+            if Task.isCancelled || Self.isUserCancellation(error) {
+                return nil
+            }
             throw error
         }
 
-        guard shouldAcceptExport(generation: generation) else {
+        guard shouldAcceptExport(generation: generation), !Task.isCancelled else {
             removeTemporaryFile(tempURL)
             return nil
         }
