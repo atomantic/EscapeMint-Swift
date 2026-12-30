@@ -629,10 +629,6 @@ struct FundDetailView: View {
             .map { EntryTableColumn(id: $0.id, label: $0.label) }
     }
 
-    private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
-        EntryColumnPreferences.defaultVisibleColumns(for: fundType)
-    }
-
     private func saveColumnPrefs() {
         EntryColumnPreferences.save(visible: visibleColumns, order: columnOrder, fundId: activeFundId)
     }
