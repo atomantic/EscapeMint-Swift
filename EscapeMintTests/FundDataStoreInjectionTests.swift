@@ -3254,7 +3254,7 @@ final class FundDataStoreInjectionTests: XCTestCase {
     func testRefreshFundRepairsMissingSummaryWhenNotSuperseded() async throws {
         let fundA = makeFund(platform: "coinbase", ticker: "btc", entries: sampleEntries())
         let fundB = makeFund(platform: "coinbase", ticker: "eth", entries: [
-            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000),
+            FundEntry(date: "2025-01-01", value: 0, action: .BUY, amount: 1000),
         ])
         let fake = FakeFundStore(seed: [fundA])
         let recomputeGate = RecomputeGate()
