@@ -2119,6 +2119,85 @@ extension EntryFormModelTests {
         XCTAssertNotNil(model.derivativesSheetValidationError)
     }
 
+    func testDerivativesEditModeLegacyNegativeValuesAvoidRowFallbackError() {
+        let legacyEntry = FundEntry(
+            date: "2026-02-10",
+            value: 0,
+            action: .BUY,
+            amount: -1000,
+            price: -500,
+            notes: "Legacy negative",
+            contracts: -2,
+            fee: -1.5
+        )
+        let model = EntryFormModel.forEdit(
+            entry: legacyEntry,
+            entryIndex: 0,
+            fundId: "coinbase-btc-perp",
+            fundType: .derivatives,
+            fundConfig: FundConfig(fund_type: .derivatives, margin_enabled: true)
+        )
+
+        // Note-only edit preserves untouched legacy negative fields without false row errors.
+        model.notes = "Updated note"
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(model.derivativesContractsValidationError)
+        XCTAssertNil(model.derivativesPriceValidationError)
+        XCTAssertNil(model.derivativesAmountValidationError)
+        XCTAssertNil(model.derivativesFeeValidationError)
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: model.contracts,
+                externalError: model.derivativesContractsValidationError,
+                fallbackToFormulaValidation: false
+            )
+        )
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: model.price,
+                externalError: model.derivativesPriceValidationError,
+                fallbackToFormulaValidation: false
+            )
+        )
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: model.amount,
+                externalError: model.derivativesAmountValidationError,
+                fallbackToFormulaValidation: false
+            )
+        )
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: model.fee,
+                externalError: model.derivativesFeeValidationError,
+                fallbackToFormulaValidation: false
+            )
+        )
+
+        // Editing fee to a negative value surfaces the model's error; sub-cent -0.001 rounds to 0 and stays valid.
+        model.fee = "-2.5"
+        XCTAssertEqual(model.derivativesFeeValidationError, "Cannot be negative")
+        XCTAssertEqual(
+            NumericFieldRow.resolvedValidationError(
+                text: model.fee,
+                externalError: model.derivativesFeeValidationError,
+                fallbackToFormulaValidation: false
+            ),
+            "Cannot be negative"
+        )
+
+        model.fee = "-0.001"
+        XCTAssertNil(model.derivativesFeeValidationError)
+        XCTAssertTrue(model.canSave)
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: model.fee,
+                externalError: model.derivativesFeeValidationError,
+                fallbackToFormulaValidation: false
+            )
+        )
+    }
+
     func testGuidedNextAndSaveDisabledReasonsExposeClearExplanations() {
         let fund = stockFund()
         let model = EntryFormModel.forCreate(fund: fund, startInQuickLayout: false)

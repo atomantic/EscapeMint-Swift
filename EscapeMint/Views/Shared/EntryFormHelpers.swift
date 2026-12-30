@@ -271,44 +271,40 @@ struct DerivativesEntryFormSection: View {
                 label: "Contracts",
                 placeholder: "Number of contracts",
                 text: $model.contracts,
-                allowNegative: false,
                 externalError: model.derivativesContractsValidationError,
+                fallbackToFormulaValidation: false,
                 quantity: true
             )
             NumericFieldRow(
                 label: "Price ($)",
                 placeholder: "Per contract",
                 text: $model.price,
-                allowNegative: false,
                 externalError: model.derivativesPriceValidationError,
+                fallbackToFormulaValidation: false,
                 quantity: true
             )
             NumericFieldRow(
                 label: "Amount ($)",
                 placeholder: amountPlaceholder,
                 text: $model.amount,
-                allowNegative: false,
-                externalError: model.derivativesAmountValidationError
+                externalError: model.derivativesAmountValidationError,
+                fallbackToFormulaValidation: false
             )
             NumericFieldRow(
                 label: "Fee ($)",
                 placeholder: "Broker fee",
                 text: $model.fee,
                 sign: "-",
-                allowNegative: false,
-                externalError: model.derivativesFeeValidationError
+                externalError: model.derivativesFeeValidationError,
+                fallbackToFormulaValidation: false
             )
         } else {
-            let allowNegativeAmount = model.action == .FUNDING
-                || model.action == .INTEREST
-                || model.action == .REBATE
-                || model.action == .HOLD
             NumericFieldRow(
                 label: "Amount ($)",
                 placeholder: amountPlaceholder,
                 text: $model.amount,
-                allowNegative: allowNegativeAmount,
-                externalError: model.derivativesAmountValidationError
+                externalError: model.derivativesAmountValidationError,
+                fallbackToFormulaValidation: false
             )
         }
     }
@@ -570,21 +566,25 @@ struct FormValidationBanner: View {
 
     let items: [FormValidationBannerItem]
     let style: Style
+    let announceChanges: Bool
     let onAction: (Int) -> Void
 
     init(
         items: [FormValidationBannerItem],
         style: Style = .section,
+        announceChanges: Bool = true,
         onAction: @escaping (Int) -> Void = { _ in }
     ) {
         self.items = items
         self.style = style
+        self.announceChanges = announceChanges
         self.onAction = onAction
     }
 
     init(
         issues: [TabValidationIssue],
         style: Style = .section,
+        announceChanges: Bool = true,
         onSelectTab: @escaping (Int) -> Void
     ) {
         self.items = issues.map {
@@ -596,6 +596,7 @@ struct FormValidationBanner: View {
             )
         }
         self.style = style
+        self.announceChanges = announceChanges
         self.onAction = onSelectTab
     }
 
@@ -603,6 +604,7 @@ struct FormValidationBanner: View {
         message: String?,
         actionTitle: String,
         style: Style = .section,
+        announceChanges: Bool = true,
         onAction: @escaping () -> Void
     ) {
         if let message, !message.isEmpty {
@@ -618,10 +620,11 @@ struct FormValidationBanner: View {
             self.items = []
         }
         self.style = style
+        self.announceChanges = announceChanges
         self.onAction = { _ in onAction() }
     }
 
-    init(messages: [String], style: Style = .section) {
+    init(messages: [String], style: Style = .section, announceChanges: Bool = true) {
         self.items = messages
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -635,10 +638,12 @@ struct FormValidationBanner: View {
                 )
             }
         self.style = style
+        self.announceChanges = announceChanges
         self.onAction = { _ in }
     }
 
     var announcementMessage: String? {
+        guard announceChanges else { return nil }
         let messages = items
             .map { $0.message.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -680,7 +685,7 @@ struct FormValidationBanner: View {
                 Section {
                     bannerRows
                         .padding(.vertical, 2)
-                        .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
+                        .debouncedErrorAnnouncement(announcementMessage, announceInitial: announceChanges)
                 }
             case .card:
                 bannerRows
@@ -693,7 +698,7 @@ struct FormValidationBanner: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .stroke(Color.destructiveText.opacity(0.45), lineWidth: 1)
                     }
-                    .debouncedErrorAnnouncement(announcementMessage, announceInitial: true)
+                    .debouncedErrorAnnouncement(announcementMessage, announceInitial: announceChanges)
             }
         }
     }

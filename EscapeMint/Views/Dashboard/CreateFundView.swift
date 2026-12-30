@@ -1242,7 +1242,11 @@ struct CreateFundView: View {
 
             ScrollView {
                 VStack(spacing: 16) {
-                    FormValidationBanner(messages: blockingValidationMessages, style: .card)
+                    FormValidationBanner(
+                        messages: blockingValidationMessages,
+                        style: .card,
+                        announceChanges: false
+                    )
 
                     HStack(alignment: .top, spacing: 16) {
                         macPanel("Fund Identity") { fundIdentityFields(style: .macCard) }

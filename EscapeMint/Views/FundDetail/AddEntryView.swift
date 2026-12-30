@@ -15,15 +15,32 @@ struct NumericFieldRow: View {
     var sign: String? = nil
     var allowNegative: Bool = true
     var externalError: String? = nil
+    var fallbackToFormulaValidation: Bool = true
 
     var quantity = false
     @Environment(\.entryDollarDecimals) private var dollarDecimals
     @FocusState private var isFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    private var validationError: String? {
+    nonisolated static func resolvedValidationError(
+        text: String,
+        allowNegative: Bool = true,
+        externalError: String? = nil,
+        fallbackToFormulaValidation: Bool = true,
+        locale: Locale = .current
+    ) -> String? {
         if let externalError { return externalError }
-        return formulaInputValidationError(text, allowNegative: allowNegative)
+        guard fallbackToFormulaValidation else { return nil }
+        return formulaInputValidationError(text, allowNegative: allowNegative, locale: locale)
+    }
+
+    private var validationError: String? {
+        Self.resolvedValidationError(
+            text: text,
+            allowNegative: allowNegative,
+            externalError: externalError,
+            fallbackToFormulaValidation: fallbackToFormulaValidation
+        )
     }
 
     private var formulaTotal: String? {
