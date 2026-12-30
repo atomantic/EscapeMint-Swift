@@ -412,8 +412,9 @@ final class ChartInspectionTests: XCTestCase {
             APYPoint(id: "1", date: "2025-01-03", realizedAPY: 0.2, liquidAPY: 0.2),
             APYPoint(id: "2", date: "2025-01-05", realizedAPY: 0.3, liquidAPY: 0.3),
         ]
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-02"), in: tiePoints), 0)
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: tiePoints), 1)
+        let tieIndex = ChartDateSearchIndex(entries: tiePoints)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-02"), in: tiePoints, searchIndex: tieIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: tiePoints, searchIndex: tieIndex), 1)
 
         // Duplicate dates: must return the first index of the winning duplicate run
         let duplicatePoints = [
@@ -424,6 +425,7 @@ final class ChartInspectionTests: XCTestCase {
             APYPoint(id: "4", date: "2025-01-20", realizedAPY: 0.4, liquidAPY: 0.4),
             APYPoint(id: "5", date: "2025-01-20", realizedAPY: 0.45, liquidAPY: 0.45),
         ]
+        let dupIndex = ChartDateSearchIndex(entries: duplicatePoints)
         let probeDates = [
             "2024-12-20", "2025-01-01", "2025-01-05", "2025-01-06",
             "2025-01-10", "2025-01-12", "2025-01-15", "2025-01-18",
@@ -431,10 +433,16 @@ final class ChartInspectionTests: XCTestCase {
         ]
         for dateStr in probeDates {
             let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: duplicatePoints)
             XCTAssertEqual(
                 ChartScrubbing.nearestIndex(for: target, in: duplicatePoints),
-                referenceLinearNearestIndex(for: target, in: duplicatePoints),
-                "Duplicate-series mismatch for \(dateStr)"
+                expected,
+                "Unindexed duplicate-series mismatch for \(dateStr)"
+            )
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: duplicatePoints, searchIndex: dupIndex),
+                expected,
+                "Indexed duplicate-series mismatch for \(dateStr)"
             )
         }
 
@@ -442,14 +450,16 @@ final class ChartInspectionTests: XCTestCase {
         let sameDatePoints = (0..<5).map {
             APYPoint(id: "\($0)", date: "2025-03-01", realizedAPY: 0.1, liquidAPY: 0.1)
         }
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-02-01"), in: sameDatePoints), 0)
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-03-01"), in: sameDatePoints), 0)
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-04-01"), in: sameDatePoints), 0)
+        let sameIndex = ChartDateSearchIndex(entries: sameDatePoints)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-02-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-03-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-04-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
 
         // Single-element series
         let single = [APYPoint(id: "0", date: "2025-01-10", realizedAPY: 0.1, liquidAPY: 0.1)]
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2024-01-01"), in: single), 0)
-        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2026-01-01"), in: single), 0)
+        let singleIndex = ChartDateSearchIndex(entries: single)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2024-01-01"), in: single, searchIndex: singleIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2026-01-01"), in: single, searchIndex: singleIndex), 0)
 
         // Unsorted series fallback
         let unsorted = [
@@ -457,14 +467,111 @@ final class ChartInspectionTests: XCTestCase {
             APYPoint(id: "1", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
             APYPoint(id: "2", date: "2025-02-15", realizedAPY: 0.2, liquidAPY: 0.2),
         ]
+        let unsortedIndex = ChartDateSearchIndex(entries: unsorted)
+        XCTAssertFalse(unsortedIndex.isParsedDateSorted)
         for dateStr in ["2025-01-05", "2025-02-10", "2025-03-25"] {
             let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: unsorted)
+            XCTAssertEqual(ChartScrubbing.nearestIndex(for: target, in: unsorted), expected)
             XCTAssertEqual(
-                ChartScrubbing.nearestIndex(for: target, in: unsorted),
-                referenceLinearNearestIndex(for: target, in: unsorted),
+                ChartScrubbing.nearestIndex(for: target, in: unsorted, searchIndex: unsortedIndex),
+                expected,
                 "Unsorted fallback mismatch for \(dateStr)"
             )
         }
+
+        // Partially unsorted series with ascending endpoints: [Jan1, Jan4, Jan2, Jan3, Jan5]
+        let partiallyUnsorted = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-03", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialIndex = ChartDateSearchIndex(entries: partiallyUnsorted)
+        XCTAssertFalse(partialIndex.isRawDateSorted)
+        XCTAssertFalse(partialIndex.isParsedDateSorted)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partiallyUnsorted), 1)
+        XCTAssertEqual(
+            ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partiallyUnsorted, searchIndex: partialIndex),
+            1
+        )
+        for dateStr in ["2024-12-31", "2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04", "2025-01-05", "2025-01-06"] {
+            let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: partiallyUnsorted)
+            XCTAssertEqual(ChartScrubbing.nearestIndex(for: target, in: partiallyUnsorted), expected)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: partiallyUnsorted, searchIndex: partialIndex),
+                expected,
+                "Partially unsorted mismatch for \(dateStr)"
+            )
+        }
+
+        // Partially unsorted with ascending endpoints and duplicate target must preserve first index
+        let partialDuplicates = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-04", realizedAPY: 0.45, liquidAPY: 0.45),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialDupIndex = ChartDateSearchIndex(entries: partialDuplicates)
+        XCTAssertFalse(partialDupIndex.isParsedDateSorted)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partialDuplicates), 1)
+        XCTAssertEqual(
+            ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partialDuplicates, searchIndex: partialDupIndex),
+            1
+        )
+
+        // Lexically sorted series with malformed legacy date fallback: raw is sorted, parsed is not
+        let legacyMalformed = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "2", date: "legacy-bad-date", realizedAPY: 0.3, liquidAPY: 0.3),
+        ]
+        let legacyIndex = ChartDateSearchIndex(entries: legacyMalformed)
+        XCTAssertTrue(legacyIndex.isRawDateSorted)
+        XCTAssertFalse(legacyIndex.isParsedDateSorted)
+        for target in [Date.distantPast, parseISODate("2025-01-01"), parseISODate("2025-01-02"), parseISODate("2025-01-05")] {
+            let expected = referenceLinearNearestIndex(for: target, in: legacyMalformed)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: legacyMalformed, searchIndex: legacyIndex),
+                expected
+            )
+        }
+    }
+
+    @MainActor
+    func testChartDateIndexCacheReusesValidationAndInvalidatesOnSeriesChange() {
+        let counter = ScrubReadCounter()
+        let start = parseISODate("2025-01-01")
+        var entries: [CountingScrubPoint] = (0..<5).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return CountingScrubPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
+        }
+        let cache = ChartDateIndexCache<CountingScrubPoint>()
+
+        // First lookup validates once
+        let first = cache.index(for: entries)
+        XCTAssertTrue(first.isRawDateSorted)
+        XCTAssertTrue(first.isParsedDateSorted)
+        XCTAssertGreaterThan(counter.dateValueReads, 0)
+
+        // Repeated lookups on the same array perform zero additional element reads
+        counter.dateValueReads = 0
+        let second = cache.index(for: entries)
+        let third = cache.index(for: entries)
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(third, first)
+        XCTAssertEqual(counter.dateValueReads, 0)
+
+        // Mutating an element (CoW copy, same count) into [Jan1, Jan4, Jan2, Jan3, Jan5] invalidates the cache
+        entries = [entries[0], entries[3], entries[1], entries[2], entries[4]]
+        counter.dateValueReads = 0
+        let mutated = cache.index(for: entries)
+        XCTAssertFalse(mutated.isRawDateSorted)
+        XCTAssertFalse(mutated.isParsedDateSorted)
+        XCTAssertGreaterThan(counter.dateValueReads, 0)
     }
 
     func testNearestIndexUsesLogarithmicLookups() {
@@ -475,12 +582,15 @@ final class ChartInspectionTests: XCTestCase {
             let date = start.addingTimeInterval(Double(idx) * 86_400)
             return CountingScrubPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
         }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
+        XCTAssertTrue(searchIndex.isRawDateSorted)
+        XCTAssertTrue(searchIndex.isParsedDateSorted)
 
         let probeOffsets = [0.0, 0.5, 512.25, 1024.0, 1024.5, Double(count - 2) + 0.75, Double(count - 1)]
         for offsetDays in probeOffsets {
             let target = start.addingTimeInterval(offsetDays * 86_400)
             counter.dateValueReads = 0
-            let result = ChartScrubbing.nearestIndex(for: target, in: entries)
+            let result = ChartScrubbing.nearestIndex(for: target, in: entries, searchIndex: searchIndex)
             let reads = counter.dateValueReads
             let expected = referenceLinearNearestIndex(for: target, in: entries)
             XCTAssertEqual(result, expected, "Parity mismatch at offset \(offsetDays)")
@@ -499,6 +609,7 @@ final class ChartInspectionTests: XCTestCase {
             let date = start.addingTimeInterval(Double(idx) * 86_400)
             return APYPoint(id: "\(idx)", date: formatISODate(date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
         }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
         let queries: [Date] = stride(from: 0, to: count, by: 2).map { idx in
             start.addingTimeInterval((Double(idx) + 0.4) * 86_400)
         }
@@ -516,7 +627,7 @@ final class ChartInspectionTests: XCTestCase {
         var binarySum = 0
         let binaryDuration = clock.measure {
             for query in queries {
-                if let idx = ChartScrubbing.nearestIndex(for: query, in: entries) {
+                if let idx = ChartScrubbing.nearestIndex(for: query, in: entries, searchIndex: searchIndex) {
                     binarySum += idx
                 }
             }

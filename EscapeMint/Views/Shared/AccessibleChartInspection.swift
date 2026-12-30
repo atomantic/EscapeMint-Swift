@@ -49,33 +49,29 @@ enum ChartScrubbing {
     }
 
     /// Returns the index of the entry whose `dateValue` is closest to `targetDate`.
-    /// Uses O(log N) binary search on sorted series (preserving earlier-index tie-breaking
-    /// and first-occurrence semantics for duplicate dates), with a linear fallback if unsorted.
-    static func nearestIndex<T: DateIdentifiable>(for targetDate: Date, in entries: [T]) -> Int? {
+    /// Uses O(log N) binary search when `searchIndex` confirms `entries` is non-decreasing
+    /// by parsed `dateValue` (preserving earlier-index tie-breaking and first-occurrence
+    /// semantics for duplicate dates); otherwise falls back to exact O(N) linear scan.
+    static func nearestIndex<T: DateIdentifiable>(
+        for targetDate: Date,
+        in entries: [T],
+        searchIndex: ChartDateSearchIndex? = nil
+    ) -> Int? {
         guard !entries.isEmpty else { return nil }
         guard entries.count > 1 else { return 0 }
-
-        let targetTime = targetDate.timeIntervalSinceReferenceDate
-        var minBound = entries[0].dateValue.timeIntervalSinceReferenceDate
-        var maxBound = entries[entries.count - 1].dateValue.timeIntervalSinceReferenceDate
-        if minBound > maxBound {
+        guard let searchIndex, searchIndex.count == entries.count, searchIndex.isParsedDateSorted else {
             return linearNearestIndex(for: targetDate, in: entries)
         }
 
+        let targetTime = targetDate.timeIntervalSinceReferenceDate
         var low = 0
         var high = entries.count
         while low < high {
             let mid = low + (high - low) / 2
-            let midTime = entries[mid].dateValue.timeIntervalSinceReferenceDate
-            if midTime < minBound || midTime > maxBound {
-                return linearNearestIndex(for: targetDate, in: entries)
-            }
-            if midTime < targetTime {
+            if entries[mid].dateValue.timeIntervalSinceReferenceDate < targetTime {
                 low = mid + 1
-                minBound = midTime
             } else {
                 high = mid
-                maxBound = midTime
             }
         }
 
@@ -92,9 +88,6 @@ enum ChartScrubbing {
         let right = low
         let leftTime = entries[left].dateValue.timeIntervalSinceReferenceDate
         let rightTime = entries[right].dateValue.timeIntervalSinceReferenceDate
-        if leftTime > rightTime {
-            return linearNearestIndex(for: targetDate, in: entries)
-        }
 
         let leftDistance = abs(leftTime - targetTime)
         let rightDistance = abs(rightTime - targetTime)
@@ -140,7 +133,11 @@ enum ChartScrubbing {
 
     /// Maps a normalized horizontal position `fraction` in `[0, 1]` onto the nearest
     /// entry along the temporal X-axis (falling back to index interpolation if dates match).
-    static func nearestIndex<T: DateIdentifiable>(forFraction fraction: Double, in entries: [T]) -> Int? {
+    static func nearestIndex<T: DateIdentifiable>(
+        forFraction fraction: Double,
+        in entries: [T],
+        searchIndex: ChartDateSearchIndex? = nil
+    ) -> Int? {
         guard !entries.isEmpty else { return nil }
         guard entries.count > 1 else { return 0 }
         let clamped = min(max(fraction, 0), 1)
@@ -149,7 +146,7 @@ enum ChartScrubbing {
         let span = maxTime - minTime
         if span > 0 {
             let targetDate = Date(timeIntervalSinceReferenceDate: minTime + clamped * span)
-            return nearestIndex(for: targetDate, in: entries)
+            return nearestIndex(for: targetDate, in: entries, searchIndex: searchIndex)
         }
         return min(entries.count - 1, max(0, Int((clamped * Double(entries.count - 1)).rounded())))
     }
@@ -301,12 +298,31 @@ struct ChartLinkedRuleOverlay<T: DateIdentifiable>: View {
     let entries: [T]
     let activeIndex: Int?
     let cursor: ChartCursor?
+    let searchIndex: ChartDateSearchIndex?
     let frame: CGRect
     let xPosition: (T, Int) -> CGFloat
     let clampToFrame: Bool
 
+    init(
+        entries: [T],
+        activeIndex: Int?,
+        cursor: ChartCursor?,
+        searchIndex: ChartDateSearchIndex? = nil,
+        frame: CGRect,
+        xPosition: @escaping (T, Int) -> CGFloat,
+        clampToFrame: Bool
+    ) {
+        self.entries = entries
+        self.activeIndex = activeIndex
+        self.cursor = cursor
+        self.searchIndex = searchIndex
+        self.frame = frame
+        self.xPosition = xPosition
+        self.clampToFrame = clampToFrame
+    }
+
     var ruleIndex: Int? {
-        activeIndex ?? cursor?.matchingIndex(in: entries)
+        activeIndex ?? cursor?.matchingIndex(in: entries, searchIndex: searchIndex)
     }
 
     var body: some View {
@@ -342,6 +358,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
 
     @Environment(\.chartCursor) private var cursor
     @State private var source = UUID()
+    @State private var indexCache = ChartDateIndexCache<T>()
     @State private var hoverIndex: Int?
     @State private var selectedDate: Date?
     @State private var plotFrame: CGRect = .zero
@@ -454,6 +471,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
 
     @ViewBuilder
     private func interactivePlot(_ content: Content) -> some View {
+        let searchIndex = indexCache.index(for: entries)
         if usesChartXSelection {
             content
                 .chartXSelection(value: $selectedDate)
@@ -468,6 +486,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                                         entries: entries,
                                         activeIndex: activeIndex,
                                         cursor: cursor,
+                                        searchIndex: searchIndex,
                                         frame: frame,
                                         xPosition: { entry, idx in
                                             if let pos = proxy.position(forX: entry.dateValue) {
@@ -491,7 +510,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                 }
                 .onChange(of: selectedDate) { _, newDate in
                     guard let newDate else { return }
-                    if let idx = ChartScrubbing.nearestIndex(for: newDate, in: entries) {
+                    let currentSearchIndex = indexCache.index(for: entries)
+                    if let idx = ChartScrubbing.nearestIndex(for: newDate, in: entries, searchIndex: currentSearchIndex) {
                         if hoverIndex != idx {
                             hoverIndex = idx
                         }
@@ -510,6 +530,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                                     entries: entries,
                                     activeIndex: activeIndex,
                                     cursor: cursor,
+                                    searchIndex: searchIndex,
                                     frame: frame,
                                     xPosition: { _, idx in
                                         let frac = ChartScrubbing.xFraction(for: idx, in: entries)
@@ -553,7 +574,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     private func updateSelection(forX x: CGFloat, pin: Bool) {
         guard !entries.isEmpty, plotFrame.width > 0 else { return }
         let frac = Double((x - plotFrame.minX) / plotFrame.width)
-        if let idx = ChartScrubbing.nearestIndex(forFraction: frac, in: entries) {
+        let searchIndex = indexCache.index(for: entries)
+        if let idx = ChartScrubbing.nearestIndex(forFraction: frac, in: entries, searchIndex: searchIndex) {
             if hoverIndex != idx {
                 hoverIndex = idx
             }

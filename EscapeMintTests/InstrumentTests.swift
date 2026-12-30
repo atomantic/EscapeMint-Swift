@@ -146,13 +146,18 @@ final class InstrumentTests: XCTestCase {
 
         // Empty and single-element series
         let empty: [APYPoint] = []
+        let emptyIndex = ChartDateSearchIndex(entries: empty)
         cursor.update("2025-01-01", from: source)
         XCTAssertNil(cursor.matchingIndex(in: empty))
+        XCTAssertNil(cursor.matchingIndex(in: empty, searchIndex: emptyIndex))
 
         let single = [APYPoint(id: "1", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1)]
+        let singleIndex = ChartDateSearchIndex(entries: single)
         XCTAssertEqual(cursor.matchingIndex(in: single), 0)
+        XCTAssertEqual(cursor.matchingIndex(in: single, searchIndex: singleIndex), 0)
         cursor.update("2025-01-02", from: source)
         XCTAssertNil(cursor.matchingIndex(in: single))
+        XCTAssertNil(cursor.matchingIndex(in: single, searchIndex: singleIndex))
 
         // Sorted series with duplicates: must return the first matching index
         let sortedWithDuplicates = [
@@ -164,23 +169,87 @@ final class InstrumentTests: XCTestCase {
             APYPoint(id: "5", date: "2025-01-20", realizedAPY: 0.5, liquidAPY: 0.5),
             APYPoint(id: "6", date: "2025-01-20", realizedAPY: 0.6, liquidAPY: 0.6),
         ]
+        let sortedIndex = ChartDateSearchIndex(entries: sortedWithDuplicates)
+        XCTAssertTrue(sortedIndex.isRawDateSorted)
+        XCTAssertTrue(sortedIndex.isParsedDateSorted)
         for query in ["2024-12-31", "2025-01-01", "2025-01-03", "2025-01-05", "2025-01-10", "2025-01-20", "2025-12-31"] {
             cursor.update(query, from: source)
+            let expected = sortedWithDuplicates.firstIndex { $0.date == query }
+            XCTAssertEqual(cursor.matchingIndex(in: sortedWithDuplicates), expected, "Unindexed mismatch for \(query)")
             XCTAssertEqual(
-                cursor.matchingIndex(in: sortedWithDuplicates),
-                sortedWithDuplicates.firstIndex { $0.date == query },
-                "Mismatch for sorted query \(query)"
+                cursor.matchingIndex(in: sortedWithDuplicates, searchIndex: sortedIndex),
+                expected,
+                "Indexed mismatch for sorted query \(query)"
             )
         }
 
         // Unsorted (reversed) series must fall back safely to linear scan
         let reversed = Array(sortedWithDuplicates.reversed())
+        let reversedIndex = ChartDateSearchIndex(entries: reversed)
+        XCTAssertFalse(reversedIndex.isRawDateSorted)
+        XCTAssertFalse(reversedIndex.isParsedDateSorted)
         for query in ["2025-01-01", "2025-01-05", "2025-01-10", "2025-01-20", "2025-01-15"] {
             cursor.update(query, from: source)
+            let expected = reversed.firstIndex { $0.date == query }
+            XCTAssertEqual(cursor.matchingIndex(in: reversed), expected, "Unindexed reversed mismatch for \(query)")
             XCTAssertEqual(
-                cursor.matchingIndex(in: reversed),
-                reversed.firstIndex { $0.date == query },
-                "Mismatch for reversed query \(query)"
+                cursor.matchingIndex(in: reversed, searchIndex: reversedIndex),
+                expected,
+                "Indexed reversed mismatch for \(query)"
+            )
+        }
+
+        // Partially unsorted series with ascending endpoints: [Jan1, Jan4, Jan2, Jan3, Jan5]
+        let partiallyUnsorted = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-03", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialIndex = ChartDateSearchIndex(entries: partiallyUnsorted)
+        XCTAssertFalse(partialIndex.isRawDateSorted)
+        XCTAssertFalse(partialIndex.isParsedDateSorted)
+        for query in ["2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04", "2025-01-05", "2025-01-06"] {
+            cursor.update(query, from: source)
+            let expected = partiallyUnsorted.firstIndex { $0.date == query }
+            XCTAssertEqual(cursor.matchingIndex(in: partiallyUnsorted), expected, "Unindexed partial mismatch for \(query)")
+            XCTAssertEqual(
+                cursor.matchingIndex(in: partiallyUnsorted, searchIndex: partialIndex),
+                expected,
+                "Indexed partial mismatch for \(query)"
+            )
+        }
+
+        // Partially unsorted with ascending endpoints and duplicate target must preserve first index
+        let partialDuplicates = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-04", realizedAPY: 0.45, liquidAPY: 0.45),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialDupIndex = ChartDateSearchIndex(entries: partialDuplicates)
+        XCTAssertFalse(partialDupIndex.isRawDateSorted)
+        cursor.update("2025-01-04", from: source)
+        XCTAssertEqual(cursor.matchingIndex(in: partialDuplicates), 1)
+        XCTAssertEqual(cursor.matchingIndex(in: partialDuplicates, searchIndex: partialDupIndex), 1)
+
+        // Lexically sorted series with malformed legacy date: raw-sorted is true, parsed-sorted is false
+        let legacyMalformed = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "2", date: "legacy-bad-date", realizedAPY: 0.3, liquidAPY: 0.3),
+        ]
+        let legacyIndex = ChartDateSearchIndex(entries: legacyMalformed)
+        XCTAssertTrue(legacyIndex.isRawDateSorted)
+        XCTAssertFalse(legacyIndex.isParsedDateSorted)
+        for query in ["2025-01-01", "2025-01-02", "legacy-bad-date", "2025-01-03"] {
+            cursor.update(query, from: source)
+            XCTAssertEqual(
+                cursor.matchingIndex(in: legacyMalformed, searchIndex: legacyIndex),
+                legacyMalformed.firstIndex { $0.date == query },
+                "Legacy malformed date mismatch for \(query)"
             )
         }
     }
@@ -193,6 +262,9 @@ final class InstrumentTests: XCTestCase {
             let date = start.addingTimeInterval(Double(idx) * 86_400)
             return CountingCursorPoint(id: idx, date: formatISODate(date), dateValue: date, counter: counter)
         }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
+        XCTAssertTrue(searchIndex.isRawDateSorted)
+        XCTAssertTrue(searchIndex.isParsedDateSorted)
 
         let cursor = ChartCursor()
         let source = UUID()
@@ -201,7 +273,7 @@ final class InstrumentTests: XCTestCase {
             let targetDate = formatISODate(start.addingTimeInterval(Double(expected) * 86_400))
             cursor.update(targetDate, from: source)
             counter.dateReads = 0
-            XCTAssertEqual(cursor.matchingIndex(in: entries), expected)
+            XCTAssertEqual(cursor.matchingIndex(in: entries, searchIndex: searchIndex), expected)
             XCTAssertLessThan(
                 counter.dateReads,
                 40,
@@ -212,7 +284,7 @@ final class InstrumentTests: XCTestCase {
         // Missing date inside range must also finish in O(log N) without linear fallback
         cursor.update("2022-06-15T12:00:00", from: source)
         counter.dateReads = 0
-        XCTAssertNil(cursor.matchingIndex(in: entries))
+        XCTAssertNil(cursor.matchingIndex(in: entries, searchIndex: searchIndex))
         XCTAssertLessThan(counter.dateReads, 40)
     }
 
@@ -223,6 +295,7 @@ final class InstrumentTests: XCTestCase {
             let date = start.addingTimeInterval(Double(idx) * 86_400)
             return APYPoint(id: "\(idx)", date: formatISODate(date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
         }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
         let queries = stride(from: 0, to: count, by: 4).map { entries[$0].date }
         let cursor = ChartCursor()
         let source = UUID()
@@ -241,7 +314,7 @@ final class InstrumentTests: XCTestCase {
         let binaryDuration = clock.measure {
             for query in queries {
                 cursor.update(query, from: source)
-                if let idx = cursor.matchingIndex(in: entries) {
+                if let idx = cursor.matchingIndex(in: entries, searchIndex: searchIndex) {
                     binarySum += idx
                 }
             }
