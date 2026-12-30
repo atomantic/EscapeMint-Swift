@@ -17,15 +17,27 @@ enum NotificationUserInfoKey {
 
 // MARK: - Links From Outside the App
 
-/// A fund opened from a reminder or Spotlight. The main view isn't on screen while the app
-/// is loading or locked and would miss the notification, so it also checks here when it appears.
+/// A fund opened from a reminder, Spotlight, or deep link. The main view isn't on screen while the
+/// app is loading or locked and would miss the notification, so it also checks here when it appears.
 @MainActor
 enum PendingFundLink {
     private static var fundId: String?
 
-    static func open(id: String) {
+    static func open(
+        id: String,
+        showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
+        postSelectFund: @MainActor (String) -> Void = { NotificationCenter.default.postSelectFund(id: $0) }
+    ) {
         fundId = id
-        NotificationCenter.default.postSelectFund(id: id)
+        showMainWindow()
+        postSelectFund(id)
+    }
+
+    private static func defaultShowMainWindow() {
+        #if os(macOS)
+        guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        AppDelegate.showOrCreateMainWindow()
+        #endif
     }
 
     /// The waiting fund, if any. Clears it, so a link opens once.
