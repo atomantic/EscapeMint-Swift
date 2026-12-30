@@ -9,6 +9,41 @@ import SwiftUI
 // JSON wire format: default synthesized CodingKeys (camelCase field names).
 // Do NOT rename fields without migrating stored snapshots in the App Group container.
 
+/// Lifecycle state of a portfolio represented by a `WidgetSnapshot`, shared
+/// across widgets and Siri / App Intents so empty, all-closed, and active
+/// portfolios are classified consistently.
+enum WidgetPortfolioState: Equatable, Sendable {
+    case empty
+    case allClosed
+    case active
+}
+
+/// Shared snapshot freshness metadata used by both widgets and Siri / App Intents.
+struct WidgetSnapshotFreshness: Equatable, Sendable {
+    /// `true` when `updatedAt` falls on the same calendar day as `now`.
+    let isSameDay: Bool
+    /// Human-readable label formatted via `formatWidgetFreshness(_:relativeTo:calendar:locale:)`,
+    /// e.g. `"Updated 9:05 AM"` (same day) or `"Updated Oct 14"` (prior day).
+    let label: String
+
+    var isStale: Bool { !isSameDay }
+
+    init(
+        updatedAt: Date,
+        relativeTo now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) {
+        self.isSameDay = calendar.isDate(updatedAt, inSameDayAs: now)
+        self.label = formatWidgetFreshness(
+            updatedAt,
+            relativeTo: now,
+            calendar: calendar,
+            locale: locale
+        )
+    }
+}
+
 struct WidgetSnapshot: Codable, Sendable {
     let totalValue: Double
     let totalGainUsd: Double
@@ -47,17 +82,79 @@ struct WidgetSnapshot: Codable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// Classifies the portfolio represented by this snapshot:
+    /// - `.active`: at least one active fund or non-empty `topFunds`
+    /// - `.allClosed`: no active funds, but either `totalFunds > 0` or legacy
+    ///   non-zero historical totals (`totalValue != 0 || totalGainUsd != 0 || totalGainPct != 0`)
+    /// - `.empty`: no active funds, no closed funds, and all totals are zero
+    var portfolioState: WidgetPortfolioState {
+        if activeFunds > 0 || !topFunds.isEmpty {
+            return .active
+        }
+        if let totalFunds, totalFunds > 0 {
+            return .allClosed
+        }
+        if totalValue != 0 || totalGainUsd != 0 || totalGainPct != 0 {
+            return .allClosed
+        }
+        return .empty
+    }
+
+    /// Number of closed funds when `totalFunds` is recorded in the snapshot.
+    var closedFunds: Int {
+        guard let totalFunds else { return 0 }
+        return max(0, totalFunds - activeFunds)
+    }
+
     /// Returns `true` only when the portfolio has no funds and no historical totals to display.
     /// Distinguishes a genuinely empty portfolio from an all-closed portfolio that still carries
     /// closed funds or historical gains (`totalGainUsd`, `totalValue`, `totalGainPct`).
     var isPortfolioEmpty: Bool {
-        if activeFunds > 0 || !topFunds.isEmpty {
-            return false
+        portfolioState == .empty
+    }
+
+    /// Concise fund count / status label for compact widget footers (`SmallWidgetView`, `LargeWidgetView`).
+    var widgetFundCountLabel: String {
+        switch portfolioState {
+        case .active:
+            let count = max(activeFunds, topFunds.count)
+            return "\(count) fund\(count == 1 ? "" : "s")"
+        case .allClosed:
+            if closedFunds > 0 {
+                return "\(closedFunds) closed fund\(closedFunds == 1 ? "" : "s")"
+            }
+            return "All funds closed"
+        case .empty:
+            return "0 funds"
         }
-        if let totalFunds, totalFunds > 0 {
-            return false
+    }
+
+    /// Secondary copy shown in `MediumWidgetView` and `LargeWidgetView` when the
+    /// portfolio is not empty (`showsEmptyState == false`) but has no active rows in `topFunds`.
+    var widgetNoActiveFundsMessage: String {
+        switch portfolioState {
+        case .allClosed:
+            return "All funds closed"
+        case .active:
+            return "No active holdings"
+        case .empty:
+            return "Open the app to add funds"
         }
-        return totalValue == 0 && totalGainUsd == 0 && totalGainPct == 0
+    }
+
+    /// Evaluates whether this snapshot was updated on the same calendar day as `now`
+    /// and formats its freshness label via `formatWidgetFreshness`.
+    func freshness(
+        relativeTo now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> WidgetSnapshotFreshness {
+        WidgetSnapshotFreshness(
+            updatedAt: updatedAt,
+            relativeTo: now,
+            calendar: calendar,
+            locale: locale
+        )
     }
 
     /// Compares all payload fields except `updatedAt` so unchanged snapshots skip disk I/O.

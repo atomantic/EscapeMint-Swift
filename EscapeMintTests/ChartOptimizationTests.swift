@@ -53,19 +53,26 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(prepared.reversedEntries.first?.id, entries.last?.id)
         XCTAssertEqual(prepared.reversedEntries.last?.id, entries.first?.id)
 
-        // 3. apyEntries matches inline daysBetween computation
+        // 3. apyEntries matches an independent compound APY oracle (with zero-day & invalid initialCash guards)
         let firstDate = expectedSampled.first?.date ?? ""
+        let compoundAPYOracle: (Double, Int) -> Double = { gain, days in
+            guard days > 0, initialCash > 0 else { return 0 }
+            let clampedReturn = max(FundMath.minReturnRate, gain / initialCash)
+            return pow(1.0 + clampedReturn, FundMath.daysPerYear / Double(days)) - 1.0
+        }
         XCTAssertEqual(prepared.apyEntries.count, expectedSampled.count)
+        var expectedAllAPYValues: [Double] = []
+        expectedAllAPYValues.reserveCapacity(expectedSampled.count * 3)
         for (actual, e) in zip(prepared.apyEntries, expectedSampled) {
             let daysElapsed = daysBetween(firstDate, e.date)
-            let yearsElapsed = Double(daysElapsed) / FundMath.daysPerYear
             let unrealized = e.unrealized
             let realized = e.realized
             let liquid = (e.equity + e.cash) - initialCash
 
-            let expectedLiquidAPY = yearsElapsed > 0 && initialCash > 0 ? liquid / initialCash / yearsElapsed : 0
-            let expectedRealizedAPY = yearsElapsed > 0 && initialCash > 0 ? realized / initialCash / yearsElapsed : 0
-            let expectedUnrealizedAPY = yearsElapsed > 0 && initialCash > 0 ? unrealized / initialCash / yearsElapsed : 0
+            let expectedLiquidAPY = compoundAPYOracle(liquid, daysElapsed)
+            let expectedRealizedAPY = compoundAPYOracle(realized, daysElapsed)
+            let expectedUnrealizedAPY = compoundAPYOracle(unrealized, daysElapsed)
+            expectedAllAPYValues.append(contentsOf: [expectedLiquidAPY, expectedUnrealizedAPY, expectedRealizedAPY])
 
             XCTAssertEqual(actual.date, e.date)
             XCTAssertEqual(actual.liquidAPY, expectedLiquidAPY, accuracy: 1e-12)
@@ -73,11 +80,13 @@ final class ChartOptimizationTests: XCTestCase {
             XCTAssertEqual(actual.unrealizedAPY, expectedUnrealizedAPY, accuracy: 1e-12)
         }
 
-        // 4. Negative flags match inline scans
+        // 4. Negative flags and apyDomain match independent finite-value scans
         let expectedHasNegativeGain = expectedSampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
-        let expectedHasNegativeAPY = prepared.apyEntries.contains { $0.liquidAPY < 0 || $0.unrealizedAPY < 0 || $0.realizedAPY < 0 }
+        let expectedHasNegativeAPY = expectedAllAPYValues.contains { $0.isFinite && $0 < 0 }
+        let expectedAPYDomain = chartYDomain(apyAutoBounds(expectedAllAPYValues), points: expectedAllAPYValues)
         XCTAssertEqual(prepared.hasNegativeGain, expectedHasNegativeGain)
         XCTAssertEqual(prepared.hasNegativeAPY, expectedHasNegativeAPY)
+        XCTAssertEqual(prepared.apyDomain, expectedAPYDomain)
     }
 
     func testBacktestPreparedDataDefersAndReusesParsedDates() throws {
@@ -201,13 +210,72 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(lastEntry.liquidPnL, -300, accuracy: 1e-12)
 
         let lastAPY = try XCTUnwrap(prepared.apyEntries.last)
-        let yearsElapsed = Double(daysBetween("2024-01-01", "2025-01-01")) / FundMath.daysPerYear
-        let expectedLossAPY = -300.0 / 10_000.0 / yearsElapsed
+        let daysElapsed = daysBetween("2024-01-01", "2025-01-01")
+        let expectedLossAPY = computeCompoundAPY(-300.0 / 10_000.0, daysElapsed)
         XCTAssertEqual(lastAPY.realizedAPY, expectedLossAPY, accuracy: 1e-12)
         XCTAssertEqual(lastAPY.liquidAPY, expectedLossAPY, accuracy: 1e-12)
         XCTAssertEqual(lastAPY.unrealizedAPY, 0, accuracy: 1e-12)
         XCTAssertTrue(prepared.hasNegativeGain)
         XCTAssertTrue(prepared.hasNegativeAPY)
+        XCTAssertTrue(prepared.apyDomain.lowerBound.isFinite)
+        XCTAssertTrue(prepared.apyDomain.upperBound.isFinite)
+
+        // Short-window APY spike is clamped by apyAutoBounds so chart domain stays readable
+        let spikeEntries = [
+            BacktestResult.BacktestEntry(
+                date: "2024-01-01",
+                equity: 1_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: .BUY,
+                amount: 1_000,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2024-01-08",
+                equity: 4_000,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+            BacktestResult.BacktestEntry(
+                date: "2025-01-01",
+                equity: 2_500,
+                cash: 9_000,
+                fundSize: 10_000,
+                invested: 1_000,
+                totalInvested: 1_000,
+                totalExtracted: 0,
+                expectedTarget: 1_000,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            ),
+        ]
+        let spikePrepared = BacktestPreparedData(entries: spikeEntries, initialCash: 10_000)
+        XCTAssertGreaterThan(spikePrepared.apyEntries[1].liquidAPY, 1.0)
+        XCTAssertTrue(spikePrepared.apyDomain.lowerBound.isFinite)
+        XCTAssertTrue(spikePrepared.apyDomain.upperBound.isFinite)
+        XCTAssertLessThanOrEqual(spikePrepared.apyDomain.upperBound, 1.0)
 
         // initialCash <= 0 returns 0 for all APY series
         for invalidCash in [0.0, -500.0] {
@@ -1121,6 +1189,7 @@ final class ChartOptimizationTests: XCTestCase {
         }
         let result = BacktestResult(
             entries: entries,
+            initialCash: 10_000,
             finalValue: entries.last?.equity ?? 0,
             totalInvested: entries.last?.totalInvested ?? 0,
             totalExtracted: 0,

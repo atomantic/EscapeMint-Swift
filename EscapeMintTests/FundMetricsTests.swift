@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import os
 @testable import EscapeMint
@@ -712,6 +713,124 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertNotNil(summary.closedMetrics)
         XCTAssertEqual(summary.closedMetrics!.totalInvestedUsd, 1000, accuracy: 0.01)
         XCTAssertEqual(summary.closedMetrics!.totalReturnedUsd, 1200, accuracy: 0.01)
+    }
+
+    func testFundSummaryLiquidGainIncludesDerivativesFundingInterestRebates() throws {
+        var derivConfig = FundConfig(fund_type: .derivatives, status: .active)
+        derivConfig.contract_multiplier = 0.01
+        derivConfig.initial_margin_rate = 0.25
+        derivConfig.maintenance_margin_rate = 0.20
+
+        let derivEntries: [FundEntry] = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 1000, action: .BUY, amount: 500, price: 50, contracts: 10, fee: 2),
+            FundEntry(date: "2025-01-03", value: 1000, action: .FUNDING, amount: 15),
+            FundEntry(date: "2025-01-04", value: 1000, action: .INTEREST, amount: 7),
+            FundEntry(date: "2025-01-05", value: 1000, action: .REBATE, amount: 4),
+            FundEntry(date: "2025-01-06", value: 1000, action: .SELL, amount: 240, price: 60, contracts: 4, fee: 1),
+        ]
+        let derivFund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: derivConfig, entries: derivEntries)
+        let derivSummary = FundSummary(derivFund, asOfDate: "2025-01-06")
+        let chartPoints = computeDerivativesChartData(entries: derivEntries, config: derivConfig)
+        let entryRows = computeDerivativesEntryRows(entries: derivEntries)
+        let lastPoint = try XCTUnwrap(chartPoints.last)
+        let lastRow = try XCTUnwrap(entryRows.last)
+
+        // Trade realized = 240 - 200 = 40; unrealized = (60 - 50) * 6 = 60;
+        // funding (15) + interest (7) + rebates (4) = 26 -> liquidPL = 126.
+        XCTAssertEqual(derivSummary.metrics.realizedGains, 40, accuracy: 0.01)
+        XCTAssertEqual(derivSummary.state.realizedGainsUsd, 40, accuracy: 0.01)
+        XCTAssertEqual(derivSummary.liquidGain, 126, accuracy: 0.01)
+        XCTAssertEqual(derivSummary.liquidGain, derivSummary.state.gainUsd, accuracy: 1e-9)
+        XCTAssertEqual(derivSummary.liquidGain, lastPoint.liquidPL, accuracy: 1e-9)
+        XCTAssertEqual(derivSummary.liquidGain, lastRow.liquidPnl, accuracy: 1e-9)
+
+        // Non-derivatives funds keep unrealizedGains + realizedGains unchanged.
+        let spotConfig = makeConfig(fundType: .stock)
+        let spotEntries = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10, fund_size: 2000),
+            FundEntry(date: "2025-02-01", value: 1200, action: .HOLD, dividend: 25, fund_size: 2000),
+        ]
+        let spotFund = FundData(platform: "test", ticker: "VOO", config: spotConfig, entries: spotEntries)
+        let spotSummary = FundSummary(spotFund, asOfDate: "2025-02-01")
+        XCTAssertEqual(
+            spotSummary.liquidGain,
+            spotSummary.metrics.unrealizedGains + spotSummary.metrics.realizedGains,
+            accuracy: 1e-9
+        )
+
+        // Closed derivatives funds still populate closedMetrics for ClosedFundStateCard routing.
+        var closedConfig = derivConfig
+        closedConfig.status = .closed
+        let closedFund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: closedConfig, entries: derivEntries)
+        let closedSummary = FundSummary(closedFund, asOfDate: "2025-01-06")
+        XCTAssertNotNil(closedSummary.closedMetrics)
+    }
+
+    func testActiveFundStateCardDerivativesLabelsCollateralAndRealizedColor() {
+        // Derivatives vs spot/cash labels.
+        XCTAssertEqual(
+            ActiveFundStateCard.labels(for: .derivatives),
+            ActiveFundStateCard.DisplayLabels(
+                basisLabel: "Cost Basis",
+                valueLabel: "Equity",
+                cashLabel: "Margin Balance"
+            )
+        )
+        for nonDerivatives in [FundType.stock, .crypto, .cash, nil] {
+            XCTAssertEqual(
+                ActiveFundStateCard.labels(for: nonDerivatives),
+                ActiveFundStateCard.DisplayLabels(
+                    basisLabel: "Invested",
+                    valueLabel: "Asset Value",
+                    cashLabel: "Cash"
+                )
+            )
+        }
+
+        // Leveraged (>1x) derivatives position: freeCollateral (metrics.cash) is negative,
+        // while Margin Balance binds to summary.metrics.fundSize (positive effective margin balance).
+        var derivConfig = FundConfig(fund_type: .derivatives, status: .active)
+        derivConfig.initial_margin_rate = 0.25
+        let leveragedEntries = [
+            FundEntry(date: "2025-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2025-01-02", value: 1000, action: .BUY, amount: 2500, price: 50, contracts: 50, fee: 5),
+        ]
+        let leveragedFund = FundData(platform: "coinbasetest", ticker: "BTC-PERP", config: derivConfig, entries: leveragedEntries)
+        let leveragedSummary = FundSummary(leveragedFund, asOfDate: "2025-01-02")
+        XCTAssertLessThan(leveragedSummary.metrics.cash, 0, "Leveraged >1x freeCollateral is negative")
+        XCTAssertEqual(ActiveFundStateCard.cashAmount(for: leveragedSummary) ?? -1, leveragedSummary.metrics.fundSize, accuracy: 0.01)
+        XCTAssertEqual(ActiveFundStateCard.cashAmount(for: leveragedSummary) ?? -1, 995, accuracy: 0.01)
+
+        // Flat/empty active derivatives fund shows $0.00 margin balance.
+        let emptyDerivFund = FundData(platform: "coinbasetest", ticker: "ETH-PERP", config: derivConfig, entries: [])
+        let emptyDerivSummary = FundSummary(emptyDerivFund, asOfDate: "2025-01-02")
+        XCTAssertEqual(ActiveFundStateCard.cashAmount(for: emptyDerivSummary) ?? -1, 0, accuracy: 0.01)
+
+        // Non-derivatives respect manage_cash and bind to metrics.cash.
+        let spotManaged = FundData(
+            platform: "test",
+            ticker: "AAPL",
+            config: makeConfig(fundType: .stock, manageCash: true),
+            entries: [FundEntry(date: "2025-01-01", value: 1000, cash: 500, action: .BUY, amount: 1000, shares: 10, fund_size: 1500)]
+        )
+        let spotManagedSummary = FundSummary(spotManaged, asOfDate: "2025-01-01")
+        XCTAssertEqual(ActiveFundStateCard.cashAmount(for: spotManagedSummary) ?? -1, spotManagedSummary.metrics.cash, accuracy: 0.01)
+
+        let spotExternalCash = FundData(
+            platform: "test",
+            ticker: "MSFT",
+            config: makeConfig(fundType: .stock, manageCash: false),
+            entries: [FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10)]
+        )
+        let spotExternalSummary = FundSummary(spotExternalCash, asOfDate: "2025-01-01")
+        XCTAssertNil(ActiveFundStateCard.cashAmount(for: spotExternalSummary))
+
+        // Realized P&L color: neutral for zero (-0.0 and +0.0), mint for gains, destructive for losses.
+        XCTAssertEqual(ActiveFundStateCard.realizedColor(for: 0), .textPrimary)
+        XCTAssertEqual(ActiveFundStateCard.realizedColor(for: -0.0), .textPrimary)
+        XCTAssertEqual(ActiveFundStateCard.realizedColor(for: 125.50), .brandMint)
+        XCTAssertEqual(ActiveFundStateCard.realizedColor(for: -42.25), .destructiveText)
     }
 
     func testFundSummaryIsDueForAction() {

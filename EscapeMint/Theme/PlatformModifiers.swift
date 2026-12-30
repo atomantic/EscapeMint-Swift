@@ -430,6 +430,45 @@ enum BannerClipboard {
     }
 }
 
+/// Shared platform-specific storage recovery guidance and diagnostic formatting
+/// used across sync conflict alerts, portfolio status banners, and Settings.
+enum StorageRecoveryGuidance {
+    @MainActor
+    static var backupsLocationDescription: String {
+        #if os(macOS)
+        "the app's Documents/Backups folder (shown in Finder)"
+        #elseif canImport(UIKit)
+        "Files › On My \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") › EscapeMint › Backups"
+        #else
+        "the app's Documents/Backups folder"
+        #endif
+    }
+
+    #if os(macOS)
+    @MainActor
+    static func revealInFinder(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+    #endif
+
+    nonisolated static func conflictBackupPaths(for conflicts: [SyncConflictRecord]) -> String {
+        conflicts
+            .map { $0.backupFolderURL.path(percentEncoded: false) }
+            .joined(separator: "\n")
+    }
+
+    nonisolated static func unreadableFundsDetails(
+        fundIds: [String],
+        labelForId: (String) -> String
+    ) -> String {
+        let lines = fundIds.map { id in
+            "- \(labelForId(id)) [\(id).json / \(id).tsv]"
+        }
+        return (["Unreadable fund files:"] + lines).joined(separator: "\n")
+    }
+}
+
 private struct BannerCardView: View {
     let message: String
     let severity: BannerSeverity
@@ -718,6 +757,20 @@ extension View {
         #if os(iOS)
         self.keyboardType(.numbersAndPunctuation)
             .autocorrectionDisabled()
+        #else
+        self
+        #endif
+    }
+
+    /// On iOS, selects all text when a numeric input gains focus unless it contains a formula.
+    @ViewBuilder
+    func selectPlainNumberOnFocus(_ isFocused: Bool, text: String) -> some View {
+        #if os(iOS)
+        self.onChange(of: isFocused) { _, focused in
+            if shouldSelectAllOnFocus(isFocused: focused, text: text) {
+                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
+            }
+        }
         #else
         self
         #endif

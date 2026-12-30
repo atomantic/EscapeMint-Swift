@@ -1819,4 +1819,91 @@ final class AccessibleChartDescriptorTests: XCTestCase {
             "Expected version-keyed descriptor creation (\(versioned.seconds)s) to beat full-content fingerprinting (\(fingerprinted.seconds)s) for P=\(pointCount), F=\(fundCount)"
         )
     }
+
+    // MARK: - Cash Fund Single-Series Chart Descriptors & Readouts
+
+    func testValueChartCashModeOmitsTargetSeriesFromDescriptorAndReadout() throws {
+        let points = [
+            ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 10_000, invested: 10_000, target: 0),
+            ValuePoint(id: "2026-02-01", date: "2026-02-01", value: 10_040, invested: 10_000, target: 0),
+        ]
+
+        let cashDesc = try XCTUnwrap(
+            ValueChartView.makeChartDescriptor(points: points, dollarDecimals: 2, showTarget: false, dataVersion: "cash#1")
+        )
+        let standardDesc = try XCTUnwrap(
+            ValueChartView.makeChartDescriptor(points: points, dollarDecimals: 2, showTarget: true, dataVersion: "cash#1")
+        )
+
+        XCTAssertNotEqual(cashDesc, standardDesc, "Cash and standard ValueChartView descriptors must compare distinct")
+
+        let cashAX = cashDesc.makeChartDescriptor()
+        XCTAssertEqual(cashAX.series.map(\.name), ["Value", "Invested"])
+        XCTAssertFalse(cashDesc.accessibilityLabel.contains("Target"))
+        XCTAssertFalse(cashAX.summary?.contains("Target") == true)
+
+        let standardAX = standardDesc.makeChartDescriptor()
+        XCTAssertEqual(standardAX.series.map(\.name), ["Value", "Invested", "Target"])
+        XCTAssertTrue(standardDesc.accessibilityLabel.contains("Target"))
+
+        let cashReadout = ValueChartView.readoutLines(for: points[1], dollarDecimals: 2, showTarget: false)
+        XCTAssertEqual(cashReadout.map(\.label), ["Value", "Invested"])
+
+        let standardReadout = ValueChartView.readoutLines(for: points[1], dollarDecimals: 2, showTarget: true)
+        XCTAssertEqual(standardReadout.map(\.label), ["Value", "Invested", "Target"])
+    }
+
+    func testPLAndAPYChartsCashModeOmitDuplicateLiquidSeries() throws {
+        let plPoints = [
+            PLPoint(id: "2026-01-01", date: "2026-01-01", realized: 15, liquid: 15),
+            PLPoint(id: "2026-02-01", date: "2026-02-01", realized: 42.5, liquid: 42.5),
+        ]
+
+        let cashPL = try XCTUnwrap(PLChartView.makeChartDescriptor(points: plPoints, dollarDecimals: 2, isCash: true, dataVersion: "cash#1"))
+        let stockPL = try XCTUnwrap(PLChartView.makeChartDescriptor(points: plPoints, dollarDecimals: 2, isCash: false, dataVersion: "cash#1"))
+        XCTAssertNotEqual(cashPL, stockPL)
+
+        let cashPLAX = cashPL.makeChartDescriptor()
+        XCTAssertEqual(cashPLAX.series.map(\.name), ["Realized"])
+        XCTAssertFalse(cashPL.accessibilityLabel.contains("Liquid"))
+        XCTAssertFalse(cashPLAX.summary?.contains("Liquid") == true)
+
+        let stockPLAX = stockPL.makeChartDescriptor()
+        XCTAssertEqual(stockPLAX.series.map(\.name), ["Realized", "Liquid"])
+        XCTAssertTrue(stockPL.accessibilityLabel.contains("Liquid"))
+
+        let cashPLReadout = DualSeriesChartCard<PLPoint>.readoutLines(
+            for: plPoints[1],
+            primary: PLChartView.primarySeries(),
+            secondary: PLChartView.secondarySeries(isCash: true),
+            formatValue: { formatCurrency($0, decimals: 2) }
+        )
+        XCTAssertEqual(cashPLReadout.map(\.label), ["Realized"])
+
+        let apyPoints = [
+            APYPoint(id: "2026-01-01", date: "2026-01-01", realizedAPY: 0.04, liquidAPY: 0.04),
+            APYPoint(id: "2026-02-01", date: "2026-02-01", realizedAPY: 0.045, liquidAPY: 0.045),
+        ]
+
+        let cashAPY = try XCTUnwrap(APYChartView.makeChartDescriptor(points: apyPoints, isCash: true, dataVersion: "cash#1"))
+        let stockAPY = try XCTUnwrap(APYChartView.makeChartDescriptor(points: apyPoints, isCash: false, dataVersion: "cash#1"))
+        XCTAssertNotEqual(cashAPY, stockAPY)
+
+        let cashAPYAX = cashAPY.makeChartDescriptor()
+        XCTAssertEqual(cashAPYAX.series.map(\.name), ["Realized APY"])
+        XCTAssertFalse(cashAPY.accessibilityLabel.contains("Liquid"))
+        XCTAssertFalse(cashAPYAX.summary?.contains("Liquid") == true)
+
+        let stockAPYAX = stockAPY.makeChartDescriptor()
+        XCTAssertEqual(stockAPYAX.series.map(\.name), ["Realized APY", "Liquid APY"])
+        XCTAssertTrue(stockAPY.accessibilityLabel.contains("Liquid"))
+
+        let cashAPYReadout = DualSeriesChartCard<APYPoint>.readoutLines(
+            for: apyPoints[1],
+            primary: APYChartView.primarySeries(),
+            secondary: APYChartView.secondarySeries(isCash: true),
+            formatValue: { formatPercent($0) }
+        )
+        XCTAssertEqual(cashAPYReadout.map(\.label), ["Realized"])
+    }
 }

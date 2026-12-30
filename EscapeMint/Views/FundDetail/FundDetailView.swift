@@ -343,13 +343,66 @@ struct FundDetailView: View {
 
     // MARK: - Config Summary
 
+    struct ConfigSummaryPresentation: Equatable {
+        let showAccumulateBadge: Bool
+        let showStrategyLeadingDetails: Bool
+        let showCashDetail: Bool
+        let showMarginDetail: Bool
+
+        var showStrategyTrailingDetails: Bool {
+            showCashDetail || showMarginDetail
+        }
+
+        var showStrategyRow: Bool {
+            showStrategyLeadingDetails || showStrategyTrailingDetails
+        }
+    }
+
+    nonisolated static func configSummaryPresentation(
+        config: FundConfig,
+        features: FundTypeFeatures,
+        state: FundState,
+        lastMarginAvailable: Double?
+    ) -> ConfigSummaryPresentation {
+        let allowsDCA = features.allowsRecommendations
+        let isCash = isCashFund(config.fund_type)
+        return ConfigSummaryPresentation(
+            showAccumulateBadge: allowsDCA && config.accumulate != nil,
+            showStrategyLeadingDetails: allowsDCA && !isCash,
+            showCashDetail: !isCash && state.cashAvailableUsd > 0,
+            showMarginDetail: !isCash && config.margin_enabled == true && (lastMarginAvailable ?? 0) > 0
+        )
+    }
+
+    enum StateCardKind: Equatable {
+        case closed
+        case cash
+        case active
+    }
+
+    nonisolated static func stateCardKind(for summary: FundSummary) -> StateCardKind {
+        if summary.closedMetrics != nil {
+            return .closed
+        } else if summary.isCash {
+            return .cash
+        } else {
+            return .active
+        }
+    }
+
     @ViewBuilder
     private func configSummary(_ fund: FundData, features: FundTypeFeatures, state: FundState) -> some View {
         let config = fund.config
+        let presentation = Self.configSummaryPresentation(
+            config: config,
+            features: features,
+            state: state,
+            lastMarginAvailable: fund.entries.last?.margin_available
+        )
         VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    configSummaryBadges(config: config, features: features)
+                    configSummaryBadges(config: config, features: features, presentation: presentation)
                     Spacer()
                     if config.status == .closed, let lastCash = fund.entries.last?.cash {
                         Text("Cash: \(formatCurrency(lastCash, decimals: config.dollarDec))")
@@ -358,24 +411,34 @@ struct FundDetailView: View {
                 }
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], alignment: .leading, spacing: 6) {
-                    configSummaryBadges(config: config, features: features)
+                    configSummaryBadges(config: config, features: features, presentation: presentation)
                     if config.status == .closed, let lastCash = fund.entries.last?.cash {
                         Text("Cash: \(formatCurrency(lastCash, decimals: config.dollarDec))")
                             .fontWeight(.medium)
                     }
                 }
             }
-            if !isCashFund(config.fund_type) {
+            if presentation.showStrategyRow {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        configStrategyLeadingDetails(config: config)
-                        Spacer()
-                        configStrategyTrailingDetails(config: config, state: state, fund: fund)
+                        if presentation.showStrategyLeadingDetails {
+                            configStrategyLeadingDetails(config: config)
+                        }
+                        if presentation.showStrategyLeadingDetails && presentation.showStrategyTrailingDetails {
+                            Spacer()
+                        }
+                        if presentation.showStrategyTrailingDetails {
+                            configStrategyTrailingDetails(config: config, state: state, fund: fund)
+                        }
                     }
 
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 8)], alignment: .leading, spacing: 6) {
-                        configStrategyLeadingDetails(config: config)
-                        configStrategyTrailingDetails(config: config, state: state, fund: fund)
+                        if presentation.showStrategyLeadingDetails {
+                            configStrategyLeadingDetails(config: config)
+                        }
+                        if presentation.showStrategyTrailingDetails {
+                            configStrategyTrailingDetails(config: config, state: state, fund: fund)
+                        }
                     }
                 }
             }
@@ -388,7 +451,11 @@ struct FundDetailView: View {
     }
 
     @ViewBuilder
-    private func configSummaryBadges(config: FundConfig, features: FundTypeFeatures) -> some View {
+    private func configSummaryBadges(
+        config: FundConfig,
+        features: FundTypeFeatures,
+        presentation: ConfigSummaryPresentation
+    ) -> some View {
         Text(features.label)
             .fontWeight(.medium)
         if let cat = config.category, let catInfo = categoryConfig[cat] {
@@ -403,7 +470,7 @@ struct FundDetailView: View {
             Text("Margin")
                 .tagBadge(tone: .info)
         }
-        if let acc = config.accumulate {
+        if presentation.showAccumulateBadge, let acc = config.accumulate {
             Text(acc ? "Accumulate" : "Harvest")
                 .foregroundStyle(acc ? .mint : .warningText)
         }
@@ -463,6 +530,8 @@ struct FundDetailView: View {
     private func stateCard(summary: FundSummary) -> some View {
         if let cm = summary.closedMetrics {
             ClosedFundStateCard(closedMetrics: cm, dollarDecimals: dd)
+        } else if summary.isCash {
+            CashFundStateCard(summary: summary, dollarDecimals: dd)
         } else {
             ActiveFundStateCard(state: summary.state, summary: summary, dollarDecimals: dd)
         }
@@ -495,9 +564,10 @@ struct FundDetailView: View {
         let ver = spot?.dataVersion
         let cb = fund.config.chart_bounds
         let d = dd
-        ValueChartView(points: bundle?.value, dollarDecimals: d, dataVersion: ver)
-        PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
-        APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+        let isCash = isCashFund(fund.config.fund_type)
+        ValueChartView(points: bundle?.value, dollarDecimals: d, showTarget: !isCash, dataVersion: ver)
+        PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, isCash: isCash, dataVersion: ver)
+        APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], isCash: isCash, dataVersion: ver)
         if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
             CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d, dataVersion: ver)
         }
@@ -540,8 +610,9 @@ struct FundDetailView: View {
                     let bundle = spot?.bundle
                     let ver = spot?.dataVersion
                     let cb = fund.config.chart_bounds
-                    PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd, dataVersion: ver)
-                    APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+                    let isCash = summary.isCash
+                    PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd, isCash: isCash, dataVersion: ver)
+                    APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], isCash: isCash, dataVersion: ver)
                 }
             }
             CardGrid(minimumWidth: 390) {
@@ -565,7 +636,7 @@ struct FundDetailView: View {
                     let spot = versionedSpotBundle
                     let bundle = spot?.bundle
                     let ver = spot?.dataVersion
-                    ValueChartView(points: bundle?.value, dollarDecimals: dd, dataVersion: ver)
+                    ValueChartView(points: bundle?.value, dollarDecimals: dd, showTarget: !summary.isCash, dataVersion: ver)
                     if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
                         CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd, dataVersion: ver)
                     }

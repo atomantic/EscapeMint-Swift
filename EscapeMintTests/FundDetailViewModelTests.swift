@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -618,5 +619,254 @@ final class FundDetailViewModelTests: XCTestCase {
             sumCashInterest: 0,
             sumDividends: 0
         )
+    }
+}
+
+final class FundDetailPresentationTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func makeSummary(
+        fundType: FundType,
+        status: FundStatus = .active,
+        currentValue: Double = 10_000,
+        realizedAPY: Double = 0.045,
+        cashInterestUsd: Double = 125.50,
+        totalExpenses: Double = 0,
+        entries: [FundEntry]? = nil
+    ) -> FundSummary {
+        var config = fundTypeDefaults[fundType]!
+        config.platform = "robinhood"
+        config.ticker = fundType == .cash ? "CASH" : "VOO"
+        config.status = status
+
+        let resolvedEntries = entries ?? [
+            FundEntry(date: "2025-01-01", value: currentValue, cash: currentValue, action: .DEPOSIT, amount: currentValue),
+            FundEntry(date: "2025-04-01", value: status == .closed ? 0 : currentValue, cash: status == .closed ? 0 : currentValue, action: status == .closed ? .WITHDRAW : .HOLD, amount: status == .closed ? currentValue : nil),
+        ]
+
+        let fund = FundData(
+            platform: "robinhood",
+            ticker: config.ticker ?? "VOO",
+            config: config,
+            entries: resolvedEntries
+        )
+
+        let metrics = FundMetrics(
+            id: fund.id,
+            platform: fund.platform,
+            ticker: fund.ticker,
+            status: status,
+            fundType: fundType,
+            category: config.category,
+            fundSize: currentValue,
+            currentValue: currentValue,
+            startInput: currentValue,
+            daysActive: 90,
+            timeWeightedFundSize: currentValue,
+            realizedGains: cashInterestUsd - totalExpenses,
+            unrealizedGains: 0,
+            realizedAPY: realizedAPY,
+            liquidAPY: realizedAPY,
+            projectedAnnualReturn: 0,
+            gainUsd: cashInterestUsd - totalExpenses,
+            gainPct: 0,
+            totalDividends: 0,
+            totalExpenses: totalExpenses,
+            totalCashInterest: cashInterestUsd
+        )
+
+        var state = FundState()
+        state.actualValueUsd = currentValue
+        state.realizedGainsUsd = cashInterestUsd - totalExpenses
+        state.cashInterestUsd = cashInterestUsd
+
+        return FundSummary(fund, metrics: metrics, state: state, asOfDate: "2025-04-01")
+    }
+
+    // MARK: - Header Gating
+
+    func testConfigSummaryPresentationForStockAndCryptoPreservesDCAMetadata() {
+        for fundType in [FundType.stock, FundType.crypto] {
+            let config = fundTypeDefaults[fundType]!
+            let features = getFeatures(fundType)
+            var state = FundState()
+            state.cashAvailableUsd = 500
+
+            let presentation = FundDetailView.configSummaryPresentation(
+                config: config,
+                features: features,
+                state: state,
+                lastMarginAvailable: nil
+            )
+
+            XCTAssertTrue(presentation.showAccumulateBadge, "\(fundType) should show Accumulate/Harvest badge")
+            XCTAssertTrue(presentation.showStrategyLeadingDetails, "\(fundType) should show DCA strategy details")
+            XCTAssertTrue(presentation.showCashDetail, "\(fundType) with positive cash should show cash chip")
+            XCTAssertFalse(presentation.showMarginDetail)
+            XCTAssertTrue(presentation.showStrategyRow)
+        }
+    }
+
+    func testConfigSummaryPresentationForCashHidesAccumulateBadgeAndStrategyRow() {
+        let config = fundTypeDefaults[.cash]!
+        let features = getFeatures(.cash)
+        var state = FundState()
+        state.cashAvailableUsd = 10_000
+
+        let presentation = FundDetailView.configSummaryPresentation(
+            config: config,
+            features: features,
+            state: state,
+            lastMarginAvailable: 500
+        )
+
+        XCTAssertFalse(presentation.showAccumulateBadge, "Cash fund must hide Accumulate/Harvest badge despite non-nil default")
+        XCTAssertFalse(presentation.showStrategyLeadingDetails, "Cash fund must hide DCA strategy details")
+        XCTAssertFalse(presentation.showCashDetail)
+        XCTAssertFalse(presentation.showMarginDetail)
+        XCTAssertFalse(presentation.showStrategyRow, "Cash fund must hide second strategy row")
+    }
+
+    func testConfigSummaryPresentationForDerivativesHidesDCAButKeepsTrailingChipsWhenPresent() {
+        let config = fundTypeDefaults[.derivatives]!
+        let features = getFeatures(.derivatives)
+
+        // Derivatives with positive cash and margin available: hide DCA, keep trailing chips.
+        var activeState = FundState()
+        activeState.cashAvailableUsd = 2_500
+        let withChips = FundDetailView.configSummaryPresentation(
+            config: config,
+            features: features,
+            state: activeState,
+            lastMarginAvailable: 1_200
+        )
+        XCTAssertFalse(withChips.showAccumulateBadge, "Derivatives must hide Harvest/Accumulate badge")
+        XCTAssertFalse(withChips.showStrategyLeadingDetails, "Derivatives must hide zeroed DCA strategy details")
+        XCTAssertTrue(withChips.showCashDetail, "Derivatives must keep Cash / Platform cash chip when positive")
+        XCTAssertTrue(withChips.showMarginDetail, "Derivatives must keep Margin chip when margin_enabled and positive")
+        XCTAssertTrue(withChips.showStrategyTrailingDetails)
+        XCTAssertTrue(withChips.showStrategyRow, "Strategy row stays visible when trailing chips are present")
+
+        // Derivatives with no cash and no margin available: hide the empty second row.
+        let emptyState = FundState()
+        let withoutChips = FundDetailView.configSummaryPresentation(
+            config: config,
+            features: features,
+            state: emptyState,
+            lastMarginAvailable: 0
+        )
+        XCTAssertFalse(withoutChips.showAccumulateBadge)
+        XCTAssertFalse(withoutChips.showStrategyLeadingDetails)
+        XCTAssertFalse(withoutChips.showStrategyTrailingDetails)
+        XCTAssertFalse(withoutChips.showStrategyRow, "Empty strategy row must be hidden")
+    }
+
+    // MARK: - State Card Routing & Cash State Stats
+
+    func testStateCardKindRoutesActiveCashClosedAndOtherFundTypes() {
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .cash, status: .active)), .cash)
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .cash, status: .closed)), .closed)
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .stock, status: .active)), .active)
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .crypto, status: .active)), .active)
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .derivatives, status: .active)), .active)
+        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .stock, status: .closed)), .closed)
+    }
+
+    func testCashFundStateCardStatsPositiveInterestAndZeroExpenses() {
+        let summary = makeSummary(
+            fundType: .cash,
+            status: .active,
+            currentValue: 10_125.50,
+            realizedAPY: 0.045,
+            cashInterestUsd: 125.50,
+            totalExpenses: 0
+        )
+
+        let stats = CashFundStateCard.stats(for: summary, dollarDecimals: 2)
+        XCTAssertEqual(stats, [
+            CashFundStateCard.StatItem(
+                label: "Balance",
+                value: formatCurrencyFull(10_125.50, decimals: 2),
+                color: .textPrimary,
+                trend: .neutral
+            ),
+            CashFundStateCard.StatItem(
+                label: "Interest",
+                value: "+\(formatCurrencyFull(125.50, decimals: 2))",
+                color: .brandMint,
+                trend: .inflow
+            ),
+            CashFundStateCard.StatItem(
+                label: "Realized APY",
+                value: formatPercent(0.045),
+                color: .brandMint,
+                trend: .gain
+            ),
+            CashFundStateCard.StatItem(
+                label: "Expenses",
+                value: formatCurrencyFull(0, decimals: 2),
+                color: .textPrimary,
+                trend: .neutral
+            ),
+        ])
+    }
+
+    func testCashFundStateCardStatsZeroInterestAndNonzeroExpenses() {
+        let summary = makeSummary(
+            fundType: .cash,
+            status: .active,
+            currentValue: 5_000,
+            realizedAPY: -0.012,
+            cashInterestUsd: 0,
+            totalExpenses: 15.25
+        )
+
+        let stats = CashFundStateCard.stats(for: summary, dollarDecimals: 2)
+        XCTAssertEqual(stats, [
+            CashFundStateCard.StatItem(
+                label: "Balance",
+                value: formatCurrencyFull(5_000, decimals: 2),
+                color: .textPrimary,
+                trend: .neutral
+            ),
+            CashFundStateCard.StatItem(
+                label: "Interest",
+                value: "+\(formatCurrencyFull(0, decimals: 2))",
+                color: .brandMint,
+                trend: .neutral
+            ),
+            CashFundStateCard.StatItem(
+                label: "Realized APY",
+                value: formatPercent(-0.012),
+                color: .destructiveText,
+                trend: .loss
+            ),
+            CashFundStateCard.StatItem(
+                label: "Expenses",
+                value: formatCurrencyFull(-15.25, decimals: 2),
+                color: .destructiveText,
+                trend: .outflow
+            ),
+        ])
+    }
+
+    func testCashFundStateCardStatsZeroAPYUsesMutedColor() {
+        let summary = makeSummary(
+            fundType: .cash,
+            status: .active,
+            currentValue: 1_000,
+            realizedAPY: 0,
+            cashInterestUsd: 0,
+            totalExpenses: 0
+        )
+
+        let stats = CashFundStateCard.stats(for: summary, dollarDecimals: 2)
+        XCTAssertEqual(stats[2], CashFundStateCard.StatItem(
+            label: "Realized APY",
+            value: formatPercent(0),
+            color: .textMuted,
+            trend: .neutral
+        ))
     }
 }

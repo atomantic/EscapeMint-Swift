@@ -61,7 +61,26 @@ final class FundDataStore {
     /// Pending funds whose files are already on this device. Waiting won't fix these,
     /// so the UI must not present them as an iCloud download.
     var unreadableFundIds: Set<String> { pendingFundIds.intersection(downloadedPendingIDs) }
+    /// Fund IDs that are currently unreadable on this storage backend. On local storage,
+    /// every pending fund is already on disk and unreadable; on iCloud, only downloaded
+    /// pending funds are unreadable while others are still waiting to download.
+    var effectiveUnreadableFundIds: [String] {
+        (isICloud ? unreadableFundIds : pendingFundIds).sorted()
+    }
+    /// User-readable display labels for all currently unreadable funds.
+    var unreadableFundLabels: [String] {
+        effectiveUnreadableFundIds.map { readableFundLabel(for: $0) }
+    }
+    /// Resolves a user-readable fund label (`TICKER (Platform)`) from loaded funds,
+    /// pending config-only funds, or by parsing the fund identifier as a fallback.
+    func readableFundLabel(for fundId: String) -> String {
+        if let fund = fund(byId: fundId) ?? pendingFunds[fundId] {
+            return SyncConflictRecord.displayLabel(platform: fund.platform, ticker: fund.ticker)
+        }
+        return SyncConflictRecord.displayLabel(forFundId: fundId)
+    }
     private(set) var readError: String?
+    private(set) var isReloading = false
     private struct InFlightRename {
         let oldId: String
         let original: FundData
@@ -214,23 +233,270 @@ final class FundDataStore {
         await recomputeWith(funds, generation: generation)
     }
 
+    /// Typed disk write operations mapped to plain-language user messages, keeping
+    /// internal context strings out of primary user-facing banners while preserving
+    /// them for logs and Copy Details diagnostics.
+    enum DiskWriteOperation: Equatable, Sendable {
+        case migratingToICloud
+        case addingFunds
+        case renamingFunds
+        case syncingEntriesAfterRename
+        case deletingFund
+        case deletingPlatform(String)
+        case appendingEntries
+        case savingEntries
+        case updatingConfig
+        case updatingFundStatus
+        case persistingHistoryCache
+
+        var userMessage: String {
+            switch self {
+            case .migratingToICloud:
+                return "Couldn't finish moving your local funds to iCloud. Changes may not sync until you retry."
+            case .addingFunds:
+                return "Couldn't save the new fund. Changes may be lost on next launch."
+            case .renamingFunds:
+                return "Couldn't save the updated fund name. Changes may be lost on next launch."
+            case .syncingEntriesAfterRename:
+                return "Couldn't save entries after renaming the fund. Changes may be lost on next launch."
+            case .deletingFund:
+                return "Couldn't remove the fund from storage. Reload from storage to check its current state."
+            case .deletingPlatform(let platform):
+                return "Couldn't remove \(platform.capitalized) from storage. Reload from storage to check its current state."
+            case .appendingEntries:
+                return "Couldn't confirm your entry was saved. Reload from storage to check what was saved before trying again."
+            case .savingEntries:
+                return "Couldn't save your entry changes. Changes may be lost on next launch."
+            case .updatingConfig:
+                return "Couldn't save your fund settings. Changes may be lost on next launch."
+            case .updatingFundStatus:
+                return "Couldn't update the fund status. Changes may be lost on next launch."
+            case .persistingHistoryCache:
+                return "Couldn't update cached performance history. Your trades are safe, and you can retry."
+            }
+        }
+
+        var diagnosticContext: String {
+            switch self {
+            case .migratingToICloud: "migrating local funds to iCloud"
+            case .addingFunds: "adding funds"
+            case .renamingFunds: "renaming funds"
+            case .syncingEntriesAfterRename: "syncing entries after rename"
+            case .deletingFund: "deleting fund"
+            case .deletingPlatform(let platform): "deleting platform \(platform)"
+            case .appendingEntries: "saving entries"
+            case .savingEntries: "saving entries"
+            case .updatingConfig: "updating config"
+            case .updatingFundStatus: "updating fund status"
+            case .persistingHistoryCache: "persisting history cache"
+            }
+        }
+    }
+
     /// Set whenever a mutation's disk write fails. The root view observes this
     /// and shows a persistent banner so the user knows their change didn't persist,
     /// instead of discovering it silently on next relaunch / iCloud reload.
     /// Also used when a trade was saved but its cash entry needs checking by hand.
-    var lastDiskWriteError: String?
+    var lastDiskWriteError: String? {
+        didSet {
+            if lastDiskWriteError != nil {
+                dismissedRetryHandoff = nil
+                diskWriteErrorRevision &+= 1
+            }
+        }
+    }
+    /// Diagnostic details copied when the user taps Copy Details on the disk write banner.
+    /// May include raw fund IDs, internal operation context, and underlying error text.
+    var lastDiskWriteDetails: String?
     /// Semantic severity for `lastDiskWriteError` (`.error` for data-loss disk failures,
     /// `.warning` for creation conflicts and manual cash balance review notices).
     var lastDiskWriteSeverity: BannerSeverity = .error
+    /// Button title for retrying the last retryable disk write failure.
+    var lastDiskWriteRetryLabel: String = "Retry"
+    /// Optional retry handler for the most recent retryable disk write error.
+    @ObservationIgnored var lastDiskWriteRetryAction: (@MainActor () async -> Void)? {
+        didSet {
+            hasDiskWriteRetryAction = lastDiskWriteRetryAction != nil
+            if lastDiskWriteRetryAction != nil {
+                dismissedRetryHandoff = nil
+            }
+            diskWriteErrorRevision &+= 1
+        }
+    }
+    /// Observed indicator of whether the current disk write error can be retried inline.
+    private(set) var hasDiskWriteRetryAction: Bool = false
+    /// Monotonic counter bumped whenever disk write banner metadata changes so observers
+    /// reconcile even if two consecutive failures share the same user-facing message.
+    private(set) var diskWriteErrorRevision: Int = 0
+    /// Guards against duplicate concurrent disk-write retries.
+    private(set) var isRetryingDiskWrite: Bool = false
 
-    /// Funds edited here and on another device whose changes couldn't be combined.
-    /// The root view explains where both versions were saved, then clears this.
-    var syncConflicts: [String] = []
+    private struct DismissedDiskWriteRetryHandoff {
+        let bannerRevision: Int
+        let clearedAtRevision: Int
+        let action: @MainActor () async -> Void
+    }
 
-    private func recordDiskError(_ context: String, _ error: Error) {
-        Self.logger.error("\(context, privacy: .public) disk op failed: \(error)")
+    /// Bridges `BannerCardView`'s synchronous `onDismiss()` -> `onRetry()` sequence
+    /// without capturing an unfenced closure outside the store. Cleared immediately if
+    /// any newer error, warning, or clear advances `diskWriteErrorRevision` before the
+    /// retry task executes.
+    @ObservationIgnored private var dismissedRetryHandoff: DismissedDiskWriteRetryHandoff?
+
+    /// Unacknowledged funds edited here and on another device whose changes couldn't be
+    /// combined. Drives the root sync conflict alert; acknowledging moves them into
+    /// `retainedSyncConflicts` so backup locations remain accessible in Settings.
+    var syncConflicts: [SyncConflictRecord] = []
+    /// Sync conflict records retained for Settings under Storage until the user clears them.
+    var retainedSyncConflicts: [SyncConflictRecord] = []
+
+    /// Deduplicated union of retained and unacknowledged sync conflict records for Settings.
+    var allSyncConflicts: [SyncConflictRecord] {
+        var seen = Set<UUID>()
+        var combined: [SyncConflictRecord] = []
+        for record in retainedSyncConflicts + syncConflicts where seen.insert(record.id).inserted {
+            combined.append(record)
+        }
+        return combined
+    }
+
+    func recordSyncConflicts(_ incoming: [SyncConflictRecord]) {
+        guard !incoming.isEmpty else { return }
+        syncConflicts.append(contentsOf: incoming)
+        for record in incoming where !retainedSyncConflicts.contains(where: { $0.id == record.id }) {
+            retainedSyncConflicts.append(record)
+        }
+    }
+
+    /// Marks the active alert conflicts as acknowledged without discarding their backup
+    /// folder locations from Settings.
+    func acknowledgeSyncConflicts() {
+        for record in syncConflicts where !retainedSyncConflicts.contains(where: { $0.id == record.id }) {
+            retainedSyncConflicts.append(record)
+        }
+        syncConflicts = []
+    }
+
+    func clearSyncConflict(id: UUID) {
+        retainedSyncConflicts.removeAll { $0.id == id }
+        syncConflicts.removeAll { $0.id == id }
+    }
+
+    func clearAllSyncConflicts() {
+        retainedSyncConflicts = []
+        syncConflicts = []
+    }
+
+    @discardableResult
+    func clearDiskWriteError(matchingRevision expectedRevision: Int? = nil) -> Bool {
+        if let expectedRevision, diskWriteErrorRevision != expectedRevision {
+            return false
+        }
+        let clearedBannerRevision = diskWriteErrorRevision
+        let clearedRetryAction = lastDiskWriteRetryAction
+        dismissedRetryHandoff = nil
+        lastDiskWriteError = nil
+        lastDiskWriteDetails = nil
         lastDiskWriteSeverity = .error
-        lastDiskWriteError = "Couldn't save changes (\(context)). Changes may be lost on next launch."
+        lastDiskWriteRetryLabel = "Retry"
+        lastDiskWriteRetryAction = nil
+        // `lastDiskWriteRetryAction = nil` above already advances `diskWriteErrorRevision`.
+        if let expectedRevision, expectedRevision == clearedBannerRevision, let clearedRetryAction {
+            dismissedRetryHandoff = DismissedDiskWriteRetryHandoff(
+                bannerRevision: expectedRevision,
+                clearedAtRevision: diskWriteErrorRevision,
+                action: clearedRetryAction
+            )
+        }
+        return true
+    }
+
+    /// Selects and executes the retry action bound to `expectedRevision`.
+    /// Returns `false` without clearing or invoking anything if a newer error or clear
+    /// has advanced `diskWriteErrorRevision` (including during the async handoff after
+    /// banner dismissal).
+    @discardableResult
+    func runDiskWriteRetry(matchingRevision expectedRevision: Int) async -> Bool {
+        guard !isRetryingDiskWrite else { return false }
+        let action: @MainActor () async -> Void
+        if diskWriteErrorRevision == expectedRevision,
+           let activeAction = lastDiskWriteRetryAction {
+            action = activeAction
+            clearDiskWriteError(matchingRevision: expectedRevision)
+            dismissedRetryHandoff = nil
+        } else if let handoff = dismissedRetryHandoff,
+                  handoff.bannerRevision == expectedRevision,
+                  diskWriteErrorRevision == handoff.clearedAtRevision {
+            action = handoff.action
+            dismissedRetryHandoff = nil
+        } else {
+            return false
+        }
+        isRetryingDiskWrite = true
+        defer { isRetryingDiskWrite = false }
+        await action()
+        return true
+    }
+
+    @discardableResult
+    func runDiskWriteRetry(
+        _ action: @MainActor () async -> Void,
+        matchingRevision expectedRevision: Int? = nil
+    ) async -> Bool {
+        guard !isRetryingDiskWrite else { return false }
+        if let expectedRevision {
+            if diskWriteErrorRevision == expectedRevision {
+                clearDiskWriteError(matchingRevision: expectedRevision)
+                dismissedRetryHandoff = nil
+            } else if let handoff = dismissedRetryHandoff,
+                      handoff.bannerRevision == expectedRevision,
+                      diskWriteErrorRevision == handoff.clearedAtRevision {
+                dismissedRetryHandoff = nil
+            } else {
+                return false
+            }
+        } else {
+            clearDiskWriteError()
+            dismissedRetryHandoff = nil
+        }
+        isRetryingDiskWrite = true
+        defer { isRetryingDiskWrite = false }
+        await action()
+        return true
+    }
+
+    private func recordDiskWarning(_ message: String, details: String? = nil) {
+        lastDiskWriteSeverity = .warning
+        lastDiskWriteError = message
+        lastDiskWriteDetails = details ?? message
+        lastDiskWriteRetryLabel = "Retry"
+        lastDiskWriteRetryAction = nil
+        diskWriteErrorRevision &+= 1
+    }
+
+    private func recordDiskError(
+        _ operation: DiskWriteOperation,
+        _ error: Error,
+        fundIds: [String] = [],
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () async -> Void)? = nil
+    ) {
+        Self.logger.error("\(operation.diagnosticContext, privacy: .public) disk op failed: \(error)")
+        let userMessage = operation.userMessage
+        var detailLines = [
+            userMessage,
+            "Operation: \(operation.diagnosticContext)"
+        ]
+        if !fundIds.isEmpty {
+            detailLines.append("Funds: \(fundIds.joined(separator: ", "))")
+        }
+        detailLines.append("Error: \(error.localizedDescription)")
+        lastDiskWriteSeverity = .error
+        lastDiskWriteError = userMessage
+        lastDiskWriteDetails = detailLines.joined(separator: "\n")
+        lastDiskWriteRetryLabel = retryLabel
+        lastDiskWriteRetryAction = onRetry
+        diskWriteErrorRevision &+= 1
     }
 
     // Pre-computed derived state (updated on every refresh)
@@ -248,6 +514,20 @@ final class FundDataStore {
     /// evaluation, and entry date scans — so adding one entry to one fund scales
     /// with changed funds rather than total portfolio history.
     private var fundVersions: [String: Int] = [:]
+    /// Strictly monotonic per-fund revision/identity token that never resets on
+    /// deletion or recreation, fencing idempotent retries against interleaved edits,
+    /// reloads, renames, or delete-and-recreate cycles reusing the same `fundId`.
+    private var fundRevisionTokens: [String: Int] = [:]
+    private var nextFundRevisionToken = 0
+
+    private func fundRevisionToken(for fundId: String) -> Int {
+        fundRevisionTokens[fundId, default: 0]
+    }
+
+    private func advanceFundRevisionToken(for fundId: String) {
+        nextFundRevisionToken += 1
+        fundRevisionTokens[fundId] = nextFundRevisionToken
+    }
     private struct CachedFundMetrics {
         let version: Int
         /// Date the metrics were computed for; targets, APY, and due status depend on it.
@@ -270,6 +550,7 @@ final class FundDataStore {
     /// Bump the fund's content version and drop presentation caches keyed on the old one.
     private func bumpFundVersion(_ fundId: String) {
         fundVersions[fundId, default: 0] += 1
+        advanceFundRevisionToken(for: fundId)
         notifyFundInvalidated(fundId)
     }
 
@@ -568,9 +849,11 @@ final class FundDataStore {
         do {
             try await store.migrateToICloudIfNeeded()
         } catch {
-            recordDiskError("migrating local funds to iCloud", error)
+            recordDiskError(.migratingToICloud, error) { [weak self] in
+                await self?.retryICloudMigration()
+            }
         }
-        syncConflicts += await store.takeSyncConflicts()
+        recordSyncConflicts(await store.takeSyncConflicts())
 
         // Phase 1: Load configs off the main thread (nonisolated does synchronous file I/O)
         loadingPhase = .loadingConfigs
@@ -725,12 +1008,27 @@ final class FundDataStore {
             do {
                 try await store.migrateToICloudIfNeeded()
             } catch {
-                recordDiskError("migrating local funds to iCloud", error)
+                recordDiskError(.migratingToICloud, error) { [weak self] in
+                    await self?.retryICloudMigration()
+                }
             }
-            syncConflicts += await store.takeSyncConflicts()
+            recordSyncConflicts(await store.takeSyncConflicts())
             await self.reload()
             ICloudSyncMonitor.shared.startMonitoring()
         }
+    }
+
+    private func retryICloudMigration() async {
+        do {
+            try await store.migrateToICloudIfNeeded()
+        } catch {
+            recordDiskError(.migratingToICloud, error) { [weak self] in
+                await self?.retryICloudMigration()
+            }
+            return
+        }
+        recordSyncConflicts(await store.takeSyncConflicts())
+        await reload()
     }
 
     // MARK: - Reload from Disk
@@ -776,10 +1074,12 @@ final class FundDataStore {
         // their summaries. Its generation can no longer publish those results.
         let interruptedReload = activeReloadGeneration != nil
         activeReloadGeneration = generation
+        isReloading = true
         loadingPhase = .loadingEntries
         defer {
             if activeReloadGeneration == generation {
                 activeReloadGeneration = nil
+                isReloading = false
                 loadingPhase = .ready
             }
         }
@@ -1283,8 +1583,7 @@ final class FundDataStore {
         guard !newFunds.isEmpty else { return true }
         await startupTask?.value
         if let conflict = creationConflict(for: newFunds.map(\.id)) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = conflict
+            recordDiskWarning(conflict)
             return false
         }
         let generation = beginPersistedMutation()
@@ -1298,7 +1597,14 @@ final class FundDataStore {
         do {
             try await store.writeFunds(newFunds)
         } catch {
-            recordDiskError("adding funds", error)
+            recordDiskError(
+                .addingFunds,
+                error,
+                fundIds: newFunds.map(\.id),
+                retryLabel: "Reload Data"
+            ) { [weak self] in
+                await self?.reload()
+            }
             // Discard optimistic additions before reading the actual disk pairs.
             // Even an identical fund may have arrived from another device.
             if isCurrentMutation(generation) {
@@ -1351,8 +1657,7 @@ final class FundDataStore {
         guard !edits.isEmpty else { return false }
         let preparedEdits = Self.prepareRenameEdits(edits)
         if let conflict = renameConflict(for: preparedEdits) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = conflict
+            recordDiskWarning(conflict)
             return false
         }
         let inFlightRenames = preparedEdits.compactMap { edit -> InFlightRename? in
@@ -1367,7 +1672,14 @@ final class FundDataStore {
         do {
             try await store.renameFunds(preparedEdits)
         } catch {
-            recordDiskError("renaming funds", error)
+            recordDiskError(
+                .renamingFunds,
+                error,
+                fundIds: preparedEdits.map(\.oldId),
+                retryLabel: "Reload Data"
+            ) { [weak self] in
+                await self?.reload()
+            }
             finishPersistedMutation()
             await reload()
             return false
@@ -1410,10 +1722,24 @@ final class FundDataStore {
         invalidateAuditEntries()
         loadedFundCount = funds.count
         if !entriesToSync.isEmpty {
+            let expectedTokens = Dictionary(uniqueKeysWithValues: entriesToSync.map {
+                ($0.fundId, fundRevisionToken(for: $0.fundId))
+            })
             do {
                 try await store.replaceEntries(entriesToSync)
             } catch {
-                recordDiskError("syncing entries after rename", error)
+                let pendingWrites = entriesToSync
+                recordDiskError(
+                    .syncingEntriesAfterRename,
+                    error,
+                    fundIds: pendingWrites.map(\.fundId)
+                ) { [weak self] in
+                    await self?.retryReplaceEntries(
+                        writes: pendingWrites,
+                        expectedTokens: expectedTokens,
+                        operation: .syncingEntriesAfterRename
+                    )
+                }
             }
         }
         ICloudSyncMonitor.shared.markLocalWrite()
@@ -1425,6 +1751,7 @@ final class FundDataStore {
     private func forgetFund(id: String) {
         fundMetricsCache.removeValue(forKey: id)
         fundVersions.removeValue(forKey: id)
+        advanceFundRevisionToken(for: id)
         _ = reserveConfigMutationToken(for: id)
         // The version restarts if this id is re-created; drop caches keyed on it.
         notifyFundInvalidated(id)
@@ -1489,8 +1816,7 @@ final class FundDataStore {
     @discardableResult
     func deleteFund(id: String) async -> Bool {
         if isRenaming(fundId: id) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Wait for the fund rename to finish before deleting this fund."
+            recordDiskWarning("Wait for the fund rename to finish before deleting this fund.")
             return false
         }
         beginMetadataMutation(for: id)
@@ -1505,7 +1831,14 @@ final class FundDataStore {
             try await store.deleteFund(id: id)
             ICloudSyncMonitor.shared.markLocalWrite()
         } catch {
-            recordDiskError("deleting fund", error)
+            recordDiskError(
+                .deletingFund,
+                error,
+                fundIds: [id],
+                retryLabel: "Reload Data"
+            ) { [weak self] in
+                await self?.reload()
+            }
         }
         await recomputeCommittedState(generation: generation)
         return true
@@ -1516,8 +1849,7 @@ final class FundDataStore {
         let cleanPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleanPlatform.isEmpty else { return false }
         if isRenaming(platform: cleanPlatform) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Wait for the platform rename to finish before deleting \(cleanPlatform)."
+            recordDiskWarning("Wait for the platform rename to finish before deleting \(cleanPlatform.capitalized).")
             return false
         }
         let generation = beginPersistedMutation()
@@ -1545,7 +1877,14 @@ final class FundDataStore {
                 ICloudSyncMonitor.shared.markLocalWrite()
             }
         } catch {
-            recordDiskError("deleting platform \(cleanPlatform)", error)
+            recordDiskError(
+                .deletingPlatform(cleanPlatform),
+                error,
+                fundIds: removedIds,
+                retryLabel: "Reload Data"
+            ) { [weak self] in
+                await self?.reload()
+            }
         }
         await recomputeCommittedState(generation: generation)
         return true
@@ -1607,7 +1946,17 @@ final class FundDataStore {
             ICloudSyncMonitor.shared.markLocalWrite()
             wrote = true
         } catch {
-            recordDiskError("saving entries", error)
+            // Sequential row appends are not idempotent when a multi-fund batch fails
+            // partway through (e.g., trade leg written, cash leg failed). Route to an
+            // explicit reload recovery path instead of re-appending rows.
+            recordDiskError(
+                .appendingEntries,
+                error,
+                fundIds: writes.map(\.fundId),
+                retryLabel: "Reload Data"
+            ) { [weak self] in
+                await self?.reload()
+            }
         }
         await recomputeCommittedState(generation: generation)
         return wrote
@@ -1637,10 +1986,12 @@ final class FundDataStore {
 
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
+        var expectedTokens: [String: Int] = [:]
         for write in resolvedWrites {
             if let idx = funds.firstIndex(where: { $0.id == write.fundId }) {
                 funds[idx].entries = write.entries
                 bumpFundVersion(write.fundId)
+                expectedTokens[write.fundId] = fundRevisionToken(for: write.fundId)
             }
         }
         invalidateAuditEntries()
@@ -1648,7 +1999,46 @@ final class FundDataStore {
             try await store.replaceEntries(resolvedWrites)
             ICloudSyncMonitor.shared.markLocalWrite()
         } catch {
-            recordDiskError("saving entries", error)
+            recordDiskError(.savingEntries, error, fundIds: resolvedWrites.map(\.fundId)) { [weak self] in
+                await self?.retryReplaceEntries(
+                    writes: resolvedWrites,
+                    expectedTokens: expectedTokens,
+                    operation: .savingEntries
+                )
+            }
+        }
+        await recomputeCommittedState(generation: generation)
+    }
+
+    /// Retries a full-TSV replacement only when every affected fund still exists at
+    /// the exact revision token captured when the failed write was committed, so a
+    /// stale retry can never overwrite newer edits or recreated funds.
+    private func retryReplaceEntries(
+        writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)],
+        expectedTokens: [String: Int],
+        operation: DiskWriteOperation
+    ) async {
+        guard !writes.isEmpty else { return }
+        for write in writes {
+            guard !isRenaming(fundId: write.fundId),
+                  funds.contains(where: { $0.id == write.fundId }),
+                  expectedTokens[write.fundId] == fundRevisionToken(for: write.fundId) else {
+                return
+            }
+        }
+        let generation = beginPersistedMutation()
+        defer { finishPersistedMutation() }
+        do {
+            try await store.replaceEntries(writes)
+            ICloudSyncMonitor.shared.markLocalWrite()
+        } catch {
+            recordDiskError(operation, error, fundIds: writes.map(\.fundId)) { [weak self] in
+                await self?.retryReplaceEntries(
+                    writes: writes,
+                    expectedTokens: expectedTokens,
+                    operation: operation
+                )
+            }
         }
         await recomputeCommittedState(generation: generation)
     }
@@ -1714,8 +2104,11 @@ final class FundDataStore {
         await replaceEntries(writes: writes)
         // Don't hide a failed write of the trade itself.
         if let cashReviewFundId, lastDiskWriteError == nil {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Your change was saved. \(cashReviewFundId) was left as it was, so check its cash balance."
+            let cashLabel = readableFundLabel(for: cashReviewFundId)
+            recordDiskWarning(
+                "Your change was saved. \(cashLabel) was left as it was, so check its cash balance.",
+                details: "Your change was saved. \(cashLabel) (\(cashReviewFundId)) was left as it was, so check its cash balance."
+            )
         }
     }
 
@@ -1739,8 +2132,7 @@ final class FundDataStore {
     @discardableResult
     func updateConfig(fundId: String, config: FundConfig) async -> Bool {
         if isRenaming(fundId: fundId) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Wait for the fund rename to finish before saving changes."
+            recordDiskWarning("Wait for the fund rename to finish before saving changes.")
             return false
         }
         guard let idx = funds.firstIndex(where: { $0.id == fundId }) else { return false }
@@ -1748,10 +2140,11 @@ final class FundDataStore {
         defer { endMetadataMutation(for: fundId) }
         let generation = beginPersistedMutation()
         defer { finishPersistedMutation() }
-        _ = reserveConfigMutationToken(for: fundId)
+        let configToken = reserveConfigMutationToken(for: fundId)
         let oldIdentity = AuditFundIdentity(funds[idx])
         funds[idx].config = config
         bumpFundVersion(fundId)
+        let expectedRevisionToken = fundRevisionToken(for: fundId)
         if AuditFundIdentity(funds[idx]) != oldIdentity {
             invalidateAuditEntries()
         }
@@ -1777,10 +2170,32 @@ final class FundDataStore {
                 }
             }
         } catch {
-            recordDiskError("updating config", error)
+            recordDiskError(.updatingConfig, error, fundIds: [fundId]) { [weak self] in
+                await self?.retryUpdateConfig(
+                    fundId: fundId,
+                    config: config,
+                    expectedRevisionToken: expectedRevisionToken,
+                    expectedConfigToken: configToken
+                )
+            }
         }
         await recomputeCommittedState(generation: generation)
         return wroteSuccessfully
+    }
+
+    private func retryUpdateConfig(
+        fundId: String,
+        config: FundConfig,
+        expectedRevisionToken: Int,
+        expectedConfigToken: Int
+    ) async {
+        guard !isRenaming(fundId: fundId),
+              fundRevisionToken(for: fundId) == expectedRevisionToken,
+              latestConfigMutationToken[fundId] == expectedConfigToken,
+              funds.contains(where: { $0.id == fundId }) else {
+            return
+        }
+        _ = await updateConfig(fundId: fundId, config: config)
     }
 
     /// Durably transitions a fund's status (`active` / `closed`) using an actor-owned,
@@ -1796,8 +2211,7 @@ final class FundDataStore {
         to status: FundStatus
     ) async -> Bool {
         if isRenaming(fundId: fundId) {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Wait for the fund rename to finish before changing its status."
+            recordDiskWarning("Wait for the fund rename to finish before changing its status.")
             return false
         }
         guard let currentFund = funds.first(where: { $0.id == fundId }) else { return false }
@@ -1808,6 +2222,7 @@ final class FundDataStore {
         beginMetadataMutation(for: fundId)
         defer { endMetadataMutation(for: fundId) }
         let mutationToken = reserveConfigMutationToken(for: fundId)
+        let expectedRevisionToken = fundRevisionToken(for: fundId)
         beginPersistenceBarrier()
         defer { finishPersistedMutation() }
 
@@ -1838,7 +2253,15 @@ final class FundDataStore {
                 result = .updated(committedFund.config)
             }
         } catch {
-            recordDiskError("updating fund status", error)
+            recordDiskError(.updatingFundStatus, error, fundIds: [fundId]) { [weak self] in
+                await self?.retrySetFundStatus(
+                    fundId: fundId,
+                    expected: expected,
+                    to: status,
+                    expectedRevisionToken: expectedRevisionToken,
+                    expectedConfigToken: mutationToken
+                )
+            }
             return false
         }
 
@@ -2289,6 +2712,7 @@ final class FundDataStore {
     private func persistHistoryCachesIfNeeded(from summaries: [FundSummary]) async {
         var updates: [(fundId: String, cache: FundHistoryCache?)] = []
         var cacheById: [String: FundHistoryCache] = [:]
+        var expectedTokens: [String: Int] = [:]
         for summary in summaries where summary.fund.config.status == .closed {
             // Reuse the fingerprint computed during FundSummary.buildClosedMetrics — recomputing
             // it here would double the O(n) hashing per recompute and partially offset the cache.
@@ -2298,6 +2722,7 @@ final class FundDataStore {
             let cache = FundHistoryCache(entryFingerprint: fingerprint, closedMetrics: summary.closedMetrics)
             updates.append((fundId: summary.fund.id, cache: cache))
             cacheById[summary.fund.id] = cache
+            expectedTokens[summary.fund.id] = fundRevisionToken(for: summary.fund.id)
         }
         guard !updates.isEmpty, !Task.isCancelled else { return }
 
@@ -2316,12 +2741,73 @@ final class FundDataStore {
         if !result.writtenFundIds.isEmpty {
             onLocalWrite()
         }
-        for failure in result.failures {
-            recordDiskError("persisting history cache", failure.error)
+        if let firstFailure = result.failures.first {
+            let failedIds = result.failures.map(\.fundId)
+            let failedUpdates = updates.filter { failedIds.contains($0.fundId) }
+            recordDiskError(.persistingHistoryCache, firstFailure.error, fundIds: failedIds) { [weak self] in
+                await self?.retryHistoryCacheWrites(
+                    failedUpdates,
+                    cacheById: cacheById,
+                    expectedTokens: expectedTokens
+                )
+            }
+            for failure in result.failures.dropFirst() {
+                Self.logger.error("\(DiskWriteOperation.persistingHistoryCache.diagnosticContext, privacy: .public) disk op failed: \(failure.error)")
+            }
         }
         guard !Task.isCancelled else { return }
 
         let writtenCaches = cacheById.filter { result.writtenFundIds.contains($0.key) }
+        patchHistoryCaches(writtenCaches)
+    }
+
+    private func retrySetFundStatus(
+        fundId: String,
+        expected: FundStatus?,
+        to status: FundStatus,
+        expectedRevisionToken: Int,
+        expectedConfigToken: Int
+    ) async {
+        guard !isRenaming(fundId: fundId),
+              fundRevisionToken(for: fundId) == expectedRevisionToken,
+              latestConfigMutationToken[fundId] == expectedConfigToken,
+              funds.contains(where: { $0.id == fundId }) else {
+            return
+        }
+        _ = await setFundStatus(fundId: fundId, expected: expected, to: status)
+    }
+
+    private func retryHistoryCacheWrites(
+        _ updates: [(fundId: String, cache: FundHistoryCache?)],
+        cacheById: [String: FundHistoryCache],
+        expectedTokens: [String: Int]
+    ) async {
+        let eligibleUpdates = updates.filter { update in
+            !isRenaming(fundId: update.fundId)
+                && funds.contains(where: { $0.id == update.fundId })
+                && expectedTokens[update.fundId] == fundRevisionToken(for: update.fundId)
+        }
+        guard !eligibleUpdates.isEmpty else { return }
+        onLocalWrite()
+        let result = await store.updateHistoryCaches(eligibleUpdates)
+        if !result.writtenFundIds.isEmpty {
+            onLocalWrite()
+        }
+        if let firstFailure = result.failures.first {
+            let failedIds = result.failures.map(\.fundId)
+            let remaining = eligibleUpdates.filter { failedIds.contains($0.fundId) }
+            recordDiskError(.persistingHistoryCache, firstFailure.error, fundIds: failedIds) { [weak self] in
+                await self?.retryHistoryCacheWrites(
+                    remaining,
+                    cacheById: cacheById,
+                    expectedTokens: expectedTokens
+                )
+            }
+        }
+        let writtenCaches = cacheById.filter { fundId, _ in
+            result.writtenFundIds.contains(fundId)
+                && expectedTokens[fundId] == fundRevisionToken(for: fundId)
+        }
         patchHistoryCaches(writtenCaches)
     }
 

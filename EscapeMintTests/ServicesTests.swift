@@ -3,6 +3,9 @@ import CoreSpotlight
 import LocalAuthentication
 import Security
 import os
+#if os(macOS)
+import AppKit
+#endif
 @testable import EscapeMint
 
 /// Records the items/identifiers handed to Spotlight so tests can assert the
@@ -1172,6 +1175,147 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(PendingFundLink.take(), "broker-vti")
         XCTAssertNil(PendingFundLink.take())
     }
+
+    @MainActor
+    func testPendingFundLinkActivatesMainWindowAndPostsSelectFund() {
+        defer { _ = PendingFundLink.take() }
+
+        var events: [String] = []
+        PendingFundLink.open(
+            id: "coinbase-btc",
+            showMainWindow: { events.append("showMainWindow") },
+            postSelectFund: { events.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(events, ["showMainWindow", "selectFund:coinbase-btc"])
+        XCTAssertEqual(PendingFundLink.take(), "coinbase-btc")
+        XCTAssertNil(PendingFundLink.take())
+
+        let received = OSAllocatedUnfairLock(initialState: [String]())
+        let token = NotificationCenter.default.addObserver(
+            forName: .selectFund,
+            object: nil,
+            queue: nil
+        ) { notification in
+            if let id = notification.object as? String {
+                received.withLock { $0.append(id) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        var didActivate = false
+        PendingFundLink.open(
+            id: "fidelity-spy",
+            showMainWindow: { didActivate = true }
+        )
+
+        XCTAssertTrue(didActivate)
+        XCTAssertEqual(received.withLock { $0 }, ["fidelity-spy"])
+        XCTAssertEqual(PendingFundLink.take(), "fidelity-spy")
+        XCTAssertNil(PendingFundLink.take())
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testMacDeepLinkActivatesMainWindowForDashboardAndFund() {
+        defer { _ = PendingFundLink.take() }
+
+        PendingFundLink.open(id: "stale-fund", showMainWindow: {}, postSelectFund: { _ in })
+
+        var dashboardEvents: [String] = []
+        ContentView.handleMacDeepLink(
+            .dashboard,
+            showMainWindow: { dashboardEvents.append("showMainWindow") },
+            postSelectDashboard: { dashboardEvents.append("selectDashboard") },
+            postSelectFund: { dashboardEvents.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(dashboardEvents, ["showMainWindow", "selectDashboard"])
+        XCTAssertNil(PendingFundLink.take())
+
+        var fundEvents: [String] = []
+        ContentView.handleMacDeepLink(
+            .fund(id: "fidelity-spy"),
+            showMainWindow: { fundEvents.append("showMainWindow") },
+            postSelectDashboard: { fundEvents.append("selectDashboard") },
+            postSelectFund: { fundEvents.append("selectFund:\($0)") }
+        )
+
+        XCTAssertEqual(fundEvents, ["showMainWindow", "selectFund:fidelity-spy"])
+        XCTAssertEqual(PendingFundLink.take(), "fidelity-spy")
+        XCTAssertNil(PendingFundLink.take())
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowUnhidesDeminiaturizesAndFocusesExistingPortfolioWindow() {
+        let minimizedPortfolio = WindowActivationTestWindow(isVisible: false, isMiniaturized: true)
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { true },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [] },
+            trackedPortfolioWindows: { [minimizedPortfolio] },
+            deminiaturizeWindow: { window in
+                XCTAssertTrue(window === minimizedPortfolio)
+                events.append("deminiaturize")
+            },
+            focusWindow: { window in
+                XCTAssertTrue(window === minimizedPortfolio)
+                events.append("focus")
+            },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertEqual(events, ["unhide", "deminiaturize", "focus", "activate"])
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowPrefersVisiblePortfolioWindowOverSettingsAndMinimized() {
+        let settingsWindow = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        let visiblePortfolio = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        let minimizedPortfolio = WindowActivationTestWindow(isVisible: false, isMiniaturized: true)
+        var focusedWindow: NSWindow?
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { false },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [settingsWindow, visiblePortfolio] },
+            trackedPortfolioWindows: { [minimizedPortfolio, visiblePortfolio] },
+            deminiaturizeWindow: { _ in events.append("deminiaturize") },
+            focusWindow: { window in
+                focusedWindow = window
+                events.append("focus")
+            },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertTrue(focusedWindow === visiblePortfolio)
+        XCTAssertEqual(events, ["focus", "activate"])
+    }
+
+    @MainActor
+    func testShowOrCreateMainWindowReopensWhenOnlySettingsWindowExists() {
+        let settingsWindow = WindowActivationTestWindow(isVisible: true, isMiniaturized: false)
+        var events: [String] = []
+
+        AppDelegate.showOrCreateMainWindow(
+            isAppHidden: { false },
+            unhideApp: { events.append("unhide") },
+            orderedWindows: { [settingsWindow] },
+            trackedPortfolioWindows: { [] },
+            deminiaturizeWindow: { _ in events.append("deminiaturize") },
+            focusWindow: { _ in events.append("focus") },
+            reopen: { events.append("reopen") },
+            activateApp: { events.append("activate") }
+        )
+
+        XCTAssertEqual(events, ["reopen", "activate"])
+    }
+    #endif
 
     func testPostSelectPlatformsNotification() {
         let center = NotificationCenter()
@@ -2455,6 +2599,148 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetDataProviderDeduplicatesUnchangedSnapshotWithinSameCalendarDay() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-same-day-dedup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let morning = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 8, minute: 0)))
+        let lateNight = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 23, minute: 59)))
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(onDiskWrite: {
+            diskWriteCount.withLock { $0 += 1 }
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: morning,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        let firstRead = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(firstRead.updatedAt, morning)
+
+        // Later recompute on the same calendar day with identical content must skip disk I/O.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: lateNight,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "Same-day unchanged snapshot must stay deduplicated")
+        let secondRead = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(secondRead.updatedAt, morning)
+    }
+
+    @MainActor
+    func testWidgetDataProviderRefreshesUnchangedSnapshotOnceAcrossCalendarDayChange() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-cross-day-refresh-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let day1 = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 23, minute: 59)))
+        let day2Early = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 0, minute: 1)))
+        let day2Later = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 9, minute: 0)))
+        let day3 = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 9, minute: 0)))
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(onDiskWrite: {
+            diskWriteCount.withLock { $0 += 1 }
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Initial ready write on day 1.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day1,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        let day1Snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(day1Snapshot.updatedAt, day1)
+
+        // Crossing midnight with unchanged content must refresh once so updatedAt advances.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day2Early,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Unchanged ready snapshot must refresh once when the calendar day changes")
+        let day2Snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(day2Snapshot.updatedAt, day2Early)
+        XCTAssertFalse(day2Snapshot.freshness(relativeTo: day2Later, calendar: utcCalendar).isStale)
+
+        // Subsequent unchanged recompute on the same new day must be deduplicated again.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day2Later,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Subsequent same-day unchanged recompute after cross-day refresh must skip disk I/O")
+
+        // Fail-closed biometric lock must still block cross-day refreshes.
+        let scratchDefaults = makeScratchDefaults()
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: scratchDefaults)
+        await provider.flush()
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day3,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Authoritative lock must remain fail-closed even across a calendar day change")
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
     func testWidgetDataProviderLockRedactionCannotBeOverwrittenByPendingWrite() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "widget-lock-race-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -3436,3 +3722,26 @@ final class ServicesTests: XCTestCase {
         XCTAssertEqual(widgetCount, 1)
     }
 }
+
+#if os(macOS)
+@MainActor
+private final class WindowActivationTestWindow: NSWindow {
+    var stubVisible = false
+    var stubMiniaturized = false
+
+    override var isVisible: Bool { stubVisible }
+    override var isMiniaturized: Bool { stubMiniaturized }
+
+    convenience init(isVisible: Bool = false, isMiniaturized: Bool = false) {
+        self.init(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 150),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: true
+        )
+        self.stubVisible = isVisible
+        self.stubMiniaturized = isMiniaturized
+        self.isReleasedWhenClosed = false
+    }
+}
+#endif
