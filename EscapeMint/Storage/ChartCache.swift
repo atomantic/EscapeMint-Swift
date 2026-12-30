@@ -17,8 +17,13 @@ struct DashboardScope: Hashable, Sendable {
     }
 
     /// Stable O(1) version token capturing dashboard data revision and active platform filter.
+    /// Encodes `nil` (all platforms) and `.some(platform)` with distinct prefixes so a literal
+    /// user-defined platform named `"all"` never collides with the unfiltered scope.
     var versionToken: String {
-        "dash:\(revision):\(platform ?? "all")"
+        if let platform {
+            return "dash:\(revision):platform:\(platform)"
+        }
+        return "dash:\(revision):all"
     }
 }
 

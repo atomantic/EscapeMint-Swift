@@ -445,8 +445,9 @@ struct DerivativesPriceChartData: Equatable {
     let clampedPoints: [DerivativesClampedPricePoint]
     let spanDays: Int?
     let domain: ClosedRange<Double>
+    let dataVersion: String?
 
-    init(points: [DerivativesChartPoint], bounds: ChartBounds?) {
+    init(points: [DerivativesChartPoint], bounds: ChartBounds?, dataVersion: String? = nil) {
         let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
         self.withPosition = withPosition
         // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
@@ -464,6 +465,7 @@ struct DerivativesPriceChartData: Equatable {
         self.clampedPoints = clampedPoints
         self.spanDays = chartSpanDays(withPosition)
         self.domain = chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] })
+        self.dataVersion = dataVersion
     }
 }
 
@@ -475,7 +477,11 @@ struct DerivativesPriceChart: View {
     var dataVersion: String? = nil
     @State private var prepared: DerivativesPriceChartData?
 
-    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> LazyAccessibleChartDescriptor? {
+    nonisolated static func makeChartDescriptor(
+        prepared: DerivativesPriceChartData,
+        dollarDecimals: Int,
+        bounds: ChartBounds?
+    ) -> LazyAccessibleChartDescriptor? {
         let clampedPoints = prepared.clampedPoints
         guard clampedPoints.count >= 2, let first = clampedPoints.first, let last = clampedPoints.last else { return nil }
         let dd = dollarDecimals
@@ -497,12 +503,16 @@ struct DerivativesPriceChart: View {
             yDomain: prepared.domain,
             bounds: bounds,
             mode: "d=\(dd)",
-            dataVersion: dataVersion,
+            dataVersion: prepared.dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Avg Entry", value: \.avgEntry),
                 AccessibleSeriesSpec(name: "Liq Price", value: \.liqPrice),
             ]
         )
+    }
+
+    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> LazyAccessibleChartDescriptor? {
+        Self.makeChartDescriptor(prepared: prepared, dollarDecimals: dollarDecimals, bounds: bounds)
     }
 
     var body: some View {
@@ -551,10 +561,13 @@ struct DerivativesPriceChart: View {
             }
         }
         .onChange(of: points, initial: true) { _, newPoints in
-            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds)
+            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds, dataVersion: dataVersion)
         }
         .onChange(of: bounds) { _, newBounds in
-            prepared = DerivativesPriceChartData(points: points, bounds: newBounds)
+            prepared = DerivativesPriceChartData(points: points, bounds: newBounds, dataVersion: dataVersion)
+        }
+        .onChange(of: dataVersion) { _, newVersion in
+            prepared = DerivativesPriceChartData(points: points, bounds: bounds, dataVersion: newVersion)
         }
     }
 }

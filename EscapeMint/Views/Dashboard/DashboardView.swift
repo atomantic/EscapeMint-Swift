@@ -518,7 +518,7 @@ struct DashboardView: View, SizeClassAware {
                     if let chartScope {
                         if let points = cache.dashboardTimeSeries[chartScope] {
                             let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                            dashboardCharts(points: points, marginPoints: marginPoints)
+                            dashboardCharts(points: points, marginPoints: marginPoints, dataVersion: chartScope.versionToken)
                         } else {
                             chartLoadingIndicator
                         }
@@ -583,7 +583,7 @@ struct DashboardView: View, SizeClassAware {
                         if let chartScope {
                             if let points = cache.dashboardTimeSeries[chartScope] {
                                 let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                                iosDashboardCharts(points: points, marginPoints: marginPoints)
+                                iosDashboardCharts(points: points, marginPoints: marginPoints, dataVersion: chartScope.versionToken)
                             } else {
                                 chartLoadingIndicator
                             }
@@ -723,8 +723,11 @@ struct DashboardView: View, SizeClassAware {
     }
 
     @ViewBuilder
-    private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
-        let dataVersion = dashboardScope.versionToken
+    private func timeSeriesCharts(
+        points: [PortfolioTimeSeriesPoint],
+        marginPoints: [PortfolioTimeSeriesPoint],
+        dataVersion: String
+    ) -> some View {
         DashboardAPYChart(points: points, dataVersion: dataVersion)
         DashboardGainChart(points: points, dataVersion: dataVersion)
         DashboardFundSizeChart(points: points, dataVersion: dataVersion)
@@ -737,7 +740,11 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - iOS Dashboard Charts
 
     @ViewBuilder
-    private func iosDashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
+    private func iosDashboardCharts(
+        points: [PortfolioTimeSeriesPoint],
+        marginPoints: [PortfolioTimeSeriesPoint],
+        dataVersion: String
+    ) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
             if isWide {
@@ -751,7 +758,7 @@ struct DashboardView: View, SizeClassAware {
                 }
                 // iPad: time series in 2-column grid
                 LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 8) {
-                    timeSeriesCharts(points: points, marginPoints: marginPoints)
+                    timeSeriesCharts(points: points, marginPoints: marginPoints, dataVersion: dataVersion)
                 }
             } else {
                 // iPhone: single column
@@ -760,7 +767,7 @@ struct DashboardView: View, SizeClassAware {
                     PortfolioAllocationChart(summaries: activeSummaries)
                     PlatformAllocationChart(summaries: activeSummaries)
                 }
-                timeSeriesCharts(points: points, marginPoints: marginPoints)
+                timeSeriesCharts(points: points, marginPoints: marginPoints, dataVersion: dataVersion)
             }
         }
         .padding(.horizontal)
@@ -867,8 +874,11 @@ struct DashboardView: View, SizeClassAware {
     private func overview(compact: Bool) -> some View {
         let metrics = compact ? dashboardFundsSummaryDescriptors(for: filteredPortfolio)
             : dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
-        let points = chartScope.flatMap { cache.dashboardTimeSeries[$0] } ?? []
-        PortfolioOverview(metrics: metrics, mix: mix, points: points, dataVersion: dashboardScope.versionToken)
+        let resolvedScope = chartScope
+        let cachedPoints = resolvedScope.flatMap { cache.dashboardTimeSeries[$0] }
+        let points = cachedPoints ?? []
+        let dataVersion = cachedPoints != nil ? resolvedScope?.versionToken : nil
+        PortfolioOverview(metrics: metrics, mix: mix, points: points, dataVersion: dataVersion)
     }
 
     // MARK: - Metrics Grid (macOS)
@@ -893,7 +903,11 @@ struct DashboardView: View, SizeClassAware {
     // MARK: - Dashboard Charts
 
     @ViewBuilder
-    private func dashboardCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
+    private func dashboardCharts(
+        points: [PortfolioTimeSeriesPoint],
+        marginPoints: [PortfolioTimeSeriesPoint],
+        dataVersion: String
+    ) -> some View {
         Text("Portfolio charts")
             .font(.headline).foregroundStyle(.textPrimary)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -907,7 +921,7 @@ struct DashboardView: View, SizeClassAware {
         }
 
         CardGrid(minimumWidth: 290, spacing: 10, maxColumns: 4) {
-            timeSeriesCharts(points: points, marginPoints: marginPoints)
+            timeSeriesCharts(points: points, marginPoints: marginPoints, dataVersion: dataVersion)
         }
     }
 

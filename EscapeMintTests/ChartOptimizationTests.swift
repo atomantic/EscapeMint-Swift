@@ -1152,6 +1152,184 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(descriptor.key.dataVersion, prepared.versionToken)
     }
 
+    func testDashboardScopeVersionTokenDistinguishesNilAndLiteralAllPlatform() {
+        let available = ["all", "robinhood", "platform:all"]
+        let allScope = DashboardScope(revision: 3, platform: nil, availablePlatforms: available)
+        let literalAllScope = DashboardScope(revision: 3, platform: "all", availablePlatforms: available)
+        let prefixedScope = DashboardScope(revision: 3, platform: "platform:all", availablePlatforms: available)
+        let robinhoodScope = DashboardScope(revision: 3, platform: "robinhood", availablePlatforms: available)
+        let nextRevAllScope = DashboardScope(revision: 4, platform: nil, availablePlatforms: available)
+        let missingPlatformScope = DashboardScope(revision: 3, platform: "removed", availablePlatforms: available)
+
+        XCTAssertNotEqual(
+            allScope.versionToken,
+            literalAllScope.versionToken,
+            "Unfiltered (nil) dashboard scope must not collide with a user-defined platform literally named 'all'"
+        )
+        XCTAssertNotEqual(allScope.versionToken, prefixedScope.versionToken)
+        XCTAssertNotEqual(literalAllScope.versionToken, prefixedScope.versionToken)
+        XCTAssertNotEqual(literalAllScope.versionToken, robinhoodScope.versionToken)
+        XCTAssertNotEqual(allScope.versionToken, nextRevAllScope.versionToken)
+        // A missing platform falls back to nil (all platforms), so its token matches allScope.
+        XCTAssertEqual(missingPlatformScope.versionToken, allScope.versionToken)
+    }
+
+    func testFundSpotChartsBindVersionTokenAtomicallyAcrossSameBoundaryEdits() throws {
+        // Same point count and same boundary dates (2026-01-01...2026-01-10); only latest value edits $1,000 -> $1,200.
+        let valueV1 = VersionedChartSeries(
+            points: [
+                ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
+                ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
+                ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_000, invested: 950, target: 980),
+            ],
+            dataVersion: "fund-a#1"
+        )
+        let valueV2 = VersionedChartSeries(
+            points: [
+                ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 800, invested: 800, target: 850),
+                ValuePoint(id: "2026-01-05", date: "2026-01-05", value: 900, invested: 900, target: 920),
+                ValuePoint(id: "2026-01-10", date: "2026-01-10", value: 1_200, invested: 950, target: 980),
+            ],
+            dataVersion: "fund-a#2"
+        )
+
+        // While async recomputation for version 2 is in flight, loadedSeries still holds v1 with "fund-a#1".
+        let staleDuringTransition = try XCTUnwrap(ValueChartView.makeChartDescriptor(series: valueV1, dollarDecimals: 0))
+        let freshPublished = try XCTUnwrap(ValueChartView.makeChartDescriptor(series: valueV2, dollarDecimals: 0))
+
+        XCTAssertEqual(staleDuringTransition.key.dataVersion, "fund-a#1")
+        XCTAssertEqual(freshPublished.key.dataVersion, "fund-a#2")
+        XCTAssertNotEqual(
+            staleDuringTransition,
+            freshPublished,
+            "Atomic stale->fresh publication must invalidate versioned descriptor equality on same-boundary edits"
+        )
+        XCTAssertTrue(staleDuringTransition.accessibilityLabel.contains("$1,000"))
+        XCTAssertTrue(freshPublished.accessibilityLabel.contains("$1,200"))
+        let freshAX = freshPublished.makeChartDescriptor()
+        XCTAssertTrue(freshAX.summary?.contains("$1,200") == true)
+
+        // CapturedProfitChartView same-boundary edit ($1,000 -> $1,200).
+        let profitV1 = VersionedChartSeries(
+            points: [
+                ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
+                ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_000),
+            ],
+            dataVersion: "fund-a#1"
+        )
+        let profitV2 = VersionedChartSeries(
+            points: [
+                ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 0, cumInterest: 0, cumExtracted: 500),
+                ProfitPoint(id: "2026-01-10", date: "2026-01-10", cumDividend: 0, cumInterest: 0, cumExtracted: 1_200),
+            ],
+            dataVersion: "fund-a#2"
+        )
+        let profitDesc1 = try XCTUnwrap(
+            CapturedProfitChartView.makeChartDescriptor(
+                series: profitV1,
+                dollarDecimals: 0,
+                hasExtracted: true,
+                hasDividends: false,
+                hasInterest: false
+            )
+        )
+        let profitDesc2 = try XCTUnwrap(
+            CapturedProfitChartView.makeChartDescriptor(
+                series: profitV2,
+                dollarDecimals: 0,
+                hasExtracted: true,
+                hasDividends: false,
+                hasInterest: false
+            )
+        )
+        XCTAssertNotEqual(profitDesc1, profitDesc2)
+        XCTAssertTrue(profitDesc1.accessibilityLabel.contains("$1,000"))
+        XCTAssertTrue(profitDesc2.accessibilityLabel.contains("$1,200"))
+
+        // DualSeriesChartCard same-boundary edit with identical fixed Y-domain.
+        let fixedBounds = ChartBounds(yMin: 0, yMax: 2_000)
+        let plV1 = [
+            PLPoint(id: "2026-01-01", date: "2026-01-01", realized: 400, liquid: 500),
+            PLPoint(id: "2026-01-10", date: "2026-01-10", realized: 1_000, liquid: 1_100),
+        ]
+        let plV2 = [
+            PLPoint(id: "2026-01-01", date: "2026-01-01", realized: 400, liquid: 500),
+            PLPoint(id: "2026-01-10", date: "2026-01-10", realized: 1_200, liquid: 1_300),
+        ]
+        let plDesc1 = try XCTUnwrap(
+            DualSeriesChartCard<PLPoint>.makeChartDescriptor(
+                title: "P&L Over Time",
+                yAxisTitle: "P&L",
+                yFormat: .currency(decimals: 0),
+                seriesSuffix: "",
+                bounds: fixedBounds,
+                points: plV1,
+                domain: 0...2_000,
+                primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
+                secondary: DualSeriesSpec(label: "Liquid", color: .blue, style: .dashed, value: \.liquid),
+                formatValue: { formatCurrency($0, decimals: 0) },
+                dataVersion: "fund-a#1"
+            )
+        )
+        let plDesc2 = try XCTUnwrap(
+            DualSeriesChartCard<PLPoint>.makeChartDescriptor(
+                title: "P&L Over Time",
+                yAxisTitle: "P&L",
+                yFormat: .currency(decimals: 0),
+                seriesSuffix: "",
+                bounds: fixedBounds,
+                points: plV2,
+                domain: 0...2_000,
+                primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
+                secondary: DualSeriesSpec(label: "Liquid", color: .blue, style: .dashed, value: \.liquid),
+                formatValue: { formatCurrency($0, decimals: 0) },
+                dataVersion: "fund-a#2"
+            )
+        )
+        XCTAssertNotEqual(plDesc1, plDesc2)
+        XCTAssertTrue(plDesc1.accessibilityLabel.contains("$1,000"))
+        XCTAssertTrue(plDesc2.accessibilityLabel.contains("$1,200"))
+    }
+
+    func testDerivativesPriceChartDataBindsVersionTokenAtomicallyAcrossSameBoundaryEdits() throws {
+        // Fixed bounds keep yDomain identical across edits so invalidation relies on atomic dataVersion.
+        let fixedBounds = ChartBounds(yMin: 0, yMax: 2_000)
+        let ptsV1 = [
+            makeDerivativesPoint(date: "2026-01-01", avgEntry: 900, liqPrice: 400, position: 1, leverage: 2),
+            makeDerivativesPoint(date: "2026-01-10", avgEntry: 1_000, liqPrice: 450, position: 1, leverage: 2),
+        ]
+        let ptsV2 = [
+            makeDerivativesPoint(date: "2026-01-01", avgEntry: 900, liqPrice: 400, position: 1, leverage: 2),
+            makeDerivativesPoint(date: "2026-01-10", avgEntry: 1_200, liqPrice: 500, position: 1, leverage: 2),
+        ]
+
+        let preparedV1 = DerivativesPriceChartData(points: ptsV1, bounds: fixedBounds, dataVersion: "deriv-1#1")
+        let preparedV2 = DerivativesPriceChartData(points: ptsV2, bounds: fixedBounds, dataVersion: "deriv-1#2")
+
+        XCTAssertEqual(preparedV1.domain, preparedV2.domain)
+        XCTAssertEqual(preparedV1.dataVersion, "deriv-1#1")
+        XCTAssertEqual(preparedV2.dataVersion, "deriv-1#2")
+
+        let descV1 = try XCTUnwrap(
+            DerivativesPriceChart.makeChartDescriptor(prepared: preparedV1, dollarDecimals: 0, bounds: fixedBounds)
+        )
+        let descV2 = try XCTUnwrap(
+            DerivativesPriceChart.makeChartDescriptor(prepared: preparedV2, dollarDecimals: 0, bounds: fixedBounds)
+        )
+
+        XCTAssertEqual(descV1.key.dataVersion, "deriv-1#1")
+        XCTAssertEqual(descV2.key.dataVersion, "deriv-1#2")
+        XCTAssertNotEqual(
+            descV1,
+            descV2,
+            "Prepared derivatives price data must carry its own dataVersion so stale->fresh edits invalidate cache"
+        )
+        XCTAssertTrue(descV1.accessibilityLabel.contains("$1,000"))
+        XCTAssertTrue(descV2.accessibilityLabel.contains("$1,200"))
+        let axV2 = descV2.makeChartDescriptor()
+        XCTAssertTrue(axV2.summary?.contains("$1,200") == true)
+    }
+
     // MARK: - Helpers
 
     private func assertNoHoverState(in view: Any, viewName: String, file: StaticString = #filePath, line: UInt = #line) {

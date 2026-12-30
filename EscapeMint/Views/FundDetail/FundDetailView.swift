@@ -91,9 +91,11 @@ struct FundDetailView: View {
     private var fund: FundData? { store.fund(byId: activeFundId) }
     private var summary: FundSummary? { store.summary(byId: activeFundId) }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
-    private var derivPoints: [DerivativesChartPoint]? {
+    private var derivSeries: VersionedChartSeries<DerivativesChartPoint>? {
         guard let fund else { return nil }
-        return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
+        let version = store.contentVersion(for: fund.id)
+        guard let pts = cache.cachedDerivPoints(fundId: fund.id, version: version) else { return nil }
+        return VersionedChartSeries(points: pts, dataVersion: "\(fund.id)#\(version)")
     }
 
     var body: some View {
@@ -467,10 +469,11 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func derivativesChartContent() -> some View {
-        if let pts = derivPoints, let fund {
+        if let series = derivSeries, let fund {
             let cb = fund.config.chart_bounds
             let d = dd
-            let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+            let pts = series.points
+            let ver = series.dataVersion
             DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
             DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
             DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
@@ -513,10 +516,11 @@ struct FundDetailView: View {
             CardGrid(minimumWidth: 290) {
                 stateCard(summary: summary)
                 if fund.config.fund_type == .derivatives {
-                    if let pts = derivPoints {
+                    if let series = derivSeries {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+                        let pts = series.points
+                        let ver = series.dataVersion
                         DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
                         DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
                     } else {
@@ -530,10 +534,11 @@ struct FundDetailView: View {
             }
             CardGrid(minimumWidth: 390) {
                 if fund.config.fund_type == .derivatives {
-                    if let pts = derivPoints {
+                    if let series = derivSeries {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+                        let pts = series.points
+                        let ver = series.dataVersion
                         DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
                         DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
                         DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
