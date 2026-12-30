@@ -80,6 +80,16 @@ struct BacktestTransactions: View {
         (width * columnScale).rounded()
     }
 
+    private func toggleSortOrder() {
+        let nextOrder: BacktestView.SortOrder = sortOrder == .asc ? .desc : .asc
+        sortOrder = nextOrder
+        BacktestCache.shared.updateBacktestSortOrder(nextOrder == .asc ? .asc : .desc)
+    }
+
+    private var sortDirectionLabel: String {
+        sortOrder == .asc ? "Ascending" : "Descending"
+    }
+
     var body: some View {
         let sorted = sortOrder == .asc ? entries : reversedEntries
         let isAccessibility = dynamicTypeSize.isAccessibilitySize
@@ -87,80 +97,100 @@ struct BacktestTransactions: View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: true) {
                 VStack(spacing: 0) {
-                    // Header
-                    HStack(spacing: 0) {
-                        ForEach(Array(columns.enumerated()), id: \.offset) { i, col in
-                            if i == 0 {
-                                // Sortable Date header
-                                Button {
-                                    let nextOrder: BacktestView.SortOrder = sortOrder == .asc ? .desc : .asc
-                                    sortOrder = nextOrder
-                                    BacktestCache.shared.updateBacktestSortOrder(nextOrder == .asc ? .asc : .desc)
-                                } label: {
-                                    HStack(spacing: 2) {
-                                        Text(col.title)
-                                        Text(sortOrder == .asc ? "\u{25B2}" : "\u{25BC}")
-                                            .font(.caption2)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                                .buttonStyle(.accessiblePlain(alignment: .leading))
-                                .accessibilityLabel("Date")
-                                .accessibilityValue(sortOrder == .asc ? "Ascending" : "Descending")
-                                .accessibilityHint("Toggles sort order")
-                                .statusAnnouncement(of: sortOrder) {
-                                    StatusAnnouncementFormatter.sortChanged(
-                                        column: "Date",
-                                        direction: sortOrder == .asc ? "Ascending" : "Descending"
-                                    )
-                                }
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
-                                .foregroundStyle(.textMuted)
-                                .frame(width: scaledWidth(col.width), alignment: .leading)
-                            } else {
-                                Text(col.title)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
-                                    .foregroundStyle(.textMuted)
-                                    .frame(width: scaledWidth(col.width), alignment: .trailing)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 6)
-                    .background(Color.bgCard)
-
+                    headerRow(isAccessibility: isAccessibility)
                     Divider().background(Color.textMuted.opacity(0.3))
-
-                    // Rows
-                    ScrollView(.vertical, showsIndicators: true) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(sorted) { entry in
-                                entryRow(entry)
-                                Divider().background(Color.textMuted.opacity(0.15))
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 500)
+                    rowsScrollView(sorted: sorted)
                 }
             }
             .scrollIndicators(.visible)
             .defaultScrollAnchor(.leading)
 
-            // Footer
-            HStack {
-                Text("\(entries.count) entries")
-                    .font(.caption2).foregroundStyle(.textMuted)
-                Spacer()
-            }
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Color.bg.opacity(0.5))
+            footerBar
         }
         .cardStyle()
+    }
+
+    // MARK: - Header & Table Sections
+
+    private func headerRow(isAccessibility: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(columns.enumerated()), id: \.offset) { index, col in
+                if index == 0 {
+                    dateHeaderButton(
+                        title: col.title,
+                        width: col.width,
+                        isAccessibility: isAccessibility
+                    )
+                } else {
+                    columnHeaderText(
+                        title: col.title,
+                        width: col.width,
+                        isAccessibility: isAccessibility
+                    )
+                }
+            }
+        }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 6)
+        .background(Color.bgCard)
+    }
+
+    private func dateHeaderButton(title: String, width: CGFloat, isAccessibility: Bool) -> some View {
+        Button(action: toggleSortOrder) {
+            HStack(spacing: 2) {
+                Text(title)
+                Text(sortOrder == .asc ? "\u{25B2}" : "\u{25BC}")
+                    .font(.caption2)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.accessiblePlain(alignment: .leading))
+        .accessibilityLabel("Date")
+        .accessibilityValue(sortDirectionLabel)
+        .accessibilityHint("Toggles sort order")
+        .statusAnnouncement(of: sortOrder) {
+            StatusAnnouncementFormatter.sortChanged(
+                column: "Date",
+                direction: sortDirectionLabel
+            )
+        }
+        .font(.caption2.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
+        .foregroundStyle(.textMuted)
+        .frame(width: scaledWidth(width), alignment: .leading)
+    }
+
+    private func columnHeaderText(title: String, width: CGFloat, isAccessibility: Bool) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
+            .foregroundStyle(.textMuted)
+            .frame(width: scaledWidth(width), alignment: .trailing)
+            .accessibilityHidden(true)
+    }
+
+    private func rowsScrollView(sorted: [BacktestResult.BacktestEntry]) -> some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            LazyVStack(spacing: 0) {
+                ForEach(sorted) { entry in
+                    entryRow(entry)
+                    Divider().background(Color.textMuted.opacity(0.15))
+                }
+            }
+        }
+        .frame(maxHeight: 500)
+    }
+
+    private var footerBar: some View {
+        HStack {
+            Text("\(entries.count) entries")
+                .font(.caption2).foregroundStyle(.textMuted)
+            Spacer()
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Color.bg.opacity(0.5))
     }
 
     // MARK: - Entry Row

@@ -65,3 +65,16 @@ custom_rules:
     regex: '^(?!\s*//)[^\n]*\.buttonStyle\(\.plain\)(?![^\n]*//)'
     message: "Use .buttonStyle(.accessiblePlain) or add a trailing // justification comment for full-surface or pre-guarded .buttonStyle(.plain) controls."
     severity: error
+  no_raw_chart_system_colors:
+    name: "Adaptive Chart Colors"
+    included: "(^|/)EscapeMint/Views/.*(Charts|LoadingView)\\.swift$"
+    regex: '^(?!\s*//)[^\n]*(?:\bColor\.(?:purple|blue|red|cyan)\b|(?:color|foregroundStyle|fill|stroke|strokeBorder|sellColor)\s*[:(][^\n]*(?<![A-Za-z0-9_])\.(?:purple|blue|red|cyan)\b)(?![^\n]*//)'
+    message: "Use adaptive semantic tokens (.chartPurple, .chartBlue, .chartRed, .chartCyan, .destructiveText) instead of raw system colors in chart and loading views."
+    severity: error
+  no_translucent_tag_badge:
+    name: "Opaque Tag Badge Fill"
+    included: "(^|/)(EscapeMint|EscapeMintWidget|Shared)/.*\\.swift$"
+    excluded: "(^|/)(EscapeMintTests|EscapeMintUITests)/.*\\.swift$"
+    regex: '^(?!\s*//)[^\n]*\.tagBadge\([^\n]*\.opacity\([^\n]*\)(?![^\n]*//)'
+    message: "Use .tagBadge(tone:) or an opaque adaptive token instead of translucent .opacity(...) fills in tagBadge."
+    severity: error

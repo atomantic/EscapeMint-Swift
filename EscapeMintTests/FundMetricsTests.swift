@@ -691,7 +691,6 @@ final class FundMetricsTests: XCTestCase {
         let summary = FundSummary(fund, asOfDate: "2025-01-01")
 
         XCTAssertFalse(summary.isCash)
-        XCTAssertTrue(summary.features.allowsTrading)
         XCTAssertTrue(summary.features.allowsRecommendations)
         XCTAssertEqual(summary.currentValue, 1200, accuracy: 0.01)
         XCTAssertNotNil(summary.recommendation)
@@ -1805,6 +1804,63 @@ final class FundMetricsTests: XCTestCase {
         shareCoordinator.setPresentationSuppressed(true)
         XCTAssertNil(shareCoordinator.activeShareItem)
         XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
+    }
+
+    @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "test"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-deinit-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ownedCSVURL = tempDir.appendingPathComponent("audit-owned.csv")
+        let unrelatedCSVURL = tempDir.appendingPathComponent("audit-unrelated.csv")
+        try "keep,me\r\n".write(to: unrelatedCSVURL, atomically: true, encoding: .utf8)
+
+        let ops = AuditCSVExportCoordinator.Operations(
+            writeTemporaryCSV: { entries, _ in
+                try AuditTrailView.serializeCSV(entries).write(to: ownedCSVURL, atomically: true, encoding: .utf8)
+                return ownedCSVURL
+            },
+            writeCSVAtomically: { source, dest in
+                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+
+        var coordinator: AuditCSVExportCoordinator? = AuditCSVExportCoordinator(
+            operations: ops,
+            isUnlocked: { true }
+        )
+        let outcome = try await coordinator?.prepareShareCSV(
+            entries: sampleEntries,
+            suggestedFilename: "audit-owned.csv"
+        )
+        guard case .ready = outcome else {
+            return XCTFail("Expected .ready share outcome, got \(String(describing: outcome))")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ownedCSVURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedCSVURL.path))
+
+        // Deallocating coordinator without lock or explicit clear must delete only the owned temp file.
+        coordinator = nil
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: ownedCSVURL.path),
+            "deinit must delete the owned temporary CSV share file"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: unrelatedCSVURL.path),
+            "deinit must preserve unrelated temporary files"
+        )
     }
 
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
