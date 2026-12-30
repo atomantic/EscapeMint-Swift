@@ -675,6 +675,7 @@ actor FundStore {
     /// fallback directory.
     func resolveStorageLocation() {
         guard !hasResolvedStorage else { return }
+        let previousDirectory = fundsDirectory
         let state = Self.resolveDirectoryState(
             fm: fileManager,
             skipICloud: skipICloud,
@@ -682,6 +683,9 @@ actor FundStore {
         )
         stateLock.withLock { $0 = state }
         hasResolvedStorage = true
+        if state.fundsDirectory != previousDirectory {
+            recordPortfolioWideMutation()
+        }
     }
 
     func hasICloudAccount() -> Bool {
@@ -718,6 +722,7 @@ actor FundStore {
             stateLock.withLock { state in
                 state = DirectoryState(fundsDirectory: funds, isICloud: true)
             }
+            recordPortfolioWideMutation()
             return true
         }
         Self.logger.warning("☁️ iCloud unavailable after \(attemptLimit) retries, using local storage")
@@ -780,6 +785,79 @@ actor FundStore {
 
     func setOnImportStaging(_ hook: (@Sendable () -> Void)?) {
         importStagingHookLock.withLock { $0 = hook }
+    }
+
+    /// Snapshot of actor-side mutation generations captured before off-actor direct-import
+    /// staging so commit admission can refuse stale merges or replacements if concurrent
+    /// writes changed a destination fund (or any fund for replace-all).
+    private struct DirectImportFenceSnapshot: Sendable {
+        let storageDirectory: URL
+        let portfolioGeneration: UInt64
+        let portfolioWideGeneration: UInt64
+        let fundGenerations: [String: UInt64]
+    }
+
+    static let directImportConflictErrorCode = 11
+
+    /// Monotonically incremented on every live portfolio mutation and storage-location switch.
+    private var portfolioMutationGeneration: UInt64 = 0
+    /// Monotonically incremented on portfolio-wide mutations (full replacement or storage switch).
+    private var portfolioWideMutationGeneration: UInt64 = 0
+    /// Per-fund mutation generation keyed by fund ID.
+    private var fundMutationGenerations: [String: UInt64] = [:]
+
+    private func recordFundMutation(id: String) {
+        portfolioMutationGeneration &+= 1
+        fundMutationGenerations[id] = portfolioMutationGeneration
+    }
+
+    private func recordPortfolioWideMutation() {
+        portfolioMutationGeneration &+= 1
+        portfolioWideMutationGeneration = portfolioMutationGeneration
+    }
+
+    private func captureDirectImportFenceSnapshot() -> DirectImportFenceSnapshot {
+        resolveStorageLocation()
+        return DirectImportFenceSnapshot(
+            storageDirectory: fundsDirectory,
+            portfolioGeneration: portfolioMutationGeneration,
+            portfolioWideGeneration: portfolioWideMutationGeneration,
+            fundGenerations: fundMutationGenerations
+        )
+    }
+
+    private static func directImportConflictError(replacingAll: Bool) -> NSError {
+        let message = replacingAll
+            ? "Portfolio changed while staging full replacement. Reprepare and try again."
+            : "Portfolio destination changed while staging import. Reprepare and try again."
+        return NSError(
+            domain: "FundStore",
+            code: directImportConflictErrorCode,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        )
+    }
+
+    private func validateDirectImportFence(
+        _ snapshot: DirectImportFenceSnapshot,
+        for prepared: PreparedBackupImport,
+        replacingAll: Bool
+    ) throws {
+        resolveStorageLocation()
+        guard fundsDirectory == snapshot.storageDirectory else {
+            throw Self.directImportConflictError(replacingAll: replacingAll)
+        }
+        if replacingAll {
+            guard portfolioMutationGeneration == snapshot.portfolioGeneration else {
+                throw Self.directImportConflictError(replacingAll: true)
+            }
+            return
+        }
+        guard portfolioWideMutationGeneration == snapshot.portfolioWideGeneration else {
+            throw Self.directImportConflictError(replacingAll: false)
+        }
+        for fund in prepared.funds where fundMutationGenerations[fund.id] != snapshot.fundGenerations[fund.id] {
+            throw Self.directImportConflictError(replacingAll: false)
+        }
     }
 
     private static let syncManifestFilename = "sync-manifest"
@@ -2112,6 +2190,7 @@ actor FundStore {
             pairCommitStats.liveFileWrites += 1
             try tsvData.write(to: tsvURL, options: .atomic)
             pairCommitStats.liveFileWrites += 1
+            recordFundMutation(id: id)
         } catch {
             // Best-effort rollback is still preferable to leaving a known partial
             // update. If rollback itself fails, report that explicitly rather than
@@ -2348,6 +2427,7 @@ actor FundStore {
             insertChronologically(entry, into: &entries)
             try buildTSV(entries).write(to: tsvURL, atomically: true, encoding: .utf8)
             applyCompleteProtection(to: tsvURL)
+            recordFundMutation(id: fundId)
             return
         }
         let line = serializeRow(entry, includesFormulas: includesFormulas) + "\n"
@@ -2371,6 +2451,7 @@ actor FundStore {
         // (writeFund/replaceEntries). An in-place append does not create a new file,
         // but re-applying keeps the attribute consistent across all TSV write paths.
         applyCompleteProtection(to: tsvURL)
+        recordFundMutation(id: fundId)
     }
 
     /// Append a logical multi-fund transaction (for example, a primary entry and
@@ -2396,7 +2477,7 @@ actor FundStore {
     /// operation. Pre-validate every destination before writing the first file.
     func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) throws {
         resolveStorageLocation()
-        var targets: [(tsvURL: URL, entries: [FundEntry])] = []
+        var targets: [(fundId: String, tsvURL: URL, entries: [FundEntry])] = []
         targets.reserveCapacity(writes.count)
         for write in writes {
             try requireSafeFundID(write.fundId)
@@ -2404,13 +2485,14 @@ actor FundStore {
             if write.entries.isEmpty, !write.allowClearingEntries {
                 try requireNoEntriesToClear(fundId: write.fundId)
             }
-            targets.append((tsvURL: tsvURL, entries: write.entries))
+            targets.append((fundId: write.fundId, tsvURL: tsvURL, entries: write.entries))
         }
         for target in targets {
             let tsv = buildTSV(target.entries)
             try tsv.write(to: target.tsvURL, atomically: true, encoding: .utf8)
             // Re-apply file protection after atomic write (atomic creates a new file via rename)
             applyCompleteProtection(to: target.tsvURL)
+            recordFundMutation(id: target.fundId)
         }
     }
 
@@ -2454,6 +2536,7 @@ actor FundStore {
         // Re-apply file protection after atomic write — non-atomic in-place overwrites
         // on older iOS can strip the protection attribute.
         applyCompleteProtection(to: configURL)
+        recordFundMutation(id: fundId)
         return true
     }
 
@@ -2492,6 +2575,7 @@ actor FundStore {
         let data = try JSONEncoder.pretty.encode(existingConfig)
         try data.write(to: configURL, options: .atomic)
         applyCompleteProtection(to: configURL)
+        recordFundMutation(id: fundId)
         return .updated(existingConfig)
     }
 
@@ -2558,6 +2642,7 @@ actor FundStore {
         let data = try encoder.encode(existingConfig)
         try data.write(to: configURL, options: .atomic)
         applyCompleteProtection(to: configURL)
+        recordFundMutation(id: fundId)
         return true
     }
 
@@ -2573,6 +2658,7 @@ actor FundStore {
         resolveStorageLocation()
         try requireSafeFundID(id)
         try deleteFundFiles(id: id, in: fundsDirectory)
+        recordFundMutation(id: id)
         if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
             if shouldRemoveLocalCopy {
                 try deleteFundFiles(id: id, in: localFunds)
@@ -2599,6 +2685,7 @@ actor FundStore {
             let ids = fundIds(onPlatform: cleanPlatform, in: dir)
             for id in ids {
                 try deleteFundFiles(id: id, in: dir)
+                recordFundMutation(id: id)
                 deletedIds.insert(id)
             }
         }
@@ -2635,6 +2722,7 @@ actor FundStore {
         }
         for fund in funds {
             try deleteFundFiles(id: fund.id, in: fundsDirectory)
+            recordFundMutation(id: fund.id)
             deletedIds.append(fund.id)
         }
         return (funds.count, backupURL)
@@ -2746,6 +2834,7 @@ actor FundStore {
 
             try fileManager.copyItem(at: jsonURL, to: destJSON)
             try fileManager.copyItem(at: tsvURL, to: destTSV)
+            recordFundMutation(id: fundId)
             loaded += 1
         }
         return loaded
@@ -2756,7 +2845,9 @@ actor FundStore {
     /// Scan and validate a folder of per-fund `.tsv` and `.json` pairs off-actor without
     /// modifying any live portfolio files. Returns staged valid pairs alongside skipped/invalid items.
     nonisolated func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
+        try Task.checkCancellation()
         let staged = try stageDirectoryImport(from: sourceDir)
+        try Task.checkCancellation()
         await recordDirectoryStagingStats(
             configJSONDecodes: staged.configJSONDecodes,
             tsvFullParses: staged.tsvFullParses
@@ -2870,8 +2961,11 @@ actor FundStore {
     private func commitStagedDirectoryImport(
         _ prepared: PreparedBackupImport,
         configJSONDecodes: Int,
-        tsvFullParses: Int
+        tsvFullParses: Int,
+        fence: DirectImportFenceSnapshot
     ) throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        try validateDirectImportFence(fence, for: prepared, replacingAll: false)
         recordDirectoryStagingStats(
             configJSONDecodes: configJSONDecodes,
             tsvFullParses: tsvFullParses
@@ -2880,11 +2974,16 @@ actor FundStore {
     }
 
     nonisolated func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        let fence = await captureDirectImportFenceSnapshot()
+        try Task.checkCancellation()
         let staged = try stageDirectoryImport(from: sourceDir)
+        try Task.checkCancellation()
         return try await commitStagedDirectoryImport(
             staged.prepared,
             configJSONDecodes: staged.configJSONDecodes,
-            tsvFullParses: staged.tsvFullParses
+            tsvFullParses: staged.tsvFullParses,
+            fence: fence
         )
     }
 
@@ -2919,7 +3018,10 @@ actor FundStore {
     }
 
     nonisolated func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
-        try prepareBackupImportSync(from: jsonURL)
+        try Task.checkCancellation()
+        let prepared = try prepareBackupImportSync(from: jsonURL)
+        try Task.checkCancellation()
+        return prepared
     }
 
     private nonisolated func prepareBackupImportSync(from jsonURL: URL) throws -> PreparedBackupImport {
@@ -2933,7 +3035,10 @@ actor FundStore {
     }
 
     nonisolated func backupJSONFundCount(_ jsonURL: URL) async throws -> Int {
-        try prepareBackupImportSync(from: jsonURL).fundCount
+        try Task.checkCancellation()
+        let count = try prepareBackupImportSync(from: jsonURL).fundCount
+        try Task.checkCancellation()
+        return count
     }
 
     /// Decode a backup file into the type-safe `BackupDocument`, mapping any decoding
@@ -3066,13 +3171,26 @@ actor FundStore {
         )
     }
 
+    private func commitDirectBackupImport(
+        _ prepared: PreparedBackupImport,
+        fence: DirectImportFenceSnapshot
+    ) throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        try validateDirectImportFence(fence, for: prepared, replacingAll: false)
+        return try importPreparedBackupSyncWithResult(prepared)
+    }
+
     nonisolated func importFromBackupJSON(_ jsonURL: URL) async throws -> Int {
         try await importFromBackupJSONWithResult(jsonURL).importedCount
     }
 
     nonisolated func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        let fence = await captureDirectImportFenceSnapshot()
+        try Task.checkCancellation()
         let prepared = try prepareBackupImportSync(from: jsonURL)
-        return try await importPreparedBackupSyncWithResult(prepared)
+        try Task.checkCancellation()
+        return try await commitDirectBackupImport(prepared, fence: fence)
     }
 
     /// Replace both the active and fallback roots. Keep every original directory
@@ -3170,7 +3288,17 @@ actor FundStore {
             }
         }
         recordAllFundsSynced(staged)
+        recordPortfolioWideMutation()
         return PortfolioImportResult(importedCount: staged.count, skippedFunds: prepared.skippedItems)
+    }
+
+    private func commitDirectReplaceAll(
+        _ prepared: PreparedBackupImport,
+        fence: DirectImportFenceSnapshot
+    ) throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        try validateDirectImportFence(fence, for: prepared, replacingAll: true)
+        return try replaceAllFundsSyncWithResult(from: prepared)
     }
 
     nonisolated func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
@@ -3178,8 +3306,12 @@ actor FundStore {
     }
 
     nonisolated func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        let fence = await captureDirectImportFenceSnapshot()
+        try Task.checkCancellation()
         let prepared = try prepareBackupImportSync(from: jsonURL)
-        return try await replaceAllFundsSyncWithResult(from: prepared)
+        try Task.checkCancellation()
+        return try await commitDirectReplaceAll(prepared, fence: fence)
     }
 
     private static var incompletePortfolio: NSError {

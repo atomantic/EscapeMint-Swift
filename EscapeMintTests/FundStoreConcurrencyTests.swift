@@ -476,9 +476,11 @@ final class FundStoreConcurrencyTests: XCTestCase {
         // 1. Pause `prepareBackupImport` synchronously inside `stageBackupFunds`.
         let preflightEntered = DispatchSemaphore(value: 0)
         let releasePreflight = DispatchSemaphore(value: 0)
+        let preflightWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
         await storeRef.setOnImportStaging {
             preflightEntered.signal()
-            _ = releasePreflight.wait(timeout: .now() + 5)
+            let result = releasePreflight.wait(timeout: .now() + 5)
+            preflightWaitResult.withLock { $0 = result }
         }
         defer { releasePreflight.signal() }
 
@@ -493,7 +495,7 @@ final class FundStoreConcurrencyTests: XCTestCase {
         }
         XCTAssertEqual(preflightWait, .success, "prepareBackupImport should enter off-actor staging")
 
-        // Actor-isolated reads and writes must complete while preflight is paused.
+        // Actor-isolated reads and writes must complete while preflight is still paused.
         try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(1))
         var updatedConfig = FundConfig(fund_type: .stock, status: .active)
         updatedConfig.target_apy = 0.22
@@ -501,17 +503,28 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertTrue(updated, "updateConfig must not block on prepareBackupImport")
         let liveRead = await storeRef.readFundById(liveFundId)
         XCTAssertEqual(liveRead?.entries.count, 1)
+        XCTAssertNil(
+            preflightWaitResult.withLock { $0 },
+            "actor operations must complete before prepareBackupImport barrier is released or times out"
+        )
 
         releasePreflight.signal()
         let prepared = try await preflightTask.value
+        XCTAssertEqual(
+            preflightWaitResult.withLock { $0 },
+            .success,
+            "prepareBackupImport staging barrier must exit via release, not timeout"
+        )
         XCTAssertEqual(prepared.fundCount, 1)
 
         // 2. Pause `importFromBackupJSON` synchronously during its off-actor staging phase.
         let importEntered = DispatchSemaphore(value: 0)
         let releaseImport = DispatchSemaphore(value: 0)
+        let importWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
         await storeRef.setOnImportStaging {
             importEntered.signal()
-            _ = releaseImport.wait(timeout: .now() + 5)
+            let result = releaseImport.wait(timeout: .now() + 5)
+            importWaitResult.withLock { $0 = result }
         }
         defer { releaseImport.signal() }
 
@@ -529,9 +542,18 @@ final class FundStoreConcurrencyTests: XCTestCase {
         try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(2))
         let liveRead2 = await storeRef.readFundById(liveFundId)
         XCTAssertEqual(liveRead2?.entries.count, 2)
+        XCTAssertNil(
+            importWaitResult.withLock { $0 },
+            "actor operations must complete before importFromBackupJSON barrier is released or times out"
+        )
 
         releaseImport.signal()
         let importedCount = try await importTask.value
+        XCTAssertEqual(
+            importWaitResult.withLock { $0 },
+            .success,
+            "importFromBackupJSON staging barrier must exit via release, not timeout"
+        )
         XCTAssertEqual(importedCount, 1)
         await storeRef.setOnImportStaging(nil)
 
@@ -591,9 +613,11 @@ final class FundStoreConcurrencyTests: XCTestCase {
         await storeRef.resetPairCommitStats()
         let prepEntered = DispatchSemaphore(value: 0)
         let releasePrep = DispatchSemaphore(value: 0)
+        let prepWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
         await storeRef.setOnImportStaging {
             prepEntered.signal()
-            _ = releasePrep.wait(timeout: .now() + 5)
+            let result = releasePrep.wait(timeout: .now() + 5)
+            prepWaitResult.withLock { $0 = result }
         }
         defer { releasePrep.signal() }
 
@@ -610,9 +634,18 @@ final class FundStoreConcurrencyTests: XCTestCase {
         try await storeRef.appendEntry(fundId: liveFundId, entry: Self.makeEntry(10))
         let prepLiveRead = await storeRef.readFundById(liveFundId)
         XCTAssertEqual(prepLiveRead?.entries.count, 1)
+        XCTAssertNil(
+            prepWaitResult.withLock { $0 },
+            "actor operations must complete before prepareDirectoryImport barrier is released or times out"
+        )
 
         releasePrep.signal()
         let prepared = try await prepTask.value
+        XCTAssertEqual(
+            prepWaitResult.withLock { $0 },
+            .success,
+            "prepareDirectoryImport staging barrier must exit via release, not timeout"
+        )
         XCTAssertEqual(prepared.fundCount, 2)
         XCTAssertEqual(prepared.skippedCount, 1)
         let prepStats = await storeRef.pairCommitStats
@@ -625,9 +658,11 @@ final class FundStoreConcurrencyTests: XCTestCase {
         await storeRef.resetPairCommitStats()
         let dirEntered = DispatchSemaphore(value: 0)
         let releaseDir = DispatchSemaphore(value: 0)
+        let dirWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
         await storeRef.setOnImportStaging {
             dirEntered.signal()
-            _ = releaseDir.wait(timeout: .now() + 5)
+            let result = releaseDir.wait(timeout: .now() + 5)
+            dirWaitResult.withLock { $0 = result }
         }
         defer { releaseDir.signal() }
 
@@ -646,9 +681,18 @@ final class FundStoreConcurrencyTests: XCTestCase {
         cfg.target_apy = 0.19
         let updated = try await storeRef.updateConfig(fundId: liveFundId, config: cfg)
         XCTAssertTrue(updated, "updateConfig must not block on importFromDirectory staging")
+        XCTAssertNil(
+            dirWaitResult.withLock { $0 },
+            "actor operations must complete before importFromDirectory barrier is released or times out"
+        )
 
         releaseDir.signal()
         let importedCount = try await dirTask.value
+        XCTAssertEqual(
+            dirWaitResult.withLock { $0 },
+            .success,
+            "importFromDirectory staging barrier must exit via release, not timeout"
+        )
         await storeRef.setOnImportStaging(nil)
 
         XCTAssertEqual(importedCount, 2)
@@ -659,5 +703,405 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertEqual(stats.liveFileWrites, 4)
         let imported1 = await storeRef.readFundById(goodIDs[0])
         XCTAssertEqual(imported1?.entries.first?.value, 250)
+    }
+
+    /// Verifies direct backup merge imports refuse commit when a concurrent append, config
+    /// update, or new-fund creation mutates the same destination ID during off-actor staging.
+    func testDirectBackupImportRefusesCommitWhenDestinationMutatesDuringStaging() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-backup-conflict-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let destId = try await makeFund(tag: "conflict-dest")
+        try await store.appendEntry(fundId: destId, entry: Self.makeEntry(1))
+
+        let backupDest = BackupFund(
+            id: destId,
+            platform: "conflict",
+            ticker: "dest",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.15),
+            entries: [FundEntry(date: "2025-01-01", value: 999, action: .BUY, amount: 999)]
+        )
+        let destBackupURL = tempDir.appending(path: "dest-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [backupDest], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: destBackupURL)
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+        }
+
+        // 1. Concurrent appendEntry on the same destination must not be overwritten.
+        let entered1 = DispatchSemaphore(value: 0)
+        let release1 = DispatchSemaphore(value: 0)
+        let waitResult1 = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            entered1.signal()
+            let result = release1.wait(timeout: .now() + 5)
+            waitResult1.withLock { $0 = result }
+        }
+        defer { release1.signal() }
+
+        let task1 = Task { try await storeRef.importFromBackupJSON(destBackupURL) }
+        let wait1 = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered1.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(wait1, .success)
+
+        try await storeRef.appendEntry(fundId: destId, entry: Self.makeEntry(2))
+        XCTAssertNil(waitResult1.withLock { $0 })
+        release1.signal()
+
+        do {
+            _ = try await task1.value
+            XCTFail("Expected conflict error when destination fund was appended during staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(waitResult1.withLock { $0 }, .success)
+        let afterAppend = await storeRef.readFundById(destId)
+        XCTAssertEqual(afterAppend?.entries.count, 2, "Concurrent append must be preserved")
+
+        // 2. Concurrent updateConfig on the same destination must not be overwritten.
+        let entered2 = DispatchSemaphore(value: 0)
+        let release2 = DispatchSemaphore(value: 0)
+        let waitResult2 = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            entered2.signal()
+            let result = release2.wait(timeout: .now() + 5)
+            waitResult2.withLock { $0 = result }
+        }
+        defer { release2.signal() }
+
+        let task2 = Task { try await storeRef.importFromBackupJSON(destBackupURL) }
+        let wait2 = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered2.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(wait2, .success)
+
+        var updatedCfg = FundConfig(fund_type: .stock, status: .active)
+        updatedCfg.target_apy = 0.33
+        let cfgUpdated = try await storeRef.updateConfig(fundId: destId, config: updatedCfg)
+        XCTAssertTrue(cfgUpdated)
+        XCTAssertNil(waitResult2.withLock { $0 })
+        release2.signal()
+
+        do {
+            _ = try await task2.value
+            XCTFail("Expected conflict error when destination config changed during staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(waitResult2.withLock { $0 }, .success)
+        let afterConfig = await storeRef.readFundById(destId)
+        XCTAssertEqual(afterConfig?.config.target_apy, 0.33, "Concurrent config mutation must be preserved")
+
+        // 3. Concurrent creation of a new fund with the same destination ID must not be overwritten.
+        let newPlatform = "newlycreated-\(UUID().uuidString.prefix(8).lowercased())"
+        let newFund = FundData(
+            platform: newPlatform,
+            ticker: "asset",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.44),
+            entries: [FundEntry(date: "2025-03-01", value: 777)]
+        )
+        let newId = newFund.id
+        addTeardownBlock { [storeRef] in
+            try? await storeRef.deleteFund(id: newId)
+        }
+        let newBackup = BackupFund(
+            id: newId,
+            platform: newPlatform,
+            ticker: "asset",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.10),
+            entries: [FundEntry(date: "2025-01-01", value: 111)]
+        )
+        let newBackupURL = tempDir.appending(path: "new-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [newBackup], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: newBackupURL)
+
+        let entered3 = DispatchSemaphore(value: 0)
+        let release3 = DispatchSemaphore(value: 0)
+        let waitResult3 = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            entered3.signal()
+            let result = release3.wait(timeout: .now() + 5)
+            waitResult3.withLock { $0 = result }
+        }
+        defer { release3.signal() }
+
+        let task3 = Task { try await storeRef.importFromBackupJSON(newBackupURL) }
+        let wait3 = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered3.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(wait3, .success)
+
+        try await storeRef.writeFund(newFund)
+        XCTAssertNil(waitResult3.withLock { $0 })
+        release3.signal()
+
+        do {
+            _ = try await task3.value
+            XCTFail("Expected conflict error when destination fund was created during staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(waitResult3.withLock { $0 }, .success)
+        await storeRef.setOnImportStaging(nil)
+        let preservedNew = await storeRef.readFundById(newId)
+        XCTAssertEqual(preservedNew?.entries.first?.value, 777, "Newly created fund must not be overwritten")
+    }
+
+    /// Verifies direct directory import refuses commit if a destination fund mutates during staging.
+    func testDirectDirectoryImportRefusesCommitWhenDestinationMutatesDuringStaging() async throws {
+        let destId = try await makeFund(tag: "dir-conflict")
+        try await store.appendEntry(fundId: destId, entry: Self.makeEntry(1))
+
+        let sourceDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-dir-conflict-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sourceDir) }
+
+        let cfg = FundConfig(
+            fund_id: destId,
+            platform: "dirconflict",
+            ticker: "dest",
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.12
+        )
+        try JSONEncoder.pretty.encode(cfg)
+            .write(to: sourceDir.appending(path: "\(destId).json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 888)]).utf8)
+            .write(to: sourceDir.appending(path: "\(destId).tsv", directoryHint: .notDirectory))
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+        }
+
+        await storeRef.resetPairCommitStats()
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let waitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            entered.signal()
+            let result = release.wait(timeout: .now() + 5)
+            waitResult.withLock { $0 = result }
+        }
+        defer { release.signal() }
+
+        let dirTask = Task { try await storeRef.importFromDirectory(sourceDir) }
+        let wait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(wait, .success)
+
+        try await storeRef.appendEntry(fundId: destId, entry: Self.makeEntry(2))
+        XCTAssertNil(waitResult.withLock { $0 })
+        release.signal()
+
+        do {
+            _ = try await dirTask.value
+            XCTFail("Expected conflict error when directory import destination mutated during staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(waitResult.withLock { $0 }, .success)
+        await storeRef.setOnImportStaging(nil)
+
+        let preserved = await storeRef.readFundById(destId)
+        XCTAssertEqual(preserved?.entries.count, 2, "Concurrent append must not be overwritten by directory import")
+        let stats = await storeRef.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 0)
+        XCTAssertEqual(stats.liveFileWrites, 0)
+    }
+
+    /// Verifies `replaceAllFundsFromBackupJSON` enforces a portfolio-wide fence so a newly
+    /// created unrelated fund cannot be deleted by a concurrent replace-all staged earlier.
+    func testDirectReplaceAllRefusesCommitWhenAnyPortfolioMutationOccursDuringStaging() async throws {
+        let existingId = try await makeFund(tag: "replace-existing")
+        try await store.appendEntry(fundId: existingId, entry: Self.makeEntry(1))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-replace-conflict-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let backupOnlyId = "replace-only-\(UUID().uuidString.prefix(8).lowercased())"
+        let backupFund = BackupFund(
+            id: backupOnlyId,
+            platform: "replaceonly",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 400)]
+        )
+        let backupURL = tempDir.appending(path: "replace-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [backupFund], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+            try? await storeRef.deleteFund(id: backupOnlyId)
+        }
+
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let waitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            entered.signal()
+            let result = release.wait(timeout: .now() + 5)
+            waitResult.withLock { $0 = result }
+        }
+        defer { release.signal() }
+
+        let replaceTask = Task { try await storeRef.replaceAllFundsFromBackupJSON(backupURL) }
+        let wait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: entered.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(wait, .success)
+
+        // Create a brand-new unrelated fund while replace-all is paused off-actor.
+        let newlyCreatedId = try await makeFund(tag: "replace-new")
+        try await storeRef.appendEntry(fundId: newlyCreatedId, entry: Self.makeEntry(3))
+        XCTAssertNil(waitResult.withLock { $0 })
+        release.signal()
+
+        do {
+            _ = try await replaceTask.value
+            XCTFail("Expected portfolio-wide conflict error when a new fund was created during replace-all staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(waitResult.withLock { $0 }, .success)
+        await storeRef.setOnImportStaging(nil)
+
+        let preservedExisting = await storeRef.readFundById(existingId)
+        let preservedNew = await storeRef.readFundById(newlyCreatedId)
+        let installedBackup = await storeRef.readFundById(backupOnlyId)
+        XCTAssertEqual(preservedExisting?.entries.count, 1, "Existing fund must remain intact")
+        XCTAssertEqual(preservedNew?.entries.count, 1, "Newly created fund must not be deleted by stale replace-all")
+        XCTAssertNil(installedBackup, "Refused replace-all must not install staged funds")
+    }
+
+    /// Verifies cancelling a direct merge or replace-all task before or during off-actor
+    /// staging throws `CancellationError` and leaves live portfolio data untouched.
+    func testCancelledDirectImportsDoNotModifyLivePortfolio() async throws {
+        let liveId = try await makeFund(tag: "cancel-live")
+        try await store.appendEntry(fundId: liveId, entry: FundEntry(date: "2025-01-01", value: 123))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-cancel-import-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let replacementId = "cancel-replacement-\(UUID().uuidString.prefix(8).lowercased())"
+        let backupFunds = [
+            BackupFund(
+                id: liveId,
+                platform: "cancel",
+                ticker: "live",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [FundEntry(date: "2025-01-01", value: 999)]
+            ),
+            BackupFund(
+                id: replacementId,
+                platform: "cancel",
+                ticker: "replacement",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [FundEntry(date: "2025-01-01", value: 555)]
+            )
+        ]
+        let backupURL = tempDir.appending(path: "cancel-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: backupFunds, backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+            try? await storeRef.deleteFund(id: replacementId)
+        }
+
+        // 1. Cancel `replaceAllFundsFromBackupJSON` while paused in off-actor staging.
+        let enteredReplace = DispatchSemaphore(value: 0)
+        let releaseReplace = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            enteredReplace.signal()
+            _ = releaseReplace.wait(timeout: .now() + 5)
+        }
+        defer { releaseReplace.signal() }
+
+        let replaceTask = Task { try await storeRef.replaceAllFundsFromBackupJSON(backupURL) }
+        let waitReplace = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: enteredReplace.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(waitReplace, .success)
+
+        replaceTask.cancel()
+        releaseReplace.signal()
+
+        do {
+            _ = try await replaceTask.value
+            XCTFail("Expected CancellationError for cancelled replaceAllFundsFromBackupJSON")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        let liveAfterReplaceCancel = await storeRef.readFundById(liveId)
+        let replacementAfterReplaceCancel = await storeRef.readFundById(replacementId)
+        XCTAssertEqual(liveAfterReplaceCancel?.entries.first?.value, 123, "Cancelled replace-all must not overwrite live fund")
+        XCTAssertNil(replacementAfterReplaceCancel, "Cancelled replace-all must not add new funds")
+
+        // 2. Cancel `importFromBackupJSON` while paused in off-actor staging.
+        let enteredMerge = DispatchSemaphore(value: 0)
+        let releaseMerge = DispatchSemaphore(value: 0)
+        await storeRef.setOnImportStaging {
+            enteredMerge.signal()
+            _ = releaseMerge.wait(timeout: .now() + 5)
+        }
+        defer { releaseMerge.signal() }
+
+        let mergeTask = Task { try await storeRef.importFromBackupJSON(backupURL) }
+        let waitMerge = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: enteredMerge.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(waitMerge, .success)
+
+        mergeTask.cancel()
+        releaseMerge.signal()
+
+        do {
+            _ = try await mergeTask.value
+            XCTFail("Expected CancellationError for cancelled importFromBackupJSON")
+        } catch is CancellationError {
+            // Expected
+        }
+        await storeRef.setOnImportStaging(nil)
+
+        let liveAfterMergeCancel = await storeRef.readFundById(liveId)
+        let replacementAfterMergeCancel = await storeRef.readFundById(replacementId)
+        XCTAssertEqual(liveAfterMergeCancel?.entries.first?.value, 123, "Cancelled merge must not overwrite live fund")
+        XCTAssertNil(replacementAfterMergeCancel, "Cancelled merge must not add new funds")
+
+        // 3. Pre-cancelled task must fail before staging and leave live data untouched.
+        let preCancelled = Task {
+            try await Task.sleep(nanoseconds: 1_000_000)
+            return try await storeRef.replaceAllFundsFromBackupJSON(backupURL)
+        }
+        preCancelled.cancel()
+        do {
+            _ = try await preCancelled.value
+            XCTFail("Expected CancellationError for pre-cancelled replaceAllFundsFromBackupJSON")
+        } catch is CancellationError {
+            // Expected
+        }
+        let liveAfterPreCancel = await storeRef.readFundById(liveId)
+        XCTAssertEqual(liveAfterPreCancel?.entries.first?.value, 123)
     }
 }
