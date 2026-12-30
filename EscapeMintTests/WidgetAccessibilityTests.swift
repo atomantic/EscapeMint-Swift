@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import EscapeMint
 
@@ -324,5 +325,28 @@ final class WidgetAccessibilityTests: XCTestCase {
         let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: encoded)
         XCTAssertEqual(decoded.totalFunds, 1)
         XCTAssertTrue(closedOnly.hasSameContent(as: decoded))
+    }
+
+    // MARK: - Large Widget Dynamic Type Row Budget
+
+    func testLargeWidgetRowBudgetPreservesDefaultAtStandardSizesAndReducesAtAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: size), 7)
+        }
+
+        XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: .accessibility1), 4)
+        XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: .accessibility2), 4)
+        XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: .accessibility3), 3)
+        XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: .accessibility4), 3)
+        XCTAssertEqual(WidgetLayoutBudget.largeRowLimit(for: .accessibility5), 3)
+
+        // Accessibility row budgets strictly reduce below the default 7 rows so the footer stays visible.
+        for size in [DynamicTypeSize.accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5] {
+            XCTAssertLessThan(WidgetLayoutBudget.largeRowLimit(for: size), WidgetLayoutBudget.defaultLargeRowCount)
+            XCTAssertGreaterThanOrEqual(WidgetLayoutBudget.largeRowLimit(for: size), 1)
+        }
     }
 }
