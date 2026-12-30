@@ -2173,6 +2173,10 @@ final class OnboardingAndImportTests: XCTestCase {
         }
     }
 
+    private nonisolated static func isCurrentThreadMain() -> Bool {
+        Thread.isMainThread
+    }
+
     func testFileExportStagesOffMainThreadAndCommitsSynchronouslyOnMainActor() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "escapemint-export-stage-commit-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -2195,7 +2199,7 @@ final class OnboardingAndImportTests: XCTestCase {
             allowedContentTypes: [.json],
             writeFileAtomically: { source, dest in
                 try await Task.detached(priority: .userInitiated) {
-                    let isOffMain = !Thread.isMainThread
+                    let isOffMain = !Self.isCurrentThreadMain()
                     writeOffMain.withLock { $0 = isOffMain }
                     capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
                     try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
@@ -2203,7 +2207,7 @@ final class OnboardingAndImportTests: XCTestCase {
             },
             removeTemporaryFile: { url in
                 Task.detached(priority: .utility) {
-                    let isOffMain = !Thread.isMainThread
+                    let isOffMain = !Self.isCurrentThreadMain()
                     removeOffMain.withLock { $0 = isOffMain }
                     try? FileManager.default.removeItem(at: url)
                     await removeCompleted.open()
