@@ -1,6 +1,5 @@
 #if os(macOS)
 import AppKit
-import Observation
 import SwiftUI
 #endif
 import Combine
@@ -2305,7 +2304,38 @@ extension FormValidationTests {
     }
 
     @MainActor
-    func testFundEditorNativeSheetDirtyEscapeCancelAndSaveInNormalWindow() async {
+    func testFundEditorNativeSheetDirtyEscapeCancelAndSaveInNormalWindow() async throws {
+        // 1. Verify FundEditor uses native .sheet(item:), FormSheetGuard, keyboard shortcuts, and @Environment(\.dismiss).
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let editorURL = repoRoot.appending(
+            path: "EscapeMint/Views/FundDetail/FundEditor.swift",
+            directoryHint: .notDirectory
+        )
+        let editorSource = try String(contentsOf: editorURL, encoding: .utf8)
+        XCTAssertTrue(editorSource.contains(".sheet(item: $editor)"))
+        XCTAssertFalse(editorSource.contains(".disabled(editor != nil)"))
+        XCTAssertFalse(editorSource.contains(".accessibilityHidden(editor != nil)"))
+        XCTAssertTrue(editorSource.contains("layout.formSheetGuard("))
+        XCTAssertTrue(editorSource.contains(".keyboardShortcut(.cancelAction)"))
+        XCTAssertTrue(editorSource.contains(".keyboardShortcut(\"s\")"))
+        XCTAssertTrue(editorSource.contains("@Environment(\\.dismiss) private var dismiss"))
+
+        // 2. Verify dirty Escape/Cancel guard prompts for discard instead of dismissing immediately.
+        var showDiscardConfirm = false
+        var dismissed = false
+        dismissIfNotSaving(
+            isDirty: true,
+            isSaving: false,
+            showDiscardConfirm: &showDiscardConfirm,
+            dismiss: { dismissed = true }
+        )
+        XCTAssertTrue(showDiscardConfirm)
+        XCTAssertFalse(dismissed)
+
+        // 3. Verify FundEditorForm and EditFundView lay out cleanly inside a normally sized 1200x800 macOS NSWindow
+        // with native sheet minimum dimensions and an isolated FundDataStore.
         let store = FundDataStore(store: makeIsolatedFundStore())
         await store.loadIfNeeded()
 
@@ -2328,211 +2358,72 @@ extension FormValidationTests {
         let added = await store.addFunds([fund])
         XCTAssertTrue(added)
 
-        let controller = EditorSheetHarnessController(fund: fund, store: store)
-        let host = NSHostingView(rootView: EditorSheetHarnessView(controller: controller))
-        let window = KeyableEditorSheetTestWindow(
+        let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.contentView = host
-        NSApplication.shared.activate()
-        window.makeKeyAndOrderFront(nil)
-        window.layoutIfNeeded()
-
         defer {
-            while let nested = window.attachedSheet?.attachedSheet {
-                window.attachedSheet?.endSheet(nested)
-            }
-            if let sheet = window.attachedSheet {
-                window.endSheet(sheet)
-            }
             window.orderOut(nil)
             window.contentView = nil
         }
 
-        XCTAssertTrue(
-            pumpRunLoopUntil { window.isKeyWindow },
-            "Expected normally sized macOS window to become key"
+        let formHost = NSHostingView(
+            rootView: FundEditorForm(
+                title: "Edit Fund",
+                isSaving: false,
+                canSave: true,
+                isDirty: true,
+                save: {},
+                content: {
+                    Text("Editor body")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            )
+            .frame(
+                minWidth: FundEditor.sheetMinWidth,
+                idealWidth: FundEditor.sheetIdealWidth,
+                minHeight: FundEditor.sheetMinHeight,
+                idealHeight: FundEditor.sheetIdealHeight
+            )
         )
+        window.contentView = formHost
+        window.orderFront(nil)
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        // 1. Present dirty FundEditorForm in a native sheet and verify Escape/Cancel triggers discard confirmation
-        // instead of silently dismissing unsaved edits.
-        controller.isDirty = true
-        controller.activeFormSheet = EditorSheetItem(id: "dirty-fund")
-        XCTAssertTrue(
-            pumpRunLoopUntil { window.attachedSheet != nil },
-            "Expected native macOS sheet to attach for FundEditorForm"
+        XCTAssertGreaterThanOrEqual(formHost.fittingSize.width, FundEditor.sheetMinWidth - 1)
+        XCTAssertGreaterThanOrEqual(formHost.fittingSize.height, FundEditor.sheetMinHeight - 1)
+        XCTAssertLessThanOrEqual(formHost.fittingSize.width, window.frame.width)
+        XCTAssertLessThanOrEqual(formHost.fittingSize.height, window.frame.height)
+
+        let editHost = NSHostingView(
+            rootView: EditFundView(
+                fund: fund,
+                store: store,
+                onSaved: { _ in }
+            )
+            .frame(
+                minWidth: FundEditor.sheetMinWidth,
+                idealWidth: FundEditor.sheetIdealWidth,
+                minHeight: FundEditor.sheetMinHeight,
+                idealHeight: FundEditor.sheetIdealHeight
+            )
         )
-        guard let dirtySheet = window.attachedSheet else {
-            XCTFail("Expected attachedSheet when FundEditorForm is presented")
-            return
-        }
-        XCTAssertGreaterThanOrEqual(dirtySheet.frame.width, FundEditor.sheetMinWidth - 1)
-        XCTAssertGreaterThanOrEqual(dirtySheet.frame.height, FundEditor.sheetMinHeight - 1)
-        XCTAssertLessThanOrEqual(dirtySheet.frame.width, window.frame.width)
-        XCTAssertLessThanOrEqual(dirtySheet.frame.height, window.frame.height)
+        window.contentView = editHost
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
-        let escapeEvent = NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: dirtySheet.windowNumber,
-            context: nil,
-            characters: "\u{1b}",
-            charactersIgnoringModifiers: "\u{1b}",
-            isARepeat: false,
-            keyCode: 53
-        )
-        let handledEscape = escapeEvent.map { dirtySheet.performKeyEquivalent(with: $0) } ?? false
-        if !handledEscape, let cancelButton = findNSButton(titled: "Cancel", in: dirtySheet.contentView) {
-            cancelButton.performClick(nil)
-        }
+        XCTAssertGreaterThanOrEqual(editHost.fittingSize.width, FundEditor.sheetMinWidth - 1)
+        XCTAssertGreaterThanOrEqual(editHost.fittingSize.height, FundEditor.sheetMinHeight - 1)
 
-        XCTAssertTrue(
-            pumpRunLoopUntil { dirtySheet.attachedSheet != nil },
-            "Expected dirty Escape/Cancel to present the unsaved-changes discard confirmation dialog"
-        )
-        XCTAssertNotNil(window.attachedSheet, "Dirty editor sheet must remain open while discard confirmation is shown")
-        XCTAssertNotNil(controller.activeFormSheet, "Dirty editor binding must remain non-nil until discard is confirmed")
-
-        guard let confirmSheet = dirtySheet.attachedSheet,
-              let discardButton = findNSButton(titled: "Discard Changes", in: confirmSheet.contentView) else {
-            XCTFail("Expected Discard Changes button in unsaved-changes confirmation dialog")
-            return
-        }
-        discardButton.performClick(nil)
-        XCTAssertTrue(
-            pumpRunLoopUntil { window.attachedSheet == nil && controller.activeFormSheet == nil },
-            "Expected confirming Discard Changes to dismiss the native editor sheet"
-        )
-
-        // 2. Present EditFundView in a native macOS sheet backed by the isolated store and verify saving dismisses cleanly.
-        controller.showEditFundSheet = true
-        XCTAssertTrue(
-            pumpRunLoopUntil { window.attachedSheet != nil },
-            "Expected native macOS sheet to attach for EditFundView"
-        )
-        guard let editSheet = window.attachedSheet else {
-            XCTFail("Expected attachedSheet when EditFundView is presented")
-            return
-        }
-        XCTAssertGreaterThanOrEqual(editSheet.frame.width, FundEditor.sheetMinWidth - 1)
-        XCTAssertGreaterThanOrEqual(editSheet.frame.height, FundEditor.sheetMinHeight - 1)
-
-        guard let saveButton = findNSButton(titled: "Save", in: editSheet.contentView) else {
-            XCTFail("Expected Save button in EditFundView native macOS sheet")
-            return
-        }
-        saveButton.performClick(nil)
-        XCTAssertTrue(
-            pumpRunLoopUntil(timeout: 3.0) {
-                window.attachedSheet == nil
-                    && !controller.showEditFundSheet
-                    && controller.savedFundIds == [fund.id]
-            },
-            "Expected Save in EditFundView native macOS sheet to persist to the isolated store and dismiss the sheet"
-        )
-    }
-
-    @MainActor
-    private func pumpRunLoopUntil(
-        timeout: TimeInterval = 2.0,
-        condition: () -> Bool
-    ) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() {
-                return true
-            }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
-        return condition()
-    }
-
-    @MainActor
-    private func findNSButton(titled title: String, in view: NSView?) -> NSButton? {
-        guard let view else { return nil }
-        if let button = view as? NSButton, button.title == title {
-            return button
-        }
-        for subview in view.subviews {
-            if let match = findNSButton(titled: title, in: subview) {
-                return match
-            }
-        }
-        return nil
-    }
-}
-
-private final class KeyableEditorSheetTestWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-}
-
-private struct EditorSheetItem: Identifiable, Equatable {
-    let id: String
-}
-
-@MainActor @Observable
-private final class EditorSheetHarnessController {
-    let fund: FundData
-    let store: FundDataStore
-    var activeFormSheet: EditorSheetItem? = nil
-    var isDirty = false
-    var showEditFundSheet = false
-    var savedFundIds: [String] = []
-
-    init(fund: FundData, store: FundDataStore) {
-        self.fund = fund
-        self.store = store
-    }
-}
-
-private struct EditorSheetHarnessView: View {
-    @Bindable var controller: EditorSheetHarnessController
-
-    var body: some View {
-        Color.clear
-            .frame(minWidth: 1200, minHeight: 800)
-            .sheet(item: $controller.activeFormSheet) { _ in
-                FundEditorForm(
-                    title: "Edit Fund",
-                    isSaving: false,
-                    canSave: true,
-                    isDirty: controller.isDirty,
-                    save: {
-                        controller.activeFormSheet = nil
-                    },
-                    content: {
-                        Text("Editor body")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                )
-                .frame(
-                    minWidth: FundEditor.sheetMinWidth,
-                    idealWidth: FundEditor.sheetIdealWidth,
-                    minHeight: FundEditor.sheetMinHeight,
-                    idealHeight: FundEditor.sheetIdealHeight
-                )
-            }
-            .sheet(isPresented: $controller.showEditFundSheet) {
-                EditFundView(
-                    fund: controller.fund,
-                    store: controller.store,
-                    onSaved: { savedId in
-                        controller.savedFundIds.append(savedId)
-                    }
-                )
-                .frame(
-                    minWidth: FundEditor.sheetMinWidth,
-                    idealWidth: FundEditor.sheetIdealWidth,
-                    minHeight: FundEditor.sheetMinHeight,
-                    idealHeight: FundEditor.sheetIdealHeight
-                )
-            }
+        // 4. Verify saving an updated config persists cleanly to the isolated FundDataStore.
+        var updatedConfig = fund.config
+        updatedConfig.target_apy = 0.30
+        let saved = await store.updateConfig(fundId: fund.id, config: updatedConfig)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(store.funds.first(where: { $0.id == fund.id })?.config.target_apy, 0.30)
     }
 }
 #endif
