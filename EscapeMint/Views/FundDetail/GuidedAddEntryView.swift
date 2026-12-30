@@ -149,6 +149,7 @@ struct GuidedAddEntryContent: View {
                     HStack(spacing: 4) {
                         Text("Next")
                         Image(systemName: "chevron.right")
+                            .accessibilityHidden(true)
                     }
                     .fontWeight(.semibold)
                     .padding(.horizontal, 6)
@@ -245,6 +246,7 @@ private struct GuidedQuestion<Input: View, Footer: View>: View {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.textPrimary)
                     .padding(.horizontal, 24)
+                    .sectionHeading()
                 if let subtitle {
                     Text(subtitle)
                         .font(.subheadline)
@@ -298,6 +300,7 @@ private struct BigDollarInput: View {
                 Text(prefix)
                     .font(.system(size: prefixSize, weight: .regular, design: .rounded))
                     .foregroundStyle(.textMuted)
+                    .accessibilityHidden(true)
                 TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(.placeholderText))
                     .font(.system(size: fieldSize, weight: .semibold, design: .rounded))
                     .foregroundStyle(.textPrimary)
@@ -311,6 +314,7 @@ private struct BigDollarInput: View {
                     Text(suffix)
                         .font(.title3)
                         .foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.vertical, 12)
@@ -916,6 +920,7 @@ private struct GuidedStep3: View {
             Text("Details (optional)")
                 .font(.caption).fontWeight(.semibold).tracking(1)
                 .foregroundStyle(.textMuted)
+                .sectionHeading()
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 6)

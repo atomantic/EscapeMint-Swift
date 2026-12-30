@@ -64,6 +64,7 @@ struct NumericFieldRow: View {
                             Text(sign)
                                 .foregroundStyle(.textMuted)
                                 .font(.callout)
+                                .accessibilityHidden(true)
                         }
                         inputField(multilineAlignment: .leading)
                     }
@@ -82,6 +83,7 @@ struct NumericFieldRow: View {
                         Text(sign)
                             .foregroundStyle(.textMuted)
                             .font(.callout)
+                            .accessibilityHidden(true)
                     }
                     inputField(multilineAlignment: .trailing)
                     statusTrailingText(isStacked: false)
@@ -273,6 +275,7 @@ struct QuickEntryFormContent: View {
                         .buttonStyle(.bordered)
                         .tint(.mint)
                         .controlSize(.small)
+                        .minAccessibleTarget()
                     }
                 }
                 .padding(.vertical, 2)

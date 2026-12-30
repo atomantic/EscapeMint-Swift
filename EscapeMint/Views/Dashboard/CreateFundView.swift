@@ -926,6 +926,7 @@ struct CreateFundView: View {
                 .buttonStyle(.bordered)
                 .tint(.mint)
                 .controlSize(.small)
+                .minAccessibleTarget()
                 .disabled(isApplied)
                 .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
             }
@@ -957,6 +958,7 @@ struct CreateFundView: View {
                 .buttonStyle(.bordered)
                 .tint(.mint)
                 .controlSize(.small)
+                .minAccessibleTarget()
                 .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -985,6 +987,7 @@ struct CreateFundView: View {
                 .buttonStyle(.bordered)
                 .tint(.mint)
                 .controlSize(.small)
+                .minAccessibleTarget()
                 .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1021,6 +1024,7 @@ struct CreateFundView: View {
                     .buttonStyle(.bordered)
                     .tint(.mint)
                     .controlSize(.small)
+                    .minAccessibleTarget()
                     .disabled(isApplied)
                     .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
 
@@ -1035,6 +1039,7 @@ struct CreateFundView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .minAccessibleTarget()
                     }
                 }
             }
@@ -1173,6 +1178,7 @@ struct CreateFundView: View {
                 fundFormDivider
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Platform Cash").font(.caption).fontWeight(.semibold).foregroundStyle(.textSecondary)
+                        .sectionHeading()
                     fundFormTipField("Cash balance ($)", tip: "Starting cash available for DCA purchases on this platform.", text: $cashBalance, placeholder: "0", kind: .nonNegativeDecimal, style: .macCard)
                     fundFormDivider
                     fundFormTipField("Platform cash APY (%)", tip: DCAHelp.cashApy, text: $platformCashApy, placeholder: defaultCashApyPlaceholder, kind: .nonNegativeDecimal, style: .macCard)

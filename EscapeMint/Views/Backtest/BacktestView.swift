@@ -190,6 +190,7 @@ struct BacktestView: View, SizeClassAware {
             }
             .prominentMintButton()
             .controlSize(compact ? .small : .regular)
+            .minAccessibleTarget()
             .accessibilityLabel("Create Fund from Backtest")
             .accessibilityIdentifier("btn-backtest-create-fund")
         } else {
@@ -202,6 +203,7 @@ struct BacktestView: View, SizeClassAware {
             }
             .prominentMintButton()
             .controlSize(compact ? .small : .regular)
+            .minAccessibleTarget()
             .disabled(isCreateDisabled)
             .disabledReasonHint(
                 "Add at least one asset allocation to create a fund from this backtest.",
@@ -259,6 +261,7 @@ struct BacktestView: View, SizeClassAware {
                     }
                     .buttonStyle(.bordered).tint(.mint)
                     .controlSize(.small)
+                    .minAccessibleTarget()
                 }
             }
             if isWide && !typeSize.isAccessibilitySize {

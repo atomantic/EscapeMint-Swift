@@ -275,6 +275,7 @@ struct BacktestTablePlaceholder: View {
             .background(Color.bg.opacity(0.5))
         }
         .cardStyle()
+        .accessibleLoadingPlaceholder("Loading backtest transactions")
     }
 }
 

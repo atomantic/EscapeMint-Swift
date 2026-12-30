@@ -342,6 +342,7 @@ struct SettingsView: View {
                         Label(DCANotificationManager.openSettingsButtonTitle(), systemImage: "gear")
                     }
                     .font(.footnote)
+                    .minAccessibleTarget(alignment: .leading)
                 }
             }
         } header: {
@@ -392,6 +393,7 @@ struct SettingsView: View {
                             ICloudSyncMonitor.shared.retryMonitoring()
                         }
                         .font(.footnote)
+                        .minAccessibleTarget(alignment: .leading)
                     }
                 }
                 Button {

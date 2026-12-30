@@ -79,6 +79,7 @@ struct IntroGuideView: View {
                         .foregroundStyle(.mint)
                         .accessibilityHidden(true)
                     Text("EscapeMint").font(.headline).fontWeight(.bold).foregroundStyle(.textPrimary)
+                        .sectionHeading()
                 }
                 Text("Strategy Guide")
                     .font(.caption).foregroundStyle(.textMuted)
