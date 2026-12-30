@@ -820,6 +820,87 @@ final class FormValidationTests: XCTestCase {
             multiBanner.announcementMessage,
             "DCA tab has invalid values: Min ($). Options tab has invalid values: Min profit ($)."
         )
+
+        let cardBanner = FormValidationBanner(
+            messages: ["  Platform is required.  ", "", "DCA Strategy has invalid values: Min ($)."],
+            style: .card
+        )
+        XCTAssertEqual(cardBanner.style, .card)
+        XCTAssertEqual(cardBanner.items.count, 2)
+        XCTAssertNil(cardBanner.items[0].actionTitle)
+        XCTAssertNil(cardBanner.items[1].actionTitle)
+        XCTAssertEqual(
+            cardBanner.announcementMessage,
+            "Platform is required. DCA Strategy has invalid values: Min ($)."
+        )
+
+        let silentCardBanner = FormValidationBanner(
+            messages: ["Platform is required.", "DCA Strategy has invalid values: Min ($)."],
+            style: .card,
+            announceChanges: false
+        )
+        XCTAssertEqual(silentCardBanner.style, .card)
+        XCTAssertFalse(silentCardBanner.announceChanges)
+        XCTAssertEqual(silentCardBanner.items.count, 2)
+        XCTAssertNil(silentCardBanner.announcementMessage)
+
+        let emptyCardBanner = FormValidationBanner(messages: ["", "   "], style: .card)
+        XCTAssertTrue(emptyCardBanner.items.isEmpty)
+        XCTAssertNil(emptyCardBanner.announcementMessage)
+    }
+
+    func testNumericFieldRowResolvedValidationErrorRespectsFallbackSetting() {
+        let enUS = Locale(identifier: "en_US")
+
+        // Default mode falls back to formulaInputValidationError when externalError is nil.
+        XCTAssertEqual(
+            NumericFieldRow.resolvedValidationError(text: "-10", allowNegative: false, locale: enUS),
+            "Cannot be negative"
+        )
+        XCTAssertEqual(
+            NumericFieldRow.resolvedValidationError(
+                text: "-10",
+                allowNegative: false,
+                externalError: "Must be greater than 0",
+                locale: enUS
+            ),
+            "Must be greater than 0"
+        )
+
+        // External-only mode (used by derivatives rows) never falls back to raw formula validation.
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: "-10",
+                allowNegative: false,
+                externalError: nil,
+                fallbackToFormulaValidation: false,
+                locale: enUS
+            )
+        )
+        XCTAssertNil(
+            NumericFieldRow.resolvedValidationError(
+                text: "-0.001",
+                allowNegative: false,
+                externalError: nil,
+                fallbackToFormulaValidation: false,
+                locale: enUS
+            )
+        )
+        XCTAssertEqual(
+            NumericFieldRow.resolvedValidationError(
+                text: "-10",
+                externalError: "Cannot be negative",
+                fallbackToFormulaValidation: false,
+                locale: enUS
+            ),
+            "Cannot be negative"
+        )
+    }
+
+    @MainActor
+    func testCreateFundViewBlockingValidationMessagesCoverMissingIdentity() {
+        let view = CreateFundView(onCreated: { _ in })
+        XCTAssertEqual(view.blockingValidationMessages, ["Enter a platform and ticker."])
     }
 
     // MARK: - CreateFundView Stock Defaults

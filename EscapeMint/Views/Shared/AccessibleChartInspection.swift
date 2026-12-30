@@ -49,8 +49,76 @@ enum ChartScrubbing {
     }
 
     /// Returns the index of the entry whose `dateValue` is closest to `targetDate`.
-    static func nearestIndex<T: DateIdentifiable>(for targetDate: Date, in entries: [T]) -> Int? {
+    /// Uses O(log N) binary search when `searchIndex` confirms `entries` is non-decreasing
+    /// by parsed `dateValue` (preserving earlier-index tie-breaking and first-occurrence
+    /// semantics for duplicate dates); otherwise falls back to exact O(N) linear scan.
+    static func nearestIndex<T: DateIdentifiable>(
+        for targetDate: Date,
+        in entries: [T],
+        searchIndex: ChartDateSearchIndex? = nil
+    ) -> Int? {
         guard !entries.isEmpty else { return nil }
+        guard entries.count > 1 else { return 0 }
+        guard let searchIndex, searchIndex.count == entries.count, searchIndex.isParsedDateSorted else {
+            return linearNearestIndex(for: targetDate, in: entries)
+        }
+
+        let targetTime = targetDate.timeIntervalSinceReferenceDate
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if entries[mid].dateValue.timeIntervalSinceReferenceDate < targetTime {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        if low == 0 {
+            return 0
+        }
+        if low == entries.count {
+            let lastIndex = entries.count - 1
+            let lastTime = entries[lastIndex].dateValue.timeIntervalSinceReferenceDate
+            return firstIndexOfSameTimestamp(endingAt: lastIndex, timestamp: lastTime, in: entries)
+        }
+
+        let left = low - 1
+        let right = low
+        let leftTime = entries[left].dateValue.timeIntervalSinceReferenceDate
+        let rightTime = entries[right].dateValue.timeIntervalSinceReferenceDate
+
+        let leftDistance = abs(leftTime - targetTime)
+        let rightDistance = abs(rightTime - targetTime)
+        if rightDistance < leftDistance {
+            return right
+        }
+        return firstIndexOfSameTimestamp(endingAt: left, timestamp: leftTime, in: entries)
+    }
+
+    private static func firstIndexOfSameTimestamp<T: DateIdentifiable>(
+        endingAt index: Int,
+        timestamp: TimeInterval,
+        in entries: [T]
+    ) -> Int {
+        guard index > 0, entries[index - 1].dateValue.timeIntervalSinceReferenceDate == timestamp else {
+            return index
+        }
+        var low = 0
+        var high = index
+        while low < high {
+            let mid = low + (high - low) / 2
+            if entries[mid].dateValue.timeIntervalSinceReferenceDate < timestamp {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    private static func linearNearestIndex<T: DateIdentifiable>(for targetDate: Date, in entries: [T]) -> Int {
         var bestIndex = 0
         var bestDistance = abs(entries[0].dateValue.timeIntervalSince(targetDate))
         for idx in 1..<entries.count {
@@ -65,7 +133,11 @@ enum ChartScrubbing {
 
     /// Maps a normalized horizontal position `fraction` in `[0, 1]` onto the nearest
     /// entry along the temporal X-axis (falling back to index interpolation if dates match).
-    static func nearestIndex<T: DateIdentifiable>(forFraction fraction: Double, in entries: [T]) -> Int? {
+    static func nearestIndex<T: DateIdentifiable>(
+        forFraction fraction: Double,
+        in entries: [T],
+        searchIndex: ChartDateSearchIndex? = nil
+    ) -> Int? {
         guard !entries.isEmpty else { return nil }
         guard entries.count > 1 else { return 0 }
         let clamped = min(max(fraction, 0), 1)
@@ -74,7 +146,7 @@ enum ChartScrubbing {
         let span = maxTime - minTime
         if span > 0 {
             let targetDate = Date(timeIntervalSinceReferenceDate: minTime + clamped * span)
-            return nearestIndex(for: targetDate, in: entries)
+            return nearestIndex(for: targetDate, in: entries, searchIndex: searchIndex)
         }
         return min(entries.count - 1, max(0, Int((clamped * Double(entries.count - 1)).rounded())))
     }
@@ -217,6 +289,55 @@ struct ChartReadoutBanner: View {
     }
 }
 
+// MARK: - Linked Cursor Rule Overlay
+
+/// Leaf overlay that owns observing `ChartCursor` and rendering `ChartHoverLine`.
+/// Keeping `cursor?.matchingIndex(in:)` inside this leaf view prevents linked hover
+/// updates from invalidating `AccessibleChartInspectionModifier.body` or sibling chart content.
+struct ChartLinkedRuleOverlay<T: DateIdentifiable>: View {
+    let entries: [T]
+    let activeIndex: Int?
+    let cursor: ChartCursor?
+    let searchIndex: ChartDateSearchIndex?
+    let frame: CGRect
+    let xPosition: (T, Int) -> CGFloat
+    let clampToFrame: Bool
+
+    init(
+        entries: [T],
+        activeIndex: Int?,
+        cursor: ChartCursor?,
+        searchIndex: ChartDateSearchIndex? = nil,
+        frame: CGRect,
+        xPosition: @escaping (T, Int) -> CGFloat,
+        clampToFrame: Bool
+    ) {
+        self.entries = entries
+        self.activeIndex = activeIndex
+        self.cursor = cursor
+        self.searchIndex = searchIndex
+        self.frame = frame
+        self.xPosition = xPosition
+        self.clampToFrame = clampToFrame
+    }
+
+    var ruleIndex: Int? {
+        activeIndex ?? cursor?.matchingIndex(in: entries, searchIndex: searchIndex)
+    }
+
+    var body: some View {
+        if let idx = ruleIndex, idx >= 0, idx < entries.count {
+            let rawX = xPosition(entries[idx], idx)
+            let xPos = clampToFrame ? min(max(rawX, frame.minX), frame.maxX) : rawX
+            ChartHoverLine(xPos: xPos, yStart: frame.minY, yEnd: frame.maxY)
+                .stroke(
+                    Color.chartReferenceLine,
+                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                )
+        }
+    }
+}
+
 // MARK: - Accessible Chart Inspection Modifier
 
 /// Unified interactive inspection modifier for both single `Chart` views and composite
@@ -237,6 +358,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
 
     @Environment(\.chartCursor) private var cursor
     @State private var source = UUID()
+    @State private var indexCache = ChartDateIndexCache<T>()
     @State private var hoverIndex: Int?
     @State private var selectedDate: Date?
     @State private var plotFrame: CGRect = .zero
@@ -279,10 +401,6 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     private var activeIndex: Int? {
         guard let idx = hoverIndex, idx >= 0, idx < entries.count else { return nil }
         return idx
-    }
-
-    private var ruleIndex: Int? {
-        activeIndex ?? cursor?.matchingIndex(in: entries)
     }
 
     private var resolvedAccessibilityLabel: String {
@@ -369,6 +487,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
 
     @ViewBuilder
     private func interactivePlot(_ content: Content) -> some View {
+        let searchIndex = indexCache.index(for: entries)
         if usesChartXSelection {
             content
                 .chartXSelection(value: $selectedDate)
@@ -379,22 +498,21 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                             Color.clear
                                 .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
                                 .overlay {
-                                    if let idx = ruleIndex {
-                                        let entry = entries[idx]
-                                        let rawX: CGFloat = {
+                                    ChartLinkedRuleOverlay(
+                                        entries: entries,
+                                        activeIndex: activeIndex,
+                                        cursor: cursor,
+                                        searchIndex: searchIndex,
+                                        frame: frame,
+                                        xPosition: { entry, idx in
                                             if let pos = proxy.position(forX: entry.dateValue) {
                                                 return frame.origin.x + pos
                                             }
                                             let frac = ChartScrubbing.xFraction(for: idx, in: entries)
                                             return frame.origin.x + CGFloat(frac) * frame.width
-                                        }()
-                                        let xPos = min(max(rawX, frame.minX), frame.maxX)
-                                        ChartHoverLine(xPos: xPos, yStart: frame.minY, yEnd: frame.maxY)
-                                            .stroke(
-                                                Color.chartReferenceLine,
-                                                style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                                            )
-                                    }
+                                        },
+                                        clampToFrame: true
+                                    )
                                 }
                         }
                     }
@@ -408,7 +526,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                 }
                 .onChange(of: selectedDate) { _, newDate in
                     guard let newDate else { return }
-                    if let idx = ChartScrubbing.nearestIndex(for: newDate, in: entries) {
+                    let currentSearchIndex = indexCache.index(for: entries)
+                    if let idx = ChartScrubbing.nearestIndex(for: newDate, in: entries, searchIndex: currentSearchIndex) {
                         if hoverIndex != idx {
                             hoverIndex = idx
                         }
@@ -423,15 +542,18 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                         Color.clear
                             .preference(key: ChartPlotFramePreferenceKey.self, value: frame)
                             .overlay {
-                                if let idx = ruleIndex {
-                                    let frac = ChartScrubbing.xFraction(for: idx, in: entries)
-                                    let xPos = CGFloat(frac) * geo.size.width
-                                    ChartHoverLine(xPos: xPos, yStart: 0, yEnd: geo.size.height)
-                                        .stroke(
-                                            Color.chartReferenceLine,
-                                            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                                        )
-                                }
+                                ChartLinkedRuleOverlay(
+                                    entries: entries,
+                                    activeIndex: activeIndex,
+                                    cursor: cursor,
+                                    searchIndex: searchIndex,
+                                    frame: frame,
+                                    xPosition: { _, idx in
+                                        let frac = ChartScrubbing.xFraction(for: idx, in: entries)
+                                        return CGFloat(frac) * frame.width
+                                    },
+                                    clampToFrame: false
+                                )
                             }
                     }
                     .allowsHitTesting(false)
@@ -468,7 +590,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     private func updateSelection(forX x: CGFloat, pin: Bool) {
         guard !entries.isEmpty, plotFrame.width > 0 else { return }
         let frac = Double((x - plotFrame.minX) / plotFrame.width)
-        if let idx = ChartScrubbing.nearestIndex(forFraction: frac, in: entries) {
+        let searchIndex = indexCache.index(for: entries)
+        if let idx = ChartScrubbing.nearestIndex(forFraction: frac, in: entries, searchIndex: searchIndex) {
             if hoverIndex != idx {
                 hoverIndex = idx
             }

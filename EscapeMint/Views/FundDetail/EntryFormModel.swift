@@ -539,6 +539,101 @@ final class EntryFormModel {
         )
     }
 
+    private struct DerivativesValidationContext {
+        let enforceAll: Bool
+        let amountChanged: Bool
+        let contractsChanged: Bool
+        let priceChanged: Bool
+        let feeChanged: Bool
+    }
+
+    private func derivativesValidationContext(amountOverride: String?) -> DerivativesValidationContext {
+        let rawAmtText = amountOverride ?? amount
+        if case .edit = mode, let baseline = baselineSnapshot {
+            let actionChanged = action != baseline.action
+            return DerivativesValidationContext(
+                enforceAll: actionChanged,
+                amountChanged: actionChanged || rawAmtText != baseline.amount,
+                contractsChanged: actionChanged || contracts != baseline.contracts,
+                priceChanged: actionChanged || price != baseline.price,
+                feeChanged: actionChanged || fee != baseline.fee
+            )
+        }
+        return DerivativesValidationContext(
+            enforceAll: true,
+            amountChanged: true,
+            contractsChanged: true,
+            priceChanged: true,
+            feeChanged: true
+        )
+    }
+
+    /// Per-field inline validation error for derivatives `Contracts` (`nil` when blank or valid).
+    var derivativesContractsValidationError: String? {
+        guard isDerivatives, isDerivativesTradeAction else { return nil }
+        let context = derivativesValidationContext(amountOverride: nil)
+        guard context.enforceAll || context.contractsChanged else { return nil }
+        let trimmed = contracts.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard isValidFormulaInput(trimmed) else { return "Check number" }
+        return parseFormulaValue(trimmed) > 0 ? nil : "Must be greater than 0"
+    }
+
+    /// Per-field inline validation error for derivatives `Price ($)` (`nil` when blank or valid).
+    var derivativesPriceValidationError: String? {
+        guard isDerivatives, isDerivativesTradeAction else { return nil }
+        let context = derivativesValidationContext(amountOverride: nil)
+        guard context.enforceAll || context.priceChanged else { return nil }
+        let trimmed = price.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard isValidFormulaInput(trimmed) else { return "Check number" }
+        return parseFormulaValue(trimmed) > 0 ? nil : "Must be greater than 0"
+    }
+
+    /// Per-field inline validation error for derivatives `Amount ($)` (`nil` when blank or valid).
+    var derivativesAmountValidationError: String? {
+        guard isDerivatives else { return nil }
+        let context = derivativesValidationContext(amountOverride: nil)
+        guard context.enforceAll || context.amountChanged else { return nil }
+        let trimmed = amount.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard isValidFormulaInput(trimmed) else { return "Check number" }
+        switch action {
+        case .BUY, .SELL, .DEPOSIT, .WITHDRAW, .FEE:
+            return roundCurrency(parseFormulaValue(trimmed)) > 0 ? nil : "Must be greater than 0"
+        case .FUNDING, .INTEREST, .REBATE:
+            return roundCurrency(parseFormulaValue(trimmed)) != 0 ? nil : "Must be non-zero"
+        default:
+            return nil
+        }
+    }
+
+    /// Per-field inline validation error for derivatives `Fee ($)` (`nil` when blank or valid).
+    var derivativesFeeValidationError: String? {
+        guard isDerivatives, isDerivativesTradeAction else { return nil }
+        let context = derivativesValidationContext(amountOverride: nil)
+        guard context.enforceAll || context.feeChanged else { return nil }
+        let trimmed = fee.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard isValidFormulaInput(trimmed) else { return "Check number" }
+        return roundCurrency(parseFormulaValue(trimmed)) >= 0 ? nil : "Cannot be negative"
+    }
+
+    /// True when any derivatives `NumericFieldRow` is already surfacing a per-field error.
+    var hasDerivativesFieldValidationError: Bool {
+        derivativesContractsValidationError != nil
+            || derivativesPriceValidationError != nil
+            || derivativesAmountValidationError != nil
+            || derivativesFeeValidationError != nil
+    }
+
+    /// Sheet-level derivatives validation announcement. Returns `nil` when a per-field
+    /// `NumericFieldRow` is already announcing its specific error so VoiceOver never speaks twice.
+    var derivativesSheetValidationError: String? {
+        guard !hasDerivativesFieldValidationError else { return nil }
+        return derivativesValidationError
+    }
+
     /// Action-specific validation error for derivatives entries (`nil` when required fields are valid).
     var derivativesValidationError: String? {
         derivativesValidationError(amountOverride: nil)
@@ -548,46 +643,28 @@ final class EntryFormModel {
         guard isDerivatives else { return nil }
         let rawAmtText = amountOverride ?? amount
         let amtText = rawAmtText.trimmingCharacters(in: .whitespaces)
-        let enforceAll: Bool
-        let amountChanged: Bool
-        let contractsChanged: Bool
-        let priceChanged: Bool
-        let feeChanged: Bool
-        if case .edit = mode, let baseline = baselineSnapshot {
-            let actionChanged = action != baseline.action
-            enforceAll = actionChanged
-            amountChanged = actionChanged || rawAmtText != baseline.amount
-            contractsChanged = actionChanged || contracts != baseline.contracts
-            priceChanged = actionChanged || price != baseline.price
-            feeChanged = actionChanged || fee != baseline.fee
-        } else {
-            enforceAll = true
-            amountChanged = true
-            contractsChanged = true
-            priceChanged = true
-            feeChanged = true
-        }
+        let context = derivativesValidationContext(amountOverride: amountOverride)
 
         switch action {
         case .BUY, .SELL:
-            if enforceAll || contractsChanged {
+            if context.enforceAll || context.contractsChanged {
                 let contractsTrimmed = contracts.trimmingCharacters(in: .whitespaces)
                 if contractsTrimmed.isEmpty || !isValidFormulaInput(contractsTrimmed) || parseFormulaValue(contractsTrimmed) <= 0 {
                     return "Enter positive contracts, price, and amount to save."
                 }
             }
-            if enforceAll || priceChanged {
+            if context.enforceAll || context.priceChanged {
                 let priceTrimmed = price.trimmingCharacters(in: .whitespaces)
                 if priceTrimmed.isEmpty || !isValidFormulaInput(priceTrimmed) || parseFormulaValue(priceTrimmed) <= 0 {
                     return "Enter positive contracts, price, and amount to save."
                 }
             }
-            if enforceAll || amountChanged {
+            if context.enforceAll || context.amountChanged {
                 if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) <= 0 {
                     return "Enter positive contracts, price, and amount to save."
                 }
             }
-            if enforceAll || feeChanged {
+            if context.enforceAll || context.feeChanged {
                 let feeTrimmed = fee.trimmingCharacters(in: .whitespaces)
                 if !feeTrimmed.isEmpty && (!isValidFormulaInput(feeTrimmed) || roundCurrency(parseFormulaValue(feeTrimmed)) < 0) {
                     return "Fee cannot be negative."
@@ -595,14 +672,14 @@ final class EntryFormModel {
             }
             return nil
         case .DEPOSIT, .WITHDRAW, .FEE:
-            if enforceAll || amountChanged {
+            if context.enforceAll || context.amountChanged {
                 if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) <= 0 {
                     return "Enter a positive amount to save."
                 }
             }
             return nil
         case .FUNDING, .INTEREST, .REBATE:
-            if enforceAll || amountChanged {
+            if context.enforceAll || context.amountChanged {
                 if amtText.isEmpty || !isValidFormulaInput(amtText) || roundCurrency(parseFormulaValue(amtText)) == 0 {
                     return "Enter a non-zero amount (positive = received, negative = paid)."
                 }
@@ -615,6 +692,51 @@ final class EntryFormModel {
 
     var canSave: Bool {
         numbersAreValid && !withdrawalIsTooLarge && derivativesValidationError == nil
+    }
+
+    /// Explains why the Save action is currently disabled (`nil` when `canSave` is `true`).
+    var saveDisabledReason: String? {
+        if withdrawalIsTooLarge {
+            return cashWithdrawalTooLargeMessage
+        }
+        if let derivativesValidationError {
+            return derivativesValidationError
+        }
+        if let equityValidationError {
+            let label = isCash ? "Cash balance" : "Equity"
+            return "\(label): \(equityValidationError)."
+        }
+        if let tradeAmountValidationError {
+            return "Amount: \(tradeAmountValidationError)."
+        }
+        if let equityAfterValidationError {
+            return "Equity after: \(equityAfterValidationError)."
+        }
+        if let collapsedOptionalValidationMessage {
+            return collapsedOptionalValidationMessage
+        }
+        if !numbersAreValid {
+            return "Fix invalid numeric fields to save."
+        }
+        return nil
+    }
+
+    /// Explains why the Guided wizard's Next button is disabled on Steps 1 and 2.
+    var guidedNextDisabledReason: String? {
+        switch step {
+        case 1:
+            if let step1ValidationError { return step1ValidationError }
+            if !currentStepNumbersValid { return "Enter a valid number to continue." }
+            return nil
+        case 2:
+            if withdrawalIsTooLarge { return cashWithdrawalTooLargeMessage }
+            if let step2AmountValidationError { return step2AmountValidationError }
+            if let tradeAmountValidationError { return "Amount: \(tradeAmountValidationError)." }
+            if !currentStepNumbersValid { return "Enter valid numeric values to continue." }
+            return nil
+        default:
+            return nil
+        }
     }
 
     var step1ValidationError: String? {

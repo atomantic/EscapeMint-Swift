@@ -1,6 +1,8 @@
+import LocalAuthentication
 import SwiftUI
 import XCTest
 import UniformTypeIdentifiers
+import os
 @testable import EscapeMint
 
 private actor MockImportRecorder {
@@ -1862,6 +1864,382 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertNil(coordinator.activeShareItem)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportRunsLiveWriteAndCleanupOffMainThread() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-live-offmain-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-live.json", directoryHint: .notDirectory)
+        let payload = Data("{\"funds\":[\"offmain\"]}".utf8)
+        try payload.write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "destination-live.json", directoryHint: .notDirectory)
+
+        let writeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeCompleted = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .makeLive(
+                exportToBackupJSON: { tempBackupURL },
+                writeFile: { source, dest in
+                    let isOffMain = !Thread.isMainThread
+                    writeOffMain.withLock { $0 = isOffMain }
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeCompleted.open() }
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportBackup()
+        await removeCompleted.wait()
+
+        XCTAssertEqual(outcome, .saved(destinationURL))
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeBackupAtomically must run off the main thread")
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
+        XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportLockDuringBackgroundWriteBlocksStaleSuccessBanner() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-lock-write-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-write.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "lock-during-write.json", directoryHint: .notDirectory)
+
+        let writeStarted = ImportGate()
+        let writeRelease = ImportGate()
+        let state = ExportTestState()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    await writeStarted.open()
+                    await writeRelease.wait()
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { state.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await writeStarted.wait()
+        // Lock and unlock while the background destination write is still in flight.
+        state.isUnlocked = false
+        coordinator.setPresentationSuppressed(true)
+        state.isUnlocked = true
+        coordinator.setPresentationSuppressed(false)
+        await writeRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "locked export must not publish sensitive backup file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportCancellationDuringBackgroundWritePreventsDestinationWriteAndCleansUp() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-cancel-write-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-cancel-write.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[\"secret\"]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "cancel-during-write.json", directoryHint: .notDirectory)
+
+        let writeStarted = ImportGate()
+        let writeRelease = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { source, dest in
+                    await writeStarted.open()
+                    await writeRelease.wait()
+                    try SettingsView.writeBackupAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task {
+            try await coordinator.exportBackup()
+        }
+
+        await writeStarted.wait()
+        exportTask.cancel()
+        await writeRelease.open()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "cancelled export must not publish sensitive backup file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testBackupExportMissingStagedFileThrowsFailureAndDoesNotClaimSaved() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-missing-stage-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-missing-stage.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[\"real\"]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "missing-stage-dest.json", directoryHint: .notDirectory)
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { _, _ in
+                    // Intentionally produce no staged file to verify commit fails loudly.
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        do {
+            let outcome = try await coordinator.exportBackup()
+            XCTFail("Expected missing staged file to throw failure, got \(outcome)")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        } catch {
+            XCTFail("Expected CocoaError.fileReadNoSuchFile, got \(error)")
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "missing stage must not create destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
+    func testPendingShareFileLiveCleanupRunsOffMainThread() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-share-live-offmain-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let ownedBackupURL = tempDir.appending(path: "escapemint-backup-share-live.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[]}".utf8).write(to: ownedBackupURL)
+
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeCompleted = ImportGate()
+
+        let coordinator = BackupExportCoordinator(
+            operations: .makeLive(
+                exportToBackupJSON: { ownedBackupURL },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeCompleted.open() }
+                }
+            ),
+            isUnlocked: { true }
+        )
+
+        let prepared = try await coordinator.prepareShareBackup()
+        XCTAssertNotNil(prepared)
+        coordinator.invalidateActiveExport()
+        await removeCompleted.wait()
+
+        XCTAssertNil(coordinator.activeShareItem)
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "PendingShareFileBox live cleanup must run off the main thread")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownedBackupURL.path(percentEncoded: false)))
+    }
+
+    @MainActor
+    private final class ExportAuthContext: AuthenticationContext {
+        var biometryType: LABiometryType { .none }
+        func canEvaluateBiometrics() -> Bool { false }
+        func evaluatePolicy(_ policy: LAPolicy, localizedReason: String) async throws {}
+        func invalidate() {}
+    }
+
+    @MainActor
+    private final class ExportAuthContextFactory: AuthenticationContextFactory {
+        func makeContext() -> any AuthenticationContext {
+            ExportAuthContext()
+        }
+    }
+
+    func testFileExportAuthLockFlipAtFinalCommitPreventsDestinationPublish() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-final-commit-lock-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-final-lock.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[\"secret\"]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "final-commit-lock.json", directoryHint: .notDirectory)
+
+        let auth = AuthManager(isEnabled: false, contextFactory: ExportAuthContextFactory())
+        XCTAssertTrue(auth.setEnabled(true))
+        XCTAssertTrue(auth.isEnabled && auth.isUnlocked)
+
+        let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let stagedFileVerified = OSAllocatedUnfairLock<Bool>(initialState: false)
+        var commitAttempted = false
+
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try await Task.detached(priority: .userInitiated) {
+                    try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+                    let exists = FileManager.default.fileExists(atPath: dest.path(percentEncoded: false))
+                    capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                    stagedFileVerified.withLock { $0 = exists }
+                }.value
+                // Flip AuthManager.lock() right after background staging finishes,
+                // immediately before final commit, WITHOUT calling setPresentationSuppressed
+                // or invalidateActiveExport (matching AuthManager.lock() before SwiftUI onChange).
+                await MainActor.run {
+                    auth.lock()
+                }
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
+            isUnlocked: { !auth.isEnabled || auth.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL },
+            replaceStagedItem: { staged, destination in
+                commitAttempted = true
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+            }
+        )
+
+        let outcome = try await coordinator.exportFile(suggestedFilename: "backup.json") {
+            tempBackupURL
+        }
+
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertTrue(
+            stagedFileVerified.withLock { $0 },
+            "background staging must complete before testing the final-commit auth lock flip"
+        )
+        XCTAssertFalse(auth.isUnlocked)
+        XCTAssertFalse(
+            coordinator.isPresentationSuppressed,
+            "AuthManager.lock() alone must block final commit before SwiftUI updates presentationSuppressed"
+        )
+        XCTAssertFalse(commitAttempted, "final atomic replace must not execute after AuthManager.lock()")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "final-commit lock flip must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+        if let stagingDir = capturedStagingDir.withLock({ $0 }) {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagingDir.path(percentEncoded: false)),
+                "staging directory must be cleaned up when final commit is blocked by lock"
+            )
+        } else {
+            XCTFail("Expected staging directory to be captured")
+        }
+    }
+
+    private nonisolated static func isCurrentThreadMain() -> Bool {
+        Thread.isMainThread
+    }
+
+    func testFileExportStagesOffMainThreadAndCommitsSynchronouslyOnMainActor() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-stage-commit-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-stage-commit.json", directoryHint: .notDirectory)
+        let payload = Data("{\"funds\":[\"synced\"]}".utf8)
+        try payload.write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "stage-commit.json", directoryHint: .notDirectory)
+
+        let writeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let removeCompleted = ImportGate()
+        var commitOnMain: Bool?
+
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try await Task.detached(priority: .userInitiated) {
+                    let isOffMain = !Self.isCurrentThreadMain()
+                    writeOffMain.withLock { $0 = isOffMain }
+                    capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                    try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+                }.value
+            },
+            removeTemporaryFile: { url in
+                Task.detached(priority: .utility) {
+                    let isOffMain = !Self.isCurrentThreadMain()
+                    removeOffMain.withLock { $0 = isOffMain }
+                    try? FileManager.default.removeItem(at: url)
+                    await removeCompleted.open()
+                }
+            },
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL },
+            replaceStagedItem: { staged, destination in
+                commitOnMain = Thread.isMainThread
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+            }
+        )
+
+        let outcome = try await coordinator.exportFile(suggestedFilename: "backup.json") {
+            tempBackupURL
+        }
+        await removeCompleted.wait()
+
+        XCTAssertEqual(outcome, .saved(destinationURL))
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "staging write must run off the main thread")
+        XCTAssertEqual(commitOnMain, true, "final atomic replace must run synchronously on MainActor")
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "temporary file cleanup must run off the main thread")
+        XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+        if let stagingDir = capturedStagingDir.withLock({ $0 }) {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagingDir.path(percentEncoded: false)),
+                "staging directory must be cleaned up after commit"
+            )
+        } else {
+            XCTFail("Expected staging directory to be captured")
+        }
     }
 
     // MARK: - Unified Folder Preflight, Partial Failures & Export Gate

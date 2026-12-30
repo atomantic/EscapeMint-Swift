@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -153,6 +154,11 @@ struct AuditTrailView: View {
                 && ticker == other.ticker
                 && dateFrom == other.dateFrom
                 && dateTo == other.dateTo
+        }
+
+        func hasSameSort(as other: FilterKey) -> Bool {
+            sortColumn == other.sortColumn
+                && sortDirection == other.sortDirection
         }
     }
 
@@ -871,7 +877,7 @@ struct AuditTrailView: View {
     ) throws -> URL {
         let csv = serializeCSV(entries)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString)-\(filename)")
+            .appending(path: "\(UUID().uuidString)-\(filename)", directoryHint: .notDirectory)
         guard let data = csv.data(using: .utf8) else {
             throw CocoaError(.fileWriteInapplicableStringEncoding)
         }
@@ -1008,6 +1014,9 @@ struct AuditTrailView: View {
         .statusAnnouncement(of: filterAnnouncementToken, debounce: .milliseconds(300)) {
             filterAnnouncementText
         }
+        .statusAnnouncement(of: isRefreshing, debounce: .milliseconds(300)) {
+            StatusAnnouncementFormatter.refreshStatus(isUpdating: isRefreshing, context: "audit trail")
+        }
         .onChange(of: searchModel.settleNonce) { _, _ in
             if reportState.isUpdating(for: computeFilterKey) {
                 recomputeNonce &+= 1
@@ -1024,14 +1033,14 @@ struct AuditTrailView: View {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: computeFilterKey),
                    let previousKey,
-                   !previousKey.hasSameFilters(as: capturedKey) {
-                    filterAnnouncementText = StatusAnnouncementFormatter.filteredCount(
-                        matching: computed.entries.count,
-                        total: store.totalAuditEntryCount,
-                        singular: "entry",
-                        plural: "entries",
-                        hasActiveFilters: hasActiveFilters
-                    )
+                   let announcement = Self.reportChangeAnnouncement(
+                       previousKey: previousKey,
+                       newKey: capturedKey,
+                       matchingCount: computed.entries.count,
+                       totalCount: store.totalAuditEntryCount,
+                       hasActiveFilters: hasActiveFilters
+                   ) {
+                    filterAnnouncementText = announcement
                     filterAnnouncementToken &+= 1
                 }
             }
@@ -1060,6 +1069,35 @@ struct AuditTrailView: View {
     }
 
     // MARK: - Inline Updating Badge
+
+    nonisolated static func reportChangeAnnouncement(
+        previousKey: FilterKey,
+        newKey: FilterKey,
+        matchingCount: Int,
+        totalCount: Int,
+        hasActiveFilters: Bool
+    ) -> String? {
+        let filtersChanged = !previousKey.hasSameFilters(as: newKey)
+        let sortChanged = !previousKey.hasSameSort(as: newKey)
+        guard filtersChanged || sortChanged else { return nil }
+        var parts: [String] = []
+        if filtersChanged {
+            parts.append(StatusAnnouncementFormatter.filteredCount(
+                matching: matchingCount,
+                total: totalCount,
+                singular: "entry",
+                plural: "entries",
+                hasActiveFilters: hasActiveFilters
+            ))
+        }
+        if sortChanged {
+            parts.append(StatusAnnouncementFormatter.sortChanged(
+                column: newKey.sortColumn.rawValue,
+                direction: newKey.sortDirection.accessibilityValue
+            ))
+        }
+        return parts.joined(separator: ". ")
+    }
 
     private func updatingBadge(isVisible: Bool) -> some View {
         HStack(spacing: 6) {
@@ -1493,7 +1531,7 @@ struct AuditTrailView: View {
                     entries: entries,
                     suggestedFilename: suggestedFilename
                 )
-                if case .saved = outcome {
+                if case .saved = outcome, !isAppLocked {
                     presentBanner("Audit trail exported", severity: .success)
                 }
                 #else
@@ -1503,7 +1541,7 @@ struct AuditTrailView: View {
                 )
                 #endif
             } catch {
-                guard !isAppLocked else { return }
+                guard !isAppLocked, !(error is CancellationError) else { return }
                 let message = "CSV export failed. \(error.localizedDescription)"
                 presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
             }
@@ -1863,22 +1901,52 @@ typealias AuditCSVShareItem = ExportShareItem
 final class AuditCSVExportCoordinator {
     struct Operations: Sendable {
         var writeTemporaryCSV: @Sendable ([AuditEntry], String) async throws -> URL
-        var writeCSVAtomically: @Sendable (URL, URL) throws -> Void
+        var writeCSVAtomically: @Sendable (URL, URL) async throws -> Void
         var removeTemporaryFile: @Sendable (URL) -> Void
 
-        static let live = Operations(
-            writeTemporaryCSV: { entries, filename in
-                try await Task.detached(priority: .userInitiated) {
-                    try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
-                }.value
+        static func makeLive(
+            writeTemporaryCSV: @escaping @Sendable ([AuditEntry], String) async throws -> URL = { entries, filename in
+                try Task.checkCancellation()
+                let writeTask = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
+                }
+                return try await withTaskCancellationHandler {
+                    try await writeTask.value
+                } onCancel: {
+                    writeTask.cancel()
+                }
             },
-            writeCSVAtomically: { sourceURL, destinationURL in
+            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try AuditTrailView.writeCSVAtomically(from: sourceURL, to: destinationURL)
             },
-            removeTemporaryFile: { url in
+            removeFile: @escaping @Sendable (URL) -> Void = { url in
                 try? FileManager.default.removeItem(at: url)
             }
-        )
+        ) -> Operations {
+            Operations(
+                writeTemporaryCSV: writeTemporaryCSV,
+                writeCSVAtomically: { sourceURL, destinationURL in
+                    try Task.checkCancellation()
+                    let writeTask = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        try writeFile(sourceURL, destinationURL)
+                    }
+                    try await withTaskCancellationHandler {
+                        try await writeTask.value
+                    } onCancel: {
+                        writeTask.cancel()
+                    }
+                },
+                removeTemporaryFile: { url in
+                    Task.detached(priority: .utility) {
+                        removeFile(url)
+                    }
+                }
+            )
+        }
+
+        static let live = makeLive()
     }
 
     typealias ExportOutcome = FileExportOutcome
@@ -1937,9 +2005,11 @@ final class AuditCSVExportCoordinator {
     }
 
     func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
+        try Task.checkCancellation()
         guard let item = try await coordinator.prepareShare(produceTemporaryFile: { [operations] in
             try await operations.writeTemporaryCSV(entries, suggestedFilename)
         }) else {
+            try Task.checkCancellation()
             return .blockedByLock
         }
         return .ready(item)

@@ -1,6 +1,51 @@
 import XCTest
 import SwiftUI
+import Charts
+import Observation
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 @testable import EscapeMint
+
+/// Canonical fixture dates use UTC so a fixed 86,400-second stride remains one calendar day.
+private func fixtureISODateFormatter() -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter
+}
+
+private final class ScrubReadCounter {
+    var dateValueReads = 0
+}
+
+private struct CountingScrubPoint: DateIdentifiable {
+    let id: Int
+    let date: String
+    private let rawDateValue: Date
+    let counter: ScrubReadCounter
+
+    init(id: Int, date: String, dateValue: Date, counter: ScrubReadCounter) {
+        self.id = id
+        self.date = date
+        self.rawDateValue = dateValue
+        self.counter = counter
+    }
+
+    var dateValue: Date {
+        counter.dateValueReads += 1
+        return rawDateValue
+    }
+}
+
+@MainActor
+private final class InspectionEvalCounter {
+    var count = 0
+}
 
 final class ChartInspectionTests: XCTestCase {
 
@@ -352,5 +397,432 @@ final class ChartInspectionTests: XCTestCase {
             AllocationPieChart.legendRowAccessibilityLabel(for: uncategorized, total: 0),
             "Rank 2, Coinbase: \(formatCurrency(6_000)), \(formatPercent(0))"
         )
+    }
+
+    // MARK: - Binary Search Nearest Index Parity, Tie-Breaking & Regression Guards
+
+    private func referenceLinearNearestIndex<T: DateIdentifiable>(for targetDate: Date, in entries: [T]) -> Int? {
+        guard !entries.isEmpty else { return nil }
+        var bestIndex = 0
+        var bestDistance = abs(entries[0].dateValue.timeIntervalSince(targetDate))
+        for idx in 1..<entries.count {
+            let distance = abs(entries[idx].dateValue.timeIntervalSince(targetDate))
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = idx
+            }
+        }
+        return bestIndex
+    }
+
+    func testNearestIndexMatchesLinearScanAcrossEdgeCases() {
+        // Exact midpoint tie-breaking must prefer the earlier index
+        let tiePoints = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-03", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "2", date: "2025-01-05", realizedAPY: 0.3, liquidAPY: 0.3),
+        ]
+        let tieIndex = ChartDateSearchIndex(entries: tiePoints)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-02"), in: tiePoints, searchIndex: tieIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: tiePoints, searchIndex: tieIndex), 1)
+
+        // Duplicate dates: must return the first index of the winning duplicate run
+        let duplicatePoints = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-10", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "2", date: "2025-01-10", realizedAPY: 0.25, liquidAPY: 0.25),
+            APYPoint(id: "3", date: "2025-01-10", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "4", date: "2025-01-20", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "5", date: "2025-01-20", realizedAPY: 0.45, liquidAPY: 0.45),
+        ]
+        let dupIndex = ChartDateSearchIndex(entries: duplicatePoints)
+        let probeDates = [
+            "2024-12-20", "2025-01-01", "2025-01-05", "2025-01-06",
+            "2025-01-10", "2025-01-12", "2025-01-15", "2025-01-18",
+            "2025-01-20", "2025-02-01",
+        ]
+        for dateStr in probeDates {
+            let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: duplicatePoints)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: duplicatePoints),
+                expected,
+                "Unindexed duplicate-series mismatch for \(dateStr)"
+            )
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: duplicatePoints, searchIndex: dupIndex),
+                expected,
+                "Indexed duplicate-series mismatch for \(dateStr)"
+            )
+        }
+
+        // All-identical dates
+        let sameDatePoints = (0..<5).map {
+            APYPoint(id: "\($0)", date: "2025-03-01", realizedAPY: 0.1, liquidAPY: 0.1)
+        }
+        let sameIndex = ChartDateSearchIndex(entries: sameDatePoints)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-02-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-03-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-04-01"), in: sameDatePoints, searchIndex: sameIndex), 0)
+
+        // Single-element series
+        let single = [APYPoint(id: "0", date: "2025-01-10", realizedAPY: 0.1, liquidAPY: 0.1)]
+        let singleIndex = ChartDateSearchIndex(entries: single)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2024-01-01"), in: single, searchIndex: singleIndex), 0)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2026-01-01"), in: single, searchIndex: singleIndex), 0)
+
+        // Unsorted series fallback
+        let unsorted = [
+            APYPoint(id: "0", date: "2025-04-01", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "1", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "2", date: "2025-02-15", realizedAPY: 0.2, liquidAPY: 0.2),
+        ]
+        let unsortedIndex = ChartDateSearchIndex(entries: unsorted)
+        XCTAssertFalse(unsortedIndex.isParsedDateSorted)
+        for dateStr in ["2025-01-05", "2025-02-10", "2025-03-25"] {
+            let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: unsorted)
+            XCTAssertEqual(ChartScrubbing.nearestIndex(for: target, in: unsorted), expected)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: unsorted, searchIndex: unsortedIndex),
+                expected,
+                "Unsorted fallback mismatch for \(dateStr)"
+            )
+        }
+
+        // Partially unsorted series with ascending endpoints: [Jan1, Jan4, Jan2, Jan3, Jan5]
+        let partiallyUnsorted = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-03", realizedAPY: 0.3, liquidAPY: 0.3),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialIndex = ChartDateSearchIndex(entries: partiallyUnsorted)
+        XCTAssertFalse(partialIndex.isRawDateSorted)
+        XCTAssertFalse(partialIndex.isParsedDateSorted)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partiallyUnsorted), 1)
+        XCTAssertEqual(
+            ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partiallyUnsorted, searchIndex: partialIndex),
+            1
+        )
+        for dateStr in ["2024-12-31", "2025-01-01", "2025-01-02", "2025-01-03", "2025-01-04", "2025-01-05", "2025-01-06"] {
+            let target = parseISODate(dateStr)
+            let expected = referenceLinearNearestIndex(for: target, in: partiallyUnsorted)
+            XCTAssertEqual(ChartScrubbing.nearestIndex(for: target, in: partiallyUnsorted), expected)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: partiallyUnsorted, searchIndex: partialIndex),
+                expected,
+                "Partially unsorted mismatch for \(dateStr)"
+            )
+        }
+
+        // Partially unsorted with ascending endpoints and duplicate target must preserve first index
+        let partialDuplicates = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-04", realizedAPY: 0.4, liquidAPY: 0.4),
+            APYPoint(id: "2", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "3", date: "2025-01-04", realizedAPY: 0.45, liquidAPY: 0.45),
+            APYPoint(id: "4", date: "2025-01-05", realizedAPY: 0.5, liquidAPY: 0.5),
+        ]
+        let partialDupIndex = ChartDateSearchIndex(entries: partialDuplicates)
+        XCTAssertFalse(partialDupIndex.isParsedDateSorted)
+        XCTAssertEqual(ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partialDuplicates), 1)
+        XCTAssertEqual(
+            ChartScrubbing.nearestIndex(for: parseISODate("2025-01-04"), in: partialDuplicates, searchIndex: partialDupIndex),
+            1
+        )
+
+        // Lexically sorted series with malformed legacy date fallback: raw is sorted, parsed is not
+        let legacyMalformed = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.1, liquidAPY: 0.1),
+            APYPoint(id: "1", date: "2025-01-02", realizedAPY: 0.2, liquidAPY: 0.2),
+            APYPoint(id: "2", date: "legacy-bad-date", realizedAPY: 0.3, liquidAPY: 0.3),
+        ]
+        let legacyIndex = ChartDateSearchIndex(entries: legacyMalformed)
+        XCTAssertTrue(legacyIndex.isRawDateSorted)
+        XCTAssertFalse(legacyIndex.isParsedDateSorted)
+        for target in [Date.distantPast, parseISODate("2025-01-01"), parseISODate("2025-01-02"), parseISODate("2025-01-05")] {
+            let expected = referenceLinearNearestIndex(for: target, in: legacyMalformed)
+            XCTAssertEqual(
+                ChartScrubbing.nearestIndex(for: target, in: legacyMalformed, searchIndex: legacyIndex),
+                expected
+            )
+        }
+    }
+
+    @MainActor
+    func testChartDateIndexCacheReusesValidationAndInvalidatesOnSeriesChange() throws {
+        let counter = ScrubReadCounter()
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2025-01-01"))
+        var entries: [CountingScrubPoint] = (0..<5).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return CountingScrubPoint(id: idx, date: formatter.string(from: date), dateValue: date, counter: counter)
+        }
+        let cache = ChartDateIndexCache<CountingScrubPoint>()
+
+        // First lookup validates once
+        let first = cache.index(for: entries)
+        XCTAssertTrue(first.isRawDateSorted)
+        XCTAssertTrue(first.isParsedDateSorted)
+        XCTAssertGreaterThan(counter.dateValueReads, 0)
+
+        // Repeated lookups on the same array perform zero additional element reads
+        counter.dateValueReads = 0
+        let second = cache.index(for: entries)
+        let third = cache.index(for: entries)
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(third, first)
+        XCTAssertEqual(counter.dateValueReads, 0)
+
+        // Mutating an element (CoW copy, same count) into [Jan1, Jan4, Jan2, Jan3, Jan5] invalidates the cache
+        entries = [entries[0], entries[3], entries[1], entries[2], entries[4]]
+        counter.dateValueReads = 0
+        let mutated = cache.index(for: entries)
+        XCTAssertFalse(mutated.isRawDateSorted)
+        XCTAssertFalse(mutated.isParsedDateSorted)
+        XCTAssertGreaterThan(counter.dateValueReads, 0)
+    }
+
+    func testNearestIndexUsesLogarithmicLookups() throws {
+        let counter = ScrubReadCounter()
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2020-01-01"))
+        let count = 2_048
+        let entries: [CountingScrubPoint] = (0..<count).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return CountingScrubPoint(id: idx, date: formatter.string(from: date), dateValue: date, counter: counter)
+        }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
+        XCTAssertTrue(searchIndex.isRawDateSorted)
+        XCTAssertTrue(searchIndex.isParsedDateSorted)
+
+        let probeOffsets = [0.0, 0.5, 512.25, 1024.0, 1024.5, Double(count - 2) + 0.75, Double(count - 1)]
+        for offsetDays in probeOffsets {
+            let target = start.addingTimeInterval(offsetDays * 86_400)
+            counter.dateValueReads = 0
+            let result = ChartScrubbing.nearestIndex(for: target, in: entries, searchIndex: searchIndex)
+            let reads = counter.dateValueReads
+            let expected = referenceLinearNearestIndex(for: target, in: entries)
+            XCTAssertEqual(result, expected, "Parity mismatch at offset \(offsetDays)")
+            XCTAssertLessThan(
+                reads,
+                50,
+                "Expected O(log N) lookup at offset \(offsetDays) in \(count) entries, got \(reads) reads"
+            )
+        }
+    }
+
+    func testNearestIndexScrubBenchmark() throws {
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2015-01-01"))
+        let count = 4_096
+        let entries: [APYPoint] = (0..<count).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return APYPoint(id: "\(idx)", date: formatter.string(from: date), parsedDate: date, realizedAPY: 0.1, liquidAPY: 0.12)
+        }
+        let searchIndex = ChartDateSearchIndex(entries: entries)
+        let queries: [Date] = stride(from: 0, to: count, by: 2).map { idx in
+            start.addingTimeInterval((Double(idx) + 0.4) * 86_400)
+        }
+        let clock = ContinuousClock()
+
+        var linearSum = 0
+        let linearDuration = clock.measure {
+            for query in queries {
+                if let idx = referenceLinearNearestIndex(for: query, in: entries) {
+                    linearSum += idx
+                }
+            }
+        }
+
+        var binarySum = 0
+        let binaryDuration = clock.measure {
+            for query in queries {
+                if let idx = ChartScrubbing.nearestIndex(for: query, in: entries, searchIndex: searchIndex) {
+                    binarySum += idx
+                }
+            }
+        }
+
+        XCTAssertEqual(binarySum, linearSum)
+        XCTAssertLessThan(binaryDuration, linearDuration)
+    }
+
+    // MARK: - Linked Cursor Isolation
+
+    @MainActor
+    func testLinkedRuleOverlayIsolatesCursorObservation() {
+        let points = [
+            APYPoint(id: "0", date: "2025-01-01", realizedAPY: 0.10, liquidAPY: 0.12),
+            APYPoint(id: "1", date: "2025-01-02", realizedAPY: 0.15, liquidAPY: 0.18),
+            APYPoint(id: "2", date: "2025-01-03", realizedAPY: 0.20, liquidAPY: 0.22),
+        ]
+        let cursor = ChartCursor()
+        let otherChart = UUID()
+
+        // Sibling overlay (activeIndex == nil) must observe cursor.date so its rule line moves
+        let siblingOverlay = ChartLinkedRuleOverlay(
+            entries: points,
+            activeIndex: nil,
+            cursor: cursor,
+            frame: CGRect(x: 0, y: 0, width: 200, height: 100),
+            xPosition: { _, idx in CGFloat(idx) * 100 },
+            clampToFrame: true
+        )
+        let siblingNotifications = InspectionEvalCounter()
+        withObservationTracking {
+            XCTAssertNil(siblingOverlay.ruleIndex)
+        } onChange: {
+            MainActor.assumeIsolated {
+                siblingNotifications.count += 1
+            }
+        }
+        cursor.update("2025-01-02", from: otherChart)
+        XCTAssertEqual(siblingNotifications.count, 1)
+        XCTAssertEqual(siblingOverlay.ruleIndex, 1)
+
+        // Actively hovered overlay (activeIndex != nil) short-circuits without observing cursor.date
+        let activeOverlay = ChartLinkedRuleOverlay(
+            entries: points,
+            activeIndex: 0,
+            cursor: cursor,
+            frame: CGRect(x: 0, y: 0, width: 200, height: 100),
+            xPosition: { _, idx in CGFloat(idx) * 100 },
+            clampToFrame: true
+        )
+        let activeNotifications = InspectionEvalCounter()
+        withObservationTracking {
+            XCTAssertEqual(activeOverlay.ruleIndex, 0)
+        } onChange: {
+            MainActor.assumeIsolated {
+                activeNotifications.count += 1
+            }
+        }
+        cursor.update("2025-01-03", from: otherChart)
+        XCTAssertEqual(activeNotifications.count, 0)
+        XCTAssertEqual(activeOverlay.ruleIndex, 0)
+    }
+
+    @MainActor
+    func testCursorUpdatesDoNotInvalidateSiblingInspectionBodyOrAccessibilityValue() throws {
+        let formatter = fixtureISODateFormatter()
+        let start = try XCTUnwrap(formatter.date(from: "2025-01-01"))
+        let points: [APYPoint] = (0..<30).map { idx in
+            let date = start.addingTimeInterval(Double(idx) * 86_400)
+            return APYPoint(
+                id: "\(idx)",
+                date: formatter.string(from: date),
+                parsedDate: date,
+                realizedAPY: 0.10 + Double(idx) * 0.005,
+                liquidAPY: 0.12 + Double(idx) * 0.005
+            )
+        }
+
+        for usesChartXSelection in [true, false] {
+            let cursor = ChartCursor()
+            let readoutCounter = InspectionEvalCounter()
+            let otherChart = UUID()
+
+            let siblingChart = Group {
+                if usesChartXSelection {
+                    Chart(points) { pt in
+                        LineMark(
+                            x: .value("Date", pt.dateValue),
+                            y: .value("APY", pt.realizedAPY)
+                        )
+                    }
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 240, height: 120)
+            .accessibleChartInspection(
+                title: "Sibling APY",
+                entries: points,
+                usesChartXSelection: usesChartXSelection
+            ) { pt in
+                readoutCounter.count += 1
+                return [
+                    ChartReadoutLine(
+                        label: "Realized",
+                        value: formatPercent(pt.realizedAPY),
+                        color: .brandMint,
+                        style: .solid
+                    )
+                ]
+            }
+            .environment(\.chartCursor, cursor)
+
+            #if os(iOS)
+            guard let windowScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first else {
+                XCTFail("Expected an active UIWindowScene in iOS Simulator")
+                return
+            }
+            let host = UIHostingController(rootView: siblingChart)
+            let window = UIWindow(windowScene: windowScene)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.layoutIfNeeded()
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.view.layoutIfNeeded()
+            }
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            #elseif os(macOS)
+            let host = NSHostingView(rootView: siblingChart)
+            host.frame = NSRect(x: 0, y: 0, width: 260, height: 160)
+            let window = NSWindow(
+                contentRect: host.frame,
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            // The Swift test owns this window; close() must not release it again.
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            for _ in 0..<5 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.layoutSubtreeIfNeeded()
+            }
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            #endif
+
+            let baselineReadoutCalls = readoutCounter.count
+            XCTAssertGreaterThan(
+                baselineReadoutCalls,
+                0,
+                "Expected initial accessibilityValue evaluation (usesChartXSelection: \(usesChartXSelection))"
+            )
+
+            // Simulate continuous linked hover across 20 dates from a sibling chart
+            for idx in 0..<20 {
+                cursor.update(points[idx].date, from: otherChart)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                #if os(iOS)
+                host.view.layoutIfNeeded()
+                #elseif os(macOS)
+                host.layoutSubtreeIfNeeded()
+                #endif
+            }
+            cursor.update(nil, from: otherChart)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+
+            XCTAssertEqual(
+                readoutCounter.count,
+                baselineReadoutCalls,
+                "Linked ChartCursor updates must not re-evaluate sibling AccessibleChartInspectionModifier.body or ChartScrubbing.accessibilityValue (usesChartXSelection: \(usesChartXSelection))"
+            )
+        }
     }
 }

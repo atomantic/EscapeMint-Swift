@@ -2038,7 +2038,7 @@ private final class StageAndBlockICloudFileManager: LocalDocumentsFileManager {
         if let blockedSuffix, path.hasSuffix(blockedSuffix) { return false }
         if let suffix = swapToDirectoryOnSecondFileExistsSuffix, path.hasSuffix(suffix) {
             if observation.recordFileExistsAndShouldSwap() {
-                let url = URL(fileURLWithPath: path)
+                let url = URL(filePath: path)
                 try? super.removeItem(at: url)
                 try? super.createDirectory(at: url, withIntermediateDirectories: true)
                 return false

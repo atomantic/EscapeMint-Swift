@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import EscapeMint
 
 /// Tests for fund metrics computation: derivatives, cash funds, portfolio aggregates,
@@ -1596,16 +1597,16 @@ final class FundMetricsTests: XCTestCase {
         ]
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("audit-csv-test-\(UUID().uuidString)")
+            .appending(path: "audit-csv-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let destinationURL = tempDir.appendingPathComponent("exported.csv")
+        let destinationURL = tempDir.appending(path: "exported.csv", directoryHint: .notDirectory)
         var createdTempURL: URL?
 
         let ops = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appendingPathComponent("tmp-\(filename)")
+                let url = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
                 try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
                 return url
             },
@@ -1627,13 +1628,13 @@ final class FundMetricsTests: XCTestCase {
             suggestedFilename: "audit.csv"
         )
         XCTAssertEqual(blockedOutcome, .blockedByLock)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
 
         let liveCoordinator = AuditCSVExportCoordinator(
             operations: ops,
             isUnlocked: { true },
             presentSavePanel: { filename, _ in
-                createdTempURL = tempDir.appendingPathComponent("tmp-\(filename)")
+                createdTempURL = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
                 return destinationURL
             }
         )
@@ -1646,7 +1647,7 @@ final class FundMetricsTests: XCTestCase {
         let written = try String(contentsOf: destinationURL, encoding: .utf8)
         XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
         if let tempURL = createdTempURL {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporary CSV file must be cleaned up")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path(percentEncoded: false)), "temporary CSV file must be cleaned up")
         }
     }
 
@@ -1660,7 +1661,7 @@ final class FundMetricsTests: XCTestCase {
         ]
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("audit-csv-share-test-\(UUID().uuidString)")
+            .appending(path: "audit-csv-share-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1697,7 +1698,7 @@ final class FundMetricsTests: XCTestCase {
 
         // 1. Lock -> unlock during detached write invalidates the old share operation and cleans up its file.
         let lockUnlockGate = WriteGate()
-        let lockUnlockFile = tempDir.appendingPathComponent("lock-unlock.csv")
+        let lockUnlockFile = tempDir.appending(path: "lock-unlock.csv", directoryHint: .notDirectory)
         let lockUnlockOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, _ in
                 try AuditTrailView.serializeCSV(entries).write(to: lockUnlockFile, atomically: true, encoding: .utf8)
@@ -1728,13 +1729,13 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(lockUnlockOutcome, .blockedByLock)
         XCTAssertNil(lockUnlockCoordinator.activeShareItem)
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: lockUnlockFile.path),
+            FileManager.default.fileExists(atPath: lockUnlockFile.path(percentEncoded: false)),
             "invalidated lock->unlock share temp file must be removed"
         )
 
         // 2. View teardown (invalidateActiveExport) during detached write rejects old operation and cleans up its file.
         let teardownGate = WriteGate()
-        let teardownFile = tempDir.appendingPathComponent("teardown.csv")
+        let teardownFile = tempDir.appending(path: "teardown.csv", directoryHint: .notDirectory)
         let teardownOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, _ in
                 try AuditTrailView.serializeCSV(entries).write(to: teardownFile, atomically: true, encoding: .utf8)
@@ -1759,14 +1760,14 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(teardownOutcome, .blockedByLock)
         XCTAssertNil(teardownCoordinator.activeShareItem)
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: teardownFile.path),
+            FileManager.default.fileExists(atPath: teardownFile.path(percentEncoded: false)),
             "invalidated teardown share temp file must be removed"
         )
 
         // 3. Normal share sets activeShareItem, enforces identity-scoped cleanup, and cleans up on lock.
         let liveOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+                let url = tempDir.appending(path: "\(UUID().uuidString)-\(filename)", directoryHint: .notDirectory)
                 try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
                 return url
             },
@@ -1783,27 +1784,317 @@ final class FundMetricsTests: XCTestCase {
             return XCTFail("Expected .ready share outcome, got \(readyOutcome)")
         }
         XCTAssertEqual(shareCoordinator.activeShareItem, item1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Mismatched ID must not clear active share item or delete its file.
         shareCoordinator.clearActiveShareItem(matching: UUID())
         XCTAssertEqual(shareCoordinator.activeShareItem, item1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Matching ID clears active share item and removes the temp file.
         shareCoordinator.clearActiveShareItem(matching: item1.id)
         XCTAssertNil(shareCoordinator.activeShareItem)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Locking while a share item is presented clears it and removes the temp file.
         let readyOutcome2 = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live2.csv")
         guard case let .ready(item2) = readyOutcome2 else {
             return XCTFail("Expected .ready share outcome, got \(readyOutcome2)")
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path(percentEncoded: false)))
         shareCoordinator.setPresentationSuppressed(true)
         XCTAssertNil(shareCoordinator.activeShareItem)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path(percentEncoded: false)))
+    }
+
+    @MainActor func testAuditCSVExportRunsLiveWriteAndCleanupOffMainThread() async throws {
+        actor RemovalGate {
+            private var isOpen = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            func wait() async {
+                guard !isOpen else { return }
+                await withCheckedContinuation { waiters.append($0) }
+            }
+
+            func open() {
+                isOpen = true
+                waiters.forEach { $0.resume() }
+                waiters = []
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "off-main test"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-live-offmain-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let destinationURL = tempDir.appendingPathComponent("exported-live.csv")
+        let writeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+        let removedURL = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let removeGate = RemovalGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .makeLive(
+                writeFile: { source, dest in
+                    let isOffMain = !Thread.isMainThread
+                    writeOffMain.withLock { $0 = isOffMain }
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeFile: { url in
+                    let isOffMain = !Thread.isMainThread
+                    removeOffMain.withLock { $0 = isOffMain }
+                    removedURL.withLock { $0 = url }
+                    try? FileManager.default.removeItem(at: url)
+                    Task { await removeGate.open() }
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportCSV(
+            entries: sampleEntries,
+            suggestedFilename: "audit-live.csv"
+        )
+        await removeGate.wait()
+
+        XCTAssertEqual(outcome, .saved(destinationURL))
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeCSVAtomically must run off the main thread")
+        XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
+        let written = try String(contentsOf: destinationURL, encoding: .utf8)
+        XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
+        if let tempURL = removedURL.withLock({ $0 }) {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path))
+        } else {
+            XCTFail("Expected temporary CSV file to be removed")
+        }
+    }
+
+    @MainActor func testAuditCSVExportLockDuringBackgroundWriteBlocksStaleSuccessBanner() async throws {
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "lock during write"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-lock-write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-lock-write.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-lock-write.csv")
+        let writeGate = WriteGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    await writeGate.waitForRelease()
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task { @MainActor in
+            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "lock-write.csv")
+        }
+
+        await writeGate.waitUntilStarted()
+        coordinator.setPresentationSuppressed(true)
+        coordinator.setPresentationSuppressed(false)
+        await writeGate.release()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "locked CSV export must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportCancellationDuringBackgroundWritePreventsDestinationWriteAndCleansUp() async throws {
+        actor WriteGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func waitForRelease() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if isReleased { return }
+                await withCheckedContinuation { continuation in
+                    releaseContinuation = continuation
+                }
+            }
+
+            func waitUntilStarted() async {
+                if hasStarted { return }
+                await withCheckedContinuation { continuation in
+                    startedContinuation = continuation
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "cancel during write"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-cancel-write-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-cancel-write.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-cancel-write.csv")
+        let writeGate = WriteGate()
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    await writeGate.waitForRelease()
+                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let exportTask = Task { @MainActor in
+            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "cancel-write.csv")
+        }
+
+        await writeGate.waitUntilStarted()
+        exportTask.cancel()
+        await writeGate.release()
+
+        let outcome = try await exportTask.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "cancelled CSV export must not publish sensitive file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
+    @MainActor func testAuditCSVExportMissingStagedFileThrowsFailureAndDoesNotClaimSaved() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "missing stage"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-missing-stage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-missing-stage.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-missing-stage.csv")
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { _, _ in
+                    // Intentionally produce no staged file to verify commit fails loudly.
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        do {
+            let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "missing-stage.csv")
+            XCTFail("Expected missing staged file to throw failure, got \(outcome)")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        } catch {
+            XCTFail("Expected CocoaError.fileReadNoSuchFile, got \(error)")
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "missing stage must not create destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
     }
 
     @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
@@ -1861,6 +2152,83 @@ final class FundMetricsTests: XCTestCase {
             FileManager.default.fileExists(atPath: unrelatedCSVURL.path),
             "deinit must preserve unrelated temporary files"
         )
+    }
+
+    @MainActor func testAuditCSVExportLockFlipAtFinalCommitWithoutSuppressionPreventsDestinationPublish() async throws {
+        @MainActor
+        final class UnlockedState {
+            var isUnlocked = true
+        }
+
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "final commit lock flip"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-final-commit-lock-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-final-lock.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-final-lock.csv")
+        let unlockedState = UnlockedState()
+        let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let stagedFileVerified = OSAllocatedUnfairLock<Bool>(initialState: false)
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { source, dest in
+                    try await Task.detached(priority: .userInitiated) {
+                        try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+                        let exists = FileManager.default.fileExists(atPath: dest.path)
+                        capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                        stagedFileVerified.withLock { $0 = exists }
+                    }.value
+                    // Flip isUnlocked=false right after staging finishes, immediately before
+                    // final commit, without calling setPresentationSuppressed or invalidateActiveExport.
+                    await MainActor.run {
+                        unlockedState.isUnlocked = false
+                    }
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { unlockedState.isUnlocked },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "final-lock.csv")
+        XCTAssertEqual(outcome, .blockedByLock)
+        XCTAssertTrue(
+            stagedFileVerified.withLock { $0 },
+            "background staging must complete before testing the final-commit lock flip"
+        )
+        XCTAssertFalse(
+            coordinator.isPresentationSuppressed,
+            "isUnlocked flip alone must block final commit before SwiftUI updates presentationSuppressed"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "final-commit lock flip must not publish sensitive CSV file at destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+        if let stagingDir = capturedStagingDir.withLock({ $0 }) {
+            XCTAssertFalse(
+                FileManager.default.fileExists(atPath: stagingDir.path),
+                "staging directory must be cleaned up when final commit is blocked by lock"
+            )
+        } else {
+            XCTFail("Expected staging directory to be captured")
+        }
     }
 
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
@@ -2359,5 +2727,309 @@ final class FundMetricsTests: XCTestCase {
             XCTAssertLessThan(eszettIdx, ssSameDayIdx, "ßeta/SSeta same-day tie must break by id ascending")
             XCTAssertLessThan(ssSameDayIdx, ssOlderIdx, "ßeta/SSeta must tiebreak by date descending")
         }
+    }
+
+    // MARK: - Single-Pass Fund Metrics Parity & Benchmark
+
+    @discardableResult
+    private func assertSinglePassParity(
+        config: FundConfig,
+        entries: [FundEntry],
+        asOfDate: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) -> (state: FundState, recommendation: Recommendation?) {
+        let fund = FundData(platform: "test", ticker: "PARITY", config: config, entries: entries)
+        let state = computeFundMetricsForFund(fund, asOfDate: asOfDate).state
+
+        let trades = entriesToTrades(entries)
+        let cashflows = entriesToCashFlows(entries)
+        let dividends = entriesToDividends(entries)
+        let expenses = entriesToExpenses(entries)
+
+        let expectedTarget = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
+        let expectedCash = computeCashAvailable(
+            config: config,
+            trades: trades,
+            cashflows: cashflows,
+            dividends: dividends,
+            expenses: expenses,
+            asOfDate: asOfDate
+        )
+
+        XCTAssertEqual(state.expectedTargetUsd, expectedTarget, "expectedTarget exact parity mismatch", file: file, line: line)
+        XCTAssertEqual(state.cashAvailableUsd, expectedCash, "cashAvailable exact parity mismatch", file: file, line: line)
+
+        var legacyState = FundState(
+            cashAvailableUsd: expectedCash,
+            expectedTargetUsd: expectedTarget,
+            startInputUsd: state.startInputUsd,
+            cashInterestUsd: state.cashInterestUsd,
+            realizedGainsUsd: state.realizedGainsUsd
+        )
+        legacyState.setActualValue(state.actualValueUsd)
+
+        let singlePassRec = computeRecommendation(config: config, state: state)
+        let legacyRec = computeRecommendation(config: config, state: legacyState)
+        XCTAssertEqual(singlePassRec?.action, legacyRec?.action, "recommendation action parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.amount, legacyRec?.amount, "recommendation amount parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.reasoning, legacyRec?.reasoning, "recommendation reasoning parity mismatch", file: file, line: line)
+        XCTAssertEqual(singlePassRec?.routeTicker, legacyRec?.routeTicker, "recommendation routeTicker parity mismatch", file: file, line: line)
+
+        return (state, singlePassRec)
+    }
+
+    func testSinglePassParityStrictMinProfitThreshold() {
+        // Strict `>` boundary: target APY 1%, BUY $100 (2021-01-01), BUY $2,000 (2022-01-01),
+        // HOLD value $2,222.01 (2023-01-01), min_profit $100.
+        // Per-trade asOf arithmetic gives expectedTarget == 2122.01 exactly => targetDiff == 100.0
+        // (not > 100.0), so recommendation must NOT be SELL.
+        var config = makeConfig(targetApy: 0.01, cashApy: 0, manageCash: true, accumulate: false)
+        config.min_profit_usd = 100
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2222.01, action: .HOLD),
+        ]
+
+        let result = assertSinglePassParity(config: config, entries: entries, asOfDate: "2023-01-01")
+        XCTAssertEqual(result.state.expectedTargetUsd, 2122.01)
+        XCTAssertEqual(result.state.targetDiffUsd, 100.0)
+        XCTAssertEqual(result.recommendation?.action, .HOLD)
+
+        // Also verify with spendable cash present: must recommend BUY, never SELL.
+        let entriesWithCash = [
+            FundEntry(date: "2021-01-01", value: 0, action: .DEPOSIT, amount: 2500),
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2222.01, action: .HOLD),
+        ]
+        let resultWithCash = assertSinglePassParity(config: config, entries: entriesWithCash, asOfDate: "2023-01-01")
+        XCTAssertEqual(resultWithCash.recommendation?.action, .BUY)
+    }
+
+    func testSinglePassParityNegative100PercentTargetApy() {
+        // target_apy == -1.0 (-100%) is accepted by the fund form.
+        // Per-trade asOf arithmetic yields finite 0.0 (tradeDays > 0) and trade.amountUsd (tradeDays == 0),
+        // never infinity * 0 == NaN.
+        var config = makeConfig(targetApy: -1.0, cashApy: 0, manageCash: true, accumulate: false)
+        config.min_profit_usd = 100
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2021-01-01", value: 100, action: .BUY, amount: 100),
+            FundEntry(date: "2022-01-01", value: 2100, action: .BUY, amount: 2000),
+            FundEntry(date: "2023-01-01", value: 2250, action: .HOLD),
+        ]
+
+        let afterResult = assertSinglePassParity(config: config, entries: entries, asOfDate: "2023-01-01")
+        XCTAssertTrue(afterResult.state.expectedTargetUsd.isFinite)
+        XCTAssertEqual(afterResult.state.expectedTargetUsd, 0.0)
+        XCTAssertEqual(afterResult.recommendation?.action, .SELL)
+
+        // Same-day asOfDate (tradeDays == 0 for the second BUY): pow(0, 0) == 1.0 => expectedTarget == 2000.0
+        let sameDayResult = assertSinglePassParity(config: config, entries: entries, asOfDate: "2022-01-01")
+        XCTAssertTrue(sameDayResult.state.expectedTargetUsd.isFinite)
+        XCTAssertEqual(sameDayResult.state.expectedTargetUsd, 2000.0)
+    }
+
+    func testSinglePassParityInterleavedCashOrderingThreshold() {
+        // Interleaved deposits ($1, $0.01, $0.01) and BUYs ($1, $0.01) at cash_apy 0.
+        // Category-ordered cash summation (all trades then all cashflows) yields 0.009999999999999992 (< 0.01),
+        // so recommendation must be HOLD (matching legacy computeCashAvailable), not BUY.
+        var config = makeConfig(targetApy: 0, cashApy: 0, manageCash: true, accumulate: false)
+        config.input_min_usd = 100
+
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 1.0),
+            FundEntry(date: "2024-01-01", value: 1.0, action: .BUY, amount: 1.0),
+            FundEntry(date: "2024-01-02", value: 1.0, action: .DEPOSIT, amount: 0.01),
+            FundEntry(date: "2024-01-02", value: 1.01, action: .BUY, amount: 0.01),
+            FundEntry(date: "2024-01-03", value: 1.01, action: .DEPOSIT, amount: 0.01),
+        ]
+
+        let result = assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-01-03")
+        XCTAssertLessThan(result.state.cashAvailableUsd, FundMath.currencyTolerance)
+        XCTAssertEqual(result.recommendation?.action, .HOLD)
+    }
+
+    func testSinglePassMetricsParityNormalAndFutureDatedEntries() {
+        let config = makeConfig(targetApy: 0.12, cashApy: 0.045, manageCash: true, accumulate: false)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 5000),
+            FundEntry(date: "2024-01-15", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-02-01", value: 1050, action: .HOLD, amount: 250, dividend: 15, expense: 3),
+            FundEntry(date: "2024-03-01", value: 1200, action: .HOLD, amount: -100, dividend: 0, expense: 0),
+            FundEntry(date: "2024-04-01", value: 1300, action: .BUY, amount: 500, shares: 4),
+            FundEntry(date: "2024-05-01", value: 1950, action: .SELL, amount: 600, shares: 4),
+            FundEntry(date: "2024-06-01", value: 1400, action: .WITHDRAW, amount: 500, expense: 5),
+            // Future-dated entries past asOfDate must be ignored for expectedTarget & cashAvailable
+            FundEntry(date: "2024-09-01", value: 1600, action: .BUY, amount: 800, shares: 5, dividend: 50, expense: 10),
+            FundEntry(date: "2024-10-01", value: 2500, action: .DEPOSIT, amount: 2000),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-07-01")
+    }
+
+    func testSinglePassMetricsParityBackdatedAndUnsortedEntries() {
+        let config = makeConfig(targetApy: 0.15, cashApy: 0.05, manageCash: true, accumulate: false)
+        // Intentionally unsorted with same-date ties
+        let entries = [
+            FundEntry(date: "2024-06-01", value: 1800, action: .SELL, amount: 400, shares: 3),
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 4000),
+            FundEntry(date: "2024-03-01", value: 1100, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-01", value: 1600, action: .HOLD, amount: 200, dividend: 20),
+            FundEntry(date: "2024-02-01", value: 1050, action: .WITHDRAW, amount: 300, expense: 2),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-08-01")
+    }
+
+    func testSinglePassMetricsParityFullLiquidationAndReentry() {
+        let config = makeConfig(targetApy: 0.20, cashApy: 0.04, manageCash: true, accumulate: false)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 3000),
+            FundEntry(date: "2024-01-02", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-01", value: 1200, action: .SELL, amount: 1200, shares: 10), // Full share+value exit
+            FundEntry(date: "2024-04-01", value: 0, action: .BUY, amount: 1500, shares: 15),
+            FundEntry(date: "2024-06-01", value: 1800, action: .SELL, amount: 600, shares: 5), // Partial exit
+            FundEntry(date: "2024-08-01", value: 1300, action: .SELL, amount: 1300), // Value-based full exit
+            FundEntry(date: "2024-09-01", value: 0, action: .BUY, amount: 800, shares: 8),
+        ]
+
+        assertSinglePassParity(config: config, entries: entries, asOfDate: "2024-12-01")
+    }
+
+    func testSinglePassMetricsParityAccumulateModeAndConfigFlags() {
+        var accumulateConfig = makeConfig(targetApy: 0.10, cashApy: 0.03, manageCash: true, accumulate: true)
+        let entries = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 5000),
+            FundEntry(date: "2024-01-10", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-03-10", value: 1400, action: .SELL, amount: 300, shares: 2, dividend: 40, expense: 12),
+            FundEntry(date: "2024-05-10", value: 1300, action: .BUY, amount: 500, shares: 4, dividend: 25),
+            FundEntry(date: "2024-07-10", value: 2100, action: .SELL, amount: 400, shares: 2, expense: 8),
+        ]
+        assertSinglePassParity(config: accumulateConfig, entries: entries, asOfDate: "2024-10-01")
+
+        accumulateConfig.dividend_reinvest = false
+        accumulateConfig.interest_reinvest = false
+        accumulateConfig.expense_from_fund = false
+        accumulateConfig.target_apy = 0
+        assertSinglePassParity(config: accumulateConfig, entries: entries, asOfDate: "2024-10-01")
+    }
+
+    func testSinglePassMetricsParitySameDateCashInterestClamping() {
+        let config = makeConfig(targetApy: 0.10, cashApy: 0.08, manageCash: true, accumulate: false)
+
+        // Case 1: Same-day DEPOSIT before BUY — computeCashInterest processes trades before cashflows
+        // on the same date, clamping BUY to 0 before applying DEPOSIT.
+        let depositBeforeBuy = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 1000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 1100, action: .HOLD),
+        ]
+        assertSinglePassParity(config: config, entries: depositBeforeBuy, asOfDate: "2025-01-01")
+
+        // Case 2: Multiple interleaved same-day cashflows and trades with clamping
+        let complexSameDay = [
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 500),
+            FundEntry(date: "2024-01-01", value: 0, action: .WITHDRAW, amount: 900),
+            FundEntry(date: "2024-01-01", value: 0, action: .DEPOSIT, amount: 300),
+            FundEntry(date: "2024-01-01", value: 0, action: .BUY, amount: 400, shares: 4),
+            FundEntry(date: "2024-04-01", value: 450, action: .SELL, amount: 200, shares: 2),
+            FundEntry(date: "2024-04-01", value: 250, action: .WITHDRAW, amount: 600),
+            FundEntry(date: "2024-04-01", value: 250, action: .HOLD, amount: 750),
+            FundEntry(date: "2024-04-01", value: 250, action: .BUY, amount: 150, shares: 1.5),
+            FundEntry(date: "2024-10-01", value: 500, action: .DEPOSIT, amount: 1000),
+        ]
+        assertSinglePassParity(config: config, entries: complexSameDay, asOfDate: "2025-01-01")
+    }
+
+    func testSinglePassAndSortedFastPathBenchmark() {
+        let config = makeConfig(targetApy: 0.12, cashApy: 0.045, manageCash: true, accumulate: false)
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(2000)
+
+        var year = 2020
+        var month = 1
+        var day = 1
+        var value = 1000.0
+        for i in 0..<2000 {
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            if i == 0 {
+                entries.append(FundEntry(date: date, value: 0, action: .DEPOSIT, amount: 50_000))
+            } else if i % 20 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: 150, shares: 1, dividend: 5))
+                value = max(100, value - 140)
+            } else if i % 7 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .DEPOSIT, amount: 200, expense: 0.5))
+            } else {
+                entries.append(FundEntry(date: date, value: value, action: .BUY, amount: 100, shares: 1))
+                value += 101
+            }
+            day += 1
+            if day > 28 {
+                day = 1
+                month += 1
+                if month > 12 {
+                    month = 1
+                    year += 1
+                }
+            }
+        }
+
+        let asOfDate = "2027-01-01"
+        let fund = FundData(platform: "bench", ticker: "FAST", config: config, entries: entries)
+
+        // Verify parity on the full 2,000-entry synthetic history
+        assertSinglePassParity(config: config, entries: entries, asOfDate: asOfDate)
+
+        // Measure pre-sorted sortedChronologically fast path vs unsorted stable sort
+        let unsorted = Array(entries.reversed())
+        let clock = ContinuousClock()
+        let iterations = 20
+
+        let sortedFastDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = sortedChronologically(entries)
+            }
+        }
+        let unsortedSortDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = sortedChronologically(unsorted)
+            }
+        }
+
+        // Measure single-pass computeFundMetricsForFund vs standalone multi-pass helpers
+        let singlePassDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = computeFundMetricsForFund(fund, asOfDate: asOfDate)
+            }
+        }
+        let multiPassHelpersDuration = clock.measure {
+            for _ in 0..<iterations {
+                let trades = entriesToTrades(entries)
+                let cashflows = entriesToCashFlows(entries)
+                let dividends = entriesToDividends(entries)
+                let expenses = entriesToExpenses(entries)
+                _ = computeExpectedTarget(config: config, trades: trades, asOfDate: asOfDate)
+                _ = computeCashAvailable(
+                    config: config,
+                    trades: trades,
+                    cashflows: cashflows,
+                    dividends: dividends,
+                    expenses: expenses,
+                    asOfDate: asOfDate
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(sortedFastDuration, .zero)
+        XCTAssertGreaterThan(unsortedSortDuration, .zero)
+        XCTAssertGreaterThan(singlePassDuration, .zero)
+        XCTAssertGreaterThan(multiPassHelpersDuration, .zero)
     }
 }
