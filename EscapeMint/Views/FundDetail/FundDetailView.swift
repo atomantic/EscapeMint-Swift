@@ -68,12 +68,6 @@ struct FundDetailView: View {
         #endif
     }
 
-    nonisolated static func reopenedConfig(from config: FundConfig) -> FundConfig {
-        var updated = config
-        updated.status = .active
-        return updated
-    }
-
     nonisolated static func canReopen(isReopening: Bool, isRenaming: Bool) -> Bool {
         !isReopening && !isRenaming
     }
@@ -633,10 +627,6 @@ struct FundDetailView: View {
     private func availableColumns(for fundType: FundType?) -> [EntryTableColumn] {
         EntryColumnPreferences.availableColumns(for: fundType)
             .map { EntryTableColumn(id: $0.id, label: $0.label) }
-    }
-
-    private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
-        EntryColumnPreferences.defaultVisibleColumns(for: fundType)
     }
 
     private func saveColumnPrefs() {

@@ -216,18 +216,6 @@ final class DCANotificationSchedulingTests: XCTestCase {
                        "Disabled flag is persisted on denial")
     }
 
-    /// `requestAuthorization` throwing is treated as not-granted (the catch path), never a crash.
-    func testRequestPermissionThrowingReturnsFalse() async {
-        let center = FakeNotificationCenter()
-        center.authorizationGrant = nil // makes the fake throw
-        let manager = DCANotificationManager(center: center, isEnabled: false)
-
-        let granted = await manager.requestPermission()
-
-        XCTAssertFalse(granted, "Auth error is treated as denial")
-        XCTAssertFalse(manager.isAuthorized)
-    }
-
     func testPlatformSpecificNotificationSettingsCopy() {
         XCTAssertEqual(DCANotificationManager.settingsAppName(isMacOS: true), "System Settings")
         XCTAssertEqual(DCANotificationManager.settingsAppName(isMacOS: false), "Settings")

@@ -1024,7 +1024,9 @@ final class EntryFormModel {
         price = result.price
         if !result.value.isEmpty {
             equity = result.value
-            markEquityEdited()
+            if !isEditing {
+                markEquityEdited()
+            }
         }
     }
 

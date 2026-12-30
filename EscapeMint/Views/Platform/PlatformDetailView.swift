@@ -283,16 +283,15 @@ struct PlatformDetailView: View {
             LazyVStack(spacing: 0) {
                 Grid(horizontalSpacing: 8) {
                     GridRow {
-                        Text("Fund").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Type").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Size").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Value").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Invested").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Unrealized").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized APY").lineLimit(headerLineLimit).frame(minWidth: realizedAPYMinWidth, maxWidth: .infinity, alignment: .trailing)
-                        Text("Liquid APY").lineLimit(headerLineLimit).frame(minWidth: liquidAPYMinWidth, maxWidth: .infinity, alignment: .trailing)
-                        Text("Entries").lineLimit(headerLineLimit).frame(maxWidth: .infinity, alignment: .trailing)
+                        ForEach(Array(Self.fundTableHeaders.enumerated()), id: \.offset) { index, header in
+                            Text(header)
+                                .lineLimit(headerLineLimit)
+                                .frame(
+                                    minWidth: index == 7 ? realizedAPYMinWidth : (index == 8 ? liquidAPYMinWidth : nil),
+                                    maxWidth: .infinity,
+                                    alignment: index < 2 ? .leading : .trailing
+                                )
+                        }
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
