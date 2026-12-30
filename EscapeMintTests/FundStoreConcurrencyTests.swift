@@ -1104,4 +1104,139 @@ final class FundStoreConcurrencyTests: XCTestCase {
         let liveAfterPreCancel = await storeRef.readFundById(liveId)
         XCTAssertEqual(liveAfterPreCancel?.entries.first?.value, 123)
     }
+
+    /// Verifies a direct merge staged before `backupAndClearFunds()` — even when it only
+    /// contains a previously absent fund ID — fails commit admission after the clear so the
+    /// latest clear remains authoritative and the portfolio is never repopulated.
+    func testDirectMergeWithPreviouslyAbsentIDRefusesCommitAfterBackupAndClearFunds() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-conflict-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storeRef = store
+        let absentBackupId = "clear-absent-backup-\(UUID().uuidString.prefix(8).lowercased())"
+        let absentDirId = "clear-absent-dir-\(UUID().uuidString.prefix(8).lowercased())"
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnImportStaging(nil)
+            try? await storeRef.deleteFund(id: absentBackupId)
+            try? await storeRef.deleteFund(id: absentDirId)
+        }
+
+        // 1. Direct backup merge with a previously absent ID vs `backupAndClearFunds()`.
+        let existingId1 = try await makeFund(tag: "clear-existing-1")
+        try await storeRef.appendEntry(fundId: existingId1, entry: Self.makeEntry(1))
+
+        let backupFund = BackupFund(
+            id: absentBackupId,
+            platform: "clearabsent",
+            ticker: "backup",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.14),
+            entries: [FundEntry(date: "2025-01-01", value: 600)]
+        )
+        let backupURL = tempDir.appending(path: "absent-id-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [backupFund], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backupURL)
+
+        let backupEntered = DispatchSemaphore(value: 0)
+        let releaseBackup = DispatchSemaphore(value: 0)
+        let backupWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            backupEntered.signal()
+            let result = releaseBackup.wait(timeout: .now() + 5)
+            backupWaitResult.withLock { $0 = result }
+        }
+        defer { releaseBackup.signal() }
+
+        let backupMergeTask = Task { try await storeRef.importFromBackupJSON(backupURL) }
+        let backupWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: backupEntered.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(backupWait, .success)
+
+        let clearResult1 = try await storeRef.backupAndClearFunds()
+        XCTAssertEqual(clearResult1.count, 1)
+        XCTAssertNotNil(clearResult1.backupURL)
+        XCTAssertNil(
+            backupWaitResult.withLock { $0 },
+            "backupAndClearFunds must complete while direct backup merge is still paused off-actor"
+        )
+        releaseBackup.signal()
+
+        do {
+            _ = try await backupMergeTask.value
+            XCTFail("Expected conflict error when backupAndClearFunds ran during direct backup merge staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(backupWaitResult.withLock { $0 }, .success)
+        let remainingAfterBackup = try await storeRef.existingFundIDs()
+        XCTAssertTrue(remainingAfterBackup.isEmpty, "Cleared portfolio must remain empty after refused backup merge")
+        let absentBackupRead = await storeRef.readFundById(absentBackupId)
+        XCTAssertNil(absentBackupRead, "Previously absent backup ID must not repopulate cleared portfolio")
+
+        // 2. Direct directory merge with a previously absent ID vs `backupAndClearFunds()`.
+        let existingId2 = try await makeFund(tag: "clear-existing-2")
+        try await storeRef.appendEntry(fundId: existingId2, entry: Self.makeEntry(2))
+
+        let sourceDir = tempDir.appending(path: "absent-id-dir", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        let dirCfg = FundConfig(
+            fund_id: absentDirId,
+            platform: "clearabsent",
+            ticker: "dir",
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.16
+        )
+        try JSONEncoder.pretty.encode(dirCfg)
+            .write(to: sourceDir.appending(path: "\(absentDirId).json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-02-01", value: 700)]).utf8)
+            .write(to: sourceDir.appending(path: "\(absentDirId).tsv", directoryHint: .notDirectory))
+
+        await storeRef.resetPairCommitStats()
+        let dirEntered = DispatchSemaphore(value: 0)
+        let releaseDir = DispatchSemaphore(value: 0)
+        let dirWaitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnImportStaging {
+            dirEntered.signal()
+            let result = releaseDir.wait(timeout: .now() + 5)
+            dirWaitResult.withLock { $0 = result }
+        }
+        defer { releaseDir.signal() }
+
+        let dirMergeTask = Task { try await storeRef.importFromDirectory(sourceDir) }
+        let dirWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: dirEntered.wait(timeout: .now() + 5)) }
+        }
+        XCTAssertEqual(dirWait, .success)
+
+        let clearResult2 = try await storeRef.backupAndClearFunds()
+        XCTAssertEqual(clearResult2.count, 1)
+        XCTAssertNotNil(clearResult2.backupURL)
+        XCTAssertNil(
+            dirWaitResult.withLock { $0 },
+            "backupAndClearFunds must complete while direct directory merge is still paused off-actor"
+        )
+        releaseDir.signal()
+
+        do {
+            _ = try await dirMergeTask.value
+            XCTFail("Expected conflict error when backupAndClearFunds ran during direct directory merge staging")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        XCTAssertEqual(dirWaitResult.withLock { $0 }, .success)
+        await storeRef.setOnImportStaging(nil)
+
+        let remainingAfterDir = try await storeRef.existingFundIDs()
+        XCTAssertTrue(remainingAfterDir.isEmpty, "Cleared portfolio must remain empty after refused directory merge")
+        let absentDirRead = await storeRef.readFundById(absentDirId)
+        XCTAssertNil(absentDirRead, "Previously absent directory ID must not repopulate cleared portfolio")
+        let stats = await storeRef.pairCommitStats
+        XCTAssertEqual(stats.livePairCommits, 0)
+        XCTAssertEqual(stats.liveFileWrites, 0)
+    }
 }

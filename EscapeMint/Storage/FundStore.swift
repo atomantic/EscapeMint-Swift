@@ -801,7 +801,7 @@ actor FundStore {
 
     /// Monotonically incremented on every live portfolio mutation and storage-location switch.
     private var portfolioMutationGeneration: UInt64 = 0
-    /// Monotonically incremented on portfolio-wide mutations (full replacement or storage switch).
+    /// Monotonically incremented on portfolio-wide mutations (full replacement, full clear, or storage switch).
     private var portfolioWideMutationGeneration: UInt64 = 0
     /// Per-fund mutation generation keyed by fund ID.
     private var fundMutationGenerations: [String: UInt64] = [:]
@@ -2697,6 +2697,7 @@ actor FundStore {
             return (0, nil)
         }
         let backupURL = try saveBackup(funds, in: backupsDirectory)
+        recordPortfolioWideMutation()
 
         // The local fallback may contain changes made while offline. Preserve
         // its exact bytes outside the migration path instead of erasing them.
