@@ -123,14 +123,22 @@ struct AllocationInstrument: View {
 
 struct PortfolioHistory: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     private var descriptor: LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastTotalValue = last.totalValue
+        let lastTotalFundSize = last.totalFundSize
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Portfolio value and fund size",
-            summary: "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest value \(formatCurrency(last.totalValue)), fund size \(formatCurrency(last.totalFundSize)).",
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest value \(formatCurrency(lastTotalValue)), fund size \(formatCurrency(lastTotalFundSize))."
+            },
             points: points, minPoints: 2, date: \.parsedDate, dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value", yFormat: .currency(decimals: 2),
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Value", value: \.totalValue),
                 AccessibleSeriesSpec(name: "Fund size", value: \.totalFundSize),
@@ -347,6 +355,7 @@ struct PortfolioOverview: View {
     let metrics: [DashboardMetricDescriptor]
     let mix: PortfolioMix
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var wide = false
 
@@ -363,7 +372,7 @@ struct PortfolioOverview: View {
                     }
                 }
                 if points.count >= 2 {
-                    PortfolioHistory(points: points)
+                    PortfolioHistory(points: points, dataVersion: dataVersion)
                 }
             }
             if !mix.parts.isEmpty {

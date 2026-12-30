@@ -30,13 +30,16 @@ struct BacktestAPYEntry: DateIdentifiable, Equatable, Sendable {
 }
 
 struct BacktestPreparedData: Sendable {
+    let versionToken: String
     let sampledEntries: [BacktestResult.BacktestEntry]
     let apyEntries: [BacktestAPYEntry]
     let hasNegativeGain: Bool
     let hasNegativeAPY: Bool
+    let valueAllocationMaxY: Double
     let reversedEntries: [BacktestResult.BacktestEntry]
 
     init(entries: [BacktestResult.BacktestEntry], initialCash: Double) {
+        self.versionToken = UUID().uuidString
         let sampled: [BacktestResult.BacktestEntry] = sampleArray(entries, maxPoints: 120).map { entry in
             guard entry.parsedDate == nil else { return entry }
             var populated = entry
@@ -45,6 +48,7 @@ struct BacktestPreparedData: Sendable {
         }
         self.sampledEntries = sampled
         self.hasNegativeGain = sampled.contains { $0.liquidPnL < 0 || $0.unrealized < 0 || $0.realized < 0 }
+        self.valueAllocationMaxY = sampled.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
 
         let firstDate = sampled.first?.date ?? ""
         let apy: [BacktestAPYEntry] = sampled.map { e in
@@ -137,17 +141,24 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func valueAllocationChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard let first = entries.first, let last = entries.last else { return nil }
-            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity)), Invested \(formatCurrency(last.invested)), Cash \(formatCurrency(last.cash)), Target \(formatCurrency(last.expectedTarget))."
-            let maxY = entries.map { max($0.equity, $0.invested + $0.cash, $0.expectedTarget) }.max() ?? 1
+            let firstDate = first.date
+            let lastDate = last.date
+            let lastEquity = last.equity
+            let lastInvested = last.invested
+            let lastCash = last.cash
+            let lastTarget = last.expectedTarget
             return LazyAccessibleChartDescriptor.timeSeries(
                 title: "Value & Allocation",
-                summary: summary,
+                summary: {
+                    "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Final Value \(formatCurrency(lastEquity)), Invested \(formatCurrency(lastInvested)), Cash \(formatCurrency(lastCash)), Target \(formatCurrency(lastTarget))."
+                },
                 points: entries,
                 date: \.dateValue,
                 dateLabel: { formatTooltipDate($0.date) },
                 yAxisTitle: "Value",
                 yFormat: .currency(decimals: 2),
-                yDomain: sanitizedChartRange(0, maxY),
+                yDomain: sanitizedChartRange(0, prepared.valueAllocationMaxY),
+                dataVersion: prepared.versionToken,
                 series: [
                     AccessibleSeriesSpec(name: "Value", value: \.equity),
                     AccessibleSeriesSpec(name: "Invested", value: \.invested),
@@ -215,15 +226,22 @@ struct BacktestChartsGrid: View, SizeClassAware {
     private func capturedProfitChart(_ entries: [BacktestResult.BacktestEntry]) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard let first = entries.first, let last = entries.last else { return nil }
-            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Extracted \(formatCurrency(last.totalExtracted)), Interest \(formatCurrency(last.sumCashInterest)), Dividends \(formatCurrency(last.sumDividends))."
+            let firstDate = first.date
+            let lastDate = last.date
+            let lastExtracted = last.totalExtracted
+            let lastInterest = last.sumCashInterest
+            let lastDividends = last.sumDividends
             return LazyAccessibleChartDescriptor.timeSeries(
                 title: "Captured Profit",
-                summary: summary,
+                summary: {
+                    "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Final Extracted \(formatCurrency(lastExtracted)), Interest \(formatCurrency(lastInterest)), Dividends \(formatCurrency(lastDividends))."
+                },
                 points: entries,
                 date: \.dateValue,
                 dateLabel: { formatTooltipDate($0.date) },
                 yAxisTitle: "Captured Profit",
                 yFormat: .currency(decimals: 2),
+                dataVersion: prepared.versionToken,
                 series: [
                     AccessibleSeriesSpec(name: "Extracted", value: \.totalExtracted),
                     AccessibleSeriesSpec(name: "Interest", value: \.sumCashInterest),
@@ -321,16 +339,23 @@ struct BacktestChartsGrid: View, SizeClassAware {
     ) -> some View {
         let descriptor: LazyAccessibleChartDescriptor? = {
             guard let first = entries.first, let last = entries.last else { return nil }
-            let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Liquid\(seriesSuffix) \(formatValue(liquid(last))), Unrealized\(seriesSuffix) \(formatValue(unrealized(last))), Realized\(seriesSuffix) \(formatValue(realized(last)))."
+            let firstDate = first.date
+            let lastDate = last.date
+            let lastLiquid = liquid(last)
+            let lastUnrealized = unrealized(last)
+            let lastRealized = realized(last)
             return LazyAccessibleChartDescriptor.timeSeries(
                 title: title,
-                summary: summary,
+                summary: {
+                    "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Final Liquid\(seriesSuffix) \(formatValue(lastLiquid)), Unrealized\(seriesSuffix) \(formatValue(lastUnrealized)), Realized\(seriesSuffix) \(formatValue(lastRealized))."
+                },
                 points: entries,
                 date: \.dateValue,
                 dateLabel: { formatTooltipDate($0.date) },
                 yAxisTitle: yAxisTitle,
                 yFormat: isPercent ? .percent : .currency(decimals: 2),
                 mode: isPercent ? "percent" : "currency",
+                dataVersion: prepared.versionToken,
                 series: [
                     AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid),
                     AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized),

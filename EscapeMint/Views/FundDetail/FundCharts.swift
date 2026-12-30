@@ -114,16 +114,23 @@ struct ValueChartView: View {
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let points, let first = points.first, let last = points.last else { return nil }
         let d = config.dollarDec
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastValue = last.value
+        let lastInvested = last.invested
+        let lastTarget = last.target
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastValue, decimals: d)), Invested \(formatCurrency(lastInvested, decimals: d)), Target \(formatCurrency(lastTarget, decimals: d))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value",
             yFormat: .currency(decimals: d),
             mode: "d=\(d)",
+            dataVersion: "\(fundId)#\(version)",
             series: [
                 AccessibleSeriesSpec(name: "Value", value: \.value),
                 AccessibleSeriesSpec(name: "Invested", value: \.invested),
@@ -221,6 +228,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     let seriesSuffix: String
     let areaMode: DualSeriesAreaMode
     let fundId: String
+    var dataVersion: String? = nil
     let bounds: ChartBounds?
     let points: [Point]?
     let primary: DualSeriesSpec<Point>
@@ -250,13 +258,21 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         domain: ClosedRange<Double>,
         primary: DualSeriesSpec<Point>,
         secondary: DualSeriesSpec<Point>,
-        formatValue: @Sendable (Double) -> String
+        formatValue: @escaping @Sendable (Double) -> String,
+        dataVersion: String? = nil
     ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primary.label)\(seriesSuffix) \(formatValue(primary.value(last))), \(secondary.label)\(seriesSuffix) \(formatValue(secondary.value(last)))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let primaryLabel = primary.label
+        let secondaryLabel = secondary.label
+        let lastPrimary = primary.value(last)
+        let lastSecondary = secondary.value(last)
         return LazyAccessibleChartDescriptor.timeSeries(
             title: title,
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(primaryLabel)\(seriesSuffix) \(formatValue(lastPrimary)), \(secondaryLabel)\(seriesSuffix) \(formatValue(lastSecondary))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
@@ -264,9 +280,10 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             yFormat: yFormat,
             yDomain: domain,
             bounds: bounds,
+            dataVersion: dataVersion,
             series: [
-                AccessibleSeriesSpec(name: "\(primary.label)\(seriesSuffix)", value: primary.value),
-                AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value),
+                AccessibleSeriesSpec(name: "\(primaryLabel)\(seriesSuffix)", value: primary.value),
+                AccessibleSeriesSpec(name: "\(secondaryLabel)\(seriesSuffix)", value: secondary.value),
             ]
         )
     }
@@ -282,7 +299,8 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             domain: domain,
             primary: primary,
             secondary: secondary,
-            formatValue: formatValue
+            formatValue: formatValue,
+            dataVersion: dataVersion
         )
     }
 
@@ -400,6 +418,7 @@ private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable & Equatabl
             seriesSuffix: seriesSuffix,
             areaMode: areaMode,
             fundId: fundId,
+            dataVersion: "\(fundId)#\(version)",
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: realized),
@@ -514,17 +533,22 @@ struct CapturedProfitChartView: View {
         if hasInterest {
             specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
         }
-        let parts = specs.map { "\($0.name) \(formatCurrency($0.value(last), decimals: dd))" }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        let latestValues: [(name: String, value: Double)] = specs.map { ($0.name, $0.value(last)) }
+        let firstDate = first.date
+        let lastDate = last.date
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Captured Profit",
-            summary: summary,
+            summary: {
+                let parts = latestValues.map { "\($0.name) \(formatCurrency($0.value, decimals: dd))" }
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(parts.joined(separator: ", "))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Captured Profit",
             yFormat: .currency(decimals: dd),
             mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)",
+            dataVersion: "\(fundId)#\(version)",
             series: specs
         )
     }

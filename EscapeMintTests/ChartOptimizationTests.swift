@@ -865,6 +865,293 @@ final class ChartOptimizationTests: XCTestCase {
                       "BacktestConfigPanel must store local @State draftConfig to isolate slider drags")
     }
 
+    // MARK: - Equatable DashboardPerformanceChart & Aligned Stacked Series
+
+    @MainActor
+    func testDashboardPerformanceChartHasNoClosuresAndConformsToEquatable() {
+        let p1 = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 0, marginBorrowed: 0),
+            makePortfolioPoint(date: "2025-01-02", marginAccess: 0, marginBorrowed: 0),
+        ]
+        let p2 = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 0, marginBorrowed: 0),
+            makePortfolioPoint(date: "2025-01-03", marginAccess: 0, marginBorrowed: 0),
+        ]
+
+        let apyV1a = DashboardPerformanceChart(metric: .apy, points: p1, dataVersion: "dash:1:all")
+        let apyV1b = DashboardPerformanceChart(metric: .apy, points: p1, dataVersion: "dash:1:all")
+        let apyV2 = DashboardPerformanceChart(metric: .apy, points: p1, dataVersion: "dash:2:all")
+        let gainV1 = DashboardPerformanceChart(metric: .gain, points: p1, dataVersion: "dash:1:all")
+
+        // Verify zero stored closure properties on DashboardPerformanceChart.
+        for child in Mirror(reflecting: apyV1a).children {
+            let typeName = String(describing: type(of: child.value))
+            XCTAssertFalse(
+                typeName.contains("->"),
+                "DashboardPerformanceChart must not store closure properties; found \(child.label ?? "unknown"): \(typeName)"
+            )
+        }
+
+        // Version-keyed Equatable diffing.
+        XCTAssertEqual(apyV1a, apyV1b)
+        XCTAssertNotEqual(apyV1a, apyV2)
+        XCTAssertNotEqual(apyV1a, gainV1)
+
+        // Fallback value-based Equatable diffing when dataVersion is nil.
+        let unversioned1 = DashboardPerformanceChart(metric: .apy, points: p1)
+        let unversioned1Copy = DashboardPerformanceChart(metric: .apy, points: p1)
+        let unversioned2 = DashboardPerformanceChart(metric: .apy, points: p2)
+        XCTAssertEqual(unversioned1, unversioned1Copy)
+        XCTAssertNotEqual(unversioned1, unversioned2)
+
+        // Verify metric enum metadata & value extraction.
+        XCTAssertEqual(DashboardPerformanceMetric.apy.title, "APY")
+        XCTAssertEqual(DashboardPerformanceMetric.gain.title, "Gain ($)")
+        XCTAssertEqual(DashboardPerformanceMetric.apy.realizedValue(p1[0]), p1[0].realizedAPY, accuracy: 1e-12)
+        XCTAssertNil(DashboardPerformanceMetric.apy.unrealizedValue(p1[0]))
+        XCTAssertEqual(DashboardPerformanceMetric.apy.liquidValue(p1[0]), p1[0].liquidAPY, accuracy: 1e-12)
+        XCTAssertEqual(DashboardPerformanceMetric.gain.realizedValue(p1[0]), p1[0].realized, accuracy: 1e-12)
+        XCTAssertEqual(DashboardPerformanceMetric.gain.unrealizedValue(p1[0]) ?? 0, p1[0].unrealized, accuracy: 1e-12)
+        XCTAssertEqual(DashboardPerformanceMetric.gain.liquidValue(p1[0]), p1[0].liquid, accuracy: 1e-12)
+    }
+
+    func testAlignedFundValuesResolutionFallbackAndDescriptorParity() throws {
+        let tickers = ["VOO", "TQQQ", "CASH"]
+        let perFund1: [String: Double] = ["VOO": 5_000, "CASH": 1_200]
+        let perFund2: [String: Double] = ["VOO": 5_500, "TQQQ": 2_000, "CASH": 1_000]
+        let expected1 = [5_000.0, 0.0, 1_200.0]
+        let expected2 = [5_500.0, 2_000.0, 1_000.0]
+
+        // 1. Default empty alignedFundValues falls back to perFundValues lookup.
+        let unprecomputed = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund1,
+            sortedTickers: ["VOO", "CASH"]
+        )
+        XCTAssertTrue(unprecomputed.alignedFundValues.isEmpty)
+        XCTAssertEqual(DashboardFundSizeChart.alignedFundValues(for: unprecomputed, tickers: tickers), expected1)
+
+        // 2. Mismatched ticker order falls back cleanly instead of returning stale alignment.
+        let reorderedTickers = ["CASH", "TQQQ", "VOO"]
+        let staleAligned = computeAlignedFundValues(for: unprecomputed, tickers: reorderedTickers)
+        let mismatched = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund1,
+            sortedTickers: reorderedTickers,
+            alignedFundValues: staleAligned,
+            cumulativeFundTops: computeCumulativeFundTops(for: unprecomputed, tickers: reorderedTickers),
+            cumulativeFundTopsTickers: reorderedTickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.alignedFundValues(for: mismatched, tickers: tickers), expected1)
+
+        // 3. Exact ticker-order match reuses alignedFundValues directly.
+        let precomputed1 = makePortfolioPoint(
+            date: "2025-01-01",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund1,
+            sortedTickers: tickers,
+            alignedFundValues: expected1,
+            cumulativeFundTops: [5_000, 5_000, 6_200],
+            cumulativeFundTopsTickers: tickers
+        )
+        let precomputed2 = makePortfolioPoint(
+            date: "2025-01-02",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund2,
+            sortedTickers: tickers,
+            alignedFundValues: expected2,
+            cumulativeFundTops: [5_500, 7_500, 8_500],
+            cumulativeFundTopsTickers: tickers
+        )
+        XCTAssertEqual(DashboardFundSizeChart.alignedFundValues(for: precomputed1, tickers: tickers), expected1)
+        XCTAssertEqual(DashboardFundSizeChart.alignedFundValues(for: precomputed2, tickers: tickers), expected2)
+
+        // 4. Descriptor output is identical between precomputed aligned arrays and fallback dictionary lookups.
+        let fallback2 = makePortfolioPoint(
+            date: "2025-01-02",
+            marginAccess: 0,
+            marginBorrowed: 0,
+            perFundValues: perFund2,
+            sortedTickers: tickers
+        )
+        let precomputedDescriptor = try XCTUnwrap(
+            DashboardFundSizeChart.makeChartDescriptor(
+                points: [precomputed1, precomputed2],
+                tickers: tickers,
+                dataVersion: "dash:1:all"
+            )
+        ).makeChartDescriptor()
+        let fallbackDescriptor = try XCTUnwrap(
+            DashboardFundSizeChart.makeChartDescriptor(
+                points: [unprecomputed, fallback2],
+                tickers: tickers,
+                dataVersion: nil
+            )
+        ).makeChartDescriptor()
+
+        XCTAssertEqual(precomputedDescriptor.series.map(\.name), fallbackDescriptor.series.map(\.name))
+        XCTAssertEqual(precomputedDescriptor.yAxis?.range, fallbackDescriptor.yAxis?.range)
+        for (ps, fs) in zip(precomputedDescriptor.series, fallbackDescriptor.series) {
+            XCTAssertEqual(ps.dataPoints.map(\.label), fs.dataPoints.map(\.label))
+        }
+    }
+
+    func testAlignedFundValuesAndVersionedDescriptorOutperformDictionaryLookupsAndFingerprinting() throws {
+        let pointCount = 119
+        let fundCount = 50
+        let tickers = (0..<fundCount).map { String(format: "F%02d", $0) }
+
+        var rawPoints: [PortfolioTimeSeriesPoint] = []
+        rawPoints.reserveCapacity(pointCount)
+        for p in 0..<pointCount {
+            let month = (p / 28) % 12 + 1
+            let day = (p % 28) + 1
+            let year = 2024 + (p / 336)
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+
+            var perFund: [String: Double] = [:]
+            perFund.reserveCapacity(fundCount)
+            for f in 0..<fundCount {
+                if p < f { continue }
+                perFund[tickers[f]] = Double((f + 1) * 100 + p * 3)
+            }
+            var pt = makePortfolioPoint(
+                date: date,
+                marginAccess: 0,
+                marginBorrowed: 0,
+                perFundValues: perFund,
+                sortedTickers: tickers
+            )
+            pt.alignedFundValues = computeAlignedFundValues(for: pt, tickers: tickers)
+            pt.cumulativeFundTops = computeCumulativeFundTops(for: pt, tickers: tickers)
+            pt.cumulativeFundTopsTickers = tickers
+            rawPoints.append(pt)
+        }
+
+        func measureSeconds(iterations: Int, _ body: () -> Double) -> (seconds: Double, checksum: Double) {
+            var checksum = 0.0
+            let start = DispatchTime.now().uptimeNanoseconds
+            for _ in 0..<iterations {
+                checksum += body()
+            }
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            return (Double(elapsed) / 1_000_000_000.0 / Double(iterations), checksum)
+        }
+
+        let iterations = 10
+        let legacy = measureSeconds(iterations: iterations) {
+            var total = 0.0
+            for pt in rawPoints {
+                for ticker in tickers {
+                    total += pt.perFundValues[ticker] ?? 0
+                }
+            }
+            let specs = tickers.map { ticker in
+                AccessibleSeriesSpec<PortfolioTimeSeriesPoint>(name: ticker) { $0.perFundValues[ticker] ?? 0 }
+            }
+            _ = LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: "50 funds",
+                points: rawPoints,
+                date: \.parsedDate,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+            return total
+        }
+
+        let optimized = measureSeconds(iterations: iterations) {
+            var total = 0.0
+            for pt in rawPoints {
+                let aligned = DashboardFundSizeChart.alignedFundValues(for: pt, tickers: tickers)
+                for idx in tickers.indices {
+                    total += aligned[idx]
+                }
+            }
+            _ = DashboardFundSizeChart.makeChartDescriptor(
+                points: rawPoints,
+                tickers: tickers,
+                dataVersion: "dash:10:all"
+            )
+            return total
+        }
+
+        XCTAssertEqual(optimized.checksum, legacy.checksum, accuracy: 1e-6)
+        XCTAssertLessThan(
+            optimized.seconds,
+            legacy.seconds,
+            "Expected aligned arrays + versioned descriptor (\(optimized.seconds)s) to beat dictionary lookups + content fingerprinting (\(legacy.seconds)s)"
+        )
+    }
+
+    func testPreparedModeChartDataMatchesInlineSamplingAndYMax() throws {
+        let entries: [BacktestResult.BacktestEntry] = (0..<400).map { i in
+            let month = (i / 28) % 12 + 1
+            let day = (i % 28) + 1
+            let year = 2022 + (i / 336)
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            let invested = Double(i) * 40
+            let equity = invested + Double(i) * 12
+            let cash = max(0, 10_000 - invested * 0.4)
+            return BacktestResult.BacktestEntry(
+                date: date,
+                equity: equity,
+                cash: cash,
+                fundSize: cash + invested,
+                invested: invested,
+                totalInvested: invested,
+                totalExtracted: 0,
+                expectedTarget: 10_000 + Double(i) * 25,
+                action: nil,
+                amount: 0,
+                cashInterest: 0,
+                sumCashInterest: 0,
+                dividend: 0,
+                sumDividends: 0
+            )
+        }
+        let result = BacktestResult(
+            entries: entries,
+            finalValue: entries.last?.equity ?? 0,
+            totalInvested: entries.last?.totalInvested ?? 0,
+            totalExtracted: 0,
+            liquidAPY: 0,
+            realizedAPY: 0,
+            unrealizedGain: 0,
+            realizedGain: 0,
+            liquidGain: 0,
+            totalBuys: 0,
+            totalSells: 0,
+            maxDrawdown: 0,
+            daysElapsed: entries.count,
+            sumDividends: 0,
+            sumCashInterest: 0
+        )
+
+        let prepared = PreparedModeChartData(result: result, targetAPY: 0.52, title: "Harvest Mode (TQQQ)")
+        let expectedSampled = sampleArray(result.entries, maxPoints: 200)
+        var expectedMaxVal = 0.0
+        for e in result.entries {
+            expectedMaxVal = max(expectedMaxVal, e.equity, e.invested + e.cash, e.expectedTarget)
+        }
+        let expectedYMax = expectedMaxVal * 1.1
+
+        XCTAssertFalse(prepared.versionToken.isEmpty)
+        XCTAssertEqual(prepared.sampled.map(\.id), expectedSampled.map(\.id))
+        XCTAssertEqual(prepared.yMax, expectedYMax, accuracy: 1e-9)
+        let descriptor = try XCTUnwrap(prepared.descriptor)
+        XCTAssertEqual(descriptor.key.dataVersion, prepared.versionToken)
+    }
+
     // MARK: - Helpers
 
     private func assertNoHoverState(in view: Any, viewName: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -919,6 +1206,7 @@ final class ChartOptimizationTests: XCTestCase {
         marginBorrowed: Double,
         perFundValues: [String: Double] = [:],
         sortedTickers: [String] = [],
+        alignedFundValues: [Double] = [],
         cumulativeFundTops: [Double] = [],
         cumulativeFundTopsTickers: [String] = []
     ) -> PortfolioTimeSeriesPoint {
@@ -940,6 +1228,7 @@ final class ChartOptimizationTests: XCTestCase {
             marginBorrowed: marginBorrowed,
             perFundValues: perFundValues,
             sortedTickers: sortedTickers,
+            alignedFundValues: alignedFundValues,
             cumulativeFundTops: cumulativeFundTops,
             cumulativeFundTopsTickers: cumulativeFundTopsTickers
         )

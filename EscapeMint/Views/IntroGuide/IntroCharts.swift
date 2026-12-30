@@ -3,12 +3,65 @@ import Charts
 
 // MARK: - Mode Comparison Preloader
 
+struct PreparedModeChartData: Sendable {
+    let sampled: [BacktestResult.BacktestEntry]
+    let yMax: Double
+    let versionToken: String
+    let descriptor: LazyAccessibleChartDescriptor?
+
+    init(result: BacktestResult, targetAPY: Double, title: String) {
+        let sampled = sampleArray(result.entries, maxPoints: 200)
+        var maxVal = 0.0
+        for e in result.entries {
+            maxVal = max(maxVal, e.equity, e.invested + e.cash, e.expectedTarget)
+        }
+        let yMax = maxVal * 1.1
+        let versionToken = UUID().uuidString
+
+        self.sampled = sampled
+        self.yMax = yMax
+        self.versionToken = versionToken
+        if let first = sampled.first, let last = sampled.last {
+            let firstDate = first.date
+            let lastDate = last.date
+            let lastEquity = last.equity
+            let lastInvested = last.invested
+            let lastCash = last.cash
+            let lastTarget = last.expectedTarget
+            self.descriptor = LazyAccessibleChartDescriptor.timeSeries(
+                title: title,
+                summary: {
+                    "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Final Value \(formatCurrency(lastEquity, decimals: 0)), Invested \(formatCurrency(lastInvested, decimals: 0)), Cash \(formatCurrency(lastCash, decimals: 0)), Target \(formatCurrency(lastTarget, decimals: 0))."
+                },
+                points: sampled,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 0),
+                yDomain: sanitizedChartRange(0, yMax),
+                mode: "targetAPY=\(targetAPY)",
+                dataVersion: versionToken,
+                series: [
+                    AccessibleSeriesSpec(name: "Value", value: \.equity),
+                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
+                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
+                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
+                ]
+            )
+        } else {
+            self.descriptor = nil
+        }
+    }
+}
+
 @MainActor @Observable
 final class ModeComparisonPreloader {
     static let shared = ModeComparisonPreloader()
 
     var harvestResult: BacktestResult?
     var accumulateResult: BacktestResult?
+    var harvestPrepared: PreparedModeChartData?
+    var accumulatePrepared: PreparedModeChartData?
     private var wantsPreload = false
     private var isComputing = false
     private var computeTask: Task<Void, Never>?
@@ -34,7 +87,7 @@ final class ModeComparisonPreloader {
     }
 
     private func runIfDataReady() {
-        guard harvestResult == nil || accumulateResult == nil else { return }
+        guard harvestPrepared == nil || accumulatePrepared == nil else { return }
         guard !isComputing, cache.isHistoricalDataLoaded else { return }
         isComputing = true
 
@@ -52,14 +105,18 @@ final class ModeComparisonPreloader {
         let aCfg = accCfg
         let hist = cache.historicalData
         computeTask = Task { [weak self] in
-            let (harvest, accumulate) = await Task.detached(priority: .userInitiated) {
+            let (harvest, accumulate, harvestPrep, accPrep) = await Task.detached(priority: .userInitiated) {
                 let h = runBacktest(config: hCfg, historicalData: hist)
                 let a = runBacktest(config: aCfg, historicalData: hist)
-                return (h, a)
+                let hPrepared = PreparedModeChartData(result: h, targetAPY: 0.52, title: "Harvest Mode (TQQQ)")
+                let aPrepared = PreparedModeChartData(result: a, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)")
+                return (h, a, hPrepared, aPrepared)
             }.value
             guard let self else { return }
             self.harvestResult = harvest
             self.accumulateResult = accumulate
+            self.harvestPrepared = harvestPrep
+            self.accumulatePrepared = accPrep
             self.isComputing = false
             self.computeTask = nil
         }
@@ -691,27 +748,84 @@ struct BuySellZonesChart: View {
 // MARK: - Leverage Comparison Chart (Step 10)
 
 struct LeverageComparisonChart: View {
+    private struct PreparedLeverageSeries {
+        let sampled: [LeveragePoint]
+        let yRange: ClosedRange<Double>
+        let xDomain: ClosedRange<Date>
+        let descriptor: LazyAccessibleChartDescriptor?
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var animationProgress: Double = 0
     @State private var viewMode: LeverageViewMode = .price
-    @State private var cachedPriceData: [LeveragePoint] = []
-    @State private var cachedDcaData: [LeveragePoint] = []
+    @State private var preparedPrice: PreparedLeverageSeries?
+    @State private var preparedDca: PreparedLeverageSeries?
+    @State private var dataRevision = 0
 
     enum LeverageViewMode: String, CaseIterable {
         case price = "Price"
         case dca = "$100/wk DCA"
     }
 
-    private var chartData: [LeveragePoint] {
-        sampleArray(viewMode == .price ? cachedPriceData : cachedDcaData, maxPoints: 80)
-    }
+    private static func prepareSeries(
+        fullData: [LeveragePoint],
+        mode: LeverageViewMode,
+        dataVersion: String
+    ) -> PreparedLeverageSeries {
+        var minVal = Double.infinity
+        var maxVal = -Double.infinity
+        var minDate: Date?
+        var maxDate: Date?
+        for pt in fullData {
+            minVal = min(minVal, pt.brgnx, pt.spxl)
+            maxVal = max(maxVal, pt.brgnx, pt.spxl)
+            let d = pt.dateValue
+            if minDate == nil || d < minDate! { minDate = d }
+            if maxDate == nil || d > maxDate! { maxDate = d }
+        }
+        let lower = mode == .price ? 0 : (minVal.isFinite ? minVal * 0.9 : 0)
+        let upper = (maxVal.isFinite ? maxVal : 200) * 1.1
+        let yRange = lower...upper
+        let now = Date()
+        let xDomain = (minDate ?? now)...(maxDate ?? now)
+        let sampled = sampleArray(fullData, maxPoints: 80)
 
-    private func yRange(for data: [LeveragePoint]) -> ClosedRange<Double> {
-        let allValues = data.flatMap { [$0.brgnx, $0.spxl] }
-        let minVal = viewMode == .price ? 0 : (allValues.min() ?? 0) * 0.9
-        let maxVal = (allValues.max() ?? 200) * 1.1
-        return minVal...maxVal
+        let descriptor: LazyAccessibleChartDescriptor? = {
+            guard let first = sampled.first, let last = sampled.last else { return nil }
+            let yFmt: AccessibleChartValueFormat = mode == .price ? .number(decimals: 1) : .wholeDollar
+            let chartTitle = mode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
+            let axisTitle = mode == .price ? "Normalized Price" : "Portfolio Value"
+            let firstDate = first.date
+            let lastDate = last.date
+            let lastBrgnx = last.brgnx
+            let lastSpxl = last.spxl
+            return LazyAccessibleChartDescriptor.timeSeries(
+                title: chartTitle,
+                summary: {
+                    "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Final BRGNX \(yFmt.format(lastBrgnx)), SPXL \(yFmt.format(lastSpxl))."
+                },
+                points: sampled,
+                date: \.dateValue,
+                dateLabel: { formatTooltipDate($0.date) },
+                yAxisTitle: axisTitle,
+                yFormat: yFmt,
+                yDomain: yRange,
+                mode: mode.rawValue,
+                dataVersion: dataVersion,
+                series: [
+                    AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
+                    AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
+                ]
+            )
+        }()
+
+        return PreparedLeverageSeries(
+            sampled: sampled,
+            yRange: yRange,
+            xDomain: xDomain,
+            descriptor: descriptor
+        )
     }
 
     private var viewModePicker: some View {
@@ -742,43 +856,16 @@ struct LeverageComparisonChart: View {
                 .font(.caption).foregroundStyle(.textMuted)
                 .frame(maxWidth: .infinity, alignment: .center)
 
-            let fullData = viewMode == .price ? cachedPriceData : cachedDcaData
-            let fullRange = yRange(for: fullData)
-            let sampled = chartData
+            let prepared = viewMode == .price ? preparedPrice : preparedDca
+            let sampled = prepared?.sampled ?? []
+            let fullRange = prepared?.yRange ?? (0.0...220.0)
+            let xDomain = prepared?.xDomain ?? {
+                let now = Date()
+                return now...now
+            }()
+            let descriptor = prepared?.descriptor
             let visibleCount = max(1, Int(animationProgress * Double(sampled.count)))
             let visible = Array(sampled.prefix(visibleCount))
-
-            // Compute fixed x-scale from full data so axis doesn't shift during animation
-            let xDomain: ClosedRange<Date> = {
-                let dates = fullData.map(\.dateValue)
-                let minDate = dates.min() ?? Date()
-                let maxDate = dates.max() ?? Date()
-                return minDate...maxDate
-            }()
-
-            let descriptor: LazyAccessibleChartDescriptor? = {
-                guard let first = sampled.first, let last = sampled.last else { return nil }
-                let mode = viewMode
-                let yFmt: AccessibleChartValueFormat = mode == .price ? .number(decimals: 1) : .wholeDollar
-                let chartTitle = mode == .price ? "Leverage Comparison (Price)" : "Leverage Comparison ($100/wk DCA)"
-                let axisTitle = mode == .price ? "Normalized Price" : "Portfolio Value"
-                let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final BRGNX \(yFmt.format(last.brgnx)), SPXL \(yFmt.format(last.spxl))."
-                return LazyAccessibleChartDescriptor.timeSeries(
-                    title: chartTitle,
-                    summary: summary,
-                    points: sampled,
-                    date: \.dateValue,
-                    dateLabel: { formatTooltipDate($0.date) },
-                    yAxisTitle: axisTitle,
-                    yFormat: yFmt,
-                    yDomain: fullRange,
-                    mode: mode.rawValue,
-                    series: [
-                        AccessibleSeriesSpec(name: "BRGNX (Russell 1000)", value: \.brgnx),
-                        AccessibleSeriesSpec(name: "SPXL (3x leveraged)", value: \.spxl),
-                    ]
-                )
-            }()
 
             Chart {
                 ForEach(visible) { point in
@@ -796,7 +883,7 @@ struct LeverageComparisonChart: View {
             .chartLegend(.hidden)
             .scaledChartHeight(220)
             .accessibleChart(
-                label: descriptor?.accessibilityLabel ?? "Leverage Comparison. Loading historical data.",
+                label: descriptor == nil ? "Leverage Comparison. Loading historical data." : nil,
                 lazyDescriptor: descriptor
             )
 
@@ -851,8 +938,17 @@ struct LeverageComparisonChart: View {
             dcaPoints.append(LeveragePoint(id: i, date: bp.date, parsedDate: parsed,
                 brgnx: brgnxShares * bp.value, spxl: spxlShares * sv))
         }
-        cachedPriceData = pricePoints
-        cachedDcaData = dcaPoints
+        dataRevision += 1
+        preparedPrice = Self.prepareSeries(
+            fullData: pricePoints,
+            mode: .price,
+            dataVersion: "leverage-\(dataRevision)-price"
+        )
+        preparedDca = Self.prepareSeries(
+            fullData: dcaPoints,
+            mode: .dca,
+            dataVersion: "leverage-\(dataRevision)-dca"
+        )
     }
 }
 
@@ -864,16 +960,16 @@ struct ModeComparisonChart: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            if let harvest = preloader.harvestResult, let accumulate = preloader.accumulateResult {
+            if let harvest = preloader.harvestPrepared, let accumulate = preloader.accumulatePrepared {
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(spacing: 12) {
-                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
+                        modeChart(prepared: harvest, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(prepared: accumulate, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {
-                        modeChart(result: harvest, targetAPY: 0.52, title: "Harvest Mode (TQQQ)", color: .mint)
-                        modeChart(result: accumulate, targetAPY: 0.20, title: "Accumulate Mode (TQQQ)", color: .infoText)
+                        modeChart(prepared: harvest, title: "Harvest Mode (TQQQ)", color: .mint)
+                        modeChart(prepared: accumulate, title: "Accumulate Mode (TQQQ)", color: .infoText)
                     }
                 }
 
@@ -902,36 +998,10 @@ struct ModeComparisonChart: View {
     }
 
     @ViewBuilder
-    private func modeChart(result: BacktestResult, targetAPY: Double, title: String, color: Color) -> some View {
-        let sampled = sampleArray(result.entries, maxPoints: 200)
-
-        let yMax: Double = {
-            var m = 0.0
-            for e in result.entries { m = max(m, e.equity, e.invested + e.cash, e.expectedTarget) }
-            return m * 1.1
-        }()
-
-        let descriptor: LazyAccessibleChartDescriptor? = {
-            guard let first = sampled.first, let last = sampled.last else { return nil }
-            let summary = "Target APY \(formatPercent(targetAPY)). From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Final Value \(formatCurrency(last.equity, decimals: 0)), Invested \(formatCurrency(last.invested, decimals: 0)), Cash \(formatCurrency(last.cash, decimals: 0)), Target \(formatCurrency(last.expectedTarget, decimals: 0))."
-            return LazyAccessibleChartDescriptor.timeSeries(
-                title: title,
-                summary: summary,
-                points: sampled,
-                date: \.dateValue,
-                dateLabel: { formatTooltipDate($0.date) },
-                yAxisTitle: "Value",
-                yFormat: .currency(decimals: 0),
-                yDomain: sanitizedChartRange(0, yMax),
-                mode: "targetAPY=\(targetAPY)",
-                series: [
-                    AccessibleSeriesSpec(name: "Value", value: \.equity),
-                    AccessibleSeriesSpec(name: "Invested", value: \.invested),
-                    AccessibleSeriesSpec(name: "Cash", value: \.cash),
-                    AccessibleSeriesSpec(name: "Target", value: \.expectedTarget),
-                ]
-            )
-        }()
+    private func modeChart(prepared: PreparedModeChartData, title: String, color: Color) -> some View {
+        let sampled = prepared.sampled
+        let yMax = prepared.yMax
+        let descriptor = prepared.descriptor
 
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
@@ -987,7 +1057,7 @@ struct ModeComparisonChart: View {
             .chartLegend(.hidden)
             .scaledChartHeight(180)
             .accessibleChart(
-                label: descriptor?.accessibilityLabel ?? title,
+                label: descriptor == nil ? title : nil,
                 lazyDescriptor: descriptor
             )
         }
@@ -1010,6 +1080,9 @@ final class PathRiskChartPreloader {
 
     var points: [PathRiskChartPoint] = []
     var summary = ""
+    var versionToken = ""
+    var yMax: Double = 1.0
+    var xDomain: ClosedRange<Date>?
     private var hasCompleted = false
     private var isComputing = false
     private var computeTask: Task<Void, Never>?
@@ -1030,6 +1103,11 @@ final class PathRiskChartPreloader {
             guard let self else { return }
             self.points = loadedPoints
             self.summary = loadedSummary
+            self.versionToken = UUID().uuidString
+            self.yMax = (loadedPoints.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
+            if let first = loadedPoints.first?.date, let last = loadedPoints.last?.date {
+                self.xDomain = first...last
+            }
             self.hasCompleted = true
             self.isComputing = false
             self.computeTask = nil
@@ -1104,8 +1182,8 @@ struct PathRiskChart: View {
             } else {
                 let visibleCount = reduceMotion ? points.count : max(1, Int(animationProgress * Double(points.count)))
                 let visible = Array(points.prefix(visibleCount))
-                let yMax = (points.map { max($0.leveraged, $0.fallback, $0.benchmark) }.max() ?? 1) * 1.05
-                let xDomain = (points.first?.date ?? Date())...(points.last?.date ?? Date())
+                let yMax = preloader.yMax
+                let xDomain = preloader.xDomain ?? ((points.first?.date ?? Date())...(points.last?.date ?? Date()))
                 let descriptor = LazyAccessibleChartDescriptor.timeSeries(
                     title: "Path Risk Comparison (Nasdaq-100, 1999–2012)",
                     summary: summary,
@@ -1115,6 +1193,7 @@ struct PathRiskChart: View {
                     yAxisTitle: "Portfolio Value",
                     yFormat: .currency(decimals: 0),
                     yDomain: sanitizedChartRange(0, yMax),
+                    dataVersion: preloader.versionToken.isEmpty ? nil : preloader.versionToken,
                     series: [
                         AccessibleSeriesSpec(name: "3x only", value: \.leveraged),
                         AccessibleSeriesSpec(name: "1x fallback", value: \.fallback),

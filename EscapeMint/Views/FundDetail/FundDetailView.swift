@@ -470,12 +470,13 @@ struct FundDetailView: View {
         if let pts = derivPoints, let fund {
             let cb = fund.config.chart_bounds
             let d = dd
-            DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-            DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
-            DerivativesValueChart(points: pts, dollarDecimals: d)
-            DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-            DerivativesMarginChart(points: pts, dollarDecimals: d)
-            DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+            let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+            DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+            DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+            DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+            DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+            DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+            DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
         } else {
             EMChartLoadingPlaceholder()
         }
@@ -515,8 +516,9 @@ struct FundDetailView: View {
                     if let pts = derivPoints {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
+                        let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
                     } else {
                         loadingChartCard(title: "P&L")
                         loadingChartCard(title: "APY")
@@ -531,10 +533,11 @@ struct FundDetailView: View {
                     if let pts = derivPoints {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        DerivativesValueChart(points: pts, dollarDecimals: d)
-                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-                        DerivativesMarginChart(points: pts, dollarDecimals: d)
-                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+                        let ver = "\(fund.id)#\(store.contentVersion(for: fund.id))"
+                        DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+                        DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
                     } else {
                         loadingChartCard(title: "Value & Allocation")
                         loadingChartCard(title: "Price & Liquidation")

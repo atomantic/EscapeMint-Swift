@@ -724,13 +724,14 @@ struct DashboardView: View, SizeClassAware {
 
     @ViewBuilder
     private func timeSeriesCharts(points: [PortfolioTimeSeriesPoint], marginPoints: [PortfolioTimeSeriesPoint]) -> some View {
-        DashboardAPYChart(points: points)
-        DashboardGainChart(points: points)
-        DashboardFundSizeChart(points: points)
-        DashboardLiquidValueChart(points: points)
-        DashboardValueChart(points: points)
-        if !marginPoints.isEmpty { DashboardMarginChart(marginData: marginPoints) }
-        DashboardCashVsAssetChart(points: points)
+        let dataVersion = dashboardScope.versionToken
+        DashboardAPYChart(points: points, dataVersion: dataVersion)
+        DashboardGainChart(points: points, dataVersion: dataVersion)
+        DashboardFundSizeChart(points: points, dataVersion: dataVersion)
+        DashboardLiquidValueChart(points: points, dataVersion: dataVersion)
+        DashboardValueChart(points: points, dataVersion: dataVersion)
+        if !marginPoints.isEmpty { DashboardMarginChart(marginData: marginPoints, dataVersion: dataVersion) }
+        DashboardCashVsAssetChart(points: points, dataVersion: dataVersion)
     }
 
     // MARK: - iOS Dashboard Charts
@@ -867,7 +868,7 @@ struct DashboardView: View, SizeClassAware {
         let metrics = compact ? dashboardFundsSummaryDescriptors(for: filteredPortfolio)
             : dashboardMetricDescriptors(for: filteredPortfolio, cashFundCount: cashFundCount)
         let points = chartScope.flatMap { cache.dashboardTimeSeries[$0] } ?? []
-        PortfolioOverview(metrics: metrics, mix: mix, points: points)
+        PortfolioOverview(metrics: metrics, mix: mix, points: points, dataVersion: dashboardScope.versionToken)
     }
 
     // MARK: - Metrics Grid (macOS)

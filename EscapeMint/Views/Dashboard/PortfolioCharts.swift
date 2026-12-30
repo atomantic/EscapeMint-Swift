@@ -572,75 +572,171 @@ struct AllocationPieChart: View {
 
 // MARK: - Dashboard Time Series Charts
 
-private struct DashboardPerformanceChart: View {
-    let title: String
-    let inspectionTitle: String
-    let yAxisTitle: String
-    let isPercent: Bool
-    let seriesSuffix: String
+enum DashboardPerformanceMetric: Equatable, Sendable {
+    case apy
+    case gain
+
+    var title: String {
+        switch self {
+        case .apy: return "APY"
+        case .gain: return "Gain ($)"
+        }
+    }
+
+    var inspectionTitle: String {
+        switch self {
+        case .apy: return "APY (%)"
+        case .gain: return "Gain ($)"
+        }
+    }
+
+    var yAxisTitle: String {
+        switch self {
+        case .apy: return "APY"
+        case .gain: return "Gain"
+        }
+    }
+
+    var isPercent: Bool {
+        self == .apy
+    }
+
+    var hasUnrealized: Bool {
+        self == .gain
+    }
+
+    var seriesSuffix: String {
+        switch self {
+        case .apy: return " APY"
+        case .gain: return ""
+        }
+    }
+
+    var yFormat: AccessibleChartValueFormat {
+        isPercent ? .percent : .currency(decimals: 2)
+    }
+
+    var descriptorMode: String {
+        isPercent ? "percent" : "currency"
+    }
+
+    var liquidStyle: ChartSeriesStyle {
+        hasUnrealized ? .dotted : .dashed
+    }
+
+    func realizedValue(_ point: PortfolioTimeSeriesPoint) -> Double {
+        switch self {
+        case .apy: return point.realizedAPY
+        case .gain: return point.realized
+        }
+    }
+
+    func unrealizedValue(_ point: PortfolioTimeSeriesPoint) -> Double? {
+        switch self {
+        case .apy: return nil
+        case .gain: return point.unrealized
+        }
+    }
+
+    func liquidValue(_ point: PortfolioTimeSeriesPoint) -> Double {
+        switch self {
+        case .apy: return point.liquidAPY
+        case .gain: return point.liquid
+        }
+    }
+
+    func formatValue(_ value: Double) -> String {
+        switch self {
+        case .apy: return formatPercent(value)
+        case .gain: return formatCurrency(value)
+        }
+    }
+}
+
+struct DashboardPerformanceChart: View, Equatable {
+    let metric: DashboardPerformanceMetric
     let points: [PortfolioTimeSeriesPoint]
-    let realized: @Sendable (PortfolioTimeSeriesPoint) -> Double
-    let unrealized: (@Sendable (PortfolioTimeSeriesPoint) -> Double)?
-    let liquid: @Sendable (PortfolioTimeSeriesPoint) -> Double
-    let formatValue: @Sendable (Double) -> String
+    var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardPerformanceChart, rhs: DashboardPerformanceChart) -> Bool {
+        guard lhs.metric == rhs.metric, lhs.dataVersion == rhs.dataVersion else {
+            return false
+        }
+        if lhs.dataVersion != nil {
+            return lhs.points.count == rhs.points.count
+        }
+        return lhs.points == rhs.points
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let metric = self.metric
         var specs: [AccessibleSeriesSpec<PortfolioTimeSeriesPoint>] = [
-            AccessibleSeriesSpec(name: "Realized\(seriesSuffix)", value: realized)
+            AccessibleSeriesSpec(name: "Realized\(metric.seriesSuffix)") { metric.realizedValue($0) }
         ]
-        if let unrealized {
-            specs.append(AccessibleSeriesSpec(name: "Unrealized\(seriesSuffix)", value: unrealized))
+        if metric.hasUnrealized {
+            specs.append(AccessibleSeriesSpec(name: "Unrealized\(metric.seriesSuffix)") { metric.unrealizedValue($0) ?? 0 })
         }
-        specs.append(AccessibleSeriesSpec(name: "Liquid\(seriesSuffix)", value: liquid))
-        let parts = specs.map { "\($0.name) \(formatValue($0.value(last)))" }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        specs.append(AccessibleSeriesSpec(name: "Liquid\(metric.seriesSuffix)") { metric.liquidValue($0) })
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastRealized = metric.realizedValue(last)
+        let lastUnrealized = metric.unrealizedValue(last)
+        let lastLiquid = metric.liquidValue(last)
         return LazyAccessibleChartDescriptor.timeSeries(
-            title: title,
-            summary: summary,
+            title: metric.title,
+            summary: {
+                var parts = ["Realized\(metric.seriesSuffix) \(metric.formatValue(lastRealized))"]
+                if let lastUnrealized {
+                    parts.append("Unrealized\(metric.seriesSuffix) \(metric.formatValue(lastUnrealized))")
+                }
+                parts.append("Liquid\(metric.seriesSuffix) \(metric.formatValue(lastLiquid))")
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(parts.joined(separator: ", "))."
+            },
             points: points,
             minPoints: 2,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
-            yAxisTitle: yAxisTitle,
-            yFormat: isPercent ? .percent : .currency(decimals: 2),
-            mode: isPercent ? "percent" : "currency",
+            yAxisTitle: metric.yAxisTitle,
+            yFormat: metric.yFormat,
+            mode: metric.descriptorMode,
+            dataVersion: dataVersion,
             series: specs
         )
     }
 
     var body: some View {
         let data = points
-        let hasNegative = data.contains { realized($0) < 0 || liquid($0) < 0 }
-        let liquidStyle: ChartSeriesStyle = unrealized == nil ? .dashed : .dotted
+        let hasNegative = data.contains { metric.realizedValue($0) < 0 || metric.liquidValue($0) < 0 }
+        let liquidStyle = metric.liquidStyle
 
-        EMChartCard(title: title) {
+        EMChartCard(title: metric.title) {
             if let last = data.last {
-                LegendLine(color: .mint, style: .solid, label: "Realized \(formatValue(realized(last)))")
-                if let unrealized {
-                    LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
+                LegendLine(color: .mint, style: .solid, label: "Realized \(metric.formatValue(metric.realizedValue(last)))")
+                if let unrealizedVal = metric.unrealizedValue(last) {
+                    LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized \(metric.formatValue(unrealizedVal))")
                 }
-                LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
+                LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(metric.formatValue(metric.liquidValue(last)))")
             }
         } chart: {
             if data.count >= 2 {
                 Chart {
                     ForEach(data) { pt in
                         let d = pt.parsedDate
-                        AreaMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
+                        AreaMark(x: .value("Date", d), y: .value("Liquid", metric.liquidValue(pt)))
                             .foregroundStyle(Color.blue.opacity(0.1))
                             .interpolationMethod(.linear)
-                        LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
+                        LineMark(x: .value("Date", d), y: .value("Realized", metric.realizedValue(pt)))
                             .foregroundStyle(by: .value("Type", "Realized"))
                             .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                             .interpolationMethod(.monotone)
-                        if let unrealized {
-                            LineMark(x: .value("Date", d), y: .value("Unrealized", unrealized(pt)))
+                        if let unrealizedVal = metric.unrealizedValue(pt) {
+                            LineMark(x: .value("Date", d), y: .value("Unrealized", unrealizedVal))
                                 .foregroundStyle(by: .value("Type", "Unrealized"))
                                 .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                                 .interpolationMethod(.monotone)
                         }
-                        LineMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
+                        LineMark(x: .value("Date", d), y: .value("Liquid", metric.liquidValue(pt)))
                             .foregroundStyle(by: .value("Type", "Liquid"))
                             .lineStyle(liquidStyle.strokeStyle)
                             .interpolationMethod(.monotone)
@@ -648,20 +744,20 @@ private struct DashboardPerformanceChart: View {
                     if hasNegative { emZeroLine() }
                 }
                 .chartForegroundStyleScale(
-                    unrealized == nil
-                        ? ["Realized": Color.mint, "Liquid": Color.blue]
-                        : ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.blue]
+                    metric.hasUnrealized
+                        ? ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.blue]
+                        : ["Realized": Color.mint, "Liquid": Color.blue]
                 )
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
-                .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
+                .chartYAxis { if metric.isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
-                    var lines = [ChartReadoutLine(label: "Realized", value: formatValue(realized(pt)), color: .mint, style: .solid)]
-                    if let unrealized {
-                        lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .chartOrange, style: .dashed))
+                .accessibleChartInspection(title: metric.inspectionTitle, entries: data, lazyDescriptor: chartDescriptor) { pt in
+                    var lines = [ChartReadoutLine(label: "Realized", value: metric.formatValue(metric.realizedValue(pt)), color: .mint, style: .solid)]
+                    if let unrealizedVal = metric.unrealizedValue(pt) {
+                        lines.append(ChartReadoutLine(label: "Unrealized", value: metric.formatValue(unrealizedVal), color: .chartOrange, style: .dashed))
                     }
-                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue, style: liquidStyle))
+                    lines.append(ChartReadoutLine(label: "Liquid", value: metric.formatValue(metric.liquidValue(pt)), color: .blue, style: liquidStyle))
                     return lines
                 }
             } else {
@@ -673,57 +769,44 @@ private struct DashboardPerformanceChart: View {
 
 struct DashboardAPYChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     var body: some View {
-        DashboardPerformanceChart(
-            title: "APY",
-            inspectionTitle: "APY (%)",
-            yAxisTitle: "APY",
-            isPercent: true,
-            seriesSuffix: " APY",
-            points: points,
-            realized: \.realizedAPY,
-            unrealized: nil,
-            liquid: \.liquidAPY,
-            formatValue: { formatPercent($0) }
-        )
+        DashboardPerformanceChart(metric: .apy, points: points, dataVersion: dataVersion)
     }
 }
 
 struct DashboardGainChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     var body: some View {
-        DashboardPerformanceChart(
-            title: "Gain ($)",
-            inspectionTitle: "Gain ($)",
-            yAxisTitle: "Gain",
-            isPercent: false,
-            seriesSuffix: "",
-            points: points,
-            realized: \.realized,
-            unrealized: \.unrealized,
-            liquid: \.liquid,
-            formatValue: { formatCurrency($0) }
-        )
+        DashboardPerformanceChart(metric: .gain, points: points, dataVersion: dataVersion)
     }
 }
 
 struct DashboardValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.totalValue)), Invested \(formatCurrency(last.totalInvested))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastTotalValue = last.totalValue
+        let lastTotalInvested = last.totalInvested
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastTotalValue)), Invested \(formatCurrency(lastTotalInvested))."
+            },
             points: points,
             minPoints: 2,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value",
             yFormat: .currency(decimals: 2),
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Value", value: \.totalValue),
                 AccessibleSeriesSpec(name: "Invested", value: \.totalInvested),
@@ -778,6 +861,7 @@ struct DashboardValueChart: View {
 
 struct DashboardFundSizeChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     private let fundColors = Color.fundPalette
 
@@ -791,6 +875,15 @@ struct DashboardFundSizeChart: View {
     nonisolated static func overflowLegendLabel(for tickers: [String]) -> String? {
         let overflow = overflowTickerCount(for: tickers)
         return overflow > 0 ? "+ \(overflow) more" : nil
+    }
+
+    nonisolated static func alignedFundValues(
+        for point: PortfolioTimeSeriesPoint,
+        tickers: [String]
+    ) -> [Double] {
+        point.alignedFundValues.count == tickers.count && point.cumulativeFundTopsTickers == tickers
+            ? point.alignedFundValues
+            : computeAlignedFundValues(for: point, tickers: tickers)
     }
 
     nonisolated static func cumulativeFundTops(
@@ -807,21 +900,22 @@ struct DashboardFundSizeChart: View {
         tickers: [String],
         colors: [Color] = Color.fundPalette
     ) -> [ChartReadoutLine] {
+        let fundValues = alignedFundValues(for: point, tickers: tickers)
         var lines: [ChartReadoutLine] = tickers.prefix(maxVisibleTickers).enumerated().map { i, ticker in
             ChartReadoutLine(
                 label: ticker,
-                value: formatCurrency(point.perFundValues[ticker] ?? 0),
+                value: formatCurrency(i < fundValues.count ? fundValues[i] : 0),
                 color: colors[i % colors.count],
                 style: ChartSeriesStyle.style(for: i)
             )
         }
-        let remaining = tickers.dropFirst(maxVisibleTickers)
-        if !remaining.isEmpty {
-            let otherTotal = remaining.reduce(0.0) { $0 + (point.perFundValues[$1] ?? 0) }
-            let unit = remaining.count == 1 ? "fund" : "funds"
+        if tickers.count > maxVisibleTickers {
+            let otherCount = tickers.count - maxVisibleTickers
+            let otherTotal = fundValues.dropFirst(maxVisibleTickers).reduce(0.0, +)
+            let unit = otherCount == 1 ? "fund" : "funds"
             lines.append(
                 ChartReadoutLine(
-                    label: "Other (\(remaining.count) \(unit))",
+                    label: "Other (\(otherCount) \(unit))",
                     value: formatCurrency(otherTotal),
                     color: .textSecondary,
                     style: otherReadoutStyle
@@ -831,26 +925,38 @@ struct DashboardFundSizeChart: View {
         return lines
     }
 
-    private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint], tickers: [String]) -> LazyAccessibleChartDescriptor? {
+    nonisolated static func makeChartDescriptor(
+        points data: [PortfolioTimeSeriesPoint],
+        tickers: [String],
+        dataVersion: String? = nil
+    ) -> LazyAccessibleChartDescriptor? {
         guard data.count >= 2, !tickers.isEmpty, let first = data.first, let last = data.last else { return nil }
-        let breakdown = tickers.map { ticker in
-            "\(ticker) \(formatCurrency(last.perFundValues[ticker] ?? 0))"
-        }.joined(separator: ", ")
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)) across \(tickers.count) funds totaling \(formatCurrency(last.totalFundSize)): \(breakdown)."
-        let specs = tickers.map { ticker in
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastTotalFundSize = last.totalFundSize
+        let lastValues = alignedFundValues(for: last, tickers: tickers)
+        let specs = tickers.enumerated().map { index, ticker in
             AccessibleSeriesSpec<PortfolioTimeSeriesPoint>(name: ticker) { pt in
-                pt.perFundValues[ticker] ?? 0
+                let values = alignedFundValues(for: pt, tickers: tickers)
+                return index < values.count ? values[index] : 0
             }
         }
         return LazyAccessibleChartDescriptor.stackedArea(
             title: "Total Fund Size",
-            summary: summary,
+            summary: {
+                let breakdown = tickers.enumerated().map { index, ticker in
+                    let value = index < lastValues.count ? lastValues[index] : 0
+                    return "\(ticker) \(formatCurrency(value))"
+                }.joined(separator: ", ")
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)) across \(tickers.count) funds totaling \(formatCurrency(lastTotalFundSize)): \(breakdown)."
+            },
             points: data,
             minPoints: 2,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Fund Size",
             yFormat: .currency(decimals: 2),
+            dataVersion: dataVersion,
             series: specs
         )
     }
@@ -881,13 +987,15 @@ struct DashboardFundSizeChart: View {
             if data.count >= 2 && !tickers.isEmpty {
                 Chart {
                     ForEach(data) { pt in
+                        let fundValues = Self.alignedFundValues(for: pt, tickers: tickers)
                         let cumulativeTops = Self.cumulativeFundTops(for: pt, tickers: tickers)
                         ForEach(tickers.indices, id: \.self) { i in
                             let ticker = tickers[i]
+                            let fundValue = fundValues[i]
                             let cumulativeTop = cumulativeTops[i]
                             AreaMark(
                                 x: .value("Date", pt.parsedDate),
-                                y: .value("Value", pt.perFundValues[ticker] ?? 0),
+                                y: .value("Value", fundValue),
                                 stacking: .standard
                             )
                             .foregroundStyle(by: .value("Fund", ticker))
@@ -911,7 +1019,7 @@ struct DashboardFundSizeChart: View {
                 .chartYAxis { emCurrencyAxis() }
                 .chartLegend(.hidden)
                 .scaledChartHeight(Layout.dashboardChartHeight)
-                .accessibleChartInspection(title: "Total Fund Size", entries: data, lazyDescriptor: makeChartDescriptor(data: data, tickers: tickers)) { pt in
+                .accessibleChartInspection(title: "Total Fund Size", entries: data, lazyDescriptor: Self.makeChartDescriptor(points: data, tickers: tickers, dataVersion: dataVersion)) { pt in
                     Self.readoutLines(for: pt, tickers: tickers, colors: fundColors)
                 }
             } else {
@@ -997,20 +1105,27 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
 
 struct DashboardLiquidValueChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
-        let total = last.cashBalance + last.assetValue
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.cashBalance)), Assets \(formatCurrency(last.assetValue)), Total \(formatCurrency(total))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastCash = last.cashBalance
+        let lastAsset = last.assetValue
+        let total = lastCash + lastAsset
         return LazyAccessibleChartDescriptor.stackedArea(
             title: "Liquid Value",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Cash \(formatCurrency(lastCash)), Assets \(formatCurrency(lastAsset)), Total \(formatCurrency(total))."
+            },
             points: points,
             minPoints: 2,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Liquid Value",
             yFormat: .currency(decimals: 2),
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Cash", value: \.cashBalance),
                 AccessibleSeriesSpec(name: "Assets", value: \.assetValue),
@@ -1037,27 +1152,36 @@ struct DashboardLiquidValueChart: View {
 
 struct DashboardMarginChart: View {
     let marginData: [PortfolioTimeSeriesPoint]
+    let dataVersion: String?
 
-    init(points: [PortfolioTimeSeriesPoint]) {
+    init(points: [PortfolioTimeSeriesPoint], dataVersion: String? = nil) {
         self.marginData = dashboardMarginSlice(points)
+        self.dataVersion = dataVersion
     }
 
-    init(marginData: [PortfolioTimeSeriesPoint]) {
+    init(marginData: [PortfolioTimeSeriesPoint], dataVersion: String? = nil) {
         self.marginData = marginData
+        self.dataVersion = dataVersion
     }
 
     private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint]) -> LazyAccessibleChartDescriptor? {
         guard data.count >= 2, let first = data.first, let last = data.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Available \(formatCurrency(last.marginAccess)), Borrowed \(formatCurrency(last.marginBorrowed))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastAccess = last.marginAccess
+        let lastBorrowed = last.marginBorrowed
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Margin",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Available \(formatCurrency(lastAccess)), Borrowed \(formatCurrency(lastBorrowed))."
+            },
             points: data,
             minPoints: 2,
             date: \.parsedDate,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Margin",
             yFormat: .currency(decimals: 2),
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Available", value: \.marginAccess),
                 AccessibleSeriesSpec(name: "Borrowed", value: \.marginBorrowed),
@@ -1113,14 +1237,18 @@ struct DashboardMarginChart: View {
 
 struct DashboardCashVsAssetChart: View {
     let points: [PortfolioTimeSeriesPoint]
+    var dataVersion: String? = nil
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
+        let firstDate = first.date
+        let lastDate = last.date
         let pair = cashAssetRatios(for: last)
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatPercent(pair.cash)), Asset \(formatPercent(pair.asset))."
         return LazyAccessibleChartDescriptor.stackedArea(
             title: "Cash vs Asset",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Cash \(formatPercent(pair.cash)), Asset \(formatPercent(pair.asset))."
+            },
             points: points,
             minPoints: 2,
             date: \.parsedDate,
@@ -1128,6 +1256,7 @@ struct DashboardCashVsAssetChart: View {
             yAxisTitle: "Allocation",
             yFormat: .percent,
             yDomain: 0.0...1.0,
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Cash", value: { cashAssetRatios(for: $0).cash }),
                 AccessibleSeriesSpec(name: "Asset", value: { cashAssetRatios(for: $0).asset }),

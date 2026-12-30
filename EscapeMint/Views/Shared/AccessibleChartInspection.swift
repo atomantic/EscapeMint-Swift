@@ -242,6 +242,8 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
     @State private var plotFrame: CGRect = .zero
     @State private var isHoveringContainer = false
     @State private var isSelectionPinned = false
+    @State private var cachedLabelDescriptor: LazyAccessibleChartDescriptor?
+    @State private var cachedAccessibilityLabel: String?
     @FocusState private var isFocused: Bool
 
     init(
@@ -283,6 +285,16 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
         activeIndex ?? cursor?.matchingIndex(in: entries)
     }
 
+    private var resolvedAccessibilityLabel: String {
+        if let lazyDescriptor {
+            if cachedLabelDescriptor == lazyDescriptor, let cachedAccessibilityLabel {
+                return cachedAccessibilityLabel
+            }
+            return lazyDescriptor.accessibilityLabel
+        }
+        return descriptor?.accessibilityLabel ?? title
+    }
+
     func body(content: Content) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             interactivePlot(content)
@@ -298,7 +310,7 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                     handleKeyPress(press)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(lazyDescriptor?.accessibilityLabel ?? descriptor?.accessibilityLabel ?? title)
+                .accessibilityLabel(resolvedAccessibilityLabel)
                 .accessibilityValue(
                     ChartScrubbing.accessibilityValue(
                         entries: entries,
@@ -318,6 +330,10 @@ struct AccessibleChartInspectionModifier<T: DateIdentifiable>: ViewModifier {
                     clearSelection()
                 }
                 .optionalChartDescriptor(descriptor, lazyDescriptor: lazyDescriptor)
+                .onChange(of: lazyDescriptor, initial: true) { _, newDescriptor in
+                    cachedLabelDescriptor = newDescriptor
+                    cachedAccessibilityLabel = newDescriptor?.accessibilityLabel
+                }
 
             if let idx = activeIndex {
                 let entry = entries[idx]

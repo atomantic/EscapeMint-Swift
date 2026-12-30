@@ -22,10 +22,23 @@ struct PortfolioTimeSeriesPoint: DateIdentifiable, Equatable {
     /// Equity of each active fund, keyed by its chart label (see `fundChartLabels`).
     let perFundValues: [String: Double]
     let sortedTickers: [String]
+    /// Precomputed per-fund values aligned with `cumulativeFundTopsTickers`.
+    var alignedFundValues: [Double] = []
     /// Precomputed cumulative stacked top values aligned with `cumulativeFundTopsTickers`.
     var cumulativeFundTops: [Double] = []
-    /// Exact ordered tickers used to precompute `cumulativeFundTops`.
+    /// Exact ordered tickers used to precompute `alignedFundValues` and `cumulativeFundTops`.
     var cumulativeFundTopsTickers: [String] = []
+}
+
+/// Computes ordered per-fund values for `point.perFundValues` in `tickers` order
+/// in a single O(F) pass, matching `tickers.map { point.perFundValues[$0] ?? 0 }`.
+func computeAlignedFundValues(for point: PortfolioTimeSeriesPoint, tickers: [String]) -> [Double] {
+    var values: [Double] = []
+    values.reserveCapacity(tickers.count)
+    for ticker in tickers {
+        values.append(point.perFundValues[ticker] ?? 0)
+    }
+    return values
 }
 
 /// Computes cumulative stacked top values for `point.perFundValues` in `tickers` order
@@ -210,7 +223,19 @@ func computePortfolioTimeSeries(_ funds: [FundData]) -> [PortfolioTimeSeriesPoin
 
     let finalTickers = points.last?.sortedTickers ?? []
     for i in points.indices {
-        points[i].cumulativeFundTops = computeCumulativeFundTops(for: points[i], tickers: finalTickers)
+        var aligned: [Double] = []
+        var tops: [Double] = []
+        aligned.reserveCapacity(finalTickers.count)
+        tops.reserveCapacity(finalTickers.count)
+        var runningTotal = 0.0
+        for ticker in finalTickers {
+            let value = points[i].perFundValues[ticker] ?? 0
+            aligned.append(value)
+            runningTotal += value
+            tops.append(runningTotal)
+        }
+        points[i].alignedFundValues = aligned
+        points[i].cumulativeFundTops = tops
         points[i].cumulativeFundTopsTickers = finalTickers
     }
     return points
