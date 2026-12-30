@@ -37,8 +37,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Se
 /// touches, so tests can inject a fake center (the system center can't be authorized
 /// or inspected from a unit test). Production uses `SystemNotificationCenter`, a thin
 /// pass-through to `UNUserNotificationCenter.current()`, so behavior is unchanged.
-@MainActor
-protocol NotificationScheduling {
+protocol NotificationScheduling: Sendable {
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
     func currentAuthorizationStatus() async -> UNAuthorizationStatus
     func pendingNotificationRequestIdentifiers() async -> [String]
@@ -49,7 +48,6 @@ protocol NotificationScheduling {
 }
 
 /// Production seam: forwards every call to the real `UNUserNotificationCenter`.
-@MainActor
 struct SystemNotificationCenter: NotificationScheduling {
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
         try await UNUserNotificationCenter.current().requestAuthorization(options: options)
@@ -124,6 +122,7 @@ final class DCANotificationManager {
     static let defaultReminderHour = 9
     static let defaultReminderMinute = 0
     static let shiftsStocksToNextTradingDay = true
+    nonisolated static let maxConcurrentAddOperations = 6
 
     private(set) var isAuthorized = false
     private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
@@ -136,8 +135,8 @@ final class DCANotificationManager {
     /// notifications actually scheduled.
     var permissionDeniedMessage: String?
 
-    private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "DCANotifications")
-    private static let categoryId = "DCA_REMINDER"
+    private nonisolated static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "DCANotifications")
+    private nonisolated static let categoryId = "DCA_REMINDER"
 
     /// Injected notification center (defaults to the real system center). Tests pass a
     /// fake to drive permission grant/denial and inspect scheduled requests.
@@ -267,7 +266,7 @@ final class DCANotificationManager {
         await performPermissionRequest() == .granted
     }
 
-    func checkAuthorization() async {
+    func checkAuthorization(refreshPendingCount: Bool = true) async {
         let status = await center.currentAuthorizationStatus()
         authorizationStatus = status
         isAuthorized = status == .authorized
@@ -282,6 +281,7 @@ final class DCANotificationManager {
             scheduledReminderCount = 0
             return
         }
+        guard refreshPendingCount else { return }
         if isEnabled {
             let ids = await center.pendingNotificationRequestIdentifiers()
             scheduledReminderCount = ids.filter { $0.hasPrefix("dca-") }.count
@@ -303,7 +303,7 @@ final class DCANotificationManager {
         appliedScheduleDay = nil
     }
 
-    private struct ScheduledReminder: Equatable {
+    private struct ScheduledReminder: Equatable, Sendable {
         let identifier: String
         let title: String
         let body: String
@@ -391,7 +391,7 @@ final class DCANotificationManager {
         }
 
         guard isEnabled else { return }
-        await checkAuthorization()
+        await checkAuthorization(refreshPendingCount: false)
         guard generation == rescheduleGeneration else { return }
         guard isAuthorized else {
             appliedSchedule = nil
@@ -402,24 +402,22 @@ final class DCANotificationManager {
         cancelAll()
 
         let desired = buildDesiredSchedule(now: now, isLocked: isLocked)
-        var identifiers: [String] = []
-        var applied: [String: ScheduledReminder] = [:]
-
-        for entry in desired {
-            guard generation == rescheduleGeneration else { return }
-            let request = makeRequest(for: entry)
-            do {
-                try await center.add(request)
-                guard generation == rescheduleGeneration else { return }
-                identifiers.append(entry.identifier)
-                applied[entry.identifier] = entry
-                Self.logger.info("Scheduled DCA notification for \(entry.fundId, privacy: .private)")
-            } catch {
-                Self.logger.error("Failed to schedule notification for \(entry.fundId, privacy: .private): \(error.localizedDescription)")
-            }
-        }
+        let succeededIds = await Self.addReminders(
+            desired,
+            using: center,
+            successLogVerb: "Scheduled"
+        )
 
         guard generation == rescheduleGeneration else { return }
+        var identifiers: [String] = []
+        var applied: [String: ScheduledReminder] = [:]
+        identifiers.reserveCapacity(succeededIds.count)
+        applied.reserveCapacity(succeededIds.count)
+        for entry in desired where succeededIds.contains(entry.identifier) {
+            identifiers.append(entry.identifier)
+            applied[entry.identifier] = entry
+        }
+
         pendingIdentifiers = identifiers
         scheduledReminderCount = identifiers.count
         appliedSchedule = applied
@@ -455,7 +453,7 @@ final class DCANotificationManager {
         rescheduleGeneration &+= 1
         let generation = rescheduleGeneration
 
-        await checkAuthorization()
+        await checkAuthorization(refreshPendingCount: false)
         guard generation == rescheduleGeneration else { return }
         guard isAuthorized else {
             appliedSchedule = nil
@@ -475,25 +473,80 @@ final class DCANotificationManager {
             }
         }
 
-        for entry in desired where previous[entry.identifier] != entry {
-            guard generation == rescheduleGeneration else { return }
-            let request = makeRequest(for: entry)
-            do {
-                try await center.add(request)
-                guard generation == rescheduleGeneration else { return }
+        let entriesToAdd = desired.filter { previous[$0.identifier] != $0 }
+        let succeededIds = await Self.addReminders(
+            entriesToAdd,
+            using: center,
+            successLogVerb: "Updated"
+        )
+
+        guard generation == rescheduleGeneration else { return }
+        for entry in entriesToAdd {
+            if succeededIds.contains(entry.identifier) {
                 nextApplied[entry.identifier] = entry
-                Self.logger.info("Updated DCA notification for \(entry.fundId, privacy: .private)")
-            } catch {
+            } else {
                 nextApplied.removeValue(forKey: entry.identifier)
-                Self.logger.error("Failed to schedule notification for \(entry.fundId, privacy: .private): \(error.localizedDescription)")
             }
         }
 
-        guard generation == rescheduleGeneration else { return }
         appliedSchedule = nextApplied
         appliedScheduleDay = today
         pendingIdentifiers = desired.compactMap { nextApplied[$0.identifier] != nil ? $0.identifier : nil }
         scheduledReminderCount = pendingIdentifiers.count
+    }
+
+    private nonisolated static func addReminders(
+        _ entries: [ScheduledReminder],
+        using center: any NotificationScheduling,
+        maxConcurrency: Int = maxConcurrentAddOperations,
+        successLogVerb: String
+    ) async -> Set<String> {
+        guard !entries.isEmpty else { return [] }
+        let concurrencyLimit = max(1, min(maxConcurrency, entries.count))
+        var succeededIdentifiers = Set<String>()
+        succeededIdentifiers.reserveCapacity(entries.count)
+
+        await withTaskGroup(of: (String, Bool).self) { group in
+            var nextIndex = 0
+            while nextIndex < concurrencyLimit {
+                let entry = entries[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await addReminder(entry, using: center, successLogVerb: successLogVerb)
+                }
+            }
+
+            while let (identifier, succeeded) = await group.next() {
+                if succeeded {
+                    succeededIdentifiers.insert(identifier)
+                }
+                if !Task.isCancelled, nextIndex < entries.count {
+                    let entry = entries[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await addReminder(entry, using: center, successLogVerb: successLogVerb)
+                    }
+                }
+            }
+        }
+
+        return succeededIdentifiers
+    }
+
+    private nonisolated static func addReminder(
+        _ entry: ScheduledReminder,
+        using center: any NotificationScheduling,
+        successLogVerb: String
+    ) async -> (String, Bool) {
+        let request = makeRequest(for: entry)
+        do {
+            try await center.add(request)
+            logger.info("\(successLogVerb, privacy: .public) DCA notification for \(entry.fundId, privacy: .private)")
+            return (entry.identifier, true)
+        } catch {
+            logger.error("Failed to schedule notification for \(entry.fundId, privacy: .private): \(error.localizedDescription)")
+            return (entry.identifier, false)
+        }
     }
 
     private func buildDesiredSchedule(now: Date, isLocked: Bool) -> [ScheduledReminder] {
@@ -531,7 +584,7 @@ final class DCANotificationManager {
         return entries
     }
 
-    private func makeRequest(for entry: ScheduledReminder) -> UNNotificationRequest {
+    private nonisolated static func makeRequest(for entry: ScheduledReminder) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = entry.title
         content.body = entry.body

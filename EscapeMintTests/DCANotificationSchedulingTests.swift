@@ -6,57 +6,146 @@ import UserNotifications
 /// Records every call so tests can assert what `DCANotificationManager` scheduled and
 /// drive the permission grant/denial branches without touching the real system center
 /// (which can't be authorized or inspected from a unit test).
-@MainActor
-final class FakeNotificationCenter: NotificationScheduling {
-    /// What `requestAuthorization` returns. `nil` makes it throw (the catch path).
-    var authorizationGrant: Bool? = true
-    var authorizationStatusValue: UNAuthorizationStatus = .authorized
-    var requestAuthorizationCallCount = 0
-    /// Optional error to make `add(_:)` throw, exercising the per-request failure path.
-    var addError: Error?
+final class FakeNotificationCenter: NotificationScheduling, @unchecked Sendable {
+    private let lock = NSLock()
 
-    private(set) var addedRequests: [UNNotificationRequest] = []
-    private(set) var addCallCount = 0
-    private(set) var removeAllCallCount = 0
-    private(set) var removeAllDeliveredCallCount = 0
-    private(set) var removedIdentifiers: [[String]] = []
+    private var _authorizationGrant: Bool? = true
+    private var _authorizationStatusValue: UNAuthorizationStatus = .authorized
+    private var _requestAuthorizationCallCount = 0
+    private var _pendingIdentifiersCallCount = 0
+    private var _addError: (any Error)?
+    private var _addDelay: Duration?
+    private var _onAdd: (@Sendable (String) async throws -> Void)?
+
+    private var _addedRequests: [UNNotificationRequest] = []
+    private var _addCallCount = 0
+    private var _currentInFlightAdds = 0
+    private var _peakInFlightAdds = 0
+    private var _removeAllCallCount = 0
+    private var _removeAllDeliveredCallCount = 0
+    private var _removedIdentifiers: [[String]] = []
+
+    /// What `requestAuthorization` returns. `nil` makes it throw (the catch path).
+    var authorizationGrant: Bool? {
+        get { lock.withLock { _authorizationGrant } }
+        set { lock.withLock { _authorizationGrant = newValue } }
+    }
+    var authorizationStatusValue: UNAuthorizationStatus {
+        get { lock.withLock { _authorizationStatusValue } }
+        set { lock.withLock { _authorizationStatusValue = newValue } }
+    }
+    var requestAuthorizationCallCount: Int {
+        lock.withLock { _requestAuthorizationCallCount }
+    }
+    var pendingIdentifiersCallCount: Int {
+        lock.withLock { _pendingIdentifiersCallCount }
+    }
+    /// Optional error to make `add(_:)` throw, exercising the per-request failure path.
+    var addError: (any Error)? {
+        get { lock.withLock { _addError } }
+        set { lock.withLock { _addError = newValue } }
+    }
+    /// Optional artificial delay in `add(_:)` to exercise bounded concurrency.
+    var addDelay: Duration? {
+        get { lock.withLock { _addDelay } }
+        set { lock.withLock { _addDelay = newValue } }
+    }
+    /// Optional async hook invoked on each `add(_:)` call with the request identifier.
+    var onAdd: (@Sendable (String) async throws -> Void)? {
+        get { lock.withLock { _onAdd } }
+        set { lock.withLock { _onAdd = newValue } }
+    }
+
+    var addedRequests: [UNNotificationRequest] {
+        lock.withLock { _addedRequests }
+    }
+    var addCallCount: Int {
+        lock.withLock { _addCallCount }
+    }
+    var peakInFlightAdds: Int {
+        lock.withLock { _peakInFlightAdds }
+    }
+    var removeAllCallCount: Int {
+        lock.withLock { _removeAllCallCount }
+    }
+    var removeAllDeliveredCallCount: Int {
+        lock.withLock { _removeAllDeliveredCallCount }
+    }
+    var removedIdentifiers: [[String]] {
+        lock.withLock { _removedIdentifiers }
+    }
 
     struct AuthError: Error {}
 
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
-        requestAuthorizationCallCount += 1
-        guard let grant = authorizationGrant else { throw AuthError() }
+        let grant = lock.withLock {
+            _requestAuthorizationCallCount += 1
+            return _authorizationGrant
+        }
+        guard let grant else { throw AuthError() }
         return grant
     }
 
     func currentAuthorizationStatus() async -> UNAuthorizationStatus {
-        authorizationStatusValue
+        lock.withLock { _authorizationStatusValue }
     }
 
     func pendingNotificationRequestIdentifiers() async -> [String] {
-        addedRequests.map(\.identifier)
+        lock.withLock {
+            _pendingIdentifiersCallCount += 1
+            return _addedRequests.map(\.identifier)
+        }
     }
 
     func add(_ request: UNNotificationRequest) async throws {
-        addCallCount += 1
-        if let addError { throw addError }
-        addedRequests.removeAll { $0.identifier == request.identifier }
-        addedRequests.append(request)
+        let (delay, hook, error) = lock.withLock {
+            _addCallCount += 1
+            _currentInFlightAdds += 1
+            if _currentInFlightAdds > _peakInFlightAdds {
+                _peakInFlightAdds = _currentInFlightAdds
+            }
+            return (_addDelay, _onAdd, _addError)
+        }
+        defer {
+            lock.withLock {
+                _currentInFlightAdds -= 1
+            }
+        }
+
+        if let delay {
+            try await Task.sleep(for: delay)
+        }
+        if let hook {
+            try await hook(request.identifier)
+        }
+        if let error {
+            throw error
+        }
+        lock.withLock {
+            _addedRequests.removeAll { $0.identifier == request.identifier }
+            _addedRequests.append(request)
+        }
     }
 
     func removeAllPendingNotificationRequests() {
-        removeAllCallCount += 1
-        addedRequests.removeAll()
+        lock.withLock {
+            _removeAllCallCount += 1
+            _addedRequests.removeAll()
+        }
     }
 
     func removeAllDeliveredNotifications() {
-        removeAllDeliveredCallCount += 1
+        lock.withLock {
+            _removeAllDeliveredCallCount += 1
+        }
     }
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
-        removedIdentifiers.append(identifiers)
-        let toRemove = Set(identifiers)
-        addedRequests.removeAll { toRemove.contains($0.identifier) }
+        lock.withLock {
+            _removedIdentifiers.append(identifiers)
+            let toRemove = Set(identifiers)
+            _addedRequests.removeAll { toRemove.contains($0.identifier) }
+        }
     }
 }
 
@@ -847,5 +936,238 @@ final class DCANotificationSchedulingTests: XCTestCase {
         XCTAssertTrue(center.addedRequests.isEmpty, "Reconciliation must clear stale demo reminders")
         XCTAssertTrue(manager.scheduledIdentifiers.isEmpty)
         XCTAssertEqual(manager.scheduledReminderCount, 0)
+    }
+
+    // MARK: - Bounded concurrency & zero redundant pending-ID fetch
+
+    /// `rescheduleAll` and `reconcile` verify authorization without calling
+    /// `pendingNotificationRequestIdentifiers()`, while direct `checkAuthorization()`
+    /// still fetches pending identifiers to refresh `scheduledReminderCount`.
+    func testRescheduleAllAndReconcileSkipRedundantPendingIdentifiersFetch() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        await manager.rescheduleAll(now: now)
+        XCTAssertEqual(center.pendingIdentifiersCallCount, 0,
+                       "rescheduleAll must not fetch pending identifiers before cancelAll")
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+
+        box.funds[0].entries[0].date = date2
+        await manager.reconcile(now: now)
+        XCTAssertEqual(center.pendingIdentifiersCallCount, 0,
+                       "reconcile must not fetch pending identifiers before updating reminders")
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+
+        await manager.checkAuthorization()
+        XCTAssertEqual(center.pendingIdentifiersCallCount, 1,
+                       "Direct checkAuthorization() must still fetch pending identifiers when enabled and authorized")
+        XCTAssertEqual(manager.scheduledReminderCount, 2)
+    }
+
+    /// Scheduling 20 reminders with an async delay runs `add(_:)` concurrently up to the
+    /// bounded concurrency limit and preserves `desired` identifier ordering.
+    func testRescheduleAllSchedulesWithBoundedConcurrencyAndPreservesOrdering() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.addDelay = .milliseconds(25)
+
+        let funds = (0..<20).map { index in
+            fund(platform: "coinbase", ticker: "FUND\(index)", type: .crypto, intervalDays: 7,
+                 lastEntryDate: "2020-01-01")
+        }
+        let expectedIds = funds.map { "dca-\($0.id)" }
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { funds })
+
+        let start = ContinuousClock.now
+        await manager.rescheduleAll()
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertEqual(center.addCallCount, 20)
+        XCTAssertGreaterThan(center.peakInFlightAdds, 1,
+                             "Scheduling multiple reminders must execute add(_:) concurrently")
+        XCTAssertLessThanOrEqual(center.peakInFlightAdds, DCANotificationManager.maxConcurrentAddOperations,
+                                 "In-flight add(_:) calls must respect the bounded concurrency cap")
+        XCTAssertEqual(manager.scheduledReminderCount, 20)
+        XCTAssertEqual(manager.scheduledIdentifiers, expectedIds,
+                       "scheduledIdentifiers must preserve desired fund ordering")
+        XCTAssertLessThan(elapsed, .milliseconds(400),
+                          "Bounded concurrency should complete significantly faster than 20 serial 25ms hops")
+    }
+
+    /// Partial failures under concurrent `add(_:)` exclude only the failed entries while
+    /// preserving `desired` order for the remaining reminders.
+    func testRescheduleAllPartialFailureUnderConcurrencyPreservesOrdering() async {
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { identifier in
+            try await Task.sleep(for: .milliseconds(5))
+            if identifier == "dca-coinbase-FUND2" || identifier == "dca-coinbase-FUND5" {
+                throw FakeNotificationCenter.AuthError()
+            }
+        }
+
+        let funds = (0..<8).map { index in
+            fund(platform: "coinbase", ticker: "FUND\(index)", type: .crypto, intervalDays: 7,
+                 lastEntryDate: "2020-01-01")
+        }
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { funds })
+
+        await manager.rescheduleAll()
+
+        let expected = funds
+            .map { "dca-\($0.id)" }
+            .filter { $0 != "dca-coinbase-FUND2" && $0 != "dca-coinbase-FUND5" }
+        XCTAssertEqual(manager.scheduledIdentifiers, expected)
+        XCTAssertEqual(manager.scheduledReminderCount, 6)
+    }
+
+    /// A slow `rescheduleAll` generation that finishes after a newer generation must not
+    /// overwrite `scheduledIdentifiers`, `scheduledReminderCount`, or `appliedSchedule`.
+    func testStaleRescheduleAllGenerationDoesNotOverwriteNewerGeneration() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        actor Gate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func enter() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if !isReleased {
+                    await withCheckedContinuation { releaseContinuation = $0 }
+                }
+            }
+
+            func waitUntilStarted() async {
+                guard !hasStarted else { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let gate = Gate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-OLD" {
+                await gate.enter()
+            }
+        }
+
+        let oldFund = fund(platform: "coinbase", ticker: "OLD", type: .crypto, intervalDays: 7,
+                           lastEntryDate: "2020-01-01")
+        let newFund = fund(platform: "coinbase", ticker: "NEW", type: .crypto, intervalDays: 14,
+                           lastEntryDate: "2020-01-01")
+        let box = FundsBox([oldFund])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        let staleTask = Task { await manager.rescheduleAll() }
+        await gate.waitUntilStarted()
+
+        box.funds = [newFund]
+        await manager.rescheduleAll()
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-NEW"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+
+        await gate.release()
+        await staleTask.value
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-NEW"],
+                       "Stale rescheduleAll must not overwrite newer scheduledIdentifiers")
+        XCTAssertEqual(manager.scheduledReminderCount, 1,
+                       "Stale rescheduleAll must not overwrite newer scheduledReminderCount")
+    }
+
+    /// A slow incremental `reconcile` generation that finishes after a newer generation
+    /// must not overwrite `scheduledIdentifiers` or `scheduledReminderCount`.
+    func testStaleReconcileGenerationDoesNotOverwriteNewerGeneration() async {
+        final class FundsBox { var funds: [FundData]; init(_ funds: [FundData]) { self.funds = funds } }
+        actor Gate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func enter() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if !isReleased {
+                    await withCheckedContinuation { releaseContinuation = $0 }
+                }
+            }
+
+            func waitUntilStarted() async {
+                guard !hasStarted else { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let gate = Gate()
+        let center = FakeNotificationCenter()
+        center.authorizationStatusValue = .authorized
+        let cal = Calendar.current
+        let now = Date()
+        let date1 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 30, to: now)!)
+        let date2 = isoDateFormatter.string(from: cal.date(byAdding: .day, value: 35, to: now)!)
+        let box = FundsBox([
+            fund(platform: "coinbase", ticker: "BTC", type: .crypto, intervalDays: 7, lastEntryDate: date1),
+            fund(platform: "coinbase", ticker: "ETH", type: .crypto, intervalDays: 14, lastEntryDate: date1),
+        ])
+        let manager = DCANotificationManager(center: center, isEnabled: true, fundsProvider: { box.funds })
+
+        // Seed initial schedule so subsequent calls use incremental reconcile.
+        await manager.reconcile(now: now)
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-BTC", "dca-coinbase-ETH"])
+
+        center.onAdd = { identifier in
+            if identifier == "dca-coinbase-BTC" {
+                await gate.enter()
+            }
+        }
+
+        // Gen 1 incremental reconcile modifies BTC and suspends inside add(_:).
+        box.funds[0].entries[0].date = date2
+        let staleTask = Task { await manager.reconcile(now: now) }
+        await gate.waitUntilStarted()
+
+        // Gen 2 closes BTC and keeps only ETH.
+        center.onAdd = nil
+        box.funds[0].config.status = .closed
+        await manager.reconcile(now: now)
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"])
+        XCTAssertEqual(manager.scheduledReminderCount, 1)
+
+        // Release gen 1 and ensure it does not clobber gen 2's state.
+        await gate.release()
+        await staleTask.value
+
+        XCTAssertEqual(manager.scheduledIdentifiers, ["dca-coinbase-ETH"],
+                       "Stale reconcile must not overwrite newer scheduledIdentifiers")
+        XCTAssertEqual(manager.scheduledReminderCount, 1,
+                       "Stale reconcile must not overwrite newer scheduledReminderCount")
     }
 }

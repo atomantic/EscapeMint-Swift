@@ -3313,4 +3313,126 @@ final class ServicesTests: XCTestCase {
             "Cached 100-call recommendation runtime (\(cachedElapsed)) should be faster than uncached (\(uncachedElapsed))"
         )
     }
+
+    // MARK: - StoreSideEffects
+
+    /// A slow notification reconciliation must not block Spotlight indexing or
+    /// widget snapshot updates from starting after the debounce window.
+    @MainActor
+    func testStoreSideEffectsOnRecomputeLaunchesSpotlightAndWidgetConcurrentlyWithNotifications() async {
+        actor Gate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var hasStarted = false
+            private var isReleased = false
+
+            func enter() async {
+                hasStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if !isReleased {
+                    await withCheckedContinuation { releaseContinuation = $0 }
+                }
+            }
+
+            func waitUntilStarted() async {
+                guard !hasStarted else { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let notificationGate = Gate()
+        let spotlightGate = Gate()
+        let notificationsFinished = OSAllocatedUnfairLock(initialState: false)
+        let spotlightFinished = OSAllocatedUnfairLock(initialState: false)
+        var widgetUpdateCount = 0
+        var widgetReceivedLocked: Bool?
+
+        let sideEffects = StoreSideEffects(
+            debounceDuration: .milliseconds(10),
+            precomputeCharts: { _, _ in },
+            isLockedProvider: { true },
+            reconcileNotifications: { _ in
+                await notificationGate.enter()
+                notificationsFinished.withLock { $0 = true }
+            },
+            reconcileSpotlight: { _, _ in
+                spotlightFinished.withLock { $0 = true }
+                await spotlightGate.release()
+                await spotlightGate.enter()
+            },
+            updateWidgetSnapshot: { isLocked in
+                widgetUpdateCount += 1
+                widgetReceivedLocked = isLocked
+            }
+        )
+
+        let fund = FundData(
+            platform: "coinbase",
+            ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, interval_days: 7),
+            entries: [FundEntry(date: "2026-01-01", value: 1000)]
+        )
+        sideEffects.onRecompute(
+            FundDataStore.RecomputeContext(funds: [fund], actionableFunds: [], fundVersions: [fund.id: 1])
+        )
+
+        await notificationGate.waitUntilStarted()
+        await spotlightGate.waitUntilStarted()
+
+        XCTAssertTrue(spotlightFinished.withLock { $0 },
+                      "Spotlight reconciliation must start and run without waiting for notification IPC")
+        XCTAssertEqual(widgetUpdateCount, 1,
+                       "Widget snapshot update must run without waiting for notification IPC")
+        XCTAssertEqual(widgetReceivedLocked, true)
+        XCTAssertFalse(notificationsFinished.withLock { $0 },
+                       "Notification reconciliation should still be suspended while Spotlight and widget already ran")
+
+        await notificationGate.release()
+        await sideEffects.waitForPendingSideEffects()
+        XCTAssertTrue(notificationsFinished.withLock { $0 })
+    }
+
+    /// Rapid recomputes cancel the in-flight debounce task so side effects run only once
+    /// with the latest recompute snapshot.
+    @MainActor
+    func testStoreSideEffectsOnRecomputeCancelsStaleDebouncedWork() async {
+        let notificationCount = OSAllocatedUnfairLock(initialState: 0)
+        let spotlightFunds = OSAllocatedUnfairLock(initialState: [[String]]())
+        var widgetCount = 0
+
+        let sideEffects = StoreSideEffects(
+            debounceDuration: .milliseconds(50),
+            precomputeCharts: { _, _ in },
+            isLockedProvider: { false },
+            reconcileNotifications: { _ in
+                notificationCount.withLock { $0 += 1 }
+            },
+            reconcileSpotlight: { funds, _ in
+                let ids = funds.map(\.id)
+                spotlightFunds.withLock { $0.append(ids) }
+            },
+            updateWidgetSnapshot: { _ in
+                widgetCount += 1
+            }
+        )
+
+        let fund1 = FundData(platform: "coinbase", ticker: "BTC", config: FundConfig(fund_type: .crypto), entries: [])
+        let fund2 = FundData(platform: "coinbase", ticker: "ETH", config: FundConfig(fund_type: .crypto), entries: [])
+
+        sideEffects.onRecompute(FundDataStore.RecomputeContext(funds: [fund1], actionableFunds: [], fundVersions: [:]))
+        sideEffects.onRecompute(FundDataStore.RecomputeContext(funds: [fund1, fund2], actionableFunds: [], fundVersions: [:]))
+
+        await sideEffects.waitForPendingSideEffects()
+
+        XCTAssertEqual(notificationCount.withLock { $0 }, 1)
+        XCTAssertEqual(spotlightFunds.withLock { $0 }, [["coinbase-BTC", "coinbase-ETH"]])
+        XCTAssertEqual(widgetCount, 1)
+    }
 }
