@@ -121,6 +121,95 @@ final class FundDetailViewModelTests: XCTestCase {
         XCTAssertEqual(newRows?.count, oldRows?.count)
         XCTAssertNotEqual(newRows?.last?.liquidPnl, oldRows?.last?.liquidPnl,
                           "recomputed rows must show the edited value")
+
+        let oldBundle = cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1)
+        let newBundle = cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 2)
+        XCTAssertNotNil(oldBundle)
+        XCTAssertNotNil(newBundle)
+        XCTAssertNotEqual(newBundle?.value.last?.value, oldBundle?.value.last?.value,
+                          "recomputed spot chart bundle must reflect the edited value")
+    }
+
+    func testLoadComputedDataCachesSpotChartBundleForSpotFund() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entries = stockEntries()
+
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
+
+        let bundle = cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1)
+        XCTAssertNotNil(bundle, "Spot fund load must cache SpotChartBundle")
+        let ordered = sortedChronologically(entries)
+        let expectedRows = computeEntryRows(entries: ordered, config: config)
+        let expectedBundle = computeSpotChartBundle(orderedEntries: ordered, rows: expectedRows, config: config)
+        XCTAssertEqual(bundle, expectedBundle)
+    }
+
+    func testLoadComputedDataReusesPrewarmedRowsToBuildSpotChartBundle() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entries = stockEntries()
+
+        // Simulate ChartCache.precomputeFundCharts having warmed rows with sentinel values.
+        let sentinelRows = [
+            makeRow(extracted: 10),
+            makeRow(extracted: 25),
+            makeRow(extracted: 40),
+        ]
+        cache.cacheRows(sentinelRows, fundId: "coinbase-btc", version: 1)
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1))
+
+        await vm.loadComputedData(fundId: "coinbase-btc", version: 1, entries: entries, config: config)
+
+        // Cached rows must not be recomputed or overwritten.
+        XCTAssertEqual(cache.cachedRows(fundId: "coinbase-btc", version: 1), sentinelRows)
+
+        // Bundle must be derived directly from the prewarmed sentinel rows (10 + 25 + 40 = 75).
+        let bundle = cache.cachedSpotChartBundle(fundId: "coinbase-btc", version: 1)
+        XCTAssertNotNil(bundle)
+        XCTAssertEqual(bundle?.profit.last?.cumExtracted, 75,
+                       "SpotChartBundle must reuse cachedRows rather than running computeEntryRows again")
+    }
+
+    func testDerivativesLoadEvictsStaleSpotChartBundle() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .derivatives
+        let entries = [
+            FundEntry(date: "2025-01-01", value: 0, cash: 10000, action: .DEPOSIT, amount: 10000),
+            FundEntry(date: "2025-01-02", value: 0, action: .BUY, amount: 1000, price: 1000, contracts: 1, fee: 0),
+        ]
+
+        let staleBundle = SpotChartBundle(value: [], pl: [], apy: [], profit: [])
+        cache.cacheSpotChartBundle(staleBundle, fundId: "deriv-fund", version: 1)
+        XCTAssertNotNil(cache.cachedSpotChartBundle(fundId: "deriv-fund", version: 1))
+
+        await vm.loadComputedData(fundId: "deriv-fund", version: 1, entries: entries, config: config)
+
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "deriv-fund", version: 1),
+                     "Loading a derivatives fund must evict any stale spot chart bundle")
+    }
+
+    func testLoadComputedDataHonorsCancellationBeforeCachingSpotBundle() async {
+        let cache = ChartCache.shared
+        let vm = FundDetailViewModel(cache: cache)
+        var config = FundConfig()
+        config.fund_type = .stock
+        let entries = stockEntries()
+
+        let task = Task { @MainActor in
+            await vm.loadComputedData(fundId: "cancelled-fund", version: 1, entries: entries, config: config)
+        }
+        task.cancel()
+        await task.value
+
+        XCTAssertNil(cache.cachedRows(fundId: "cancelled-fund", version: 1))
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "cancelled-fund", version: 1))
     }
 
     // MARK: - Entry Column Preferences

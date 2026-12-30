@@ -95,6 +95,10 @@ struct FundDetailView: View {
         guard let fund else { return nil }
         return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
     }
+    private var spotChartBundle: SpotChartBundle? {
+        guard let fund else { return nil }
+        return cache.cachedSpotChartBundle(fundId: fund.id, version: store.contentVersion(for: fund.id))
+    }
 
     var body: some View {
         Group {
@@ -483,11 +487,14 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func standardChartContent(fund: FundData) -> some View {
-        ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-        PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-        APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+        let bundle = spotChartBundle
+        let cb = fund.config.chart_bounds
+        let d = dd
+        ValueChartView(points: bundle?.value, dollarDecimals: d)
+        PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
+        APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"])
         if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-            CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+            CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d)
         }
     }
 
@@ -522,8 +529,10 @@ struct FundDetailView: View {
                         loadingChartCard(title: "APY")
                     }
                 } else {
-                    PLChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
-                    APYChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    let bundle = spotChartBundle
+                    let cb = fund.config.chart_bounds
+                    PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd)
+                    APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"])
                 }
             }
             CardGrid(minimumWidth: 390) {
@@ -542,9 +551,10 @@ struct FundDetailView: View {
                         loadingChartCard(title: "Captured Profit")
                     }
                 } else {
-                    ValueChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                    let bundle = spotChartBundle
+                    ValueChartView(points: bundle?.value, dollarDecimals: dd)
                     if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-                        CapturedProfitChartView(entries: fund.entries, config: fund.config, fundId: fund.id, version: store.contentVersion(for: fund.id))
+                        CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd)
                     }
                 }
             }

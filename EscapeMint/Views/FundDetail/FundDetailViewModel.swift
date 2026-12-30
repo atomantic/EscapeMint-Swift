@@ -82,21 +82,24 @@ final class FundDetailViewModel {
         )
     }
 
-    /// Compute and cache the entry rows and (for derivatives funds) chart points
-    /// for the given fund, skipping any artifact that's already cached for this
-    /// content version. Heavy work runs on a detached background task; the method is
-    /// cancellation-aware so a fund switch or data change abandons stale work.
+    /// Compute and cache the entry rows and chart artifacts (derivatives points for
+    /// derivatives funds, or `SpotChartBundle` for spot funds) for the given fund,
+    /// skipping any artifact that's already cached for this content version. Heavy work
+    /// runs on a detached background task; the method is cancellation-aware so a fund
+    /// switch or data change abandons stale work.
     func loadComputedData(fundId: String, version: Int, entries: [FundEntry], config: FundConfig) async {
-        // Compute entry rows off the main thread (if not already cached).
-        if cache.cachedRows(fundId: fundId, version: version) == nil {
-            let rows = await Task.detached(priority: .userInitiated) {
-                computeEntryRows(entries: entries, config: config)
-            }.value
-            guard !Task.isCancelled else { return }
-            cache.cacheRows(rows, fundId: fundId, version: version)
-        }
+        guard !Task.isCancelled else { return }
 
         if config.fund_type == .derivatives {
+            // Compute entry rows off the main thread (if not already cached).
+            if cache.cachedRows(fundId: fundId, version: version) == nil {
+                let rows = await Task.detached(priority: .userInitiated) {
+                    computeEntryRows(entries: entries, config: config)
+                }.value
+                guard !Task.isCancelled else { return }
+                cache.cacheRows(rows, fundId: fundId, version: version)
+            }
+
             if cache.cachedDerivPoints(fundId: fundId, version: version) == nil {
                 let points = await Task.detached(priority: .userInitiated) {
                     computeDerivativesChartData(entries: entries, config: config)
@@ -104,9 +107,41 @@ final class FundDetailViewModel {
                 guard !Task.isCancelled else { return }
                 cache.cacheDerivPoints(points, fundId: fundId, version: version)
             }
+
+            // Clear any stale spot chart bundle if the fund was reclassified.
+            cache.cacheSpotChartBundle(nil, fundId: fundId, version: version)
         } else {
             // Clear any stale derivatives points if the fund was reclassified.
             cache.cacheDerivPoints(nil, fundId: fundId, version: version)
+
+            let existingRows = cache.cachedRows(fundId: fundId, version: version)
+            let existingBundle = cache.cachedSpotChartBundle(fundId: fundId, version: version)
+            guard existingRows == nil || existingBundle == nil else { return }
+
+            if let existingRows {
+                let bundle = await Task.detached(priority: .userInitiated) {
+                    let ordered = sortedChronologically(entries)
+                    return computeSpotChartBundle(orderedEntries: ordered, rows: existingRows, config: config)
+                }.value
+                guard !Task.isCancelled else { return }
+                cache.cacheSpotChartBundle(bundle, fundId: fundId, version: version)
+            } else {
+                let (rows, bundle) = await Task.detached(priority: .userInitiated) {
+                    let ordered = sortedChronologically(entries)
+                    let computedRows = computeEntryRows(entries: ordered, config: config)
+                    let computedBundle = existingBundle ?? computeSpotChartBundle(
+                        orderedEntries: ordered,
+                        rows: computedRows,
+                        config: config
+                    )
+                    return (computedRows, computedBundle)
+                }.value
+                guard !Task.isCancelled else { return }
+                cache.cacheRows(rows, fundId: fundId, version: version)
+                if existingBundle == nil {
+                    cache.cacheSpotChartBundle(bundle, fundId: fundId, version: version)
+                }
+            }
         }
     }
 }
