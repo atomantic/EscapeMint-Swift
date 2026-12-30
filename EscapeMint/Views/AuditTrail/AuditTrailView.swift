@@ -604,7 +604,7 @@ struct AuditTrailView: View {
     ) throws -> URL {
         let csv = serializeCSV(entries)
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(UUID().uuidString)-\(filename)")
+            .appending(path: "\(UUID().uuidString)-\(filename)", directoryHint: .notDirectory)
         guard let data = csv.data(using: .utf8) else {
             throw CocoaError(.fileWriteInapplicableStringEncoding)
         }

@@ -1597,16 +1597,16 @@ final class FundMetricsTests: XCTestCase {
         ]
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("audit-csv-test-\(UUID().uuidString)")
+            .appending(path: "audit-csv-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let destinationURL = tempDir.appendingPathComponent("exported.csv")
+        let destinationURL = tempDir.appending(path: "exported.csv", directoryHint: .notDirectory)
         var createdTempURL: URL?
 
         let ops = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appendingPathComponent("tmp-\(filename)")
+                let url = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
                 try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
                 return url
             },
@@ -1628,13 +1628,13 @@ final class FundMetricsTests: XCTestCase {
             suggestedFilename: "audit.csv"
         )
         XCTAssertEqual(blockedOutcome, .blockedByLock)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
 
         let liveCoordinator = AuditCSVExportCoordinator(
             operations: ops,
             isUnlocked: { true },
             presentSavePanel: { filename, _ in
-                createdTempURL = tempDir.appendingPathComponent("tmp-\(filename)")
+                createdTempURL = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
                 return destinationURL
             }
         )
@@ -1647,7 +1647,7 @@ final class FundMetricsTests: XCTestCase {
         let written = try String(contentsOf: destinationURL, encoding: .utf8)
         XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
         if let tempURL = createdTempURL {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path), "temporary CSV file must be cleaned up")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempURL.path(percentEncoded: false)), "temporary CSV file must be cleaned up")
         }
     }
 
@@ -1661,7 +1661,7 @@ final class FundMetricsTests: XCTestCase {
         ]
 
         let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("audit-csv-share-test-\(UUID().uuidString)")
+            .appending(path: "audit-csv-share-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -1698,7 +1698,7 @@ final class FundMetricsTests: XCTestCase {
 
         // 1. Lock -> unlock during detached write invalidates the old share operation and cleans up its file.
         let lockUnlockGate = WriteGate()
-        let lockUnlockFile = tempDir.appendingPathComponent("lock-unlock.csv")
+        let lockUnlockFile = tempDir.appending(path: "lock-unlock.csv", directoryHint: .notDirectory)
         let lockUnlockOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, _ in
                 try AuditTrailView.serializeCSV(entries).write(to: lockUnlockFile, atomically: true, encoding: .utf8)
@@ -1729,13 +1729,13 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(lockUnlockOutcome, .blockedByLock)
         XCTAssertNil(lockUnlockCoordinator.activeShareItem)
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: lockUnlockFile.path),
+            FileManager.default.fileExists(atPath: lockUnlockFile.path(percentEncoded: false)),
             "invalidated lock->unlock share temp file must be removed"
         )
 
         // 2. View teardown (invalidateActiveExport) during detached write rejects old operation and cleans up its file.
         let teardownGate = WriteGate()
-        let teardownFile = tempDir.appendingPathComponent("teardown.csv")
+        let teardownFile = tempDir.appending(path: "teardown.csv", directoryHint: .notDirectory)
         let teardownOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, _ in
                 try AuditTrailView.serializeCSV(entries).write(to: teardownFile, atomically: true, encoding: .utf8)
@@ -1760,14 +1760,14 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(teardownOutcome, .blockedByLock)
         XCTAssertNil(teardownCoordinator.activeShareItem)
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: teardownFile.path),
+            FileManager.default.fileExists(atPath: teardownFile.path(percentEncoded: false)),
             "invalidated teardown share temp file must be removed"
         )
 
         // 3. Normal share sets activeShareItem, enforces identity-scoped cleanup, and cleans up on lock.
         let liveOps = AuditCSVExportCoordinator.Operations(
             writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+                let url = tempDir.appending(path: "\(UUID().uuidString)-\(filename)", directoryHint: .notDirectory)
                 try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
                 return url
             },
@@ -1784,27 +1784,27 @@ final class FundMetricsTests: XCTestCase {
             return XCTFail("Expected .ready share outcome, got \(readyOutcome)")
         }
         XCTAssertEqual(shareCoordinator.activeShareItem, item1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Mismatched ID must not clear active share item or delete its file.
         shareCoordinator.clearActiveShareItem(matching: UUID())
         XCTAssertEqual(shareCoordinator.activeShareItem, item1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Matching ID clears active share item and removes the temp file.
         shareCoordinator.clearActiveShareItem(matching: item1.id)
         XCTAssertNil(shareCoordinator.activeShareItem)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Locking while a share item is presented clears it and removes the temp file.
         let readyOutcome2 = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live2.csv")
         guard case let .ready(item2) = readyOutcome2 else {
             return XCTFail("Expected .ready share outcome, got \(readyOutcome2)")
         }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path(percentEncoded: false)))
         shareCoordinator.setPresentationSuppressed(true)
         XCTAssertNil(shareCoordinator.activeShareItem)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item2.url.path(percentEncoded: false)))
     }
 
     @MainActor func testBuildAuditEntriesMapsCashInterestAndFee() {
