@@ -93,7 +93,7 @@ final class FundDataStore {
     }
 
     /// Reference counts of in-flight non-rename metadata/lifecycle mutations per fund ID
-    /// (`updateConfig`, `setFundStatus`, `updateFund`, `deleteFund`). Prevents a rename
+    /// (`updateConfig`, `setFundStatus`, `deleteFund`). Prevents a rename
     /// from starting while a metadata mutation for the same fund is awaiting disk.
     private var activeMetadataMutations: [String: Int] = [:]
 
@@ -1150,29 +1150,6 @@ final class FundDataStore {
         ICloudSyncMonitor.shared.markLocalWrite()
         await recomputeCommittedState(generation: generation)
         return true
-    }
-
-    func updateFund(_ fund: FundData) async {
-        guard !isRenaming(fundId: fund.id) else {
-            lastDiskWriteSeverity = .warning
-            lastDiskWriteError = "Wait for the fund rename to finish before saving changes."
-            return
-        }
-        guard let idx = funds.firstIndex(where: { $0.id == fund.id }) else { return }
-        beginMetadataMutation(for: fund.id)
-        defer { endMetadataMutation(for: fund.id) }
-        let generation = beginPersistedMutation()
-        defer { finishPersistedMutation() }
-        _ = reserveConfigMutationToken(for: fund.id)
-        funds[idx] = fund
-        bumpFundVersion(fund.id)
-        do {
-            try await store.writeFund(fund)
-            ICloudSyncMonitor.shared.markLocalWrite()
-        } catch {
-            recordDiskError("updating fund", error)
-        }
-        await recomputeCommittedState(generation: generation)
     }
 
     /// Metadata-only rename request. It deliberately carries no entries: the rename

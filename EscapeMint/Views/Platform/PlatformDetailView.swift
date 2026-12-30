@@ -269,16 +269,15 @@ struct PlatformDetailView: View {
             LazyVStack(spacing: 0) {
                 Grid(horizontalSpacing: 8) {
                     GridRow {
-                        Text("Fund").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Type").lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Size").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Value").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Invested").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Unrealized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
-                        Text("Realized APY").lineLimit(1).frame(minWidth: 90, maxWidth: .infinity, alignment: .trailing)
-                        Text("Liquid APY").lineLimit(1).frame(minWidth: 85, maxWidth: .infinity, alignment: .trailing)
-                        Text("Entries").lineLimit(1).frame(maxWidth: .infinity, alignment: .trailing)
+                        ForEach(Array(Self.fundTableHeaders.enumerated()), id: \.offset) { index, header in
+                            Text(header)
+                                .lineLimit(1)
+                                .frame(
+                                    minWidth: index == 7 ? 90 : (index == 8 ? 85 : nil),
+                                    maxWidth: .infinity,
+                                    alignment: index < 2 ? .leading : .trailing
+                                )
+                        }
                     }
                 }
                 .font(.caption2).fontWeight(.semibold)
