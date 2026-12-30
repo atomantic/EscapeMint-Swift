@@ -114,8 +114,13 @@ struct EntrySheetView: View {
                 #endif
                 if model.isDerivatives || advancedEntryMode {
                     ToolbarItem(placement: .confirmationAction) {
+                        let saveDisabled = isSaving || !model.canSave
                         Button("Save") { save() }
-                            .disabled(isSaving || !model.canSave)
+                            .disabled(saveDisabled)
+                            .disabledReasonHint(
+                                isSaving ? "Saving entry." : model.saveDisabledReason,
+                                isDisabled: saveDisabled
+                            )
                     }
                 }
             }
@@ -129,10 +134,17 @@ struct EntrySheetView: View {
                     isStepTitleFocused = true
                 }
             }
-            .debouncedErrorAnnouncement((advancedEntryMode || model.step >= 2) && model.withdrawalIsTooLarge ? cashWithdrawalTooLargeMessage : nil)
+            .debouncedErrorAnnouncement(sheetErrorAnnouncement)
         }
         .formSheetGuard(isDirty: model.isDirty, isSaving: isSaving, showDiscardConfirm: $showDiscardConfirm)
         .banner(isPresented: $showSaveError, message: saveError ?? "Couldn't save entry. Please try again.", severity: .error)
+    }
+
+    private var sheetErrorAnnouncement: String? {
+        if (advancedEntryMode || model.step >= 2) && model.withdrawalIsTooLarge {
+            return cashWithdrawalTooLargeMessage
+        }
+        return model.derivativesSheetValidationError
     }
 
     @ViewBuilder

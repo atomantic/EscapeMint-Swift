@@ -395,7 +395,94 @@ final class ChartCacheTests: XCTestCase {
                        "Precomputing \(derivativesFundCount) derivatives funds must notify the observed fund's derivatives at most once (not \(derivativesFundCount) times)")
     }
 
+    // MARK: - Spot Chart Bundle Cache
+
+    @MainActor
+    func testSpotChartBundleRoundTripAndNilEviction() {
+        let cache = ChartCache()
+        let bundle = makeSpotBundle(date: "2025-01-01", value: 1500)
+
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 1))
+        cache.cacheSpotChartBundle(bundle, fundId: "fund-a", version: 1)
+
+        XCTAssertEqual(cache.cachedSpotChartBundle(fundId: "fund-a", version: 1), bundle)
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 2))
+
+        cache.cacheSpotChartBundle(nil, fundId: "fund-a", version: 1)
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 1))
+    }
+
+    @MainActor
+    func testSpotChartBundleClearedOnInvalidateAndClearNonEssential() {
+        let cache = ChartCache()
+        let bundleA = makeSpotBundle(date: "2025-01-01", value: 1000)
+        let bundleB = makeSpotBundle(date: "2025-01-02", value: 2000)
+
+        cache.cacheSpotChartBundle(bundleA, fundId: "fund-a", version: 1)
+        cache.cacheSpotChartBundle(bundleB, fundId: "fund-b", version: 1)
+
+        cache.invalidateFundCache(fundId: "fund-a")
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 1))
+        XCTAssertEqual(cache.cachedSpotChartBundle(fundId: "fund-b", version: 1), bundleB)
+
+        cache.clearNonEssentialCaches()
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-b", version: 1))
+    }
+
+    @MainActor
+    func testSpotChartBundleObservationIsolationAndNotifications() {
+        let cache = ChartCache()
+        let bundle = makeSpotBundle(date: "2025-01-01", value: 1000)
+
+        // 1. Clearing absent bundle triggers zero notifications
+        let absentCounter = observeOnce {
+            _ = cache.cachedSpotChartBundle(fundId: "fund-a", version: 1)
+        }
+        cache.cacheSpotChartBundle(nil, fundId: "fund-a", version: 1)
+        XCTAssertEqual(absentCounter.count, 0, "Clearing absent spot bundle must not notify observer")
+
+        // 2. Cold read -> write triggers notification
+        let writeCounter = observeOnce {
+            _ = cache.cachedSpotChartBundle(fundId: "fund-a", version: 1)
+        }
+        cache.cacheSpotChartBundle(bundle, fundId: "fund-a", version: 1)
+        XCTAssertEqual(writeCounter.count, 1, "cacheSpotChartBundle for active fund must notify observer")
+
+        // 3. Sibling fund writes & invalidations do not notify active fund observer
+        let siblingCounter = observeOnce {
+            _ = cache.cachedSpotChartBundle(fundId: "fund-a", version: 1)
+        }
+        cache.cacheSpotChartBundle(bundle, fundId: "fund-b", version: 1)
+        cache.invalidateFundCache(fundId: "fund-b")
+        XCTAssertEqual(siblingCounter.count, 0, "Sibling fund mutations must not notify active fund spot bundle observer")
+
+        // 4. invalidateFundCache notifies active fund observer
+        let invalidateCounter = observeOnce {
+            _ = cache.cachedSpotChartBundle(fundId: "fund-a", version: 1)
+        }
+        cache.invalidateFundCache(fundId: "fund-a")
+        XCTAssertEqual(invalidateCounter.count, 1, "invalidateFundCache must notify active fund spot bundle observer")
+
+        // 5. clearNonEssentialCaches notifies active fund observer
+        cache.cacheSpotChartBundle(bundle, fundId: "fund-a", version: 1)
+        let clearCounter = observeOnce {
+            _ = cache.cachedSpotChartBundle(fundId: "fund-a", version: 1)
+        }
+        cache.clearNonEssentialCaches()
+        XCTAssertEqual(clearCounter.count, 1, "clearNonEssentialCaches must notify active fund spot bundle observer")
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 1))
+    }
+
     // MARK: - Helpers
+
+    private func makeSpotBundle(date: String, value: Double) -> SpotChartBundle {
+        SpotChartBundle(
+            value: [makeValuePoint(date: date, value: value)],
+            pl: [makePLPoint(date: date, liquid: 50)],
+            apy: [APYPoint(id: date, date: date, realizedAPY: 0.05, liquidAPY: 0.10)],
+            profit: [ProfitPoint(id: date, date: date, cumDividend: 10, cumInterest: 5, cumExtracted: 25)]
+        )
+    }
 
     private func makeRow() -> ComputedEntryRow {
         ComputedEntryRow(

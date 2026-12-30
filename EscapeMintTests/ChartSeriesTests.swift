@@ -707,4 +707,169 @@ final class ChartSeriesTests: XCTestCase {
         XCTAssertEqual(computeProfitPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
         XCTAssertEqual(computeDerivativesChartData(entries: malformedEntries, config: derivativesConfig()).first?.parsedDate, .distantPast)
     }
+
+    // MARK: - Unified SpotChartBundle Equivalence & Benchmark
+
+    private func makeSyntheticSpotLedger(count: Int) -> (entries: [FundEntry], config: FundConfig) {
+        var config = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.14,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 200,
+            input_max_usd: 300,
+            max_at_pct: -0.25,
+            min_profit_usd: 100,
+            cash_apy: 0.04
+        )
+        config.accumulate = false
+
+        let cal = Calendar(identifier: .gregorian)
+        let start = cal.date(from: DateComponents(year: 2021, month: 1, day: 1))!
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(count)
+
+        var shares = 0.0
+        for i in 0..<count {
+            // Every 5th entry shares a date with the previous entry to exercise same-date collapse.
+            let dayOffset = i - (i / 5)
+            let date = isoDateFormatter.string(from: cal.date(byAdding: .day, value: dayOffset, to: start)!)
+            let price = 80.0 + Double(i % 35) * 1.25
+
+            if i % 120 == 119 && shares > 0 {
+                // Full liquidation
+                let value = shares * price
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: value, shares: shares))
+                shares = 0
+            } else if i % 11 == 0 && shares > 2 {
+                // Partial harvest sell
+                let sellShares = shares * 0.25
+                let value = shares * price
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: sellShares * price, shares: sellShares))
+                shares -= sellShares
+            } else if i % 3 == 0 {
+                let buyAmount = 250.0
+                let buyShares = buyAmount / price
+                let value = shares * price
+                entries.append(FundEntry(
+                    date: date,
+                    value: value,
+                    action: .BUY,
+                    amount: buyAmount,
+                    shares: buyShares,
+                    dividend: i % 15 == 0 ? 6.5 : nil
+                ))
+                shares += buyShares
+            } else {
+                entries.append(FundEntry(
+                    date: date,
+                    value: shares * price,
+                    action: .HOLD,
+                    cash_interest: i % 7 == 0 ? 2.25 : nil
+                ))
+            }
+        }
+        return (entries, config)
+    }
+
+    private func assertSpotBundleMatchesStandalone(
+        entries: [FundEntry],
+        config: FundConfig,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let ordered = sortedChronologically(entries)
+        let rows = computeEntryRows(entries: ordered, config: config)
+        let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
+
+        let expectedValue = computeValuePoints(entries: entries, config: config)
+        let expectedPL = computePLPoints(entries: entries, config: config)
+        let expectedAPY = computeAPYPoints(entries: entries, config: config)
+        let expectedProfit = computeProfitPoints(entries: entries, config: config)
+
+        XCTAssertEqual(bundle.value, expectedValue, "SpotChartBundle.value must match computeValuePoints", file: file, line: line)
+        XCTAssertEqual(bundle.pl, expectedPL, "SpotChartBundle.pl must match computePLPoints", file: file, line: line)
+        XCTAssertEqual(bundle.apy, expectedAPY, "SpotChartBundle.apy must match computeAPYPoints", file: file, line: line)
+        XCTAssertEqual(bundle.profit, expectedProfit, "SpotChartBundle.profit must match computeProfitPoints", file: file, line: line)
+    }
+
+    func testSpotChartBundleMatchesStandaloneSeriesForMultiEntryAndSameDateLedger() {
+        let (entries, config) = makeSyntheticSpotLedger(count: 240)
+        assertSpotBundleMatchesStandalone(entries: entries, config: config)
+
+        // Also test unsorted input when ordered once up front.
+        let reversed = Array(entries.reversed())
+        assertSpotBundleMatchesStandalone(entries: reversed, config: config)
+    }
+
+    func testSpotChartBundleMatchesStandaloneSeriesForCashFundEmptyAndMalformedDates() {
+        let cashConfig = FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05)
+        let cashEntries = [
+            FundEntry(date: "2024-01-01", value: 10000, cash: 10000, action: .DEPOSIT, amount: 10000),
+            FundEntry(date: "2024-06-01", value: 10200, cash: 10200, action: .INTEREST, cash_interest: 200),
+            FundEntry(date: "2024-06-01", value: 12200, cash: 12200, action: .DEPOSIT, amount: 2000),
+            FundEntry(date: "2024-12-31", value: 12550, cash: 12550, action: .INTEREST, cash_interest: 350),
+        ]
+        assertSpotBundleMatchesStandalone(entries: cashEntries, config: cashConfig)
+
+        let stockConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
+        assertSpotBundleMatchesStandalone(entries: [], config: stockConfig)
+
+        let malformedEntries = [FundEntry(date: "not-a-date", value: 1000, action: .BUY, amount: 1000, shares: 10)]
+        assertSpotBundleMatchesStandalone(entries: malformedEntries, config: stockConfig)
+        let orderedMalformed = sortedChronologically(malformedEntries)
+        let malformedRows = computeEntryRows(entries: orderedMalformed, config: stockConfig)
+        let malformedBundle = computeSpotChartBundle(orderedEntries: orderedMalformed, rows: malformedRows, config: stockConfig)
+        XCTAssertEqual(malformedBundle.value.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.pl.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.apy.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.profit.first?.parsedDate, .distantPast)
+    }
+
+    func testSpotChartBundlePerformanceVsStandalonePasses1000Entries() {
+        let (entries, config) = makeSyntheticSpotLedger(count: 1000)
+
+        // Verify byte-for-byte equivalence before benchmarking.
+        assertSpotBundleMatchesStandalone(entries: entries, config: config)
+
+        let iterations = 5
+        let clock = ContinuousClock()
+
+        var legacyPointCount = 0
+        let legacyElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let rows = computeEntryRows(entries: sortedChronologically(entries), config: config)
+                let value = computeValuePoints(entries: entries, config: config)
+                let pl = computePLPoints(entries: entries, config: config)
+                let apy = computeAPYPoints(entries: entries, config: config)
+                let profit = computeProfitPoints(entries: entries, config: config)
+                legacyPointCount += rows.count + value.count + pl.count + apy.count + profit.count
+            }
+        }
+
+        var unifiedPointCount = 0
+        let unifiedElapsed = clock.measure {
+            for _ in 0..<iterations {
+                let ordered = sortedChronologically(entries)
+                let rows = computeEntryRows(entries: ordered, config: config)
+                let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
+                unifiedPointCount += rows.count + bundle.value.count + bundle.pl.count + bundle.apy.count + bundle.profit.count
+            }
+        }
+
+        XCTAssertEqual(unifiedPointCount, legacyPointCount)
+        XCTAssertLessThan(
+            unifiedElapsed,
+            legacyElapsed,
+            "Unified single-pass (\(unifiedElapsed)) must be faster than 5 standalone passes (\(legacyElapsed)) on 1,000 entries"
+        )
+
+        measure {
+            let ordered = sortedChronologically(entries)
+            let rows = computeEntryRows(entries: ordered, config: config)
+            let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
+            XCTAssertFalse(bundle.value.isEmpty)
+        }
+    }
 }

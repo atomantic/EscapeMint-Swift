@@ -121,9 +121,7 @@ struct SettingsView: View {
                     message: message,
                     isPermissionDenied: notifications.isPermissionDenied
                 ) {
-                    if !presentBanner(message, severity: .warning) {
-                        postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
-                    }
+                    presentBannerOrAnnounce(message, severity: .warning)
                 } else {
                     postAccessibilityAnnouncement("Warning: \(message)", priority: .error)
                 }
@@ -131,7 +129,7 @@ struct SettingsView: View {
             }
             .onChange(of: importCoordinator.bannerMessage?.id) { _, _ in
                 guard let incoming = importCoordinator.bannerMessage else { return }
-                presentBanner(incoming)
+                presentBannerOrAnnounce(incoming)
                 importCoordinator.bannerMessage = nil
             }
             .banner($activeBanner)
@@ -636,6 +634,37 @@ struct SettingsView: View {
         return !isPermissionDenied
     }
 
+    private func presentBannerOrAnnounce(_ incoming: BannerMessage) {
+        if !presentBanner(incoming) {
+            postAccessibilityAnnouncement(
+                "\(incoming.severity.accessibilityPrefix): \(incoming.message)",
+                priority: incoming.severity.announcesImmediately ? .error : .info
+            )
+        }
+    }
+
+    private func presentBannerOrAnnounce(
+        _ message: String,
+        severity: BannerSeverity,
+        persistent: Bool? = nil,
+        copyText: String? = nil,
+        copyLabel: String = "Copy",
+        retryLabel: String = "Retry",
+        onRetry: (@MainActor () -> Void)? = nil,
+        onDismiss: (@MainActor () -> Void)? = nil
+    ) {
+        presentBannerOrAnnounce(BannerMessage(
+            message: message,
+            severity: severity,
+            persistent: persistent,
+            copyText: copyText,
+            copyLabel: copyLabel,
+            retryLabel: retryLabel,
+            onRetry: onRetry,
+            onDismiss: onDismiss
+        ))
+    }
+
     @discardableResult
     private func presentBanner(_ incoming: BannerMessage) -> Bool {
         if BannerMessage.shouldReplace(current: activeBanner, with: incoming) {
@@ -817,14 +846,14 @@ struct SettingsView: View {
             do {
                 #if os(macOS)
                 let outcome = try await exportCoordinator.exportBackup()
-                if case .saved = outcome {
+                if case .saved = outcome, !isAppLocked {
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else
                 _ = try await exportCoordinator.prepareShareBackup()
                 #endif
             } catch {
-                guard !isAppLocked else { return }
+                guard !isAppLocked, !SettingsView.isUserCancellation(error) else { return }
                 let message = "Export failed. \(error.localizedDescription)"
                 presentBanner(
                     message,
@@ -1011,20 +1040,43 @@ typealias BackupShareItem = ExportShareItem
 final class BackupExportCoordinator {
     struct Operations: Sendable {
         var exportToBackupJSON: @Sendable () async throws -> URL
-        var writeBackupAtomically: @Sendable (URL, URL) throws -> Void
+        var writeBackupAtomically: @Sendable (URL, URL) async throws -> Void
         var removeTemporaryFile: @Sendable (URL) -> Void
 
-        static let live = Operations(
-            exportToBackupJSON: {
+        static func makeLive(
+            exportToBackupJSON: @escaping @Sendable () async throws -> URL = {
                 try await FundDataStore.shared.exportToBackupJSON()
             },
-            writeBackupAtomically: { sourceURL, destinationURL in
+            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
                 try SettingsView.writeBackupAtomically(from: sourceURL, to: destinationURL)
             },
-            removeTemporaryFile: { url in
+            removeFile: @escaping @Sendable (URL) -> Void = { url in
                 try? FileManager.default.removeItem(at: url)
             }
-        )
+        ) -> Operations {
+            Operations(
+                exportToBackupJSON: exportToBackupJSON,
+                writeBackupAtomically: { sourceURL, destinationURL in
+                    try Task.checkCancellation()
+                    let writeTask = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        try writeFile(sourceURL, destinationURL)
+                    }
+                    try await withTaskCancellationHandler {
+                        try await writeTask.value
+                    } onCancel: {
+                        writeTask.cancel()
+                    }
+                },
+                removeTemporaryFile: { url in
+                    Task.detached(priority: .utility) {
+                        removeFile(url)
+                    }
+                }
+            )
+        }
+
+        static let live = makeLive()
     }
 
     typealias ExportOutcome = FileExportOutcome

@@ -80,7 +80,7 @@ struct APYPoint: DateIdentifiable, Equatable {
     }
 }
 
-struct ProfitPoint: DateIdentifiable {
+struct ProfitPoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date
@@ -107,7 +107,7 @@ struct ProfitPoint: DateIdentifiable {
     }
 }
 
-struct ValuePoint: DateIdentifiable {
+struct ValuePoint: DateIdentifiable, Equatable {
     let id: String
     let date: String
     let parsedDate: Date
@@ -210,7 +210,99 @@ struct DerivativesChartPoint: DateIdentifiable, Equatable {
     }
 }
 
+struct SpotChartBundle: Equatable, Sendable {
+    let value: [ValuePoint]
+    let pl: [PLPoint]
+    let apy: [APYPoint]
+    let profit: [ProfitPoint]
+}
+
 // MARK: - Chart Computation Helpers
+
+/// Build all four spot chart series in a single pass from chronologically ordered entries
+/// and their precomputed `ComputedEntryRow`s. Produces outputs identical to the standalone
+/// `computeValuePoints`, `computePLPoints`, `computeAPYPoints`, and `computeProfitPoints`
+/// functions without re-sorting entries or running extra `FundAccumulator` walks.
+func computeSpotChartBundle(
+    orderedEntries: [FundEntry],
+    rows: [ComputedEntryRow],
+    config: FundConfig
+) -> SpotChartBundle {
+    var captured = 0.0
+    var snapshots: [(entry: FundEntry, row: ComputedEntryRow, captured: Double)] = []
+    snapshots.reserveCapacity(min(orderedEntries.count, rows.count))
+
+    for (entry, row) in zip(orderedEntries, rows) {
+        // Captured profit counts gains only; losses show on the P&L chart.
+        captured += max(0, row.extracted)
+        snapshots.append((entry: entry, row: row, captured: captured))
+    }
+
+    let sampled = sampleArray(latestPerDate(snapshots) { $0.entry.date })
+
+    var valuePoints: [ValuePoint] = []
+    var plPoints: [PLPoint] = []
+    var apyPoints: [APYPoint] = []
+    var profitPoints: [ProfitPoint] = []
+    valuePoints.reserveCapacity(sampled.count)
+    plPoints.reserveCapacity(sampled.count)
+    apyPoints.reserveCapacity(sampled.count)
+    profitPoints.reserveCapacity(sampled.count)
+
+    var targetAcc = ExpectedTargetAccumulator(config: config)
+    var cursor = 0
+
+    for item in sampled {
+        let date = item.entry.date
+        let parsedDate = parseISODate(date, fallback: .distantPast)
+
+        while cursor < orderedEntries.count && orderedEntries[cursor].date <= date {
+            if let trade = entryToTrade(orderedEntries[cursor]) {
+                targetAcc.apply(trade)
+            }
+            cursor += 1
+        }
+        let target = targetAcc.target(asOf: date)
+
+        valuePoints.append(ValuePoint(
+            id: date,
+            date: date,
+            parsedDate: parsedDate,
+            value: item.entry.value,
+            invested: item.row.invested,
+            target: target
+        ))
+        plPoints.append(PLPoint(
+            id: date,
+            date: date,
+            parsedDate: parsedDate,
+            realized: item.row.realized,
+            liquid: item.row.liquidPnl
+        ))
+        apyPoints.append(APYPoint(
+            id: date,
+            date: date,
+            parsedDate: parsedDate,
+            realizedAPY: item.row.realizedApy,
+            liquidAPY: item.row.liquidApy
+        ))
+        profitPoints.append(ProfitPoint(
+            id: date,
+            date: date,
+            parsedDate: parsedDate,
+            cumDividend: item.row.sumDividends,
+            cumInterest: item.row.sumCashInterest,
+            cumExtracted: item.captured
+        ))
+    }
+
+    return SpotChartBundle(
+        value: valuePoints,
+        pl: plPoints,
+        apy: apyPoints,
+        profit: profitPoints
+    )
+}
 
 /// One point per date from the entries table's rows, so charts match the table.
 private func entryRowPoints<T: DateIdentifiable>(

@@ -233,13 +233,20 @@ struct PlatformsView: View {
     @ViewBuilder
     private func platformCard(_ info: PlatformInfo) -> some View {
         if editingPlatform == info.name {
-            VStack(spacing: 8) {
+            let isEmptyName = editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let isSaveDisabled = isRenamingPlatform || isEmptyName
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Platform name")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.textSecondary)
+                    .accessibilityHidden(true)
                 HStack {
-                    TextField("Platform name", text: $editName)
+                    TextField("", text: $editName, prompt: Text("Platform name").foregroundStyle(.placeholderText))
                         .textFieldStyle(.roundedBorder)
                         .font(.headline)
                         .focused($isRenameFieldFocused)
                         .disabled(isRenamingPlatform)
+                        .accessibilityLabel("Platform name")
                         .onSubmit {
                             renamePlatform(from: info.name, to: editName)
                         }
@@ -250,7 +257,11 @@ struct PlatformsView: View {
                         }
                     Button("Save") { renamePlatform(from: info.name, to: editName) }
                         .prominentMintButton()
-                        .disabled(isRenamingPlatform || editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(isSaveDisabled)
+                        .disabledReasonHint(
+                            isRenamingPlatform ? "Renaming platform." : "Enter a platform name to save.",
+                            isDisabled: isSaveDisabled
+                        )
                     Button("Cancel") { cancelRename(for: info.name) }
                         .buttonStyle(.bordered)
                         .keyboardShortcut(.cancelAction)
