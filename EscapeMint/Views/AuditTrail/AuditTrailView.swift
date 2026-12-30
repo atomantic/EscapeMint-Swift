@@ -1288,10 +1288,14 @@ final class AuditTrailSearchModel {
     }
 
     func clear() {
+        let hadPendingSameKeyReset = isDebouncing && settledQuery.isEmpty
         if !draftQuery.isEmpty { draftQuery = "" }
         if !settledQuery.isEmpty { settledQuery = "" }
         if isDebouncing { isDebouncing = false }
         if hasQueryText { hasQueryText = false }
+        if hadPendingSameKeyReset {
+            settleNonce &+= 1
+        }
     }
 }
 

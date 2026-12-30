@@ -342,11 +342,102 @@ final class ReversedFundEntriesTests: XCTestCase {
         XCTAssertEqual(model.settleNonce, nonceBefore + 1)
 
         // Clearing resets all search state.
+        let nonceBeforeSettledClear = model.settleNonce
         model.clear()
         XCTAssertEqual(model.draftQuery, "")
         XCTAssertEqual(model.settledQuery, "")
         XCTAssertFalse(model.isDebouncing)
         XCTAssertFalse(model.hasQueryText)
+        XCTAssertEqual(
+            model.settleNonce,
+            nonceBeforeSettledClear,
+            "Clearing a non-empty settled query changes computeFilterKey directly without bumping settleNonce"
+        )
+    }
+
+    @MainActor
+    func testAuditTrailSearchModelClearBumpsSettleNonceAfterDroppedCompute() {
+        let model = AuditTrailSearchModel()
+        var reportState = AuditTrailView.ReportState()
+        var recomputeNonce = 0
+
+        let entry = AuditEntry(
+            id: "e-0",
+            date: "2026-01-15",
+            ticker: "BTC",
+            platform: "coinbase",
+            fundId: "coinbase-btc",
+            value: 10_000,
+            action: .BUY,
+            amount: 500,
+            dividend: nil,
+            expense: nil,
+            notes: nil
+        )
+        let emptyKey = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil
+        )
+
+        // 1. Initial/store-update report calculation begins for emptyKey while settledQuery == "".
+        XCTAssertTrue(reportState.isUpdating(for: emptyKey))
+        XCTAssertNil(reportState.exportableEntries(for: emptyKey))
+
+        // 2. User starts typing before the initial report finishes.
+        model.updateDraftQuery("B")
+        XCTAssertEqual(model.draftQuery, "B")
+        XCTAssertEqual(model.settledQuery, "")
+        XCTAssertTrue(model.isDebouncing)
+
+        // 3. Initial report finishes off-main, but AuditTrailView drops it because isDebouncing is true.
+        let computed = AuditTrailView.Report([entry])
+        if !model.isDebouncing {
+            reportState.publish(computed, for: emptyKey, currentVisibleKey: emptyKey)
+        }
+        XCTAssertTrue(reportState.isUpdating(for: emptyKey))
+        XCTAssertNil(reportState.exportableEntries(for: emptyKey))
+
+        // 4. User clicks Clear before the debounce settles (pending -> settled same-key clear).
+        let nonceBeforeClear = model.settleNonce
+        model.clear()
+        XCTAssertEqual(model.draftQuery, "")
+        XCTAssertEqual(model.settledQuery, "")
+        XCTAssertFalse(model.isDebouncing)
+        XCTAssertFalse(model.hasQueryText)
+        XCTAssertEqual(
+            model.settleNonce,
+            nonceBeforeClear + 1,
+            "Clearing a pending draft when settledQuery is already empty must bump settleNonce"
+        )
+
+        // 5. Mirror AuditTrailView.onChange(of: searchModel.settleNonce): recomputeNonce advances
+        //    so .task(id: computeTaskID) re-runs and publishes the report, re-enabling CSV export.
+        let currentKey = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: model.settledQuery,
+            dateFrom: nil,
+            dateTo: nil
+        )
+        XCTAssertEqual(currentKey, emptyKey)
+        if reportState.isUpdating(for: currentKey) {
+            recomputeNonce &+= 1
+        }
+        XCTAssertEqual(recomputeNonce, 1)
+
+        XCTAssertTrue(reportState.publish(computed, for: currentKey, currentVisibleKey: currentKey))
+        XCTAssertFalse(reportState.isUpdating(for: currentKey))
+        XCTAssertEqual(reportState.exportableEntries(for: currentKey)?.count, 1)
+
+        // 6. Calling clear() again when already settled and empty is a no-op.
+        let nonceAfterSettled = model.settleNonce
+        model.clear()
+        XCTAssertEqual(model.settleNonce, nonceAfterSettled)
     }
 
     @MainActor

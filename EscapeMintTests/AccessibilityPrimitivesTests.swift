@@ -454,30 +454,57 @@ final class AccessibilityPrimitivesTests: XCTestCase {
     // MARK: - Lazy AccessibleTableRowModifier & 1,000-Row Formatting Counts
 
     @MainActor
-    func testLazyAccessibleTableRowModifierSkipsBuilderWhenVoiceOverDisabled() {
+    func testLazyAccessibleTableRowModifierGatesOnAssistiveTechnologyState() {
         var buildCount = 0
         let columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Date", value: "2026-03-10"),
             AccessibleTableColumn("Fund", value: "BTC"),
             .signed("Realized", formattedValue: "+$250", numericValue: 250)
         ]
+        let expectedLabel = AccessibleTableRowSummary.label(columns: columns)
 
         let lazyModifier = AccessibleTableRowModifier(isButton: true) {
             buildCount += 1
             return columns
         }
 
-        XCTAssertNil(lazyModifier.resolvedLabel(voiceOverEnabled: false))
-        XCTAssertEqual(buildCount, 0, "Lazy builder must not execute when VoiceOver is inactive")
+        // All assistive technologies off -> lazy builder must not execute.
+        XCTAssertNil(
+            lazyModifier.resolvedLabel(
+                accessibilityEnabled: false,
+                voiceOverEnabled: false,
+                switchControlEnabled: false
+            )
+        )
+        XCTAssertEqual(buildCount, 0, "Lazy builder must not execute when no assistive technology is active")
 
+        // VoiceOver active -> builds semantic row label.
         let voiceOverLabel = lazyModifier.resolvedLabel(voiceOverEnabled: true)
-        XCTAssertEqual(buildCount, 1, "Lazy builder must execute once when VoiceOver is active")
-        XCTAssertEqual(voiceOverLabel, AccessibleTableRowSummary.label(columns: columns))
+        XCTAssertEqual(buildCount, 1, "Lazy builder must execute when VoiceOver is active")
+        XCTAssertEqual(voiceOverLabel, expectedLabel)
 
-        let eagerLabel = AccessibleTableRowSummary.label(columns: columns)
-        let eagerModifier = AccessibleTableRowModifier(label: eagerLabel, isButton: true)
-        XCTAssertEqual(eagerModifier.resolvedLabel(voiceOverEnabled: false), eagerLabel)
-        XCTAssertEqual(eagerModifier.resolvedLabel(voiceOverEnabled: true), eagerLabel)
+        // Switch Control active with VoiceOver off -> still builds semantic row label.
+        let switchControlLabel = lazyModifier.resolvedLabel(
+            accessibilityEnabled: false,
+            voiceOverEnabled: false,
+            switchControlEnabled: true
+        )
+        XCTAssertEqual(buildCount, 2, "Lazy builder must execute when Switch Control is active")
+        XCTAssertEqual(switchControlLabel, expectedLabel)
+
+        // Other assistive technology (e.g. Voice Control / Full Keyboard Access via accessibilityEnabled)
+        // with VoiceOver and Switch Control off -> still builds semantic row label.
+        let assistiveLabel = lazyModifier.resolvedLabel(
+            accessibilityEnabled: true,
+            voiceOverEnabled: false,
+            switchControlEnabled: false
+        )
+        XCTAssertEqual(buildCount, 3, "Lazy builder must execute when accessibilityEnabled is true")
+        XCTAssertEqual(assistiveLabel, expectedLabel)
+
+        let eagerModifier = AccessibleTableRowModifier(label: expectedLabel, isButton: true)
+        XCTAssertEqual(eagerModifier.resolvedLabel(accessibilityEnabled: false, voiceOverEnabled: false, switchControlEnabled: false), expectedLabel)
+        XCTAssertEqual(eagerModifier.resolvedLabel(voiceOverEnabled: true), expectedLabel)
     }
 
     @MainActor
