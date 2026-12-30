@@ -3481,11 +3481,18 @@ private func parseEntryRow(
         guard hasIntentionallyBlankValue(fields: fields, layout: layout) else { return nil }
         entry.value = 0
     }
-    guard !entry.date.allSatisfy(\.isWhitespace) else {
+    guard !isBlankTSVDate(entry.date) else {
         tsvLogger.warning("dropping malformed TSV row \(rowIndex): missing/empty date column")
         return nil
     }
     return entry
+}
+
+private func isBlankTSVDate(_ date: String) -> Bool {
+    if date.utf8.contains(where: { $0 > 0x20 && $0 < 0x7F }) {
+        return false
+    }
+    return date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 
 private func hasIntentionallyBlankValue(fields: [Substring], layout: TSVHeaderLayout) -> Bool {
@@ -3595,7 +3602,9 @@ private func parseEntry(
 private func fmtCurrency(_ val: Double) -> String {
     if val.isFinite && abs(val) <= maxFastCurrencyMagnitude {
         let cents = Int64((val * 100.0).rounded())
-        if cents == 0 { return "0" }
+        if cents == 0 {
+            return val.sign == .minus ? "-0" : "0"
+        }
         let isNegative = cents < 0
         let absCents = cents.magnitude
         let whole = absCents / 100

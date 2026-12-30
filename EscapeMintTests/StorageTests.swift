@@ -281,8 +281,18 @@ final class StorageTests: XCTestCase {
         // Full-width row with blank value and NO populated trailing columns is rejected.
         XCTAssertNil(readableTSV("\(header)\n2025-01-01\t\t\t\t\n"))
 
-        // Whitespace-only date is rejected.
+        // Whitespace-only and invisible zero-width-space dates are rejected, matching
+        // Foundation's CharacterSet.whitespacesAndNewlines trimming behavior.
         XCTAssertNil(readableTSV("\(header)\n   \t100\t50\tHOLD\t\n"))
+        XCTAssertNil(readableTSV("\(header)\n\u{200B}\t100\t50\tHOLD\t\n"))
+        XCTAssertNil(readableTSV("\(header)\n \u{200B} \t100\t50\tHOLD\t\n"))
+        XCTAssertNil(
+            parseEntryRow(
+                "\u{200B}\t100\t50\tHOLD\t",
+                headers: header.components(separatedBy: "\t"),
+                rowIndex: 1
+            )
+        )
     }
 
     func testTSVFormulaRowsRoundTripPrecisionAndDeterministicJSON() throws {
@@ -318,14 +328,66 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(row0[20], "-12.30")
 
         let row1 = serializeEntry(entries[1]).split(separator: "\t", omittingEmptySubsequences: false)
-        XCTAssertEqual(row1[1], "0")
-        XCTAssertEqual(row1[2], "0")
+        XCTAssertEqual(row1[1], "-0")
+        XCTAssertEqual(row1[2], "-0")
         XCTAssertEqual(row1[18], "0")
         XCTAssertEqual(row1[20], "0.05")
 
         let row2 = serializeEntry(entries[2]).split(separator: "\t", omittingEmptySubsequences: false)
         XCTAssertEqual(row2[1], "1000000000000000")
         XCTAssertEqual(row2[2], "245.55")
+
+        // Direct old-vs-new byte assertions for signed zero, tiny negatives, and half-cent boundaries.
+        func legacyFmtCurrency(_ val: Double) -> String {
+            let rounded = (val * 100.0).rounded() / 100.0
+            return rounded == rounded.rounded(.down) ? String(format: "%.0f", rounded) : String(format: "%.2f", rounded)
+        }
+        let boundaryValues: [Double] = [
+            0.0,
+            -0.0,
+            0.001,
+            0.004,
+            0.0049,
+            -0.001,
+            -0.002,
+            -0.003,
+            -0.004,
+            -0.0049,
+            -Double.leastNonzeroMagnitude,
+            0.005,
+            -0.005,
+            0.015,
+            -0.015,
+            0.025,
+            -0.025,
+            0.995,
+            -0.995,
+            1.005,
+            -1.005,
+            2.675,
+            -2.675,
+            99.995,
+            -99.995,
+            245.55000000000001,
+            -245.55000000000001,
+            -0.50,
+            -0.05,
+            -12.00,
+            -12.30,
+            1_000_000_000_000_000.0,
+            -1_000_000_000_000_000.0,
+        ]
+        for value in boundaryValues {
+            let serialized = serializeEntry(FundEntry(date: "2025-01-01", value: value))
+            let fields = serialized.split(separator: "\t", omittingEmptySubsequences: false)
+            let actual = String(fields[1])
+            let expected = legacyFmtCurrency(value)
+            XCTAssertEqual(
+                Array(actual.utf8),
+                Array(expected.utf8),
+                "Byte mismatch for value \(value): got '\(actual)', expected '\(expected)'"
+            )
+        }
 
         let tsv = buildTSV(entries)
         let parsed = try XCTUnwrap(readableTSV(tsv))
