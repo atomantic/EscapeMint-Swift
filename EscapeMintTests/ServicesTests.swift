@@ -1235,7 +1235,7 @@ final class ServicesTests: XCTestCase {
 
         var fundEvents: [String] = []
         ContentView.handleMacDeepLink(
-            .fund("fidelity-spy"),
+            .fund(id: "fidelity-spy"),
             showMainWindow: { fundEvents.append("showMainWindow") },
             postSelectDashboard: { fundEvents.append("selectDashboard") },
             postSelectFund: { fundEvents.append("selectFund:\($0)") }
