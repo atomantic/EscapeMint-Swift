@@ -801,10 +801,10 @@ final class ChartOptimizationTests: XCTestCase {
         assertNoHoverState(in: BacktestView(), viewName: "BacktestView")
         assertNoHoverState(in: BacktestChartsGrid(prepared: emptyPrepared), viewName: "BacktestChartsGrid")
 
-        assertNoHoverState(in: ValueChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "ValueChartView")
-        assertNoHoverState(in: PLChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "PLChartView")
-        assertNoHoverState(in: APYChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "APYChartView")
-        assertNoHoverState(in: CapturedProfitChartView(entries: [], config: FundConfig(), fundId: "f", version: 1), viewName: "CapturedProfitChartView")
+        assertNoHoverState(in: ValueChartView(points: []), viewName: "ValueChartView")
+        assertNoHoverState(in: PLChartView(points: [], fundId: "f"), viewName: "PLChartView")
+        assertNoHoverState(in: APYChartView(points: [], fundId: "f"), viewName: "APYChartView")
+        assertNoHoverState(in: CapturedProfitChartView(points: []), viewName: "CapturedProfitChartView")
 
         assertNoHoverState(in: DerivativesPLChart(points: []), viewName: "DerivativesPLChart")
         assertNoHoverState(in: DerivativesAPYChart(points: []), viewName: "DerivativesAPYChart")

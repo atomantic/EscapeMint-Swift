@@ -27,36 +27,6 @@ struct EMChartEmptyState: View {
     }
 }
 
-// MARK: - Async Chart Data Loading
-
-extension View {
-    /// Loads a chart series for a fund: serve from `ChartCache` if present, otherwise
-    /// compute off the main actor, honor cancellation, cache the result, and publish
-    /// it into `points`. Keyed by `fundId`+`version` (the store's per-fund content version) so it
-    /// reloads on any committed change to the fund, not just a changed entry count; clears `points` when the fund switches. Replaces four identical
-    /// `.task(id:)` blocks across the per-fund charts.
-    func chartDataTask<T: Sendable>(
-        fundId: String,
-        version: Int,
-        points: Binding<[T]?>,
-        priority: TaskPriority = .utility,
-        compute: @escaping @Sendable () -> [T]
-    ) -> some View {
-        self
-            .task(id: "\(fundId)-\(version)") {
-                if let cached = ChartCache.shared.cachedChartPoints(type: T.self, fundId: fundId, version: version) {
-                    points.wrappedValue = cached
-                } else {
-                    let computed = await Task.detached(priority: priority, operation: compute).value
-                    guard !Task.isCancelled else { return }
-                    ChartCache.shared.cacheChartPoints(computed, fundId: fundId, version: version)
-                    points.wrappedValue = computed
-                }
-            }
-            .onChange(of: fundId) { _, _ in points.wrappedValue = nil }
-    }
-}
-
 // MARK: - APY Auto-Range & Chart Metadata
 
 /// Auto-clamp APY charts when outliers would make the chart unreadable.
@@ -105,15 +75,12 @@ struct DualSeriesChartMetadata: Equatable {
 // MARK: - Chart Views
 
 struct ValueChartView: View {
-    let entries: [FundEntry]
-    let config: FundConfig
-    let fundId: String
-    let version: Int
-    @State private var points: [ValuePoint]?
+    let points: [ValuePoint]?
+    var dollarDecimals: Int = 2
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let points, let first = points.first, let last = points.last else { return nil }
-        let d = config.dollarDec
+        let d = dollarDecimals
         let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
@@ -135,7 +102,7 @@ struct ValueChartView: View {
     var body: some View {
         EMChartCard(title: "Value & Allocation") {
             if let last = points?.last {
-                let d = config.dollarDec
+                let d = dollarDecimals
                 LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.value, decimals: d))")
                 LegendLine(color: .chartPurple, style: .dotted, label: "Invested \(formatCurrency(last.invested, decimals: d))")
                 LegendLine(color: .chartGreen, style: .dashed, label: "Target \(formatCurrency(last.target, decimals: d))")
@@ -174,7 +141,7 @@ struct ValueChartView: View {
                     .chartLegend(.hidden)
                     .scaledChartHeight(Layout.chartFrameHeight)
                     .accessibleChartInspection(title: "Value & Allocation", entries: points, lazyDescriptor: chartDescriptor) { pt in
-                        let d = config.dollarDec
+                        let d = dollarDecimals
                         return [
                             ChartReadoutLine(label: "Value", value: formatCurrency(pt.value, decimals: d), color: .mint, style: .solid),
                             ChartReadoutLine(label: "Invested", value: formatCurrency(pt.invested, decimals: d), color: .chartPurple, style: .dotted),
@@ -187,9 +154,6 @@ struct ValueChartView: View {
             } else {
                 EMChartLoadingPlaceholder()
             }
-        }
-        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
-            computeValuePoints(entries: entries, config: config)
         }
     }
 }
@@ -371,54 +335,15 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     }
 }
 
-private struct FundDualSeriesChart<Point: DateIdentifiable & Sendable & Equatable>: View {
-    let title: String
-    let yAxisTitle: String
-    let boundsKey: String
-    let isPercent: Bool
-    let yFormat: AccessibleChartValueFormat
-    let seriesSuffix: String
-    let areaMode: DualSeriesAreaMode
-    let fundId: String
-    let version: Int
-    let bounds: ChartBounds?
-    let priority: TaskPriority
-    let compute: @Sendable () -> [Point]
-    let realized: @Sendable (Point) -> Double
-    let liquid: @Sendable (Point) -> Double
-    let formatValue: @Sendable (Double) -> String
-
-    @State private var points: [Point]?
-
-    var body: some View {
-        DualSeriesChartCard(
-            title: title,
-            yAxisTitle: yAxisTitle,
-            boundsKey: boundsKey,
-            isPercent: isPercent,
-            yFormat: yFormat,
-            seriesSuffix: seriesSuffix,
-            areaMode: areaMode,
-            fundId: fundId,
-            bounds: bounds,
-            points: points,
-            primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: realized),
-            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: liquid),
-            formatValue: formatValue
-        )
-        .chartDataTask(fundId: fundId, version: version, points: $points, priority: priority, compute: compute)
-    }
-}
-
 struct PLChartView: View {
-    let entries: [FundEntry]
-    let config: FundConfig
-    let fundId: String
-    let version: Int
+    let points: [PLPoint]?
+    var fundId: String = ""
+    var bounds: ChartBounds?
+    var dollarDecimals: Int = 2
 
     var body: some View {
-        let d = config.dollarDec
-        FundDualSeriesChart(
+        let d = dollarDecimals
+        DualSeriesChartCard(
             title: "P&L Over Time",
             yAxisTitle: "P&L",
             boundsKey: "pnl",
@@ -427,25 +352,22 @@ struct PLChartView: View {
             seriesSuffix: "",
             areaMode: .secondaryBaseline,
             fundId: fundId,
-            version: version,
-            bounds: config.chart_bounds?["pnl"],
-            priority: .userInitiated,
-            compute: { [entries, config] in computePLPoints(entries: entries, config: config) },
-            realized: \.realized,
-            liquid: \.liquid,
+            bounds: bounds,
+            points: points,
+            primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
+            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid),
             formatValue: { formatCurrency($0, decimals: d) }
         )
     }
 }
 
 struct APYChartView: View {
-    let entries: [FundEntry]
-    let config: FundConfig
-    let fundId: String
-    let version: Int
+    let points: [APYPoint]?
+    var fundId: String = ""
+    var bounds: ChartBounds?
 
     var body: some View {
-        FundDualSeriesChart(
+        DualSeriesChartCard(
             title: "APY Over Time",
             yAxisTitle: "APY",
             boundsKey: "apy",
@@ -454,23 +376,18 @@ struct APYChartView: View {
             seriesSuffix: " APY",
             areaMode: .secondary,
             fundId: fundId,
-            version: version,
-            bounds: config.chart_bounds?["apy"],
-            priority: .utility,
-            compute: { [entries, config] in computeAPYPoints(entries: entries, config: config) },
-            realized: \.realizedAPY,
-            liquid: \.liquidAPY,
+            bounds: bounds,
+            points: points,
+            primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realizedAPY),
+            secondary: DualSeriesSpec(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquidAPY),
             formatValue: { formatPercent($0) }
         )
     }
 }
 
 struct CapturedProfitChartView: View {
-    let entries: [FundEntry]
-    let config: FundConfig
-    let fundId: String
-    let version: Int
-    @State private var points: [ProfitPoint]?
+    let points: [ProfitPoint]?
+    var dollarDecimals: Int = 2
 
     nonisolated static func readoutLines(
         for point: ProfitPoint,
@@ -501,7 +418,7 @@ struct CapturedProfitChartView: View {
         hasInterest: Bool
     ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
-        let dd = config.dollarDec
+        let dd = dollarDecimals
         var specs: [AccessibleSeriesSpec<ProfitPoint>] = [
             AccessibleSeriesSpec(name: "Total", value: \.total)
         ]
@@ -541,7 +458,7 @@ struct CapturedProfitChartView: View {
 
         EMChartCard(title: "Captured Profit") {
             if let last {
-                let dd = config.dollarDec
+                let dd = dollarDecimals
                 if hasExtracted {
                     LegendLine(color: .mint, style: .solid, label: "Extracted \(formatCurrency(last.cumExtracted, decimals: dd))")
                 }
@@ -587,7 +504,7 @@ struct CapturedProfitChartView: View {
                     .accessibleChartInspection(title: "Captured Profit", entries: points, lazyDescriptor: descriptor) { pt in
                         Self.readoutLines(
                             for: pt,
-                            dollarDecimals: config.dollarDec,
+                            dollarDecimals: dollarDecimals,
                             hasExtracted: hasExtracted,
                             hasDividends: hasDividends,
                             hasInterest: hasInterest
@@ -599,9 +516,6 @@ struct CapturedProfitChartView: View {
             } else {
                 EMChartLoadingPlaceholder()
             }
-        }
-        .chartDataTask(fundId: fundId, version: version, points: $points) { [entries, config] in
-            computeProfitPoints(entries: entries, config: config)
         }
     }
 }
