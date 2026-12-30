@@ -1575,4 +1575,248 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         )
         XCTAssertNotEqual(lazyZero, lazyInf, "Non-finite omitted points must not collide with finite 0.0 in lazy fingerprint")
     }
+
+    // MARK: - Version-Keyed Descriptors & Deferred Summaries
+
+    func testVersionedTimeSeriesDescriptorSkipsPerPointFingerprintingAndDefersSummary() throws {
+        struct MetricPoint: Sendable {
+            let date: Date
+            let label: String
+            let primary: Double
+            let secondary: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let points: [MetricPoint] = (0..<50).map { i in
+            let date: Date = baseDate.addingTimeInterval(Double(i) * 86_400)
+            let label: String = "2025-01-\(String(format: "%02d", (i % 28) + 1))"
+            let primary: Double = Double(10_000 + i * 250)
+            let secondary: Double = Double(9_000 + i * 200)
+            return MetricPoint(date: date, label: label, primary: primary, secondary: secondary)
+        }
+
+        let valueCalls = OSAllocatedUnfairLock(initialState: 0)
+        let dateLabelCalls = OSAllocatedUnfairLock(initialState: 0)
+        let summaryCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let trackedPrimary: @Sendable (MetricPoint) -> Double = { pt in
+            valueCalls.withLock { $0 += 1 }
+            return pt.primary
+        }
+        let trackedSecondary: @Sendable (MetricPoint) -> Double = { pt in
+            valueCalls.withLock { $0 += 1 }
+            return pt.secondary
+        }
+        let trackedDateLabel: @Sendable (MetricPoint) -> String = { pt in
+            dateLabelCalls.withLock { $0 += 1 }
+            return formatTooltipDate(pt.label)
+        }
+        let trackedSummary: @Sendable () -> String = {
+            summaryCalls.withLock { $0 += 1 }
+            return "Deferred summary for 50 points."
+        }
+
+        func makeVersioned(dataVersion: String, seriesNames: [String] = ["Value", "Invested"]) throws -> LazyAccessibleChartDescriptor {
+            try XCTUnwrap(
+                LazyAccessibleChartDescriptor.timeSeries(
+                    title: "Portfolio Value",
+                    summary: trackedSummary,
+                    points: points,
+                    date: \.date,
+                    dateLabel: trackedDateLabel,
+                    yAxisTitle: "Value",
+                    yFormat: .currency(decimals: 2),
+                    dataVersion: dataVersion,
+                    series: [
+                        AccessibleSeriesSpec(name: seriesNames[0], value: trackedPrimary),
+                        AccessibleSeriesSpec(name: seriesNames[1], value: trackedSecondary),
+                    ]
+                )
+            )
+        }
+
+        let v1a = try makeVersioned(dataVersion: "dash:1:all")
+        let v1b = try makeVersioned(dataVersion: "dash:1:all")
+        let v2 = try makeVersioned(dataVersion: "dash:2:all")
+        let renamed = try makeVersioned(dataVersion: "dash:1:all", seriesNames: ["Equity", "Invested"])
+
+        XCTAssertEqual(v1a, v1b)
+        XCTAssertNotEqual(v1a, v2)
+        XCTAssertNotEqual(v1a, renamed)
+        XCTAssertEqual(valueCalls.withLock { $0 }, 0, "Version-keyed descriptor creation and == must not iterate per-point values")
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, 0, "Version-keyed descriptor creation and == must not format date labels")
+        XCTAssertEqual(summaryCalls.withLock { $0 }, 0, "Deferred summary must not execute during descriptor creation or == comparison")
+
+        // Reading accessibilityLabel invokes only the deferred summary closure, never the point builder.
+        XCTAssertEqual(v1a.accessibilityLabel, "Portfolio Value. Deferred summary for 50 points.")
+        XCTAssertEqual(summaryCalls.withLock { $0 }, 1)
+        XCTAssertEqual(valueCalls.withLock { $0 }, 0)
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, 0)
+
+        // Realizing the descriptor builds the full Audio Graph with all series and deferred summary.
+        let ax = v1a.makeChartDescriptor()
+        XCTAssertEqual(ax.title, "Portfolio Value")
+        XCTAssertEqual(ax.summary, "Deferred summary for 50 points.")
+        XCTAssertEqual(ax.series.map(\.name), ["Value", "Invested"])
+        XCTAssertEqual(ax.series[0].dataPoints.count, points.count)
+        XCTAssertGreaterThan(valueCalls.withLock { $0 }, 0)
+        XCTAssertEqual(dateLabelCalls.withLock { $0 }, points.count)
+    }
+
+    func testVersionedStackedAreaDescriptorSkipsPerPointFingerprintingAndDefersSummary() throws {
+        struct StackedRow: Sendable {
+            let date: Date
+            let label: String
+            let values: [Double]
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let tickers = ["VOO", "TQQQ", "BTC"]
+        let points: [StackedRow] = (0..<20).map { i in
+            let date: Date = baseDate.addingTimeInterval(Double(i) * 86_400)
+            let label: String = "2025-01-\(String(format: "%02d", i + 1))"
+            let values: [Double] = [1_000 + Double(i * 100), 2_000 + Double(i * 50), 500 + Double(i * 25)]
+            return StackedRow(date: date, label: label, values: values)
+        }
+
+        let valueCalls = OSAllocatedUnfairLock(initialState: 0)
+        let summaryCalls = OSAllocatedUnfairLock(initialState: 0)
+
+        let specs: [AccessibleSeriesSpec<StackedRow>] = tickers.enumerated().map { idx, ticker in
+            AccessibleSeriesSpec(name: ticker) { pt in
+                valueCalls.withLock { $0 += 1 }
+                return pt.values[idx]
+            }
+        }
+
+        let v1a = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: {
+                    summaryCalls.withLock { $0 += 1 }
+                    return "3 funds stacked."
+                },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: "dash:7:all",
+                series: specs
+            )
+        )
+        let v1b = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: {
+                    summaryCalls.withLock { $0 += 1 }
+                    return "3 funds stacked."
+                },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: "dash:7:all",
+                series: specs
+            )
+        )
+        let v2 = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: {
+                    summaryCalls.withLock { $0 += 1 }
+                    return "3 funds stacked."
+                },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: "dash:8:all",
+                series: specs
+            )
+        )
+
+        XCTAssertEqual(v1a, v1b)
+        XCTAssertNotEqual(v1a, v2)
+        XCTAssertEqual(valueCalls.withLock { $0 }, 0)
+        XCTAssertEqual(summaryCalls.withLock { $0 }, 0)
+
+        let ax = v1a.makeChartDescriptor()
+        XCTAssertEqual(ax.series.map(\.name), tickers)
+        let yAxis = try XCTUnwrap(ax.yAxis)
+        // Last point stacked total = (1000+1900) + (2000+950) + (500+475) = 6825
+        XCTAssertGreaterThanOrEqual(yAxis.range.upperBound, 6_825)
+    }
+
+    func testVersionedDescriptorOutperformsContentFingerprintingForMultiFundSeries() throws {
+        struct MultiFundRow: Sendable {
+            let date: Date
+            let label: String
+            let values: [Double]
+        }
+
+        let pointCount = 119
+        let fundCount = 40
+        let tickers = (0..<fundCount).map { String(format: "F%02d", $0) }
+        let baseDate = parseISODate("2025-01-01")
+        let points: [MultiFundRow] = (0..<pointCount).map { p in
+            let date: Date = baseDate.addingTimeInterval(Double(p) * 86_400)
+            let label: String = "Day \(p)"
+            let values: [Double] = (0..<fundCount).map { f in Double((f + 1) * 100 + p * 5) }
+            return MultiFundRow(date: date, label: label, values: values)
+        }
+        let specs: [AccessibleSeriesSpec<MultiFundRow>] = tickers.enumerated().map { idx, ticker in
+            AccessibleSeriesSpec(name: ticker) { $0.values[idx] }
+        }
+
+        func measureSeconds(iterations: Int, _ body: () -> LazyAccessibleChartDescriptor?) -> (seconds: Double, last: LazyAccessibleChartDescriptor?) {
+            var last: LazyAccessibleChartDescriptor?
+            let start = DispatchTime.now().uptimeNanoseconds
+            for _ in 0..<iterations {
+                last = body()
+            }
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            return (Double(elapsed) / 1_000_000_000.0 / Double(iterations), last)
+        }
+
+        let iterations = 15
+        let fingerprinted = measureSeconds(iterations: iterations) {
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: "40 funds",
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+        }
+        let versioned = measureSeconds(iterations: iterations) {
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: { "40 funds" },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: "dash:42:all",
+                series: specs
+            )
+        }
+
+        let fpAX = try XCTUnwrap(fingerprinted.last).makeChartDescriptor()
+        let verAX = try XCTUnwrap(versioned.last).makeChartDescriptor()
+        XCTAssertEqual(verAX.series.map(\.name), fpAX.series.map(\.name))
+        XCTAssertEqual(verAX.yAxis?.range, fpAX.yAxis?.range)
+        XCTAssertLessThan(
+            versioned.seconds,
+            fingerprinted.seconds,
+            "Expected version-keyed descriptor creation (\(versioned.seconds)s) to beat full-content fingerprinting (\(fingerprinted.seconds)s) for P=\(pointCount), F=\(fundCount)"
+        )
+    }
 }

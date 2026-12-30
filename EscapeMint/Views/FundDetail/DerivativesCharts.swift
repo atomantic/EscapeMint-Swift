@@ -299,6 +299,7 @@ struct DerivativesPLChart: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
     var body: some View {
         let dd = dollarDecimals
@@ -311,6 +312,7 @@ struct DerivativesPLChart: View {
             seriesSuffix: "",
             areaMode: .none,
             fundId: fundId,
+            dataVersion: dataVersion,
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidPL),
@@ -324,6 +326,7 @@ struct DerivativesAPYChart: View {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
+    var dataVersion: String? = nil
 
     var body: some View {
         DualSeriesChartCard(
@@ -335,6 +338,7 @@ struct DerivativesAPYChart: View {
             seriesSuffix: " APY",
             areaMode: .none,
             fundId: fundId,
+            dataVersion: dataVersion,
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Liquid", color: .chartOrange, style: .solid, value: \.liquidAPY),
@@ -349,20 +353,28 @@ struct DerivativesAPYChart: View {
 struct DerivativesValueChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
         let dd = dollarDecimals
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Notional \(formatCurrency(last.currentNotional, decimals: dd)), Cost Basis \(formatCurrency(last.costBasis, decimals: dd)), Position Value \(formatCurrency(last.positionValue, decimals: dd))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastNotional = last.currentNotional
+        let lastCostBasis = last.costBasis
+        let lastPositionValue = last.positionValue
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Notional \(formatCurrency(lastNotional, decimals: dd)), Cost Basis \(formatCurrency(lastCostBasis, decimals: dd)), Position Value \(formatCurrency(lastPositionValue, decimals: dd))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value",
             yFormat: .currency(decimals: dd),
             mode: "d=\(dd)",
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Notional", value: \.currentNotional),
                 AccessibleSeriesSpec(name: "Cost Basis", value: \.costBasis),
@@ -433,8 +445,9 @@ struct DerivativesPriceChartData: Equatable {
     let clampedPoints: [DerivativesClampedPricePoint]
     let spanDays: Int?
     let domain: ClosedRange<Double>
+    let dataVersion: String?
 
-    init(points: [DerivativesChartPoint], bounds: ChartBounds?) {
+    init(points: [DerivativesChartPoint], bounds: ChartBounds?, dataVersion: String? = nil) {
         let withPosition = points.filter { $0.position > 0 && $0.avgEntry > 0 }
         self.withPosition = withPosition
         // Clamp liq price: negative means over-collateralized (safe), extreme values aren't useful
@@ -452,6 +465,7 @@ struct DerivativesPriceChartData: Equatable {
         self.clampedPoints = clampedPoints
         self.spanDays = chartSpanDays(withPosition)
         self.domain = chartYDomain(bounds, points: clampedPoints.flatMap { [$0.avgEntry, $0.liqPrice] })
+        self.dataVersion = dataVersion
     }
 }
 
@@ -460,16 +474,26 @@ struct DerivativesPriceChart: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
     @State private var prepared: DerivativesPriceChartData?
 
-    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> LazyAccessibleChartDescriptor? {
+    nonisolated static func makeChartDescriptor(
+        prepared: DerivativesPriceChartData,
+        dollarDecimals: Int,
+        bounds: ChartBounds?
+    ) -> LazyAccessibleChartDescriptor? {
         let clampedPoints = prepared.clampedPoints
         guard clampedPoints.count >= 2, let first = clampedPoints.first, let last = clampedPoints.last else { return nil }
         let dd = dollarDecimals
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Average Entry \(formatCurrency(last.avgEntry, decimals: dd)), Liquidation Price \(formatCurrency(last.liqPrice, decimals: dd))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastAvgEntry = last.avgEntry
+        let lastLiqPrice = last.liqPrice
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Price & Liquidation",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Average Entry \(formatCurrency(lastAvgEntry, decimals: dd)), Liquidation Price \(formatCurrency(lastLiqPrice, decimals: dd))."
+            },
             points: clampedPoints,
             minPoints: 2,
             date: \.dateValue,
@@ -479,11 +503,16 @@ struct DerivativesPriceChart: View {
             yDomain: prepared.domain,
             bounds: bounds,
             mode: "d=\(dd)",
+            dataVersion: prepared.dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Avg Entry", value: \.avgEntry),
                 AccessibleSeriesSpec(name: "Liq Price", value: \.liqPrice),
             ]
         )
+    }
+
+    private func makeChartDescriptor(prepared: DerivativesPriceChartData) -> LazyAccessibleChartDescriptor? {
+        Self.makeChartDescriptor(prepared: prepared, dollarDecimals: dollarDecimals, bounds: bounds)
     }
 
     var body: some View {
@@ -532,10 +561,13 @@ struct DerivativesPriceChart: View {
             }
         }
         .onChange(of: points, initial: true) { _, newPoints in
-            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds)
+            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds, dataVersion: dataVersion)
         }
         .onChange(of: bounds) { _, newBounds in
-            prepared = DerivativesPriceChartData(points: points, bounds: newBounds)
+            prepared = DerivativesPriceChartData(points: points, bounds: newBounds, dataVersion: dataVersion)
+        }
+        .onChange(of: dataVersion) { _, newVersion in
+            prepared = DerivativesPriceChartData(points: points, bounds: bounds, dataVersion: newVersion)
         }
     }
 }
@@ -549,6 +581,7 @@ func derivativesMaxLeverage(_ points: [DerivativesChartPoint]) -> Double {
 struct DerivativesMarginChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
     @State private var maxLev: Double = 5.0
 
     private var primaryChart: some View {
@@ -596,10 +629,16 @@ struct DerivativesMarginChart: View {
         guard let first = points.first, let last = points.last else { return nil }
         let dd = dollarDecimals
         let leverageRange = sanitizedChartRange(0, maxLev)
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Cash \(formatCurrency(last.marginBalance, decimals: dd)), Margin Locked \(formatCurrency(last.marginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", last.leverage))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastMarginBalance = last.marginBalance
+        let lastMarginLocked = last.marginLocked
+        let lastLeverage = last.leverage
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Capital & Leverage",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Cash \(formatCurrency(lastMarginBalance, decimals: dd)), Margin Locked \(formatCurrency(lastMarginLocked, decimals: dd)), Leverage \(String(format: "%.2fx", lastLeverage))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
@@ -614,6 +653,7 @@ struct DerivativesMarginChart: View {
                 )
             ],
             mode: "d=\(dd)",
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Cash", value: \.marginBalance),
                 AccessibleSeriesSpec(name: "Margin Locked", value: \.marginLocked),
@@ -665,20 +705,30 @@ struct DerivativesMarginChart: View {
 struct DerivativesCapturedProfitChart: View {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
         let dd = dollarDecimals
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Realized \(formatCurrency(last.sumRealized, decimals: dd)), Funding \(formatCurrency(last.sumFunding, decimals: dd)), Interest \(formatCurrency(last.sumInterest, decimals: dd)), Rebates \(formatCurrency(last.sumRebates, decimals: dd)), Fees \(formatCurrency(-last.sumFees, decimals: dd))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastRealized = last.sumRealized
+        let lastFunding = last.sumFunding
+        let lastInterest = last.sumInterest
+        let lastRebates = last.sumRebates
+        let lastFees = last.sumFees
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Captured Profit",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Realized \(formatCurrency(lastRealized, decimals: dd)), Funding \(formatCurrency(lastFunding, decimals: dd)), Interest \(formatCurrency(lastInterest, decimals: dd)), Rebates \(formatCurrency(lastRebates, decimals: dd)), Fees \(formatCurrency(-lastFees, decimals: dd))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Captured Profit",
             yFormat: .currency(decimals: dd),
             mode: "d=\(dd)",
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Realized", value: \.sumRealized),
                 AccessibleSeriesSpec(name: "Funding", value: \.sumFunding),

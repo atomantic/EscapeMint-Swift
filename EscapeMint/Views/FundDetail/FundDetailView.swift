@@ -85,13 +85,17 @@ struct FundDetailView: View {
     private var fund: FundData? { store.fund(byId: activeFundId) }
     private var summary: FundSummary? { store.summary(byId: activeFundId) }
     private var dd: Int { fund?.config.dollarDec ?? 2 }
-    private var derivPoints: [DerivativesChartPoint]? {
+    private var derivSeries: VersionedChartSeries<DerivativesChartPoint>? {
         guard let fund else { return nil }
-        return cache.cachedDerivPoints(fundId: fund.id, version: store.contentVersion(for: fund.id))
+        let version = store.contentVersion(for: fund.id)
+        guard let pts = cache.cachedDerivPoints(fundId: fund.id, version: version) else { return nil }
+        return VersionedChartSeries(points: pts, dataVersion: "\(fund.id)#\(version)")
     }
-    private var spotChartBundle: SpotChartBundle? {
+    private var versionedSpotBundle: (bundle: SpotChartBundle, dataVersion: String)? {
         guard let fund else { return nil }
-        return viewModel.spotChartBundle(fundId: fund.id, version: store.contentVersion(for: fund.id))
+        let version = store.contentVersion(for: fund.id)
+        guard let bundle = viewModel.spotChartBundle(fundId: fund.id, version: version) else { return nil }
+        return (bundle: bundle, dataVersion: "\(fund.id)#\(version)")
     }
 
     var body: some View {
@@ -468,15 +472,17 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func derivativesChartContent() -> some View {
-        if let pts = derivPoints, let fund {
+        if let series = derivSeries, let fund {
             let cb = fund.config.chart_bounds
             let d = dd
-            DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-            DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
-            DerivativesValueChart(points: pts, dollarDecimals: d)
-            DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-            DerivativesMarginChart(points: pts, dollarDecimals: d)
-            DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+            let pts = series.points
+            let ver = series.dataVersion
+            DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+            DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+            DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+            DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+            DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+            DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
         } else {
             EMChartLoadingPlaceholder()
         }
@@ -484,14 +490,16 @@ struct FundDetailView: View {
 
     @ViewBuilder
     private func standardChartContent(fund: FundData) -> some View {
-        let bundle = spotChartBundle
+        let spot = versionedSpotBundle
+        let bundle = spot?.bundle
+        let ver = spot?.dataVersion
         let cb = fund.config.chart_bounds
         let d = dd
-        ValueChartView(points: bundle?.value, dollarDecimals: d)
-        PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-        APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"])
+        ValueChartView(points: bundle?.value, dollarDecimals: d, dataVersion: ver)
+        PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+        APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
         if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-            CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d)
+            CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d, dataVersion: ver)
         }
     }
 
@@ -516,31 +524,37 @@ struct FundDetailView: View {
             CardGrid(minimumWidth: 290) {
                 stateCard(summary: summary)
                 if fund.config.fund_type == .derivatives {
-                    if let pts = derivPoints {
+                    if let series = derivSeries {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d)
-                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"])
+                        let pts = series.points
+                        let ver = series.dataVersion
+                        DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+                        DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
                     } else {
                         loadingChartCard(title: "P&L")
                         loadingChartCard(title: "APY")
                     }
                 } else {
-                    let bundle = spotChartBundle
+                    let spot = versionedSpotBundle
+                    let bundle = spot?.bundle
+                    let ver = spot?.dataVersion
                     let cb = fund.config.chart_bounds
-                    PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd)
-                    APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"])
+                    PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd, dataVersion: ver)
+                    APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
                 }
             }
             CardGrid(minimumWidth: 390) {
                 if fund.config.fund_type == .derivatives {
-                    if let pts = derivPoints {
+                    if let series = derivSeries {
                         let cb = fund.config.chart_bounds
                         let d = dd
-                        DerivativesValueChart(points: pts, dollarDecimals: d)
-                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d)
-                        DerivativesMarginChart(points: pts, dollarDecimals: d)
-                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d)
+                        let pts = series.points
+                        let ver = series.dataVersion
+                        DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                        DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+                        DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                        DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
                     } else {
                         loadingChartCard(title: "Value & Allocation")
                         loadingChartCard(title: "Price & Liquidation")
@@ -548,10 +562,12 @@ struct FundDetailView: View {
                         loadingChartCard(title: "Captured Profit")
                     }
                 } else {
-                    let bundle = spotChartBundle
-                    ValueChartView(points: bundle?.value, dollarDecimals: dd)
+                    let spot = versionedSpotBundle
+                    let bundle = spot?.bundle
+                    let ver = spot?.dataVersion
+                    ValueChartView(points: bundle?.value, dollarDecimals: dd, dataVersion: ver)
                     if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
-                        CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd)
+                        CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd, dataVersion: ver)
                     }
                 }
             }

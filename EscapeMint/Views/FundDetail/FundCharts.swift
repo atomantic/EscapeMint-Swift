@@ -27,6 +27,17 @@ struct EMChartEmptyState: View {
     }
 }
 
+// MARK: - Versioned Chart Series
+
+/// Pairs computed chart points with the exact version token they were computed for
+/// so descriptors never bind a newer parent `fundId#version` to stale point arrays.
+struct VersionedChartSeries<Point: Sendable>: Sendable {
+    let points: [Point]
+    let dataVersion: String
+}
+
+extension VersionedChartSeries: Equatable where Point: Equatable {}
+
 // MARK: - APY Auto-Range & Chart Metadata
 
 /// Auto-clamp APY charts when outliers would make the chart unreadable.
@@ -77,26 +88,43 @@ struct DualSeriesChartMetadata: Equatable {
 struct ValueChartView: View {
     let points: [ValuePoint]?
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
-    private var chartDescriptor: LazyAccessibleChartDescriptor? {
-        guard let points, let first = points.first, let last = points.last else { return nil }
+    nonisolated static func makeChartDescriptor(
+        points: [ValuePoint],
+        dollarDecimals: Int,
+        dataVersion: String? = nil
+    ) -> LazyAccessibleChartDescriptor? {
+        guard let first = points.first, let last = points.last else { return nil }
         let d = dollarDecimals
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest Value \(formatCurrency(last.value, decimals: d)), Invested \(formatCurrency(last.invested, decimals: d)), Target \(formatCurrency(last.target, decimals: d))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let lastValue = last.value
+        let lastInvested = last.invested
+        let lastTarget = last.target
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Value & Allocation",
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest Value \(formatCurrency(lastValue, decimals: d)), Invested \(formatCurrency(lastInvested, decimals: d)), Target \(formatCurrency(lastTarget, decimals: d))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Value",
             yFormat: .currency(decimals: d),
             mode: "d=\(d)",
+            dataVersion: dataVersion,
             series: [
                 AccessibleSeriesSpec(name: "Value", value: \.value),
                 AccessibleSeriesSpec(name: "Invested", value: \.invested),
                 AccessibleSeriesSpec(name: "Target", value: \.target),
             ]
         )
+    }
+
+    private var chartDescriptor: LazyAccessibleChartDescriptor? {
+        guard let points else { return nil }
+        return Self.makeChartDescriptor(points: points, dollarDecimals: dollarDecimals, dataVersion: dataVersion)
     }
 
     var body: some View {
@@ -185,6 +213,7 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     let seriesSuffix: String
     let areaMode: DualSeriesAreaMode
     let fundId: String
+    var dataVersion: String? = nil
     let bounds: ChartBounds?
     let points: [Point]?
     let primary: DualSeriesSpec<Point>
@@ -214,13 +243,21 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
         domain: ClosedRange<Double>,
         primary: DualSeriesSpec<Point>,
         secondary: DualSeriesSpec<Point>,
-        formatValue: @Sendable (Double) -> String
+        formatValue: @escaping @Sendable (Double) -> String,
+        dataVersion: String? = nil
     ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(primary.label)\(seriesSuffix) \(formatValue(primary.value(last))), \(secondary.label)\(seriesSuffix) \(formatValue(secondary.value(last)))."
+        let firstDate = first.date
+        let lastDate = last.date
+        let primaryLabel = primary.label
+        let secondaryLabel = secondary.label
+        let lastPrimary = primary.value(last)
+        let lastSecondary = secondary.value(last)
         return LazyAccessibleChartDescriptor.timeSeries(
             title: title,
-            summary: summary,
+            summary: {
+                "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(primaryLabel)\(seriesSuffix) \(formatValue(lastPrimary)), \(secondaryLabel)\(seriesSuffix) \(formatValue(lastSecondary))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
@@ -228,9 +265,10 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             yFormat: yFormat,
             yDomain: domain,
             bounds: bounds,
+            dataVersion: dataVersion,
             series: [
-                AccessibleSeriesSpec(name: "\(primary.label)\(seriesSuffix)", value: primary.value),
-                AccessibleSeriesSpec(name: "\(secondary.label)\(seriesSuffix)", value: secondary.value),
+                AccessibleSeriesSpec(name: "\(primaryLabel)\(seriesSuffix)", value: primary.value),
+                AccessibleSeriesSpec(name: "\(secondaryLabel)\(seriesSuffix)", value: secondary.value),
             ]
         )
     }
@@ -246,7 +284,8 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
             domain: domain,
             primary: primary,
             secondary: secondary,
-            formatValue: formatValue
+            formatValue: formatValue,
+            dataVersion: dataVersion
         )
     }
 
@@ -340,6 +379,7 @@ struct PLChartView: View {
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
     var body: some View {
         let d = dollarDecimals
@@ -352,6 +392,7 @@ struct PLChartView: View {
             seriesSuffix: "",
             areaMode: .secondaryBaseline,
             fundId: fundId,
+            dataVersion: dataVersion,
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized),
@@ -365,6 +406,7 @@ struct APYChartView: View {
     let points: [APYPoint]?
     var fundId: String = ""
     var bounds: ChartBounds?
+    var dataVersion: String? = nil
 
     var body: some View {
         DualSeriesChartCard(
@@ -376,6 +418,7 @@ struct APYChartView: View {
             seriesSuffix: " APY",
             areaMode: .secondary,
             fundId: fundId,
+            dataVersion: dataVersion,
             bounds: bounds,
             points: points,
             primary: DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realizedAPY),
@@ -388,6 +431,7 @@ struct APYChartView: View {
 struct CapturedProfitChartView: View {
     let points: [ProfitPoint]?
     var dollarDecimals: Int = 2
+    var dataVersion: String? = nil
 
     nonisolated static func readoutLines(
         for point: ProfitPoint,
@@ -411,11 +455,13 @@ struct CapturedProfitChartView: View {
         return lines
     }
 
-    private func makeChartDescriptor(
+    nonisolated static func makeChartDescriptor(
         points: [ProfitPoint],
+        dollarDecimals: Int,
         hasExtracted: Bool,
         hasDividends: Bool,
-        hasInterest: Bool
+        hasInterest: Bool,
+        dataVersion: String? = nil
     ) -> LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
         let dd = dollarDecimals
@@ -431,17 +477,22 @@ struct CapturedProfitChartView: View {
         if hasInterest {
             specs.append(AccessibleSeriesSpec(name: "Interest", value: \.cumInterest))
         }
-        let parts = specs.map { "\($0.name) \(formatCurrency($0.value(last), decimals: dd))" }
-        let summary = "From \(formatTooltipDate(first.date)) to \(formatTooltipDate(last.date)). Latest \(parts.joined(separator: ", "))."
+        let latestValues: [(name: String, value: Double)] = specs.map { ($0.name, $0.value(last)) }
+        let firstDate = first.date
+        let lastDate = last.date
         return LazyAccessibleChartDescriptor.timeSeries(
             title: "Captured Profit",
-            summary: summary,
+            summary: {
+                let parts = latestValues.map { "\($0.name) \(formatCurrency($0.value, decimals: dd))" }
+                return "From \(formatTooltipDate(firstDate)) to \(formatTooltipDate(lastDate)). Latest \(parts.joined(separator: ", "))."
+            },
             points: points,
             date: \.dateValue,
             dateLabel: { formatTooltipDate($0.date) },
             yAxisTitle: "Captured Profit",
             yFormat: .currency(decimals: dd),
             mode: "\(hasExtracted)-\(hasDividends)-\(hasInterest)-d\(dd)",
+            dataVersion: dataVersion,
             series: specs
         )
     }
@@ -453,7 +504,14 @@ struct CapturedProfitChartView: View {
         let hasDividends = (last?.cumDividend ?? 0) > 0
         let hasInterest = (last?.cumInterest ?? 0) > 0
         let descriptor = points.flatMap {
-            makeChartDescriptor(points: $0, hasExtracted: hasExtracted, hasDividends: hasDividends, hasInterest: hasInterest)
+            Self.makeChartDescriptor(
+                points: $0,
+                dollarDecimals: dollarDecimals,
+                hasExtracted: hasExtracted,
+                hasDividends: hasDividends,
+                hasInterest: hasInterest,
+                dataVersion: dataVersion
+            )
         }
 
         EMChartCard(title: "Captured Profit") {

@@ -761,6 +761,22 @@ struct AccessibleChartContentFingerprint: Equatable, Hashable, Sendable {
         return hasher.finalize()
     }
 
+    /// Computes an O(S) metadata fingerprint over series names and an opaque caller-supplied
+    /// version token, skipping per-point iteration when the caller tracks data revisions.
+    static func versioned(
+        dataVersion: String,
+        seriesNames: [String]
+    ) -> AccessibleChartContentFingerprint {
+        var hasher = AccessibleChartContentHasher()
+        hasher.combine("versioned")
+        hasher.combine(dataVersion)
+        hasher.combine(seriesNames.count)
+        for name in seriesNames {
+            hasher.combine(name)
+        }
+        return hasher.finalize()
+    }
+
     /// Computes a content fingerprint over categorical slice labels and raw numeric values.
     static func categorical(
         slices: [(label: String, value: Double)]
@@ -776,9 +792,10 @@ struct AccessibleChartContentFingerprint: Equatable, Hashable, Sendable {
 }
 
 /// Lightweight `Equatable` + `Sendable` identity key for `LazyAccessibleChartDescriptor`.
-/// Captures chart metadata, boundary inputs, and raw content fingerprint that affect descriptor
-/// output while excluding transient UI state (such as `hoverIndex` or intro animation progress)
-/// so SwiftUI diffs cleanly without invoking the descriptor builder or resetting VoiceOver focus.
+/// Captures chart metadata, boundary inputs, and raw content fingerprint (or caller-supplied
+/// `dataVersion`) that affect descriptor output while excluding transient UI state (such as
+/// `hoverIndex` or intro animation progress) so SwiftUI diffs cleanly without invoking the
+/// descriptor builder or resetting VoiceOver focus.
 struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
     let title: String
     let summary: String
@@ -793,6 +810,7 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
     let boundsMin: Double?
     let boundsMax: Double?
     let mode: String?
+    let dataVersion: String?
     let contentFingerprint: AccessibleChartContentFingerprint?
 
     init(
@@ -806,6 +824,7 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
         secondaryYDomain: ClosedRange<Double>? = nil,
         bounds: ChartBounds? = nil,
         mode: String? = nil,
+        dataVersion: String? = nil,
         contentFingerprint: AccessibleChartContentFingerprint? = nil
     ) {
         self.title = title
@@ -821,6 +840,7 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
         self.boundsMin = bounds?.yMin
         self.boundsMax = bounds?.yMax
         self.mode = mode
+        self.dataVersion = dataVersion
         self.contentFingerprint = contentFingerprint
     }
 }
@@ -829,37 +849,44 @@ struct AccessibleChartDescriptorKey: Equatable, Hashable, Sendable {
 /// construction (downsampling and point-label formatting) until VoiceOver or Audio Graphs
 /// invokes `makeChartDescriptor()`.
 ///
-/// Conforms to `Equatable` by comparing only its lightweight `key` and `accessibilityLabel`
-/// so SwiftUI view diffing never invokes the builder closure and pointer hover or animation
-/// updates do not reset VoiceOver focus.
+/// Conforms to `Equatable` by comparing only its lightweight `key` and explicit label override
+/// so SwiftUI view diffing never invokes the builder or summary closures and pointer hover or
+/// animation updates do not reset VoiceOver focus.
 struct LazyAccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable, Sendable {
     let key: AccessibleChartDescriptorKey
-    let accessibilityLabel: String
+    private let explicitAccessibilityLabel: String?
+    private let summaryBuilder: (@Sendable () -> String)?
     private let builder: @Sendable () -> AccessibleChartDescriptor?
+
+    var accessibilityLabel: String {
+        if let explicitAccessibilityLabel, !explicitAccessibilityLabel.isEmpty {
+            return explicitAccessibilityLabel
+        }
+        let resolvedSummary = summaryBuilder?() ?? key.summary
+        return resolvedSummary.isEmpty ? key.title : "\(key.title). \(resolvedSummary)"
+    }
 
     init(
         key: AccessibleChartDescriptorKey,
         accessibilityLabel: String? = nil,
+        summaryBuilder: (@Sendable () -> String)? = nil,
         builder: @escaping @Sendable () -> AccessibleChartDescriptor?
     ) {
         self.key = key
-        if let accessibilityLabel, !accessibilityLabel.isEmpty {
-            self.accessibilityLabel = accessibilityLabel
-        } else {
-            self.accessibilityLabel = key.summary.isEmpty ? key.title : "\(key.title). \(key.summary)"
-        }
+        self.explicitAccessibilityLabel = (accessibilityLabel?.isEmpty == false) ? accessibilityLabel : nil
+        self.summaryBuilder = summaryBuilder
         self.builder = builder
     }
 
     static func == (lhs: LazyAccessibleChartDescriptor, rhs: LazyAccessibleChartDescriptor) -> Bool {
-        lhs.key == rhs.key && lhs.accessibilityLabel == rhs.accessibilityLabel
+        lhs.key == rhs.key && lhs.explicitAccessibilityLabel == rhs.explicitAccessibilityLabel
     }
 
     func makeChartDescriptor() -> AXChartDescriptor {
         if let descriptor = builder() {
             return descriptor.makeChartDescriptor()
         }
-        return Self.fallbackChartDescriptor(title: key.title, summary: key.summary)
+        return Self.fallbackChartDescriptor(title: key.title, summary: summaryBuilder?() ?? key.summary)
     }
 
     private static func fallbackChartDescriptor(title: String, summary: String) -> AXChartDescriptor {
@@ -899,6 +926,7 @@ extension LazyAccessibleChartDescriptor {
         secondaryYDomain: ClosedRange<Double>?,
         bounds: ChartBounds?,
         mode: String?,
+        dataVersion: String?,
         series specs: [AccessibleSeriesSpec<T>]
     ) -> AccessibleChartDescriptorKey? {
         guard points.count >= max(1, minPoints),
@@ -908,13 +936,21 @@ extension LazyAccessibleChartDescriptor {
             return nil
         }
 
-        let contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
-            points: points,
-            date: date,
-            seriesNames: specs.map(\.name)
-        ) { pt, hasher in
-            for spec in specs {
-                hasher.combine(spec.value(pt))
+        let contentFingerprint: AccessibleChartContentFingerprint
+        if let dataVersion {
+            contentFingerprint = AccessibleChartContentFingerprint.versioned(
+                dataVersion: dataVersion,
+                seriesNames: specs.map(\.name)
+            )
+        } else {
+            contentFingerprint = AccessibleChartContentFingerprint.timeSeries(
+                points: points,
+                date: date,
+                seriesNames: specs.map(\.name)
+            ) { pt, hasher in
+                for spec in specs {
+                    hasher.combine(spec.value(pt))
+                }
             }
         }
 
@@ -929,13 +965,14 @@ extension LazyAccessibleChartDescriptor {
             secondaryYDomain: secondaryYDomain,
             bounds: bounds,
             mode: mode,
+            dataVersion: dataVersion,
             contentFingerprint: contentFingerprint
         )
     }
 
-    /// Builds a lazy time-series descriptor whose content fingerprint, identity key,
-    /// and deferred `AccessibleChartDescriptor.timeSeries` builder all derive from a
-    /// single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
+    /// Builds a lazy time-series descriptor whose content fingerprint (or O(S) versioned key when
+    /// `dataVersion` is supplied), identity key, and deferred `AccessibleChartDescriptor.timeSeries`
+    /// builder all derive from a single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
     static func timeSeries<T: Sendable>(
         title: String,
         summary: String,
@@ -950,6 +987,7 @@ extension LazyAccessibleChartDescriptor {
         additionalAxes: [AccessibleChartNumericAxis] = [],
         bounds: ChartBounds? = nil,
         mode: String? = nil,
+        dataVersion: String? = nil,
         accessibilityLabel: String? = nil,
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
@@ -964,6 +1002,7 @@ extension LazyAccessibleChartDescriptor {
             secondaryYDomain: secondaryYDomain ?? additionalAxes.first?.range,
             bounds: bounds,
             mode: mode,
+            dataVersion: dataVersion,
             series: specs
         ) else {
             return nil
@@ -986,9 +1025,89 @@ extension LazyAccessibleChartDescriptor {
         }
     }
 
-    /// Builds a lazy stacked-area descriptor whose content fingerprint, identity key,
-    /// and deferred `AccessibleChartDescriptor.stackedArea` builder all derive from a
-    /// single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
+    /// Builds a lazy time-series descriptor with deferred summary string formatting.
+    /// When `dataVersion` is non-nil, neither `summary` nor per-point hashing runs during creation.
+    static func timeSeries<T: Sendable>(
+        title: String,
+        summary: @escaping @Sendable () -> String,
+        points: [T],
+        minPoints: Int = 1,
+        date: @escaping @Sendable (T) -> Date,
+        dateLabel: @escaping @Sendable (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        secondaryYDomain: ClosedRange<Double>? = nil,
+        additionalAxes: [AccessibleChartNumericAxis] = [],
+        bounds: ChartBounds? = nil,
+        mode: String? = nil,
+        dataVersion: String? = nil,
+        accessibilityLabel: String? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> LazyAccessibleChartDescriptor? {
+        guard let dataVersion else {
+            return timeSeries(
+                title: title,
+                summary: summary(),
+                points: points,
+                minPoints: minPoints,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                secondaryYDomain: secondaryYDomain,
+                additionalAxes: additionalAxes,
+                bounds: bounds,
+                mode: mode,
+                dataVersion: nil,
+                accessibilityLabel: accessibilityLabel,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
+
+        guard let key = makeTimeSeriesKey(
+            title: title,
+            summary: "",
+            points: points,
+            minPoints: minPoints,
+            date: date,
+            yDomain: yDomain,
+            secondaryYDomain: secondaryYDomain ?? additionalAxes.first?.range,
+            bounds: bounds,
+            mode: mode,
+            dataVersion: dataVersion,
+            series: specs
+        ) else {
+            return nil
+        }
+
+        return LazyAccessibleChartDescriptor(
+            key: key,
+            accessibilityLabel: accessibilityLabel,
+            summaryBuilder: summary
+        ) {
+            AccessibleChartDescriptor.timeSeries(
+                title: title,
+                summary: summary(),
+                points: points,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                additionalAxes: additionalAxes,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
+    }
+
+    /// Builds a lazy stacked-area descriptor whose content fingerprint (or O(S) versioned key when
+    /// `dataVersion` is supplied), identity key, and deferred `AccessibleChartDescriptor.stackedArea`
+    /// builder all derive from a single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
     static func stackedArea<T: Sendable>(
         title: String,
         summary: String,
@@ -1001,6 +1120,7 @@ extension LazyAccessibleChartDescriptor {
         yDomain: ClosedRange<Double>? = nil,
         bounds: ChartBounds? = nil,
         mode: String? = nil,
+        dataVersion: String? = nil,
         accessibilityLabel: String? = nil,
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
@@ -1015,6 +1135,7 @@ extension LazyAccessibleChartDescriptor {
             secondaryYDomain: nil,
             bounds: bounds,
             mode: mode,
+            dataVersion: dataVersion,
             series: specs
         ) else {
             return nil
@@ -1035,9 +1156,113 @@ extension LazyAccessibleChartDescriptor {
             )
         }
     }
+
+    /// Builds a lazy stacked-area descriptor with deferred summary string formatting.
+    /// When `dataVersion` is non-nil, neither `summary` nor per-point hashing runs during creation.
+    static func stackedArea<T: Sendable>(
+        title: String,
+        summary: @escaping @Sendable () -> String,
+        points: [T],
+        minPoints: Int = 1,
+        date: @escaping @Sendable (T) -> Date,
+        dateLabel: @escaping @Sendable (T) -> String,
+        yAxisTitle: String,
+        yFormat: AccessibleChartValueFormat,
+        yDomain: ClosedRange<Double>? = nil,
+        bounds: ChartBounds? = nil,
+        mode: String? = nil,
+        dataVersion: String? = nil,
+        accessibilityLabel: String? = nil,
+        maxPoints: Int = 60,
+        series specs: [AccessibleSeriesSpec<T>]
+    ) -> LazyAccessibleChartDescriptor? {
+        guard let dataVersion else {
+            return stackedArea(
+                title: title,
+                summary: summary(),
+                points: points,
+                minPoints: minPoints,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                bounds: bounds,
+                mode: mode,
+                dataVersion: nil,
+                accessibilityLabel: accessibilityLabel,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
+
+        guard let key = makeTimeSeriesKey(
+            title: title,
+            summary: "",
+            points: points,
+            minPoints: minPoints,
+            date: date,
+            yDomain: yDomain,
+            secondaryYDomain: nil,
+            bounds: bounds,
+            mode: mode,
+            dataVersion: dataVersion,
+            series: specs
+        ) else {
+            return nil
+        }
+
+        return LazyAccessibleChartDescriptor(
+            key: key,
+            accessibilityLabel: accessibilityLabel,
+            summaryBuilder: summary
+        ) {
+            AccessibleChartDescriptor.stackedArea(
+                title: title,
+                summary: summary(),
+                points: points,
+                date: date,
+                dateLabel: dateLabel,
+                yAxisTitle: yAxisTitle,
+                yFormat: yFormat,
+                yDomain: yDomain,
+                maxPoints: maxPoints,
+                series: specs
+            )
+        }
+    }
 }
 
 // MARK: - View Modifier
+
+private struct LazyAccessibleChartModifier: ViewModifier {
+    let label: String?
+    let lazyDescriptor: LazyAccessibleChartDescriptor
+
+    @State private var cachedDescriptor: LazyAccessibleChartDescriptor?
+    @State private var cachedLabel: String?
+
+    private var resolvedLabel: String {
+        if let label, !label.isEmpty {
+            return label
+        }
+        if cachedDescriptor == lazyDescriptor, let cachedLabel {
+            return cachedLabel
+        }
+        return lazyDescriptor.accessibilityLabel
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(resolvedLabel)
+            .accessibilityChartDescriptor(lazyDescriptor)
+            .onChange(of: lazyDescriptor, initial: true) { _, newDescriptor in
+                cachedDescriptor = newDescriptor
+                cachedLabel = (label?.isEmpty == false) ? label : newDescriptor.accessibilityLabel
+            }
+    }
+}
 
 extension View {
     /// Attaches an accessible label and Audio Graphs `AXChartDescriptor` to a chart view.
@@ -1068,11 +1293,7 @@ extension View {
         lazyDescriptor: LazyAccessibleChartDescriptor?
     ) -> some View {
         if let lazyDescriptor {
-            let resolvedLabel = (label?.isEmpty == false) ? label! : lazyDescriptor.accessibilityLabel
-            self
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(resolvedLabel)
-                .accessibilityChartDescriptor(lazyDescriptor)
+            self.modifier(LazyAccessibleChartModifier(label: label, lazyDescriptor: lazyDescriptor))
         } else if let label, !label.isEmpty {
             self.accessibilityLabel(label)
         } else {

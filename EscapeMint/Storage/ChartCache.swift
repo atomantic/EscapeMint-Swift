@@ -15,6 +15,16 @@ struct DashboardScope: Hashable, Sendable {
     func includes(_ fund: FundData) -> Bool {
         platform == nil || platform == fund.platform
     }
+
+    /// Stable O(1) version token capturing dashboard data revision and active platform filter.
+    /// Encodes `nil` (all platforms) and `.some(platform)` with distinct prefixes so a literal
+    /// user-defined platform named `"all"` never collides with the unfiltered scope.
+    var versionToken: String {
+        if let platform {
+            return "dash:\(revision):platform:\(platform)"
+        }
+        return "dash:\(revision):all"
+    }
 }
 
 /// Caches expensive chart/table computations that would otherwise be lost when
