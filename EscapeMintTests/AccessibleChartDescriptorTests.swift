@@ -1588,12 +1588,11 @@ final class AccessibleChartDescriptorTests: XCTestCase {
 
         let baseDate = parseISODate("2025-01-01")
         let points: [MetricPoint] = (0..<50).map { i in
-            MetricPoint(
-                date: baseDate.addingTimeInterval(Double(i) * 86_400),
-                label: "2025-01-\(String(format: "%02d", (i % 28) + 1))",
-                primary: Double(10_000 + i * 250),
-                secondary: Double(9_000 + i * 200)
-            )
+            let date: Date = baseDate.addingTimeInterval(Double(i) * 86_400)
+            let label: String = "2025-01-\(String(format: "%02d", (i % 28) + 1))"
+            let primary: Double = Double(10_000 + i * 250)
+            let secondary: Double = Double(9_000 + i * 200)
+            return MetricPoint(date: date, label: label, primary: primary, secondary: secondary)
         }
 
         let valueCalls = OSAllocatedUnfairLock(initialState: 0)
@@ -1674,11 +1673,10 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         let baseDate = parseISODate("2025-01-01")
         let tickers = ["VOO", "TQQQ", "BTC"]
         let points: [StackedRow] = (0..<20).map { i in
-            StackedRow(
-                date: baseDate.addingTimeInterval(Double(i) * 86_400),
-                label: "2025-01-\(String(format: "%02d", i + 1))",
-                values: [1_000 + Double(i * 100), 2_000 + Double(i * 50), 500 + Double(i * 25)]
-            )
+            let date: Date = baseDate.addingTimeInterval(Double(i) * 86_400)
+            let label: String = "2025-01-\(String(format: "%02d", i + 1))"
+            let values: [Double] = [1_000 + Double(i * 100), 2_000 + Double(i * 50), 500 + Double(i * 25)]
+            return StackedRow(date: date, label: label, values: values)
         }
 
         let valueCalls = OSAllocatedUnfairLock(initialState: 0)
@@ -1764,11 +1762,10 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         let tickers = (0..<fundCount).map { String(format: "F%02d", $0) }
         let baseDate = parseISODate("2025-01-01")
         let points: [MultiFundRow] = (0..<pointCount).map { p in
-            MultiFundRow(
-                date: baseDate.addingTimeInterval(Double(p) * 86_400),
-                label: "Day \(p)",
-                values: (0..<fundCount).map { f in Double((f + 1) * 100 + p * 5) }
-            )
+            let date: Date = baseDate.addingTimeInterval(Double(p) * 86_400)
+            let label: String = "Day \(p)"
+            let values: [Double] = (0..<fundCount).map { f in Double((f + 1) * 100 + p * 5) }
+            return MultiFundRow(date: date, label: label, values: values)
         }
         let specs: [AccessibleSeriesSpec<MultiFundRow>] = tickers.enumerated().map { idx, ticker in
             AccessibleSeriesSpec(name: ticker) { $0.values[idx] }
