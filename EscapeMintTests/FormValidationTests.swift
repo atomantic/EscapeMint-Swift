@@ -2474,7 +2474,7 @@ extension FormValidationTests {
             return true
         }
         if let element = findAccessibilityButton(titled: title, in: view) {
-            return element.accessibilityPerformPress()
+            return element.accessibilityPerformPress?() ?? false
         }
         return false
     }
@@ -2497,7 +2497,7 @@ extension FormValidationTests {
     }
 
     @MainActor
-    private func findAccessibilityButton(titled title: String, in object: Any?) -> NSObject? {
+    private func findAccessibilityButton(titled title: String, in object: Any?) -> (any NSAccessibilityProtocol)? {
         var visited: Set<ObjectIdentifier> = []
         return findAccessibilityButton(titled: title, in: object, visited: &visited)
     }
@@ -2507,25 +2507,25 @@ extension FormValidationTests {
         titled title: String,
         in object: Any?,
         visited: inout Set<ObjectIdentifier>
-    ) -> NSObject? {
-        guard let nsObject = object as? NSObject else { return nil }
-        let identifier = ObjectIdentifier(nsObject)
+    ) -> (any NSAccessibilityProtocol)? {
+        guard let element = object as? (any NSAccessibilityProtocol) else { return nil }
+        let identifier = ObjectIdentifier(element as AnyObject)
         guard visited.insert(identifier).inserted else { return nil }
 
-        let role = nsObject.accessibilityRole()
-        let elementTitle = nsObject.accessibilityTitle()
-        let elementLabel = nsObject.accessibilityLabel()
+        let role = element.accessibilityRole?()
+        let elementTitle = element.accessibilityTitle?()
+        let elementLabel = element.accessibilityLabel?()
         if role == .button && (elementTitle == title || elementLabel == title) {
-            return nsObject
+            return element
         }
-        if let children = nsObject.accessibilityChildren() {
+        if let children = element.accessibilityChildren?() {
             for child in children {
                 if let match = findAccessibilityButton(titled: title, in: child, visited: &visited) {
                     return match
                 }
             }
         }
-        if let view = nsObject as? NSView {
+        if let view = element as? NSView {
             for subview in view.subviews {
                 if let match = findAccessibilityButton(titled: title, in: subview, visited: &visited) {
                     return match

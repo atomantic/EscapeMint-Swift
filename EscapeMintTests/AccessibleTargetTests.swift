@@ -912,6 +912,7 @@ private struct PlatformFocusHarnessView: View {
             FocusEnvironmentProbeView(id: name, controller: controller)
         }
         .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
+        .focusable()
         .focused($focusedPlatformCard, equals: name)
     }
 }
@@ -943,9 +944,11 @@ extension AccessibleTargetTests {
             defer: false
         )
         window.contentView = host
+        window.autorecalculatesKeyViewLoop = true
         NSApplication.shared.activate()
         window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
+        window.recalculateKeyViewLoop()
 
         defer {
             window.orderOut(nil)
@@ -982,6 +985,7 @@ extension AccessibleTargetTests {
         XCTAssertEqual(controller.labelIsFocused["coinbase"], false)
 
         // 3. Advance keyboard navigation to the next plain-styled card button via Tab key event.
+        window.recalculateKeyViewLoop()
         if let tabEvent = NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
