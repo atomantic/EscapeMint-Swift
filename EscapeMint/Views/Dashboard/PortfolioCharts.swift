@@ -658,7 +658,17 @@ enum DashboardPerformanceMetric: Equatable, Sendable {
 struct DashboardPerformanceChart: View, Equatable {
     let metric: DashboardPerformanceMetric
     let points: [PortfolioTimeSeriesPoint]
-    var dataVersion: String? = nil
+    let dataVersion: String?
+
+    init(
+        metric: DashboardPerformanceMetric,
+        points: [PortfolioTimeSeriesPoint],
+        dataVersion: String? = nil
+    ) {
+        self.metric = metric
+        self.points = points
+        self.dataVersion = dataVersion
+    }
 
     nonisolated static func == (lhs: DashboardPerformanceChart, rhs: DashboardPerformanceChart) -> Bool {
         guard lhs.metric == rhs.metric, lhs.dataVersion == rhs.dataVersion else {
