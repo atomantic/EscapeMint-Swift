@@ -227,6 +227,55 @@ final class AccessibleTargetTests: XCTestCase {
         XCTAssertEqual(Self.unguardedSmallControlSizeLines(in: snippet), [13, 16])
     }
 
+    func testSmallControlSizeAuditDoesNotInheritGuardFromAdjacentControl() {
+        let snippet = """
+        VStack {
+            Button("First") { first() }
+                .minAccessibleTarget()
+            Button("Second") { second() }
+                .controlSize(.small)
+            Button("Third") { third() }
+                .minAccessibleTarget()
+            Button("Fourth") { fourth() }.controlSize(.small)
+            Button("Fifth") { fifth() }
+                .minAccessibleTarget()
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            Button {
+                run()
+            } label: {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        """
+
+        XCTAssertEqual(Self.unguardedSmallControlSizeLines(in: snippet), [5, 8, 20])
+    }
+
+    func testSmallControlSizeAuditExemptsMultilineProgressView() {
+        let snippet = """
+        ProgressView()
+            .tint(.mint)
+            .controlSize(.small)
+
+        ProgressView(
+            "Loading..."
+        )
+        .controlSize(.small)
+
+        ProgressView {
+            Text("Loading...")
+        }
+        .progressViewStyle(.circular)
+        .controlSize(.small)
+        """
+
+        XCTAssertTrue(Self.unguardedSmallControlSizeLines(in: snippet).isEmpty)
+    }
+
     func testBreadcrumbSlashAuditFlagsUnhiddenAndAcceptsHidden() {
         let snippet = """
         Text("/").font(.caption).foregroundStyle(.textMuted)
@@ -303,7 +352,8 @@ final class AccessibleTargetTests: XCTestCase {
         return results
     }
 
-    /// Returns 1-based line numbers of `.buttonStyle(.plain)` occurrences whose
+    /// Heuristic line-based source scan (not a Swift syntax parser) returning
+    /// 1-based line numbers of `.buttonStyle(.plain)` occurrences whose
     /// preceding button block does not apply `.minAccessibleTarget(`,
     /// `.actionBadge(..., interactive: true)`, or an explicit 44x44 frame.
     static func unguardedPlainButtonLines(in source: String) -> [Int] {
@@ -341,9 +391,12 @@ final class AccessibleTargetTests: XCTestCase {
         return unguarded
     }
 
-    /// Returns 1-based line numbers of `.controlSize(.small)` (including ternary
+    /// Heuristic line-based source scan (not a Swift syntax parser) returning
+    /// 1-based line numbers of `.controlSize(.small)` (including ternary
     /// expressions containing `.small`) on interactive controls that do not apply
-    /// `.minAccessibleTarget(`. Non-interactive `ProgressView` spinners are ignored.
+    /// `.minAccessibleTarget(`. Scans only the target control's contiguous
+    /// modifier chain up to its control/declaration/brace boundary and exempts
+    /// single-line or multiline `ProgressView` roots.
     static func unguardedSmallControlSizeLines(in source: String) -> [Int] {
         let lines = source.components(separatedBy: .newlines)
         var unguarded: [Int] = []
@@ -352,11 +405,8 @@ final class AccessibleTargetTests: XCTestCase {
             let code = stripLineComment(line)
             guard code.contains(".controlSize("), code.contains(".small") else { continue }
 
-            if code.contains("ProgressView") {
-                continue
-            }
-            if let prevLine = previousNonEmptyCodeLine(before: index, in: lines),
-               prevLine.contains("ProgressView") {
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+            if isProgressViewRoot(trimmed) {
                 continue
             }
 
@@ -365,40 +415,50 @@ final class AccessibleTargetTests: XCTestCase {
             if !isGuarded {
                 // Scan forward across the control's contiguous modifier chain.
                 var cursor = index + 1
+                var nestingDepth = 0
                 while cursor < lines.count {
-                    let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty {
-                        break
-                    }
-                    if trimmed.hasPrefix(".") {
-                        if trimmed.contains(".minAccessibleTarget(") {
-                            isGuarded = true
+                    let candidateCode = stripLineComment(lines[cursor])
+                    let candidateTrimmed = candidateCode.trimmingCharacters(in: .whitespaces)
+                    if candidateTrimmed.isEmpty {
+                        if nestingDepth == 0 {
                             break
                         }
-                    } else if trimmed.hasPrefix("#if") || trimmed.hasPrefix("#else") || trimmed.hasPrefix("#endif") {
-                        // Continue across platform-conditional modifiers.
-                    } else {
-                        break
+                        cursor += 1
+                        continue
+                    }
+
+                    if nestingDepth == 0 {
+                        if candidateTrimmed.hasPrefix(".") {
+                            if candidateTrimmed.contains(".minAccessibleTarget(") {
+                                isGuarded = true
+                                break
+                            }
+                        } else if isConditionalDirective(candidateTrimmed) {
+                            cursor += 1
+                            continue
+                        } else {
+                            break
+                        }
+                    }
+
+                    let stripped = stripStringLiterals(candidateCode)
+                    for char in stripped {
+                        if char == "(" || char == "{" {
+                            nestingDepth += 1
+                        } else if char == ")" || char == "}" {
+                            nestingDepth = max(0, nestingDepth - 1)
+                        }
                     }
                     cursor += 1
                 }
             }
 
-            if !isGuarded {
-                // Scan backward across preceding modifiers on the same control.
-                var cursor = index - 1
-                let lowerBound = max(0, index - 15)
-                while cursor >= lowerBound {
-                    let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty || trimmed.contains(".controlSize(") {
-                        break
-                    }
-                    if trimmed.contains(".minAccessibleTarget(") {
-                        isGuarded = true
-                        break
-                    }
-                    cursor -= 1
+            if !isGuarded && trimmed.hasPrefix(".") {
+                let preceding = inspectPrecedingControlChain(before: index, in: lines)
+                if preceding.isProgressView {
+                    continue
                 }
+                isGuarded = preceding.isGuarded
             }
 
             if !isGuarded {
@@ -409,8 +469,9 @@ final class AccessibleTargetTests: XCTestCase {
         return unguarded
     }
 
-    /// Returns 1-based line numbers of breadcrumb `Text("/")` separators that do
-    /// not carry `.accessibilityHidden(true)`.
+    /// Heuristic line-based source scan (not a Swift syntax parser) returning
+    /// 1-based line numbers of breadcrumb `Text("/")` separators that do not
+    /// carry `.accessibilityHidden(true)`.
     static func unhiddenBreadcrumbSlashLines(in source: String) -> [Int] {
         let lines = source.components(separatedBy: .newlines)
         var unhidden: [Int] = []
@@ -441,7 +502,8 @@ final class AccessibleTargetTests: XCTestCase {
         return unhidden
     }
 
-    /// Returns 1-based line numbers of `.sectionHeading()` modifiers nested inside
+    /// Heuristic line-based source scan (not a Swift syntax parser) returning
+    /// 1-based line numbers of `.sectionHeading()` modifiers nested inside
     /// `Button` or `NavigationLink` labels, either directly or via a same-file
     /// view helper function called inside the label.
     static func nestedSectionHeadingLines(in source: String) -> [Int] {
@@ -513,16 +575,104 @@ final class AccessibleTargetTests: XCTestCase {
         return directViolations.sorted()
     }
 
-    private static func previousNonEmptyCodeLine(before index: Int, in lines: [String]) -> String? {
+    /// Walks backward from a leading-dot modifier line to the target view/control
+    /// root expression, staying bounded by the control, declaration, or enclosing
+    /// brace boundary so preceding sibling controls cannot mask this control.
+    private static func inspectPrecedingControlChain(
+        before index: Int,
+        in lines: [String]
+    ) -> (isProgressView: Bool, isGuarded: Bool) {
         var cursor = index - 1
+        var nestingDepth = 0
+
         while cursor >= 0 {
-            let trimmed = stripLineComment(lines[cursor]).trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty {
-                return trimmed
+            let code = stripLineComment(lines[cursor])
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.isEmpty {
+                if nestingDepth == 0 {
+                    break
+                }
+                cursor -= 1
+                continue
             }
-            cursor -= 1
+
+            if nestingDepth == 0 && isConditionalDirective(trimmed) {
+                cursor -= 1
+                continue
+            }
+
+            let wasAtTopLevel = nestingDepth == 0
+            if wasAtTopLevel
+                && trimmed.hasPrefix("}")
+                && !trimmed.contains("{")
+                && trimmed.contains(".minAccessibleTarget(") {
+                return (isProgressView: false, isGuarded: true)
+            }
+
+            let stripped = stripStringLiterals(code)
+            var hitEnclosingBoundary = false
+            for char in stripped.reversed() {
+                switch char {
+                case "}", ")":
+                    nestingDepth += 1
+                case "{", "(":
+                    if nestingDepth == 0 {
+                        hitEnclosingBoundary = true
+                    } else {
+                        nestingDepth -= 1
+                    }
+                default:
+                    break
+                }
+                if hitEnclosingBoundary {
+                    break
+                }
+            }
+
+            if hitEnclosingBoundary {
+                break
+            }
+
+            if nestingDepth > 0 {
+                cursor -= 1
+                continue
+            }
+
+            if trimmed.hasPrefix(".") {
+                if trimmed.contains(".controlSize(") {
+                    break
+                }
+                if trimmed.contains(".minAccessibleTarget(") {
+                    return (isProgressView: false, isGuarded: true)
+                }
+                cursor -= 1
+                continue
+            }
+
+            // Reached the target view/control root expression; inspect it and stop
+            // so preceding sibling controls cannot leak into this modifier chain.
+            return (
+                isProgressView: isProgressViewRoot(trimmed),
+                isGuarded: trimmed.contains(".minAccessibleTarget(")
+            )
         }
-        return nil
+
+        return (isProgressView: false, isGuarded: false)
+    }
+
+    private static func isProgressViewRoot(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("ProgressView(")
+            || trimmed.hasPrefix("ProgressView ")
+            || trimmed.hasPrefix("ProgressView{")
+            || trimmed == "ProgressView"
+    }
+
+    private static func isConditionalDirective(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("#if")
+            || trimmed.hasPrefix("#else")
+            || trimmed.hasPrefix("#elseif")
+            || trimmed.hasPrefix("#endif")
     }
 
     private static func startsInteractiveLabelControl(_ trimmed: String) -> Bool {
