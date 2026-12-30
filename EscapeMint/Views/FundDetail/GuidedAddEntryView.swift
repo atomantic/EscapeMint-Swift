@@ -288,6 +288,8 @@ struct BigDollarInput: View {
     var placeholder: String = "0.00"
     let accessibilityLabel: String
     var externalError: String? = nil
+    var quantity: Bool = false
+    @Environment(\.entryDollarDecimals) private var dollarDecimals
     @FocusState private var focused: Bool
     @State private var hasInteracted = false
     // Scale the hero point sizes with Dynamic Type (anchored to the largeTitle style)
@@ -323,6 +325,15 @@ struct BigDollarInput: View {
             text: text,
             externalError: externalError,
             hasInteracted: hasInteracted
+        )
+    }
+
+    private var formulaTotal: String? {
+        formattedFormulaTotal(
+            text,
+            hasError: validationPresentation.message != nil,
+            quantity: quantity,
+            dollarDecimals: dollarDecimals
         )
     }
 
@@ -372,6 +383,9 @@ struct BigDollarInput: View {
                 .font(.caption)
                 .foregroundStyle(tier.foregroundColor)
                 .padding(.horizontal, 4)
+            } else if let formulaTotal {
+                FormulaSummary(expression: text, total: formulaTotal)
+                    .padding(.horizontal, 4)
             }
         }
         .debouncedErrorAnnouncement(presentation.announcementMessage(accessibilityLabel: accessibilityLabel))
@@ -384,12 +398,8 @@ struct BigDollarInput: View {
             if wasFocused && !isFocused {
                 hasInteracted = true
             }
-            #if os(iOS)
-            if isFocused {
-                UIApplication.shared.sendAction(#selector(UIResponder.selectAll(_:)), to: nil, from: nil, for: nil)
-            }
-            #endif
         }
+        .selectPlainNumberOnFocus(focused, text: text)
     }
 }
 
@@ -464,7 +474,8 @@ private struct GuidedStep1: View {
                     suffix: "shares",
                     placeholder: "0",
                     accessibilityLabel: "Shares for \(formatCurrency(preliminaryDcaAmount, decimals: dd))",
-                    externalError: validationError
+                    externalError: validationError,
+                    quantity: true
                 )
             },
             footer: {
@@ -582,7 +593,8 @@ private struct GuidedStep2: View {
                             prefix: "",
                             suffix: "shares",
                             placeholder: "0",
-                            accessibilityLabel: "Actual shares"
+                            accessibilityLabel: "Actual shares",
+                            quantity: true
                         )
                         .opacity(actualAction == .HOLD ? 0.4 : 1)
                         .disabled(actualAction == .HOLD)

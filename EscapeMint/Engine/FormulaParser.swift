@@ -150,13 +150,47 @@ func signedCashFormula(_ text: String, negative: Bool) -> String? {
     return result
 }
 
-/// Only pure sums get an itemized breakdown. Mixed operations still show the expression and total.
-func additiveComponents(_ input: String) -> [String] {
-    guard let formula = portableFormula(input) else { return [] }
-    let body = formula.hasPrefix("=") ? String(formula.dropFirst()) : formula
-    let parts = body.split(separator: "+", omittingEmptySubsequences: false).map {
-        $0.replacingOccurrences(of: "$", with: "").trimmingCharacters(in: .whitespaces)
+/// Pure helper deciding whether focusing a numeric/formula field on iOS should select all text.
+/// Plain numbers select all for quick tap-to-replace; formulas keep the cursor intact so edits don't overwrite them.
+func shouldSelectAllOnFocus(isFocused: Bool, text: String) -> Bool {
+    isFocused && !isFormula(text)
+}
+
+/// Only pure additive expressions (+ and -) get an itemized breakdown.
+/// Mixed operations (* or /) still show the expression and live total.
+func additiveComponents(_ input: String, locale: Locale = .current) -> [String] {
+    guard let formula = portableFormula(input, locale: locale) else { return [] }
+    let body = formula.hasPrefix("=") ? formula.dropFirst() : formula[...]
+    let expr = body.filter { $0 != "$" && !$0.isWhitespace }
+    guard !expr.isEmpty else { return [] }
+
+    var parts: [String] = []
+    var pos = expr.startIndex
+
+    while pos < expr.endIndex {
+        var isNegative = false
+        if !parts.isEmpty {
+            let op = expr[pos]
+            guard op == "+" || op == "-" else { return [] }
+            isNegative = (op == "-")
+            pos = expr.index(after: pos)
+        }
+        if pos < expr.endIndex && expr[pos] == "+" {
+            pos = expr.index(after: pos)
+        }
+        if pos < expr.endIndex && expr[pos] == "-" {
+            isNegative.toggle()
+            pos = expr.index(after: pos)
+        }
+        let numStart = pos
+        while pos < expr.endIndex && (expr[pos].isNumber || expr[pos] == ".") {
+            pos = expr.index(after: pos)
+        }
+        let magnitude = expr[numStart..<pos]
+        guard !magnitude.isEmpty, Double(magnitude)?.isFinite == true else { return [] }
+        parts.append(isNegative ? "-\(magnitude)" : String(magnitude))
     }
-    guard parts.count > 1, parts.allSatisfy({ Double($0)?.isFinite == true }) else { return [] }
+
+    guard parts.count > 1 else { return [] }
     return parts
 }

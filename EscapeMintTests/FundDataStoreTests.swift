@@ -1177,4 +1177,190 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(dismissCount, 1)
         XCTAssertNil(coordinator.activeBanner)
     }
+
+    @MainActor
+    private final class RetryCounter {
+        var count = 0
+    }
+
+    func testReconcileDiskWriteBannerWiresRetryAndDiagnosticCopyDetails() async throws {
+        let coordinator = BannerCoordinator()
+        let retryInvocations = RetryCounter()
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteError = "Couldn't save your fund settings. Changes may be lost on next launch."
+        store.lastDiskWriteDetails = "Couldn't save your fund settings.\nOperation: updating config\nFunds: coinbase-btc"
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            retryInvocations.count += 1
+        }
+
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+
+        let banner = try XCTUnwrap(coordinator.activeBanner)
+        XCTAssertEqual(banner.message, store.lastDiskWriteError)
+        XCTAssertEqual(banner.copyText, store.lastDiskWriteDetails)
+        XCTAssertEqual(banner.copyLabel, "Copy Details")
+        XCTAssertEqual(banner.retryLabel, "Retry Save")
+        let onRetry = try XCTUnwrap(banner.onRetry)
+
+        // Simulate BannerCardView order: onDismiss runs before onRetry.
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+        onRetry()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(retryInvocations.count, 1)
+    }
+
+    func testReconcileDiskWriteBannerDismissUsesErrorRevisionNotMessageEquality() throws {
+        let coordinator = BannerCoordinator()
+        let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund A details"
+        store.lastDiskWriteError = sharedMessage
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let staleDismiss = try XCTUnwrap(coordinator.activeBanner?.onDismiss)
+
+        // A newer error arrives with the exact same message and severity, advancing diskWriteErrorRevision.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund B details"
+        store.lastDiskWriteError = sharedMessage
+        let newerRevision = store.diskWriteErrorRevision
+
+        // Firing the older banner's onDismiss must NOT clear the newer error.
+        staleDismiss()
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund B details")
+        XCTAssertEqual(store.diskWriteErrorRevision, newerRevision)
+
+        // Reconciling and dismissing the newer banner clears the error.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        coordinator.dismiss()
+        XCTAssertNil(store.lastDiskWriteError)
+    }
+
+    func testReconcileDiskWriteBannerRetryFencesStaleRevisionAndHandoffSameMessageBanner() async throws {
+        let coordinator = BannerCoordinator()
+        let sharedMessage = "Couldn't save your fund settings. Changes may be lost on next launch."
+        let bannerARetry = RetryCounter()
+        let bannerBRetry = RetryCounter()
+        let bannerCRetry = RetryCounter()
+        let directStaleRetry = RetryCounter()
+
+        // 1) Stale banner retry when a newer same-message error ALREADY arrived.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund A details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerARetry.count += 1
+        }
+        let revA = store.diskWriteErrorRevision
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let staleDismissA = try XCTUnwrap(coordinator.activeBanner?.onDismiss)
+        let staleRetryA = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund B details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerBRetry.count += 1
+        }
+        let revB = store.diskWriteErrorRevision
+        XCTAssertNotEqual(revA, revB)
+
+        // Direct stale runDiskWriteRetry calls must fence out execution and preserve Banner B.
+        let ranByRev = await store.runDiskWriteRetry(matchingRevision: revA)
+        XCTAssertFalse(ranByRev)
+        let ranExplicit = await store.runDiskWriteRetry({
+            directStaleRetry.count += 1
+        }, matchingRevision: revA)
+        XCTAssertFalse(ranExplicit)
+
+        // Firing Banner A's onDismiss + onRetry must NOT clear Banner B or invoke A/B actions.
+        staleDismissA()
+        staleRetryA()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(bannerARetry.count, 0)
+        XCTAssertEqual(bannerBRetry.count, 0)
+        XCTAssertEqual(directStaleRetry.count, 0)
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund B details")
+        XCTAssertEqual(store.diskWriteErrorRevision, revB)
+
+        // 2) Newer same-message banner arrives DURING the onDismiss -> onRetry Task handoff.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let retryB = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+        coordinator.dismiss()
+        retryB()
+
+        // Synchronously before the scheduled MainActor retry Task starts, Banner C arrives
+        // with the exact same message and severity.
+        store.lastDiskWriteSeverity = .error
+        store.lastDiskWriteDetails = "Fund C details"
+        store.lastDiskWriteError = sharedMessage
+        store.lastDiskWriteRetryLabel = "Retry Save"
+        store.lastDiskWriteRetryAction = { @MainActor @Sendable in
+            bannerCRetry.count += 1
+        }
+        let revC = store.diskWriteErrorRevision
+
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(
+            bannerBRetry.count,
+            0,
+            "Stale retry must not execute when a newer same-message error arrives during handoff"
+        )
+        XCTAssertEqual(bannerCRetry.count, 0)
+        XCTAssertEqual(store.lastDiskWriteError, sharedMessage)
+        XCTAssertEqual(store.lastDiskWriteDetails, "Fund C details")
+        XCTAssertEqual(store.diskWriteErrorRevision, revC)
+
+        // 3) Reconciling and retrying Banner C executes Banner C's action exactly once.
+        ContentView.reconcileDiskWriteBanner(coordinator: coordinator, store: store)
+        let retryC = try XCTUnwrap(coordinator.activeBanner?.onRetry)
+        coordinator.dismiss()
+        retryC()
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(20))
+
+        XCTAssertEqual(bannerCRetry.count, 1)
+        XCTAssertNil(store.lastDiskWriteError)
+    }
+
+    func testSyncConflictAlertMessageAndRecoveryGuidanceHelpers() {
+        let urlA = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-11111111", isDirectory: true)
+        let urlB = URL(fileURLWithPath: "/tmp/Backups/conflict-2026-01-01-22222222", isDirectory: true)
+        let conflicts = [
+            SyncConflictRecord(fundId: "coinbase-btc", displayLabel: "BTC (Coinbase)", backupFolderURL: urlA),
+            SyncConflictRecord(fundId: "robinhood-spy", displayLabel: "SPY (Robinhood)", backupFolderURL: urlB),
+        ]
+
+        let guidance = StorageRecoveryGuidance.backupsLocationDescription
+        let message = ContentView.syncConflictAlertMessage(for: conflicts, backupsLocation: guidance)
+        XCTAssertTrue(message.contains("BTC (Coinbase), SPY (Robinhood)"))
+        XCTAssertTrue(message.contains(guidance))
+        XCTAssertFalse(message.contains("coinbase-btc"))
+        XCTAssertFalse(message.contains("robinhood-spy"))
+
+        let paths = StorageRecoveryGuidance.conflictBackupPaths(for: conflicts)
+        XCTAssertTrue(paths.contains(urlA.path(percentEncoded: false)))
+        XCTAssertTrue(paths.contains(urlB.path(percentEncoded: false)))
+
+        let unreadableDetails = StorageRecoveryGuidance.unreadableFundsDetails(
+            fundIds: ["coinbase-btc"],
+            labelForId: { SyncConflictRecord.displayLabel(forFundId: $0) }
+        )
+        XCTAssertTrue(unreadableDetails.contains("BTC (Coinbase)"))
+        XCTAssertTrue(unreadableDetails.contains("coinbase-btc.json"))
+        XCTAssertTrue(unreadableDetails.contains("coinbase-btc.tsv"))
+    }
 }
