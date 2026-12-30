@@ -1991,4 +1991,225 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(tradeCols.first { $0.name == "Interest" }?.value, "none")
         XCTAssertEqual(tradeCols.first { $0.name == "Fee" }?.value, formatCurrency(1.75))
     }
+
+    @MainActor func testAuditReportResortedPreservesTotalsAndDeterministicOrder() async throws {
+        let rows: [AuditEntry] = [
+            AuditEntry(id: "e5", date: "2025-01-02", ticker: "msft", platform: "Schwab", fundId: "schwab-msft", value: 2000, action: .SELL, amount: 300, dividend: nil, expense: 10, notes: "b", cashInterest: nil, fee: 1.5),
+            AuditEntry(id: "e2", date: "2025-01-03", ticker: "AAPL", platform: "coinbase", fundId: "coinbase-aapl", value: 1000, action: .BUY, amount: 500, dividend: 15, expense: nil, notes: "a", cashInterest: 4.5, fee: nil),
+            AuditEntry(id: "e3", date: "2025-01-01", ticker: "BTC", platform: "Robinhood", fundId: "robinhood-btc", value: 3000, action: nil, amount: nil, dividend: 5, expense: 25, notes: "c", cashInterest: 1.25, fee: 0.5),
+            AuditEntry(id: "e1", date: "2025-01-02", ticker: "aapl", platform: "Coinbase", fundId: "coinbase-aapl", value: 1000, action: .DEPOSIT, amount: 250, dividend: 15, expense: 5, notes: "d", cashInterest: nil, fee: 2.0),
+            AuditEntry(id: "e4", date: "2025-01-02", ticker: "ETH", platform: "coinbase", fundId: "coinbase-eth", value: 1500, action: .FUNDING, amount: -50, dividend: nil, expense: nil, notes: "e", cashInterest: nil, fee: nil),
+        ]
+
+        // Same-day ties that arrive out of id order (as from buildAuditEntries' date-only sort)
+        // must still be reordered deterministically by id ascending.
+        let outOfOrderSameDay = [
+            AuditEntry(id: "z-row", date: "2025-01-02", ticker: "BTC", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "a-row", date: "2025-01-02", ticker: "BTC", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+        XCTAssertEqual(
+            AuditTrailView.Report(outOfOrderSameDay, sortColumn: .date, sortDirection: .descending).entries.map(\.id),
+            ["a-row", "z-row"]
+        )
+        let alreadyOrderedSameDay = [outOfOrderSameDay[1], outOfOrderSameDay[0]]
+        XCTAssertEqual(
+            AuditTrailView.Report(alreadyOrderedSameDay, sortColumn: .date, sortDirection: .descending).entries.map(\.id),
+            ["a-row", "z-row"]
+        )
+
+        let baseReport = AuditTrailView.Report(rows, sortColumn: .date, sortDirection: .descending)
+        for column in AuditTrailView.SortColumn.allCases {
+            for direction in [AuditTrailView.SortDirection.ascending, .descending] {
+                let fresh = AuditTrailView.Report(rows, sortColumn: column, sortDirection: direction)
+                let resorted = baseReport.resorted(by: column, direction: direction)
+
+                XCTAssertEqual(
+                    resorted.entries.map(\.id),
+                    fresh.entries.map(\.id),
+                    "resorted mismatch for \(column.rawValue) \(direction.rawValue)"
+                )
+                XCTAssertEqual(resorted.buys, fresh.buys, accuracy: 0.0001)
+                XCTAssertEqual(resorted.sells, fresh.sells, accuracy: 0.0001)
+                XCTAssertEqual(resorted.deposits, fresh.deposits, accuracy: 0.0001)
+                XCTAssertEqual(resorted.withdrawals, fresh.withdrawals, accuracy: 0.0001)
+                XCTAssertEqual(resorted.funding, fresh.funding, accuracy: 0.0001)
+                XCTAssertEqual(resorted.fundingInflows, fresh.fundingInflows, accuracy: 0.0001)
+                XCTAssertEqual(resorted.fundingOutflows, fresh.fundingOutflows, accuracy: 0.0001)
+                XCTAssertEqual(resorted.interest, fresh.interest, accuracy: 0.0001)
+                XCTAssertEqual(resorted.rebates, fresh.rebates, accuracy: 0.0001)
+                XCTAssertEqual(resorted.dividends, fresh.dividends, accuracy: 0.0001)
+                XCTAssertEqual(resorted.cashInterest, fresh.cashInterest, accuracy: 0.0001)
+                XCTAssertEqual(resorted.expenses, fresh.expenses, accuracy: 0.0001)
+                XCTAssertEqual(resorted.fees, fresh.fees, accuracy: 0.0001)
+            }
+        }
+
+        let offMain = await AuditTrailView.resortReportOffMain(
+            baseReport,
+            sortColumn: .fund,
+            sortDirection: .ascending
+        )
+        let unwrappedOffMain = try XCTUnwrap(offMain)
+        let expectedFundAsc = AuditTrailView.Report(rows, sortColumn: .fund, sortDirection: .ascending)
+        XCTAssertEqual(unwrappedOffMain.entries.map(\.id), expectedFundAsc.entries.map(\.id))
+        XCTAssertEqual(unwrappedOffMain.buys, expectedFundAsc.buys, accuracy: 0.0001)
+
+        let cancelledTask = Task { @MainActor in
+            await AuditTrailView.resortReportOffMain(
+                baseReport,
+                sortColumn: .platform,
+                sortDirection: .descending
+            )
+        }
+        cancelledTask.cancel()
+        let cancelledResult = await cancelledTask.value
+        XCTAssertNil(cancelledResult, "cancelled resort task must discard stale result")
+    }
+
+    @MainActor func testAuditDefaultFromDateMixedCanonicalNonCanonicalAndMalformed() {
+        let reference = parseISODate("2025-05-01")
+
+        // Non-canonical "2024-5-9" is earlier than canonical "2024-06-01" even though
+        // "2024-5-9" > "2024-06-01" lexicographically.
+        let mixedNonCanonicalEarlier = [
+            AuditEntry(id: "1", date: "2025-03-15", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: .BUY, amount: 50, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "2", date: "2025-02-29", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: nil, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "3", date: "2024-06-01", ticker: "eth", platform: "coinbase", fundId: "coinbase-eth", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "4", date: "2024-5-9", ticker: "eth", platform: "coinbase", fundId: "coinbase-eth", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "5", date: "not-a-date", ticker: "eth", platform: "coinbase", fundId: "coinbase-eth", value: 100, action: nil, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+        XCTAssertEqual(
+            isoDateFormatter.string(from: AuditTrailView.defaultFromDate(for: mixedNonCanonicalEarlier, referenceDate: reference)),
+            "2024-05-09"
+        )
+
+        // Canonical earlier than non-canonical.
+        let mixedCanonicalEarlier = mixedNonCanonicalEarlier + [
+            AuditEntry(id: "6", date: "2023-01-10", ticker: "voo", platform: "vanguard", fundId: "vanguard-voo", value: 200, action: .BUY, amount: 200, dividend: nil, expense: nil, notes: nil),
+        ]
+        XCTAssertEqual(
+            isoDateFormatter.string(from: AuditTrailView.defaultFromDate(for: mixedCanonicalEarlier, referenceDate: reference)),
+            "2023-01-10"
+        )
+
+        // Non-canonical only (no canonical entries) + malformed.
+        let nonCanonicalOnly = [
+            AuditEntry(id: "bad", date: "", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: nil, amount: nil, dividend: nil, expense: nil, notes: nil),
+            AuditEntry(id: "nc", date: "2024-5-9", ticker: "btc", platform: "coinbase", fundId: "coinbase-btc", value: 100, action: .HOLD, amount: nil, dividend: nil, expense: nil, notes: nil),
+        ]
+        XCTAssertEqual(
+            isoDateFormatter.string(from: AuditTrailView.defaultFromDate(for: nonCanonicalOnly, referenceDate: reference)),
+            "2024-05-09"
+        )
+
+        // Clamped to dateTo when earliest valid entry is after dateTo.
+        let dateTo = parseISODate("2024-01-01")
+        XCTAssertEqual(
+            isoDateFormatter.string(from: AuditTrailView.defaultFromDate(for: nonCanonicalOnly, dateTo: dateTo, referenceDate: reference)),
+            "2024-01-01"
+        )
+    }
+
+    func testAuditCSVOutputRemainsByteIdenticalAcrossAllFormulaTriggers() {
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("=1+1"), "'=1+1")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("+1+1"), "'+1+1")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("-100"), "'-100")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("@cmd"), "'@cmd")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("\tindented"), "'\tindented")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("\rleading-cr"), "\"'\rleading-cr\"")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("   =SUM(A1)"), "'   =SUM(A1)")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("   "), "   ")
+        XCTAssertEqual(AuditTrailView.csvEscapeTextCell("a,b\"c"), "\"a,b\"\"c\"")
+
+        let refDate = parseISODate("2025-07-04")
+        XCTAssertEqual(
+            AuditTrailView.defaultCSVFilename(referenceDate: refDate),
+            "escapemint-audit-trail-2025-07-04.csv"
+        )
+    }
+
+    @MainActor func testAuditHotPathsMultiThousandEntryBenchmark() async throws {
+        let platforms = ["coinbase", "robinhood", "fidelity", "schwab", "vanguard"]
+        let tickers = ["AAPL", "MSFT", "NVDA", "BTC", "ETH", "VOO", "QQQ", "SPY", "AMZN", "GOOG"]
+        let actions: [FundAction?] = [.BUY, .SELL, .HOLD, .DEPOSIT, .WITHDRAW, nil]
+        let count = 3000
+
+        var entries: [AuditEntry] = []
+        entries.reserveCapacity(count)
+        for index in 0..<count {
+            let day = (count - 1) - index
+            let year = 2016 + (day / 360)
+            let month = ((day % 360) / 30) + 1
+            let dom = (day % 30) + 1
+            let date = String(format: "%04d-%02d-%02d", year, month, dom)
+            let platform = platforms[index % platforms.count]
+            let ticker = tickers[index % tickers.count]
+            let action = actions[index % actions.count]
+            let amount: Double? = (action == .HOLD || action == nil) ? nil : Double((index % 20 + 1) * 25)
+            entries.append(AuditEntry(
+                id: String(format: "bench-%05d", index),
+                date: date,
+                ticker: ticker,
+                platform: platform,
+                fundId: "\(platform)-\(ticker)",
+                value: 1000.0 + Double(index),
+                action: action,
+                amount: amount,
+                dividend: (index % 7 == 0) ? 4.25 : nil,
+                expense: (index % 11 == 0) ? 1.5 : nil,
+                notes: (index % 5 == 0) ? "Rebalance, \"Q1\"" : nil,
+                cashInterest: (index % 9 == 0) ? 2.5 : nil,
+                fee: (index % 13 == 0) ? 0.75 : nil
+            ))
+        }
+
+        let clock = ContinuousClock()
+        var dateReport: AuditTrailView.Report?
+        let dateSortDuration = clock.measure {
+            dateReport = AuditTrailView.Report(entries, sortColumn: .date, sortDirection: .descending)
+        }
+        let settledDateReport = try XCTUnwrap(dateReport)
+        XCTAssertEqual(settledDateReport.entries.count, count)
+
+        var fundReport: AuditTrailView.Report?
+        let fundSortDuration = clock.measure {
+            fundReport = AuditTrailView.Report(entries, sortColumn: .fund, sortDirection: .ascending)
+        }
+        let settledFundReport = try XCTUnwrap(fundReport)
+
+        var resortedFund: AuditTrailView.Report?
+        let resortOnlyDuration = clock.measure {
+            resortedFund = settledDateReport.resorted(by: .fund, direction: .ascending)
+        }
+        let settledResorted = try XCTUnwrap(resortedFund)
+        XCTAssertEqual(settledResorted.entries.map(\.id), settledFundReport.entries.map(\.id))
+        XCTAssertEqual(settledResorted.buys, settledFundReport.buys, accuracy: 0.0001)
+
+        let offMainResorted = await AuditTrailView.resortReportOffMain(
+            settledDateReport,
+            sortColumn: .fund,
+            sortDirection: .ascending
+        )
+        let settledOffMainResorted = try XCTUnwrap(offMainResorted)
+        XCTAssertEqual(settledOffMainResorted.entries.map(\.id), settledFundReport.entries.map(\.id))
+
+        var csvOutput = ""
+        let csvDuration = clock.measure {
+            csvOutput = AuditTrailView.serializeCSV(settledDateReport.entries)
+        }
+        XCTAssertTrue(csvOutput.hasPrefix("Date,Fund,Platform,Value,Action,Amount,Dividend,Expense,Notes,Interest,Fee\r\n"))
+        XCTAssertTrue(csvOutput.hasSuffix("\r\n"))
+
+        var earliestFrom = Date.distantFuture
+        let defaultFromDuration = clock.measure {
+            earliestFrom = AuditTrailView.defaultFromDate(for: entries)
+        }
+        XCTAssertEqual(isoDateFormatter.string(from: earliestFrom), "2016-01-01")
+
+        XCTAssertGreaterThanOrEqual(dateSortDuration, .zero)
+        XCTAssertGreaterThanOrEqual(fundSortDuration, .zero)
+        XCTAssertGreaterThanOrEqual(resortOnlyDuration, .zero)
+        XCTAssertGreaterThanOrEqual(csvDuration, .zero)
+        XCTAssertGreaterThanOrEqual(defaultFromDuration, .zero)
+    }
 }

@@ -337,8 +337,72 @@ struct AuditTrailView: View {
                 expenses += entry.expense ?? 0
                 fees += abs(entry.fee ?? 0)
             }
-            entries.sort { lhs, rhs in
-                Self.compareEntries(lhs, rhs, by: sortColumn, direction: sortDirection)
+            Self.sortEntries(&entries, by: sortColumn, direction: sortDirection)
+        }
+
+        /// Returns a copy of this report with `entries` re-ordered for `column` and
+        /// `direction` without re-filtering or re-aggregating totals.
+        func resorted(by column: SortColumn, direction: SortDirection) -> Report {
+            var copy = self
+            Self.sortEntries(&copy.entries, by: column, direction: direction)
+            return copy
+        }
+
+        /// Sorts `entries` in place using precomputed case-folded keys for string
+        /// columns and skipping `O(N log N)` work when the array already satisfies
+        /// the target order and deterministic `date`/`id` tie-breaks.
+        static func sortEntries(
+            _ entries: inout [AuditEntry],
+            by column: SortColumn,
+            direction: SortDirection
+        ) {
+            guard entries.count > 1 else { return }
+            let ascending = direction == .ascending
+
+            switch column {
+            case .fund, .platform:
+                let snapshot = entries
+                let keys: [String] = column == .fund
+                    ? snapshot.map { $0.ticker.lowercased() }
+                    : snapshot.map { $0.platform.lowercased() }
+                let isOrderedBefore: (Int, Int) -> Bool = { lhsIndex, rhsIndex in
+                    let lhsKey = keys[lhsIndex]
+                    let rhsKey = keys[rhsIndex]
+                    if lhsKey != rhsKey {
+                        return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
+                    }
+                    let lhs = snapshot[lhsIndex]
+                    let rhs = snapshot[rhsIndex]
+                    if lhs.date != rhs.date {
+                        return lhs.date > rhs.date
+                    }
+                    return lhs.id < rhs.id
+                }
+                var alreadySorted = true
+                for index in 1..<snapshot.count where isOrderedBefore(index, index - 1) {
+                    alreadySorted = false
+                    break
+                }
+                guard !alreadySorted else { return }
+                var indices = Array(snapshot.indices)
+                indices.sort(by: isOrderedBefore)
+                entries = indices.map { snapshot[$0] }
+
+            case .date, .value, .action, .amount, .dividend, .interest, .expense, .fee:
+                var alreadySorted = true
+                for index in 1..<entries.count where Self.compareEntries(
+                    entries[index],
+                    entries[index - 1],
+                    by: column,
+                    direction: direction
+                ) {
+                    alreadySorted = false
+                    break
+                }
+                guard !alreadySorted else { return }
+                entries.sort { lhs, rhs in
+                    Self.compareEntries(lhs, rhs, by: column, direction: direction)
+                }
             }
         }
 
@@ -358,14 +422,16 @@ struct AuditTrailView: View {
                     return ascending ? lhs.date < rhs.date : lhs.date > rhs.date
                 }
             case .fund:
-                let order = lhs.ticker.localizedCaseInsensitiveCompare(rhs.ticker)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                let lhsKey = lhs.ticker.lowercased()
+                let rhsKey = rhs.ticker.lowercased()
+                if lhsKey != rhsKey {
+                    return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
                 }
             case .platform:
-                let order = lhs.platform.localizedCaseInsensitiveCompare(rhs.platform)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                let lhsKey = lhs.platform.lowercased()
+                let rhsKey = rhs.platform.lowercased()
+                if lhsKey != rhsKey {
+                    return ascending ? lhsKey < rhsKey : lhsKey > rhsKey
                 }
             case .value:
                 if lhs.value != rhs.value {
@@ -374,9 +440,8 @@ struct AuditTrailView: View {
             case .action:
                 let lhsAction = (lhs.action ?? .HOLD).rawValue
                 let rhsAction = (rhs.action ?? .HOLD).rawValue
-                let order = lhsAction.localizedCaseInsensitiveCompare(rhsAction)
-                if order != .orderedSame {
-                    return ascending ? order == .orderedAscending : order == .orderedDescending
+                if lhsAction != rhsAction {
+                    return ascending ? lhsAction < rhsAction : lhsAction > rhsAction
                 }
             case .amount:
                 if let ordered = compareOptionalDouble(lhs.amount, rhs.amount, ascending: ascending) {
@@ -444,10 +509,48 @@ struct AuditTrailView: View {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Date {
-        let earliest = entries
-            .map { parseISODate($0.date, fallback: .distantFuture) }
-            .filter { $0 != .distantFuture }
-            .min()
+        var earliestCanonical: String?
+        var earliestNonCanonical: Date?
+
+        for entry in entries {
+            if parseISODateComponents(entry.date) != nil {
+                if let current = earliestCanonical {
+                    if entry.date < current {
+                        earliestCanonical = entry.date
+                    }
+                } else {
+                    earliestCanonical = entry.date
+                }
+            } else {
+                let parsed = parseISODate(entry.date, fallback: .distantFuture)
+                if parsed != .distantFuture {
+                    if let current = earliestNonCanonical {
+                        if parsed < current {
+                            earliestNonCanonical = parsed
+                        }
+                    } else {
+                        earliestNonCanonical = parsed
+                    }
+                }
+            }
+        }
+
+        let earliest: Date?
+        if let earliestCanonical {
+            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
+            if canonicalDate != .distantFuture {
+                if let earliestNonCanonical {
+                    earliest = min(canonicalDate, earliestNonCanonical)
+                } else {
+                    earliest = canonicalDate
+                }
+            } else {
+                earliest = earliestNonCanonical
+            }
+        } else {
+            earliest = earliestNonCanonical
+        }
+
         let anchor = dateTo ?? referenceDate
         let fallback = calendar.date(byAdding: .day, value: -30, to: anchor) ?? anchor
         return clampedFromDate(earliest ?? fallback, dateTo: dateTo)
@@ -518,7 +621,23 @@ struct AuditTrailView: View {
         return computed
     }
 
+    /// Re-sorts an already-filtered audit report off the main actor without re-running
+    /// filtering or total aggregation, discarding stale results if cancelled.
+    static func resortReportOffMain(
+        _ report: Report,
+        sortColumn: SortColumn,
+        sortDirection: SortDirection
+    ) async -> Report? {
+        let resorted = await Task.detached(priority: .userInitiated) {
+            report.resorted(by: sortColumn, direction: sortDirection)
+        }.value
+        guard !Task.isCancelled else { return nil }
+        return resorted
+    }
+
     // MARK: - CSV Serialization
+
+    private nonisolated static let csvPOSIXLocale = Locale(identifier: "en_US_POSIX")
 
     nonisolated static let csvHeaders = [
         "Date", "Fund", "Platform", "Value", "Action",
@@ -557,9 +676,11 @@ struct AuditTrailView: View {
     nonisolated static func csvEscapeTextCell(_ value: String) -> String {
         var sanitized = value
         if let firstNonSpace = sanitized.unicodeScalars.first(where: { $0 != " " }) {
-            let formulaTriggers: Set<UInt32> = [0x3D, 0x2B, 0x2D, 0x40, 0x09, 0x0D]
-            if formulaTriggers.contains(firstNonSpace.value) {
+            switch firstNonSpace.value {
+            case 0x3D, 0x2B, 0x2D, 0x40, 0x09, 0x0D:
                 sanitized = "'" + sanitized
+            default:
+                break
             }
         }
         let needsQuotes = sanitized.unicodeScalars.contains { scalar in
@@ -579,7 +700,7 @@ struct AuditTrailView: View {
     nonisolated static func formatCSVNumber(_ value: Double) -> String {
         guard value.isFinite else { return "" }
         let normalized = value == 0 ? 0.0 : value
-        var formatted = String(format: "%.8f", locale: Locale(identifier: "en_US_POSIX"), normalized)
+        var formatted = String(format: "%.8f", locale: csvPOSIXLocale, normalized)
         if formatted.contains(".") {
             while formatted.last == "0" {
                 formatted.removeLast()
@@ -594,7 +715,7 @@ struct AuditTrailView: View {
     nonisolated static func defaultCSVFilename(referenceDate: Date = Date()) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.locale = csvPOSIXLocale
         return "escapemint-audit-trail-\(formatter.string(from: referenceDate)).csv"
     }
 
@@ -718,18 +839,31 @@ struct AuditTrailView: View {
         }
         .task(id: computeTaskID) {
             let capturedKey = computeFilterKey
-            let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
-            let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
-            if let computed = await Self.computeReportOffMain(
-                entries: allEntries,
-                platform: capturedKey.platform,
-                action: capturedKey.action,
-                ticker: capturedKey.ticker,
-                from: fromStr,
-                to: toStr,
-                sortColumn: capturedKey.sortColumn,
-                sortDirection: capturedKey.sortDirection
-            ) {
+            let computed: Report?
+            if let completedKey = reportState.completedKey,
+               let completedReport = reportState.completedReport,
+               completedKey.revision == capturedKey.revision,
+               completedKey.hasSameFilters(as: capturedKey) {
+                computed = await Self.resortReportOffMain(
+                    completedReport,
+                    sortColumn: capturedKey.sortColumn,
+                    sortDirection: capturedKey.sortDirection
+                )
+            } else {
+                let fromStr = capturedKey.dateFrom.map { isoDateFormatter.string(from: $0) }
+                let toStr = capturedKey.dateTo.map { isoDateFormatter.string(from: $0) }
+                computed = await Self.computeReportOffMain(
+                    entries: allEntries,
+                    platform: capturedKey.platform,
+                    action: capturedKey.action,
+                    ticker: capturedKey.ticker,
+                    from: fromStr,
+                    to: toStr,
+                    sortColumn: capturedKey.sortColumn,
+                    sortDirection: capturedKey.sortDirection
+                )
+            }
+            if let computed {
                 let previousKey = reportState.completedKey
                 if reportState.publish(computed, for: capturedKey, currentVisibleKey: visibleFilterKey),
                    let previousKey,
