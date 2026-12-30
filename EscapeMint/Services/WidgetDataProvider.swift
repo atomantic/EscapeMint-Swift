@@ -185,14 +185,26 @@ final class WidgetDataProvider {
             }
         }
 
-        func scheduleWrite(snapshot: WidgetSnapshot, containerURL: URL?) {
+        /// Caller must hold `stateLock`.
+        private func shouldSkipWrite(
+            for snapshot: WidgetSnapshot,
+            containerURL: URL?,
+            calendar: Calendar
+        ) -> Bool {
+            guard let last = lastWritten,
+                  last.containerKey == containerURL,
+                  last.snapshot.hasSameContent(as: snapshot) else {
+                return false
+            }
+            return calendar.isDate(last.snapshot.updatedAt, inSameDayAs: snapshot.updatedAt)
+        }
+
+        func scheduleWrite(snapshot: WidgetSnapshot, containerURL: URL?, calendar: Calendar) {
             let jobGeneration: UInt64? = stateLock.withLock {
                 if authoritativelyLocked || defaultsUnavailableFailClosed {
                     return nil
                 }
-                if let last = lastWritten,
-                   last.containerKey == containerURL,
-                   last.snapshot.hasSameContent(as: snapshot) {
+                if shouldSkipWrite(for: snapshot, containerURL: containerURL, calendar: calendar) {
                     return nil
                 }
                 generation &+= 1
@@ -207,6 +219,7 @@ final class WidgetDataProvider {
                 self?.performWrite(
                     snapshot: snapshot,
                     containerURL: containerURL,
+                    calendar: calendar,
                     generation: jobGeneration
                 )
             }
@@ -226,7 +239,12 @@ final class WidgetDataProvider {
             }
         }
 
-        private func performWrite(snapshot: WidgetSnapshot, containerURL: URL?, generation jobGeneration: UInt64) {
+        private func performWrite(
+            snapshot: WidgetSnapshot,
+            containerURL: URL?,
+            calendar: Calendar,
+            generation jobGeneration: UInt64
+        ) {
             onWorkerStart?()
             guard isCurrent(jobGeneration) else { return }
 
@@ -238,12 +256,7 @@ final class WidgetDataProvider {
             }
 
             let alreadyWritten = stateLock.withLock {
-                if let last = lastWritten,
-                   last.containerKey == containerURL,
-                   last.snapshot.hasSameContent(as: snapshot) {
-                    return true
-                }
-                return false
+                shouldSkipWrite(for: snapshot, containerURL: containerURL, calendar: calendar)
             }
             guard !alreadyWritten else { return }
 
@@ -373,7 +386,9 @@ final class WidgetDataProvider {
         store: FundDataStore = .shared,
         dismissedAlerts: DismissedAlertsStore = .shared,
         containerURL: URL? = nil,
-        externalAccessIsLocked: Bool = WidgetSnapshotTransport.externalPortfolioAccessIsLocked
+        externalAccessIsLocked: Bool = WidgetSnapshotTransport.externalPortfolioAccessIsLocked,
+        now: Date = Date(),
+        calendar: Calendar = .current
     ) {
         guard !externalAccessIsLocked else {
             // Never leave an old value-bearing file behind while a biometric
@@ -449,10 +464,10 @@ final class WidgetDataProvider {
             actionableCount: activeActionable.count,
             topFunds: topFunds,
             topPerformer: topPerformer,
-            updatedAt: Date()
+            updatedAt: now
         )
 
-        worker.scheduleWrite(snapshot: snapshot, containerURL: containerURL)
+        worker.scheduleWrite(snapshot: snapshot, containerURL: containerURL, calendar: calendar)
     }
 }
 

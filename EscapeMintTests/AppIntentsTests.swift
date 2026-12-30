@@ -526,9 +526,25 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertTrue(summaryDue.hasPrefix("Good morning."))
         XCTAssertTrue(summaryDue.contains("Updated Oct 14."))
         XCTAssertTrue(summaryDue.contains("As of that update, 2 actions were due."))
-        XCTAssertTrue(summaryDue.contains("For example, BUY BTC"))
+        XCTAssertTrue(summaryDue.contains("At that time, one recommendation was BUY BTC, around $150."))
+        XCTAssertFalse(summaryDue.contains("For example, BUY BTC"))
         XCTAssertTrue(summaryDue.contains("Open EscapeMint to refresh."))
         XCTAssertFalse(summaryDue.contains("due today"))
+
+        let staleSingleDueSnap = snapshot(
+            activeFunds: 2,
+            totalFunds: 2,
+            actionableCount: 1,
+            topFunds: funds,
+            updatedAt: yesterday
+        )
+        let summarySingleDue = normalizedSpaces(
+            PortfolioVoiceSummary.morningSummary(staleSingleDueSnap, now: now, calendar: calendar, locale: locale)
+        )
+        XCTAssertTrue(summarySingleDue.contains("As of that update, 1 action was due."))
+        XCTAssertTrue(summarySingleDue.contains("At that time, the recommendation was BUY BTC, around $150."))
+        XCTAssertFalse(summarySingleDue.contains("For example, BUY BTC"))
+        XCTAssertFalse(summarySingleDue.contains("due today"))
 
         let staleNoDueSnap = snapshot(
             activeFunds: 2,

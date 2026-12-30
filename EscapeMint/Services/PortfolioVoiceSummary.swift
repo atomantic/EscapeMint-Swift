@@ -144,7 +144,11 @@ enum PortfolioVoiceSummary {
                     let actionWord = snapshot.actionableCount == 1 ? "action is" : "actions are"
                     summary += " \(snapshot.actionableCount) \(actionWord) due today."
                 }
-                if let example = dueActionExample(in: snapshot.topFunds) {
+                if let example = dueActionExample(
+                    in: snapshot.topFunds,
+                    isStale: freshness.isStale,
+                    actionableCount: snapshot.actionableCount
+                ) {
                     summary += example
                 }
             } else {
@@ -209,12 +213,20 @@ enum PortfolioVoiceSummary {
         return "with \(gainMagnitude) in realized gains overall"
     }
 
-    private static func dueActionExample(in topFunds: [WidgetFundSnapshot]) -> String? {
+    private static func dueActionExample(
+        in topFunds: [WidgetFundSnapshot],
+        isStale: Bool,
+        actionableCount: Int
+    ) -> String? {
         for fund in topFunds where fund.isDueForAction {
             guard let rawAction = fund.recommendedAction else { continue }
             let action = rawAction.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !action.isEmpty else { continue }
             let amount = fund.recommendedAmount.map { ", around \(formatWidgetCurrency($0))" } ?? ""
+            if isStale {
+                let label = actionableCount == 1 ? "the recommendation" : "one recommendation"
+                return " At that time, \(label) was \(action) \(fund.ticker)\(amount)."
+            }
             return " For example, \(action) \(fund.ticker)\(amount)."
         }
         return nil
