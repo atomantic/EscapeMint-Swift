@@ -120,6 +120,9 @@ jobs:
       - name: Test lint runner (XcodeGen drift detection)
         run: ./scripts/test_lint_xcodegen.sh
 
+      - name: Test deploy preflight checks
+        run: ./scripts/test_deploy_preflight.sh
+
   changes:
     runs-on: ubuntu-latest
     name: Detect changes
