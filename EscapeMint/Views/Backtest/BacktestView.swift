@@ -304,30 +304,7 @@ struct BacktestView: View, SizeClassAware {
                 }
             )
 
-            #if os(macOS)
-            HStack(spacing: 8) {
-                dateRangePickersRow(
-                    startBinding: startBinding,
-                    endBinding: endBinding,
-                    lowerBound: lowerBound,
-                    upperBound: upperBound,
-                    currentStart: currentStart,
-                    currentEnd: currentEnd,
-                    spacerBeforeDuration: false
-                )
-                HStack(spacing: 4) {
-                    ForEach(DatePreset.allCases) { preset in
-                        datePresetButton(
-                            preset,
-                            isSelected: activePreset == preset,
-                            available: avail,
-                            isCompactPill: false
-                        )
-                    }
-                }
-            }
-            #else
-            if isWide && !typeSize.isAccessibilitySize {
+            if useHorizontalDateRangeBar {
                 HStack(spacing: 8) {
                     dateRangePickersRow(
                         startBinding: startBinding,
@@ -387,8 +364,15 @@ struct BacktestView: View, SizeClassAware {
                     }
                 }
             }
-            #endif
         }
+    }
+
+    private var useHorizontalDateRangeBar: Bool {
+        #if os(macOS)
+        return true
+        #else
+        return isWide && !typeSize.isAccessibilitySize
+        #endif
     }
 
     @ViewBuilder
