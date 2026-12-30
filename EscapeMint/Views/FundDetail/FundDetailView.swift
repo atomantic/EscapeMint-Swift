@@ -385,7 +385,7 @@ struct FundDetailView: View {
             .fontWeight(.medium)
         if let cat = config.category, let catInfo = categoryConfig[cat] {
             Text(catInfo.shortLabel)
-                .tagBadge(background: Color.forCategory(cat).opacity(0.2))
+                .tagBadge(tone: BadgeTone.forCategory(cat))
         }
         if config.status == .closed {
             Text("Closed")

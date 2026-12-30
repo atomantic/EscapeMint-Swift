@@ -91,11 +91,8 @@ struct PortfolioEntry: TimelineEntry {
 
 private enum WidgetPalette {
     // High-contrast "due" warning foreground and badge fill for widget surfaces.
-    static let due = Color(
-        light: Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255),
-        dark: Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)
-    )
-    static let dueBadge = Color(red: 194 / 255, green: 65 / 255, blue: 12 / 255)
+    static let due = Color.widgetDue
+    static let dueBadge = Color.widgetDueBadge
 }
 
 private extension View {
@@ -282,9 +279,9 @@ struct MediumWidgetView: View {
                             widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
                                 HStack(spacing: 4) {
                                     if fund.isDueForAction {
-                                        Circle()
-                                            .fill(WidgetPalette.due)
-                                            .frame(width: 6, height: 6)
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(WidgetPalette.due)
                                             .accessibilityHidden(true)
                                     }
                                     Text(fund.ticker)

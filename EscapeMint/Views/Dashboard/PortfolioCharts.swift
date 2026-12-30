@@ -350,11 +350,11 @@ struct PortfolioAllocationChart: View {
                             let borrowedPct = totalMargin > 0 ? margin.borrowed / totalMargin : 0
                             ZStack(alignment: .leading) {
                                 RoundedRectangle(cornerRadius: 3)
-                                    .strokeBorder(Color.purple, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                    .strokeBorder(Color.chartPurple, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                                     .frame(height: 6)
                                 if borrowedPct > 0 {
                                     RoundedRectangle(cornerRadius: 3)
-                                        .fill(Color.purple)
+                                        .fill(Color.chartPurple)
                                         .frame(width: geo.size.width * borrowedPct, height: 6)
                                 }
                             }
@@ -622,7 +622,7 @@ private struct DashboardPerformanceChart: View {
                 if let unrealized {
                     LegendLine(color: .chartOrange, style: .dashed, label: "Unrealized \(formatValue(unrealized(last)))")
                 }
-                LegendLine(color: .blue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
+                LegendLine(color: .chartBlue, style: liquidStyle, label: "Liquid \(formatValue(liquid(last)))")
             }
         } chart: {
             if data.count >= 2 {
@@ -630,7 +630,7 @@ private struct DashboardPerformanceChart: View {
                     ForEach(data) { pt in
                         let d = pt.parsedDate
                         AreaMark(x: .value("Date", d), y: .value("Liquid", liquid(pt)))
-                            .foregroundStyle(Color.blue.opacity(0.1))
+                            .foregroundStyle(Color.chartBlue.opacity(0.1))
                             .interpolationMethod(.linear)
                         LineMark(x: .value("Date", d), y: .value("Realized", realized(pt)))
                             .foregroundStyle(by: .value("Type", "Realized"))
@@ -651,8 +651,8 @@ private struct DashboardPerformanceChart: View {
                 }
                 .chartForegroundStyleScale(
                     unrealized == nil
-                        ? ["Realized": Color.mint, "Liquid": Color.blue]
-                        : ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.blue]
+                        ? ["Realized": Color.mint, "Liquid": Color.chartBlue]
+                        : ["Realized": Color.mint, "Unrealized": Color.chartOrange, "Liquid": Color.chartBlue]
                 )
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
@@ -663,7 +663,7 @@ private struct DashboardPerformanceChart: View {
                     if let unrealized {
                         lines.append(ChartReadoutLine(label: "Unrealized", value: formatValue(unrealized(pt)), color: .chartOrange, style: .dashed))
                     }
-                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .blue, style: liquidStyle))
+                    lines.append(ChartReadoutLine(label: "Liquid", value: formatValue(liquid(pt)), color: .chartBlue, style: liquidStyle))
                     return lines
                 }
             } else {
@@ -739,7 +739,7 @@ struct DashboardValueChart: View {
         EMChartCard(title: "Value & Allocation") {
             if let last = data.last {
                 LegendLine(color: .mint, style: .solid, label: "Value \(formatCurrency(last.totalValue))")
-                LegendLine(color: .purple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
+                LegendLine(color: .chartPurple, style: .dashed, label: "Invested \(formatCurrency(last.totalInvested))")
             }
         } chart: {
             if data.count >= 2 {
@@ -748,13 +748,13 @@ struct DashboardValueChart: View {
                     AreaMark(x: .value("Date", d), y: .value("Invested", pt.totalInvested))
                         .foregroundStyle(
                             .linearGradient(
-                                colors: [Color.purple.opacity(0.2), Color.purple.opacity(0.0)],
+                                colors: [Color.chartPurple.opacity(0.2), Color.chartPurple.opacity(0.0)],
                                 startPoint: .top, endPoint: .bottom
                             )
                         )
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", d), y: .value("Invested", pt.totalInvested), series: .value("Series", "Invested"))
-                        .foregroundStyle(Color.purple)
+                        .foregroundStyle(Color.chartPurple)
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.monotone)
                     LineMark(x: .value("Date", d), y: .value("Value", pt.totalValue), series: .value("Series", "Value"))
@@ -768,7 +768,7 @@ struct DashboardValueChart: View {
                 .accessibleChartInspection(title: "Value & Allocation", entries: data, lazyDescriptor: chartDescriptor) { pt in
                     [
                         ChartReadoutLine(label: "Value", value: formatCurrency(pt.totalValue), color: .mint, style: .solid),
-                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .purple, style: .dashed),
+                        ChartReadoutLine(label: "Invested", value: formatCurrency(pt.totalInvested), color: .chartPurple, style: .dashed),
                     ]
                 }
             } else {
@@ -966,11 +966,11 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                         .lineStyle(ChartSeriesStyle.solid.strokeStyle)
                         .interpolationMethod(.linear)
                     LineMark(x: .value("Date", d), y: .value("Boundary", pair.cash + pair.asset), series: .value("Boundary", assetSeriesName))
-                        .foregroundStyle(Color.purple)
+                        .foregroundStyle(Color.chartPurple)
                         .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                         .interpolationMethod(.linear)
                 }
-                .chartForegroundStyleScale(["Cash": Color.mint.opacity(0.6), assetSeriesName: Color.purple.opacity(0.6)])
+                .chartForegroundStyleScale(["Cash": Color.chartMintAreaFill, assetSeriesName: Color.chartPurpleAreaFill])
                 .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(data)) }
                 .chartYAxis { if isPercent { emPercentAxis() } else { emCurrencyAxis() } }
                 .chartLegend(.hidden)
@@ -987,7 +987,7 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
                     let pair = values(pt)
                     return [
                         ChartReadoutLine(label: "Cash", value: formatValue(pair.cash), color: .mint, style: .solid),
-                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .purple, style: .dashed),
+                        ChartReadoutLine(label: assetSeriesName, value: formatValue(pair.asset), color: .chartPurple, style: .dashed),
                     ]
                 }
             } else {
@@ -1031,7 +1031,7 @@ struct DashboardLiquidValueChart: View {
             formatValue: { formatCurrency($0) },
             legend: {
                 LegendLine(color: .mint, style: .solid, label: "Cash")
-                LegendLine(color: .purple, style: .dashed, label: "Assets")
+                LegendLine(color: .chartPurple, style: .dashed, label: "Assets")
             }
         )
     }
@@ -1094,7 +1094,7 @@ struct DashboardMarginChart: View {
                             .lineStyle(ChartSeriesStyle.dashed.strokeStyle)
                             .interpolationMethod(.monotone)
                     }
-                    .chartForegroundStyleScale(["Avail": Color.chartGreen.opacity(0.22), "Borrow": Color.chartRed.opacity(0.22)])
+                    .chartForegroundStyleScale(["Avail": Color.chartGreenAreaFill, "Borrow": Color.chartRedAreaFill])
                     .chartXAxis { emDateAxisTemporal(spanDays: chartSpanDays(marginData)) }
                     .chartYAxis { emCurrencyAxis() }
                     .chartLegend(.hidden)
@@ -1150,7 +1150,7 @@ struct DashboardCashVsAssetChart: View {
                 if let last = points.last {
                     let pair = cashAssetRatios(for: last)
                     LegendLine(color: .mint, style: .solid, label: "Cash \(formatPercent(pair.cash))")
-                    LegendLine(color: .purple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
+                    LegendLine(color: .chartPurple, style: .dashed, label: "Asset \(formatPercent(pair.asset))")
                 }
             }
         )
