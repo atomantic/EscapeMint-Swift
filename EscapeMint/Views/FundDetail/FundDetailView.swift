@@ -68,12 +68,6 @@ struct FundDetailView: View {
         #endif
     }
 
-    nonisolated static func reopenedConfig(from config: FundConfig) -> FundConfig {
-        var updated = config
-        updated.status = .active
-        return updated
-    }
-
     nonisolated static func canReopen(isReopening: Bool, isRenaming: Bool) -> Bool {
         !isReopening && !isRenaming
     }
@@ -229,6 +223,7 @@ struct FundDetailView: View {
                     }
                     .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
                     Button {
                         NotificationCenter.default.postSelectPlatform(name: fund.platform)
                     } label: {
@@ -236,6 +231,7 @@ struct FundDetailView: View {
                     }
                     .buttonStyle(.accessiblePlain(alignment: .leading))
                     Text("/").font(.caption).foregroundStyle(.textMuted)
+                        .accessibilityHidden(true)
                     Text(fund.ticker.uppercased()).font(.caption).foregroundStyle(.textPrimary).fontWeight(.medium)
                     Spacer()
                     Button { editor.wrappedValue = .fund(fund) } label: {
@@ -291,6 +287,7 @@ struct FundDetailView: View {
                 } label: {
                     Text("Stats & Charts")
                         .font(.headline).foregroundStyle(.textPrimary)
+                        .sectionHeading()
                 }
                 .tint(.textSecondary)
                 .environment(\.chartCursor, chartCursor)
@@ -635,10 +632,6 @@ struct FundDetailView: View {
             .map { EntryTableColumn(id: $0.id, label: $0.label) }
     }
 
-    private func defaultVisibleColumns(for fundType: FundType?) -> Set<String> {
-        EntryColumnPreferences.defaultVisibleColumns(for: fundType)
-    }
-
     private func saveColumnPrefs() {
         EntryColumnPreferences.save(visible: visibleColumns, order: columnOrder, fundId: activeFundId)
     }
@@ -678,6 +671,7 @@ struct FundDetailView: View {
             HStack {
                 Text("Entries (\(fund.entries.count))")
                     .font(.headline).foregroundStyle(.textPrimary)
+                    .sectionHeading()
                 Spacer()
                 if getFeatures(fund.config.fund_type).supportsShares && fund.entries.contains(where: { ($0.shares ?? 0) != 0 }) {
                     recalcPricesButton(fund)
