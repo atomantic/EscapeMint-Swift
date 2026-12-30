@@ -2048,6 +2048,56 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
     }
 
+    @MainActor func testAuditCSVExportMissingStagedFileThrowsFailureAndDoesNotClaimSaved() async throws {
+        let sampleEntries = [
+            AuditEntry(
+                id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
+                fundId: "coinbase-btc", value: 1000, action: .BUY, amount: 500,
+                dividend: nil, expense: 2.5, notes: "missing stage"
+            ),
+        ]
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audit-csv-missing-stage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempCSVURL = tempDir.appendingPathComponent("temp-missing-stage.csv")
+        let destinationURL = tempDir.appendingPathComponent("dest-missing-stage.csv")
+
+        let coordinator = AuditCSVExportCoordinator(
+            operations: .init(
+                writeTemporaryCSV: { entries, _ in
+                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                    return tempCSVURL
+                },
+                writeCSVAtomically: { _, _ in
+                    // Intentionally produce no staged file to verify commit fails loudly.
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        do {
+            let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "missing-stage.csv")
+            XCTFail("Expected missing staged file to throw failure, got \(outcome)")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        } catch {
+            XCTFail("Expected CocoaError.fileReadNoSuchFile, got \(error)")
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path),
+            "missing stage must not create destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
+    }
+
     @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
         let sampleEntries = [
             AuditEntry(

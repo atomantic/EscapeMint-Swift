@@ -870,6 +870,67 @@ final class FundStoreConcurrencyTests: XCTestCase {
         let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
         XCTAssertEqual(Set(decoded.funds.map(\.id)), Set(["cloudone-btc", "cloudtwo-eth"]))
     }
+
+    /// Holds `exportToBackupJSON()` during its snapshot scan while `deleteTestFunds()`
+    /// removes multiple test funds in a single batch-fenced actor transaction, verifying
+    /// the backup scan retries cleanly and exports only the consistent post-batch state.
+    func testExportToBackupJSONRetriesAcrossConcurrentDeleteTestFundsBatch() async throws {
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let realFund = FundData(
+            platform: "batchreal\(suffix)",
+            ticker: "vti",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(1)]
+        )
+        let testFund1 = FundData(
+            platform: "coinbasetest",
+            ticker: "btc\(suffix)",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [Self.makeEntry(2)]
+        )
+        let testFund2 = FundData(
+            platform: "robinhoodtest",
+            ticker: "eth\(suffix)",
+            config: FundConfig(fund_type: .crypto, status: .active),
+            entries: [Self.makeEntry(3)]
+        )
+        try await store.writeFunds([realFund, testFund1, testFund2])
+        let realId = realFund.id
+        let testId1 = testFund1.id
+        let testId2 = testFund2.id
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            try? await storeRef.deleteFund(id: realId)
+            try? await storeRef.deleteFund(id: testId1)
+            try? await storeRef.deleteFund(id: testId2)
+        }
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await store.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            _ = try? await storeRef.deleteTestFunds()
+        }
+        defer {
+            Task { await storeRef.setOnBackupExportScan(nil) }
+        }
+
+        let backupURL = try await store.exportToBackupJSON()
+        defer { try? FileManager.default.removeItem(at: backupURL) }
+        await store.setOnBackupExportScan(nil)
+
+        XCTAssertGreaterThanOrEqual(
+            scanAttempts.withLock { $0 },
+            2,
+            "exportToBackupJSON must retry when deleteTestFunds mutates the directory mid-scan"
+        )
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertTrue(decoded.funds.contains { $0.id == realId })
+        XCTAssertFalse(decoded.funds.contains { $0.id == testId1 || $0.id == testId2 })
+    }
 }
 
 private final class BackupScanICloudFileManager: FileManager {

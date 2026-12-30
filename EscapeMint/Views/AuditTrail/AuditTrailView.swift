@@ -1740,9 +1740,14 @@ final class AuditCSVExportCoordinator {
                           state.generation == generation else {
                         return false
                     }
-                    if FileManager.default.fileExists(atPath: stagedURL.path(percentEncoded: false)) {
-                        _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
+                    let stagedPath = stagedURL.path(percentEncoded: false)
+                    guard FileManager.default.fileExists(atPath: stagedPath) else {
+                        throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: stagedPath])
                     }
+                    guard FileManager.default.isReadableFile(atPath: stagedPath) else {
+                        throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: stagedPath])
+                    }
+                    _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagedURL)
                     return true
                 }
             }

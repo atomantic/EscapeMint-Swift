@@ -2006,6 +2006,46 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
     }
 
+    func testBackupExportMissingStagedFileThrowsFailureAndDoesNotClaimSaved() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-export-missing-stage-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let tempBackupURL = tempDir.appending(path: "escapemint-backup-missing-stage.json", directoryHint: .notDirectory)
+        try Data("{\"funds\":[\"real\"]}".utf8).write(to: tempBackupURL)
+        let destinationURL = tempDir.appending(path: "missing-stage-dest.json", directoryHint: .notDirectory)
+
+        let coordinator = BackupExportCoordinator(
+            operations: .init(
+                exportToBackupJSON: { tempBackupURL },
+                writeBackupAtomically: { _, _ in
+                    // Intentionally produce no staged file to verify commit fails loudly.
+                },
+                removeTemporaryFile: { url in
+                    try? FileManager.default.removeItem(at: url)
+                }
+            ),
+            isUnlocked: { true },
+            presentSavePanel: { _, _ in destinationURL }
+        )
+
+        do {
+            let outcome = try await coordinator.exportBackup()
+            XCTFail("Expected missing staged file to throw failure, got \(outcome)")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoSuchFile)
+        } catch {
+            XCTFail("Expected CocoaError.fileReadNoSuchFile, got \(error)")
+        }
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)),
+            "missing stage must not create destinationURL"
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
+    }
+
     func testPendingShareFileLiveCleanupRunsOffMainThread() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appending(path: "escapemint-share-live-offmain-\(UUID().uuidString)", directoryHint: .isDirectory)

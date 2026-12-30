@@ -531,13 +531,6 @@ actor FundStore {
         }
     }
 
-    private nonisolated func currentScanFenceIfQuiescent() -> ScanFence? {
-        stateLock.withLock { state in
-            guard state.activeMutations == 0 else { return nil }
-            return ScanFence(fundsDirectory: state.fundsDirectory, mutationGeneration: state.mutationGeneration)
-        }
-    }
-
     private nonisolated func isScanFenceValid(_ fence: ScanFence) -> Bool {
         stateLock.withLock { state in
             state.activeMutations == 0
@@ -2633,24 +2626,26 @@ actor FundStore {
         var result = HistoryCacheBatchResult()
         result.writtenFundIds.reserveCapacity(updates.count)
 
-        for update in updates {
-            guard !Task.isCancelled else { break }
-            do {
-                let wrote = try mutateConfig(
-                    fundId: update.fundId,
-                    guardUnavailablePair: false,
-                    decoder: decoder,
-                    encoder: encoder
-                ) { existingConfig -> ConfigMutation<Bool> in
-                    var updated = existingConfig
-                    updated.history_cache = update.cache
-                    return .write(updated, true)
-                } ?? false
-                if wrote {
-                    result.writtenFundIds.insert(update.fundId)
+        withStorageMutation {
+            for update in updates {
+                guard !Task.isCancelled else { break }
+                do {
+                    let wrote = try mutateConfig(
+                        fundId: update.fundId,
+                        guardUnavailablePair: false,
+                        decoder: decoder,
+                        encoder: encoder
+                    ) { existingConfig -> ConfigMutation<Bool> in
+                        var updated = existingConfig
+                        updated.history_cache = update.cache
+                        return .write(updated, true)
+                    } ?? false
+                    if wrote {
+                        result.writtenFundIds.insert(update.fundId)
+                    }
+                } catch {
+                    result.failures.append(.init(fundId: update.fundId, error: error))
                 }
-            } catch {
-                result.failures.append(.init(fundId: update.fundId, error: error))
             }
         }
         return result
@@ -2667,13 +2662,15 @@ actor FundStore {
     ) throws {
         resolveStorageLocation()
         try requireSafeFundID(id)
-        try deleteFundFiles(id: id, in: fundsDirectory)
-        if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
-            if shouldRemoveLocalCopy {
-                try deleteFundFiles(id: id, in: localFunds)
-            }
-            if shouldRemoveSyncedCopy {
-                removeSyncedCopy(id: id)
+        try withStorageMutation {
+            try deleteFundFiles(id: id, in: fundsDirectory)
+            if isICloud, let localFunds = localFundsDirectory(), localFunds != fundsDirectory {
+                if shouldRemoveLocalCopy {
+                    try deleteFundFiles(id: id, in: localFunds)
+                }
+                if shouldRemoveSyncedCopy {
+                    removeSyncedCopy(id: id)
+                }
             }
         }
     }
@@ -2718,11 +2715,6 @@ actor FundStore {
 
         // The local fallback may contain changes made while offline. Preserve
         // its exact bytes outside the migration path instead of erasing them.
-        if isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
-           fileManager.fileExists(atPath: local.path(percentEncoded: false)) {
-            let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
-            try fileManager.moveItem(at: local, to: archive)
-        }
         var deletedIds: [String] = []
         deletedIds.reserveCapacity(funds.count)
         defer {
@@ -2730,9 +2722,16 @@ actor FundStore {
                 removeSyncedCopies(ids: deletedIds)
             }
         }
-        for fund in funds {
-            try deleteFundFiles(id: fund.id, in: fundsDirectory)
-            deletedIds.append(fund.id)
+        try withStorageMutation {
+            if isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
+               fileManager.fileExists(atPath: local.path(percentEncoded: false)) {
+                let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
+                try fileManager.moveItem(at: local, to: archive)
+            }
+            for fund in funds {
+                try deleteFundFiles(id: fund.id, in: fundsDirectory)
+                deletedIds.append(fund.id)
+            }
         }
         return (funds.count, backupURL)
     }
@@ -2789,9 +2788,11 @@ actor FundStore {
                 removeSyncedCopies(ids: deletedIds)
             }
         }
-        for fund in listing.configs where isTestPlatform(fund.platform) {
-            try deleteFund(id: fund.id, removeSyncedCopy: false)
-            deletedIds.append(fund.id)
+        try withStorageMutation {
+            for fund in listing.configs where isTestPlatform(fund.platform) {
+                try deleteFund(id: fund.id, removeSyncedCopy: false)
+                deletedIds.append(fund.id)
+            }
         }
         return deletedIds.count
     }
@@ -3267,12 +3268,11 @@ actor FundStore {
     private nonisolated func readConsistentDirectoryForBackup() async throws -> FundDirectorySnapshot {
         for _ in 0..<Self.maxBackupExportScanAttempts {
             try Task.checkCancellation()
-            let fence: ScanFence
-            if let quiescent = currentScanFenceIfQuiescent() {
-                fence = quiescent
-            } else {
-                fence = await captureStableScanFence()
-            }
+            // Acquire the initial snapshot fence through the actor so a scan never starts
+            // partway through a synchronous multi-file actor transaction (such as
+            // backupAndClearFunds or deleteTestFunds) and always pins a freshly resolved root.
+            let fence = await captureStableScanFence()
+            try Task.checkCancellation()
 
             let dir = fence.fundsDirectory
             let listing: FundConfigListing
@@ -3326,8 +3326,6 @@ actor FundStore {
     }
 
     nonisolated func exportToBackupJSON() async throws -> URL {
-        try Task.checkCancellation()
-        await resolveStorageLocation()
         try Task.checkCancellation()
 
         let directory = try await readConsistentDirectoryForBackup()
