@@ -715,18 +715,21 @@ final class FundMetricsTests: XCTestCase {
     }
 
     func testFundSummaryEffectiveMetricsPreferClosedMetricsAndFallBackForActiveOrNilClosedMetrics() throws {
-        // 1. Closed fund with closedMetrics: asOfDate far after close causes active APY to diverge
-        // from lifetime closedMetrics.apy, and effective properties must prefer closedMetrics.
+        // 1. Closed fund with closedMetrics: staggered purchases before a full sale make
+        // time-weighted fund size ($1,500) diverge from closed total invested ($2,000), so
+        // closedMetrics.apy differs from raw APY and effective properties must prefer closedMetrics.
         let closedConfig = makeConfig(status: .closed)
         let closedEntries = [
-            FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
-            FundEntry(date: "2024-06-01", value: 1200, action: .SELL, amount: 1200, shares: 10),
+            FundEntry(date: "2024-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+            FundEntry(date: "2024-04-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 2_400, action: .SELL, amount: 2_400, shares: 20),
         ]
         let closedFund = FundData(platform: "test", ticker: "AAPL", config: closedConfig, entries: closedEntries)
         let closedSummary = FundSummary(closedFund, asOfDate: "2026-01-01")
         let closedMetrics = try XCTUnwrap(closedSummary.closedMetrics)
 
         XCTAssertNotEqual(closedMetrics.apy, closedSummary.realizedAPY)
+        XCTAssertNotEqual(closedMetrics.apy, closedSummary.liquidAPY)
         XCTAssertEqual(closedSummary.effectiveRealized, closedMetrics.netGainUsd, accuracy: 0.0001)
         XCTAssertEqual(closedSummary.effectiveRealizedAPY, closedMetrics.apy, accuracy: 0.0001)
         XCTAssertEqual(closedSummary.effectiveLiquidGain, closedMetrics.netGainUsd, accuracy: 0.0001)

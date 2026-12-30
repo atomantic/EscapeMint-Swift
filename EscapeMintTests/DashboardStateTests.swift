@@ -524,10 +524,12 @@ final class DashboardStateTests: XCTestCase {
     }
 
     func testDashboardTableClosedFundUsesEffectiveMetricsAndMatchesGridAndVoiceOver() throws {
-        // Positive closed fund evaluated well after close so closedMetrics diverges from active-fund metrics.
+        // Staggered purchases before a full sale make time-weighted fund size ($1,500)
+        // diverge from closed total invested ($2,000), so closedMetrics.apy differs from raw APY.
         let closedEntries = [
             FundEntry(date: "2024-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
-            FundEntry(date: "2024-06-01", value: 1_200, action: .SELL, amount: 1_200, shares: 10),
+            FundEntry(date: "2024-04-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+            FundEntry(date: "2024-07-01", value: 2_400, action: .SELL, amount: 2_400, shares: 20),
         ]
         let closedFund = FundData(
             platform: "robinhood",
@@ -544,6 +546,7 @@ final class DashboardStateTests: XCTestCase {
         XCTAssertEqual(rowMetrics.liquidGain, closedMetrics.netGainUsd, accuracy: 0.0001)
         XCTAssertEqual(rowMetrics.liquidAPY, closedMetrics.apy, accuracy: 0.0001)
         XCTAssertNotEqual(rowMetrics.realizedAPY, summary.realizedAPY)
+        XCTAssertNotEqual(rowMetrics.liquidAPY, summary.liquidAPY)
 
         // Dashboard Grid (FundCardView) and Dashboard Table produce identical Realized gain and Realized APY.
         let cardStats = FundCardView.stats(for: summary)
