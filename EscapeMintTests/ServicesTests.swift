@@ -2455,6 +2455,148 @@ final class ServicesTests: XCTestCase {
     }
 
     @MainActor
+    func testWidgetDataProviderDeduplicatesUnchangedSnapshotWithinSameCalendarDay() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-same-day-dedup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let morning = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 8, minute: 0)))
+        let lateNight = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 23, minute: 59)))
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(onDiskWrite: {
+            diskWriteCount.withLock { $0 += 1 }
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: morning,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        let firstRead = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(firstRead.updatedAt, morning)
+
+        // Later recompute on the same calendar day with identical content must skip disk I/O.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: lateNight,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1,
+                       "Same-day unchanged snapshot must stay deduplicated")
+        let secondRead = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(secondRead.updatedAt, morning)
+    }
+
+    @MainActor
+    func testWidgetDataProviderRefreshesUnchangedSnapshotOnceAcrossCalendarDayChange() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "widget-cross-day-refresh-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var utcCalendar = Calendar(identifier: .gregorian)
+        utcCalendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        let day1 = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 14, hour: 23, minute: 59)))
+        let day2Early = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 0, minute: 1)))
+        let day2Later = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 9, minute: 0)))
+        let day3 = try XCTUnwrap(utcCalendar.date(from: DateComponents(year: 2026, month: 10, day: 16, hour: 9, minute: 0)))
+
+        let diskWriteCount = OSAllocatedUnfairLock(initialState: 0)
+        let provider = WidgetDataProvider(onDiskWrite: {
+            diskWriteCount.withLock { $0 += 1 }
+        })
+
+        let store = FundDataStore(store: makeIsolatedFundStore())
+        let fund = FundData(
+            platform: "coinbase", ticker: "BTC",
+            config: FundConfig(fund_type: .crypto, status: .active, accumulate: true),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 0, action: .BUY, amount: 1000),
+                FundEntry(date: "2026-02-01", value: 1200, action: .HOLD),
+            ]
+        )
+        store.seedForPreview([fund], asOfDate: "2026-02-01")
+
+        // Initial ready write on day 1.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day1,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 1)
+        let day1Snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(day1Snapshot.updatedAt, day1)
+
+        // Crossing midnight with unchanged content must refresh once so updatedAt advances.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day2Early,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Unchanged ready snapshot must refresh once when the calendar day changes")
+        let day2Snapshot = try XCTUnwrap(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+        XCTAssertEqual(day2Snapshot.updatedAt, day2Early)
+        XCTAssertFalse(day2Snapshot.freshness(relativeTo: day2Later, calendar: utcCalendar).isStale)
+
+        // Subsequent unchanged recompute on the same new day must be deduplicated again.
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day2Later,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Subsequent same-day unchanged recompute after cross-day refresh must skip disk I/O")
+
+        // Fail-closed biometric lock must still block cross-day refreshes.
+        let scratchDefaults = makeScratchDefaults()
+        provider.setExternalPortfolioAccessLocked(true, containerURL: dir, defaults: scratchDefaults)
+        await provider.flush()
+        provider.updateSnapshot(
+            store: store,
+            containerURL: dir,
+            externalAccessIsLocked: false,
+            now: day3,
+            calendar: utcCalendar
+        )
+        await provider.flush()
+        XCTAssertEqual(diskWriteCount.withLock { $0 }, 2,
+                       "Authoritative lock must remain fail-closed even across a calendar day change")
+        XCTAssertNil(WidgetSnapshotTransport.readSnapshot(from: dir, externalAccessIsLocked: false))
+    }
+
+    @MainActor
     func testWidgetDataProviderLockRedactionCannotBeOverwrittenByPendingWrite() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "widget-lock-race-\(UUID().uuidString)", directoryHint: .isDirectory)
