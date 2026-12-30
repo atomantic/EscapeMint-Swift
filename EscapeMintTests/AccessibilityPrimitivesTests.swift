@@ -454,6 +454,7 @@ final class AccessibilityPrimitivesTests: XCTestCase {
 
     // MARK: - Loading Placeholder
 
+    @MainActor
     func testLoadingPlaceholderNormalizesLabelAndFallsBackWhenBlank() {
         XCTAssertEqual(
             AccessibleLoadingPlaceholder.normalizedLabel("  Loading backtest transactions  "),
