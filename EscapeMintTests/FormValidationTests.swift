@@ -2512,13 +2512,13 @@ extension FormValidationTests {
         let identifier = ObjectIdentifier(element as AnyObject)
         guard visited.insert(identifier).inserted else { return nil }
 
-        let role = element.accessibilityRole?()
-        let elementTitle = element.accessibilityTitle?()
-        let elementLabel = element.accessibilityLabel?()
+        let role = (element.accessibilityRole?()).flatMap { $0 }
+        let elementTitle = (element.accessibilityTitle?()).flatMap { $0 }
+        let elementLabel = (element.accessibilityLabel?()).flatMap { $0 }
         if role == .button && (elementTitle == title || elementLabel == title) {
             return element
         }
-        if let children = element.accessibilityChildren?() {
+        if let children = (element.accessibilityChildren?()).flatMap({ $0 }) {
             for child in children {
                 if let match = findAccessibilityButton(titled: title, in: child, visited: &visited) {
                     return match
