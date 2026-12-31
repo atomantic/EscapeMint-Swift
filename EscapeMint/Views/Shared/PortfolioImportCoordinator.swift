@@ -330,7 +330,7 @@ final class PortfolioImportCoordinator {
         case .success(let url):
             handlePickedURL(url)
         case .failure(let error):
-            guard !SettingsView.isUserCancellation(error) else { return }
+            guard !FileExportCoordinator.isUserCancellation(error) else { return }
             importLogger.error("File importer failed: \(error.localizedDescription)")
             presentImportErrorBanner("Couldn’t open the selected file: \(error.localizedDescription)")
         }
