@@ -2791,6 +2791,129 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertEqual(preservedBackups.count, 1, "Backup JSON written before cancellation should be preserved")
     }
 
+    /// Reproduces cancellation while prepared Replace All (`replaceAllFundsWithResult(from:)`) is
+    /// waiting to acquire the shared directory flock in `commitStagedReplaceAll`: pauses staging,
+    /// acquires an independent exclusive flock on `fundsDir`, releases staging so commit blocks on
+    /// the lock, cancels the task during lock wait, then releases flock. Verifies the canceled task
+    /// throws `CancellationError`, retains the live BTC fund, does not install ETH, and cleans up
+    /// staging directories.
+    func testPreparedReplaceAllCanceledWhileWaitingForDirectoryLockRetainsLiveRecords() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-replaceall-cancel-flock-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolatedStore = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let btcFund = FundData(
+            platform: "cancelwait",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.20),
+            entries: [Self.makeEntry(1)]
+        )
+        try await isolatedStore.writeFund(btcFund)
+        let btcFundId = btcFund.id
+
+        let ethFundId = "cancelwait-eth"
+        let ethBackupFund = BackupFund(
+            id: ethFundId,
+            platform: "cancelwait",
+            ticker: "eth",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.20),
+            entries: [Self.makeEntry(2)]
+        )
+        let backupURL = root.appending(path: "eth-backup.json", directoryHint: .notDirectory)
+        try JSONEncoder.pretty
+            .encode(BackupDocument(funds: [ethBackupFund], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backupURL)
+        let prepared = try await isolatedStore.prepareBackupImport(from: backupURL)
+
+        let stagingEntered = DispatchSemaphore(value: 0)
+        let releaseStaging = DispatchSemaphore(value: 0)
+        let stagingExited = DispatchSemaphore(value: 0)
+        await isolatedStore.setOnReplaceAllStaging {
+            stagingEntered.signal()
+            _ = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: releaseStaging.wait(timeout: .now() + 5))
+                }
+            }
+            stagingExited.signal()
+        }
+        defer {
+            releaseStaging.signal()
+            Task { await isolatedStore.setOnReplaceAllStaging(nil) }
+        }
+
+        let replaceTask = Task {
+            try await isolatedStore.replaceAllFundsWithResult(from: prepared)
+        }
+
+        let enteredStaging = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: stagingEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enteredStaging, .success, "Prepared Replace All should enter off-actor staging")
+
+        let dirPath = fundsDir.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
+        let lockFD = open(dirPath, O_RDONLY)
+        XCTAssertGreaterThanOrEqual(lockFD, 0, "Should open fundsDir descriptor for independent flock")
+        var flockStatus: Int32 = -1
+        repeat {
+            flockStatus = flock(lockFD, LOCK_EX)
+        } while flockStatus != 0 && errno == EINTR
+        XCTAssertEqual(flockStatus, 0, "Should acquire independent exclusive flock on fundsDir")
+        var lockReleased = false
+        defer {
+            if !lockReleased && lockFD >= 0 {
+                _ = flock(lockFD, LOCK_UN)
+                _ = close(lockFD)
+            }
+        }
+
+        releaseStaging.signal()
+        let exitedStaging = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: stagingExited.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(exitedStaging, .success, "Prepared Replace All should exit staging hook toward commit")
+
+        // Allow commitStagedReplaceAll to pass its pre-lock check and block waiting on directory flock.
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Cancel while blocked waiting for the directory flock, then release the lock.
+        replaceTask.cancel()
+        _ = flock(lockFD, LOCK_UN)
+        _ = close(lockFD)
+        lockReleased = true
+
+        do {
+            let result = try await replaceTask.value
+            XCTFail("Expected CancellationError for canceled waiting Replace All task, got count=\(result.importedCount)")
+        } catch is CancellationError {
+            // Expected.
+        }
+        await isolatedStore.setOnReplaceAllStaging(nil)
+
+        let remaining = try await isolatedStore.existingFundIDs()
+        XCTAssertEqual(remaining, [btcFundId], "Canceled waiting Replace All task must retain live BTC fund")
+        let retainedBTC = await isolatedStore.readFundById(btcFundId)
+        XCTAssertEqual(retainedBTC?.entries.count, 1, "Retained BTC fund must keep its original entry")
+        let installedETH = await isolatedStore.readFundById(ethFundId)
+        XCTAssertNil(installedETH, "Canceled waiting Replace All task must not install ETH fund")
+
+        let rootEntries = try FileManager.default.contentsOfDirectory(atPath: root.path(percentEncoded: false))
+        XCTAssertTrue(
+            rootEntries.filter {
+                $0.hasPrefix(".fund-import-") || $0.hasPrefix(".fund-rollback-")
+            }.isEmpty,
+            "Canceled waiting Replace All task must not leave orphaned staging or rollback directories"
+        )
+    }
+
     /// Multi-fund benchmark comparing baseline serial backup scan + encode against
     /// off-actor bounded-parallel `FundStore.backupAndClearFunds()`, recording wall-clock
     /// runtime, parallel scan duration, and concurrent actor-responsiveness latency.

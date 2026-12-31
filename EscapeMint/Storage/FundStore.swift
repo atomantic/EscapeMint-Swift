@@ -4131,6 +4131,7 @@ actor FundStore {
         var movedOriginals = Set<URL>()
         var installed = Set<URL>()
         try withStorageMutation {
+            try Task.checkCancellation()
             do {
                 for replacement in plan.replacements {
                     if fileManager.fileExists(atPath: replacement.live.path(percentEncoded: false)) {
