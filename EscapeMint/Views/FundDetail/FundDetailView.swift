@@ -1262,7 +1262,7 @@ struct ReversedFundEntries: RandomAccessCollection {
         let actualIndex: Int
         let entry: FundEntry
 
-        var id: String { entry.id }
+        var id: FundEntry.ID { entry.id }
         var isEven: Bool { reverseIndex.isMultiple(of: 2) }
     }
 

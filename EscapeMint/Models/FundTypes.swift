@@ -168,6 +168,22 @@ struct ChartBounds: Codable, Equatable {
 }
 
 struct FundEntry: Identifiable, Codable, Equatable {
+    /// Zero-allocation value-type identity derived from the entry's content so ForEach
+    /// can diff stable rows across reloads without formatting Doubles into heap Strings.
+    struct ID: Hashable, Sendable, CustomStringConvertible { // swiftlint:disable:this type_name
+        let date: String
+        let value: Double
+        let action: FundAction?
+        let amount: Double
+        let shares: Double
+        let cash: Double
+
+        var description: String {
+            let a = action?.rawValue ?? ""
+            return "\(date)|\(value)|\(a)|\(amount)|\(shares)|\(cash)"
+        }
+    }
+
     /// Deterministic identity derived from the entry's content so ForEach can diff stable rows
     /// across reloads (iCloud sync, progressive load). Previously `UUID().uuidString`, which
     /// changed on every deserialization and forced SwiftUI to tear down every visible row.
@@ -178,9 +194,15 @@ struct FundEntry: Identifiable, Codable, Equatable {
     /// or a data-entry mistake, and can safely collide on ID. This is computed, not stored —
     /// equal content always yields equal IDs, so Identifiable semantics are preserved across
     /// reloads.
-    var id: String {
-        let a = action?.rawValue ?? ""
-        return "\(date)|\(value)|\(a)|\(amount ?? 0)|\(shares ?? 0)|\(cash ?? 0)"
+    var id: ID {
+        ID(
+            date: date,
+            value: value,
+            action: action,
+            amount: amount ?? 0,
+            shares: shares ?? 0,
+            cash: cash ?? 0
+        )
     }
     var date: String
     var value: Double

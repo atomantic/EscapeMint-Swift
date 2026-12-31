@@ -430,7 +430,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         let liquidAPY = apy.liquid
 
         return DerivativesChartPoint(
-            id: entry.id,
+            id: entry.date,
             date: entry.date,
             currentNotional: currentNotional,
             costBasis: costBasis,
