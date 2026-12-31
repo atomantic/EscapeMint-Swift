@@ -107,7 +107,6 @@ struct FundDetailView: View {
         isLoaded: Bool,
         wasDeleted: Bool,
         hasFund: Bool,
-        hasSummary: Bool,
         isRenaming: Bool,
         isPending: Bool = false,
         hasReadError: Bool = false
@@ -165,7 +164,6 @@ struct FundDetailView: View {
                 isLoaded: store.isLoaded,
                 wasDeleted: wasDeleted,
                 hasFund: fund != nil,
-                hasSummary: summary != nil,
                 isRenaming: store.isRenaming(fundId: activeFundId),
                 isPending: isPendingFund,
                 hasReadError: store.readError != nil
@@ -533,22 +531,6 @@ struct FundDetailView: View {
             showCashDetail: !isCash && state.cashAvailableUsd > 0,
             showMarginDetail: !isCash && config.margin_enabled == true && (lastMarginAvailable ?? 0) > 0
         )
-    }
-
-    enum StateCardKind: Equatable {
-        case closed
-        case cash
-        case active
-    }
-
-    nonisolated static func stateCardKind(for summary: FundSummary) -> StateCardKind {
-        if summary.closedMetrics != nil {
-            return .closed
-        } else if summary.isCash {
-            return .cash
-        } else {
-            return .active
-        }
     }
 
     @ViewBuilder

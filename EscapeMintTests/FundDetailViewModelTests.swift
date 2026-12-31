@@ -540,7 +540,6 @@ final class FundDetailViewModelTests: XCTestCase {
             isLoaded: true,
             wasDeleted: false,
             hasFund: false,
-            hasSummary: false,
             isRenaming: true
         ))
         // True external deletion (loaded, not locally deleted, missing fund, not renaming) must trigger fallback.
@@ -548,7 +547,6 @@ final class FundDetailViewModelTests: XCTestCase {
             isLoaded: true,
             wasDeleted: false,
             hasFund: false,
-            hasSummary: false,
             isRenaming: false
         ))
         // Already marked locally deleted, still loading, or still present must NOT trigger fallback.
@@ -556,29 +554,19 @@ final class FundDetailViewModelTests: XCTestCase {
             isLoaded: true,
             wasDeleted: true,
             hasFund: false,
-            hasSummary: false,
             isRenaming: false
         ))
         XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
             isLoaded: false,
             wasDeleted: false,
             hasFund: false,
-            hasSummary: false,
             isRenaming: false
         ))
+        // Existing fund (even before its summary is ready) must NOT be treated as externally deleted.
         XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
             isLoaded: true,
             wasDeleted: false,
             hasFund: true,
-            hasSummary: true,
-            isRenaming: false
-        ))
-        // Existing fund whose summary is not ready yet must NOT be treated as externally deleted.
-        XCTAssertFalse(FundDetailView.shouldHandleExternalDeletion(
-            isLoaded: true,
-            wasDeleted: false,
-            hasFund: true,
-            hasSummary: false,
             isRenaming: false
         ))
         // Pending/evicted fund or active read error must NOT trigger external-deletion fallback.
@@ -586,7 +574,6 @@ final class FundDetailViewModelTests: XCTestCase {
             isLoaded: true,
             wasDeleted: false,
             hasFund: false,
-            hasSummary: false,
             isRenaming: false,
             isPending: true
         ))
@@ -594,7 +581,6 @@ final class FundDetailViewModelTests: XCTestCase {
             isLoaded: true,
             wasDeleted: false,
             hasFund: false,
-            hasSummary: false,
             isRenaming: false,
             hasReadError: true
         ))
@@ -843,16 +829,7 @@ final class FundDetailPresentationTests: XCTestCase {
         XCTAssertFalse(withoutChips.showStrategyRow, "Empty strategy row must be hidden")
     }
 
-    // MARK: - State Card Routing & Cash State Stats
-
-    func testStateCardKindRoutesActiveCashClosedAndOtherFundTypes() {
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .cash, status: .active)), .cash)
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .cash, status: .closed)), .closed)
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .stock, status: .active)), .active)
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .crypto, status: .active)), .active)
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .derivatives, status: .active)), .active)
-        XCTAssertEqual(FundDetailView.stateCardKind(for: makeSummary(fundType: .stock, status: .closed)), .closed)
-    }
+    // MARK: - Cash State Stats
 
     func testCashFundStateCardStatsPositiveInterestAndZeroExpenses() {
         let summary = makeSummary(
