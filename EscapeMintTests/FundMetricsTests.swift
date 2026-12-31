@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import XCTest
 import os
@@ -1113,6 +1114,278 @@ final class FundMetricsTests: XCTestCase {
         let metrics = try XCTUnwrap(summary.closedMetrics)
         XCTAssertEqual(metrics.totalInvestedUsd, 1000, accuracy: 0.01)
         XCTAssertEqual(metrics.totalReturnedUsd, 1200, accuracy: 0.01)
+    }
+
+    /// Reference `Data`-based SHA-256 encoder mirroring the original `historyFingerprint`
+    /// implementation (unconditional `.sorted { $0.date < $1.date }` + `Data(...)` allocations)
+    /// so equivalence tests verify byte-identical digests across persisted caches.
+    private func referenceDataHistoryFingerprint(for fund: FundData) -> String {
+        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        var hasher = SHA256()
+        func feed(_ s: String) { hasher.update(data: Data(s.utf8)) }
+        func feedDouble(_ d: Double) {
+            var bits = d.bitPattern.bigEndian
+            withUnsafeBytes(of: &bits) { hasher.update(data: Data($0)) }
+        }
+        func feedOptDouble(_ d: Double?) {
+            if let v = d { feed("S"); feedDouble(v) } else { feed("N") }
+        }
+        func feedOptStr(_ s: String?) {
+            if let v = s { feed("S"); feed(v) } else { feed("N") }
+        }
+        let manageCash = fund.config.manage_cash == true
+        let effectiveCashApy = manageCash ? (fund.config.cash_apy ?? 0) : 0
+        feed("cache_version:v1\n")
+        feed("status:\(fund.config.status?.rawValue ?? "")\n")
+        feed("manage_cash:\(manageCash)\n")
+        feed("cash_apy:"); feedDouble(effectiveCashApy); feed("\n")
+        feed("count:\(sortedEntries.count)\n")
+        for e in sortedEntries {
+            feed(e.date); feed("|")
+            feedDouble(e.value); feed("|")
+            feedOptStr(e.action?.rawValue); feed("|")
+            feedOptDouble(e.amount); feed("|")
+            feedOptDouble(e.shares); feed("|")
+            feedOptDouble(e.dividend); feed("|")
+            feedOptDouble(e.expense); feed("\n")
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testHistoryFingerprintMatchesReferenceDataEncodingAcrossEdgeCases() {
+        // Non-contiguous bridged NSString (UTF-16 backing) exercises the `withUTF8` fallback in `feed(_:)`.
+        let bridgedRaw = "2024-05-01-bridged-utf16"
+        let utf16Units = Array(bridgedRaw.utf16)
+        let bridgedDate = NSString(characters: utf16Units, length: utf16Units.count) as String
+
+        let entries: [FundEntry] = [
+            // All optionals nil
+            FundEntry(date: "2024-01-01", value: 0.0),
+            // Negative values and all optionals present
+            FundEntry(
+                date: "2024-02-15",
+                value: -125.75,
+                action: .BUY,
+                amount: -1.0,
+                shares: -2.5,
+                dividend: -0.01,
+                expense: -5.25
+            ),
+            // Partial optionals with positive values
+            FundEntry(
+                date: "2024-03-10",
+                value: 1500.5,
+                action: .SELL,
+                amount: 750.25,
+                shares: nil,
+                dividend: 12.34,
+                expense: nil
+            ),
+            // Bridged NSString date with nil action and explicit 0.0 fields
+            FundEntry(
+                date: bridgedDate,
+                value: 0.0,
+                action: nil,
+                amount: 0.0,
+                shares: 0.0,
+                dividend: 0.0,
+                expense: 0.0
+            ),
+        ]
+
+        // manage_cash = true vs false (including varying cash_apy while manage_cash = false)
+        let configManaged = makeConfig(status: .closed, cashApy: 0.045, manageCash: true)
+        let configUnmanagedA = makeConfig(status: .closed, cashApy: 0.045, manageCash: false)
+        let configUnmanagedB = makeConfig(status: .closed, cashApy: 0.099, manageCash: false)
+
+        let fundManaged = FundData(platform: "test", ticker: "EDGE", config: configManaged, entries: entries)
+        let fundUnmanagedA = FundData(platform: "test", ticker: "EDGE", config: configUnmanagedA, entries: entries)
+        let fundUnmanagedB = FundData(platform: "test", ticker: "EDGE", config: configUnmanagedB, entries: entries)
+
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundManaged),
+            referenceDataHistoryFingerprint(for: fundManaged)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedA),
+            referenceDataHistoryFingerprint(for: fundUnmanagedA)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedB),
+            referenceDataHistoryFingerprint(for: fundUnmanagedB)
+        )
+        // Flipping cash_apy when manage_cash == false remains a cache hit
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedA),
+            FundSummary.historyFingerprint(for: fundUnmanagedB)
+        )
+        XCTAssertNotEqual(
+            FundSummary.historyFingerprint(for: fundManaged),
+            FundSummary.historyFingerprint(for: fundUnmanagedA)
+        )
+
+        // -0.0 vs 0.0 must match reference bitPattern encoding and remain distinct
+        let posZeroFund = FundData(
+            platform: "test",
+            ticker: "ZERO",
+            config: configManaged,
+            entries: [FundEntry(date: "2024-01-01", value: 0.0, action: .HOLD, amount: 0.0)]
+        )
+        let negZeroFund = FundData(
+            platform: "test",
+            ticker: "ZERO",
+            config: configManaged,
+            entries: [FundEntry(date: "2024-01-01", value: -0.0, action: .HOLD, amount: -0.0)]
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: posZeroFund),
+            referenceDataHistoryFingerprint(for: posZeroFund)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: negZeroFund),
+            referenceDataHistoryFingerprint(for: negZeroFund)
+        )
+        XCTAssertNotEqual(
+            FundSummary.historyFingerprint(for: posZeroFund),
+            FundSummary.historyFingerprint(for: negZeroFund)
+        )
+    }
+
+    func testHistoryFingerprintMatchesReferenceForOutOfOrderAndSameDateTies() {
+        let config = makeConfig(status: .closed, cashApy: 0.04, manageCash: true)
+
+        // Out-of-order entries with multiple same-date ties
+        let outOfOrderEntries: [FundEntry] = [
+            FundEntry(date: "2024-03-01", value: 1300, action: .SELL, amount: 300, shares: 3),
+            FundEntry(date: "2024-01-15", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2024-01-15", value: 1000, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-03-01", value: 1000, action: .WITHDRAW, amount: 300),
+            FundEntry(date: "2024-02-01", value: 1150, action: .HOLD, dividend: 15),
+        ]
+        // Same-date ties already in chronological order (fast-path in sortedChronologically)
+        let sortedWithTies: [FundEntry] = [
+            outOfOrderEntries[1],
+            outOfOrderEntries[2],
+            outOfOrderEntries[4],
+            outOfOrderEntries[0],
+            outOfOrderEntries[3],
+        ]
+        // Reversed relative order for same-date ties must produce a distinct hash
+        let swappedSameDateTies: [FundEntry] = [
+            outOfOrderEntries[2],
+            outOfOrderEntries[1],
+            outOfOrderEntries[4],
+            outOfOrderEntries[0],
+            outOfOrderEntries[3],
+        ]
+
+        let outOfOrderFund = FundData(platform: "test", ticker: "TIES", config: config, entries: outOfOrderEntries)
+        let sortedFund = FundData(platform: "test", ticker: "TIES", config: config, entries: sortedWithTies)
+        let swappedFund = FundData(platform: "test", ticker: "TIES", config: config, entries: swappedSameDateTies)
+
+        let outOfOrderDigest = FundSummary.historyFingerprint(for: outOfOrderFund)
+        let sortedDigest = FundSummary.historyFingerprint(for: sortedFund)
+        let swappedDigest = FundSummary.historyFingerprint(for: swappedFund)
+
+        XCTAssertEqual(outOfOrderDigest, referenceDataHistoryFingerprint(for: outOfOrderFund))
+        XCTAssertEqual(sortedDigest, referenceDataHistoryFingerprint(for: sortedFund))
+        XCTAssertEqual(swappedDigest, referenceDataHistoryFingerprint(for: swappedFund))
+        XCTAssertEqual(outOfOrderDigest, sortedDigest)
+        XCTAssertNotEqual(sortedDigest, swappedDigest)
+
+        // Verify FundSummary.buildClosedMetrics computes the same fingerprint and hits persisted cache
+        var cachedFund = outOfOrderFund
+        let sentinel = ClosedFundMetrics(
+            totalInvestedUsd: 12345, totalReturnedUsd: 23456,
+            totalDividendsUsd: 0, totalCashInterestUsd: 0, totalExpensesUsd: 0,
+            netGainUsd: 11111, returnPct: 0.9, apy: 1.2,
+            startDate: "2024-01-15", endDate: "2024-03-01", durationDays: 46
+        )
+        cachedFund.config.history_cache = FundHistoryCache(
+            entryFingerprint: referenceDataHistoryFingerprint(for: outOfOrderFund),
+            closedMetrics: sentinel
+        )
+        let summary = FundSummary(cachedFund, asOfDate: "2025-01-01")
+        XCTAssertEqual(summary.closedHistoryFingerprint, outOfOrderDigest)
+        XCTAssertEqual(summary.closedMetrics?.totalInvestedUsd, 12345)
+    }
+
+    func testClosedFundHistoryFingerprintBenchmark() {
+        var config = makeConfig(status: .closed, cashApy: 0.044, manageCash: true)
+        config.fund_type = .stock
+
+        let entryCount = 5_000
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(entryCount)
+
+        var year = 2010
+        var month = 1
+        var day = 1
+        var value = 1000.0
+        for i in 0..<entryCount {
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            if i == 0 {
+                entries.append(FundEntry(date: date, value: 0, action: .DEPOSIT, amount: 100_000))
+            } else if i == entryCount - 1 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: value, shares: 100))
+            } else if i % 25 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: 150, shares: 1, dividend: 5))
+                value = max(100, value - 140)
+            } else if i % 10 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .HOLD, dividend: 2.5, expense: 0.25))
+            } else {
+                entries.append(FundEntry(date: date, value: value, action: .BUY, amount: 100, shares: 1))
+                value += 101
+            }
+            day += 1
+            if day > 28 {
+                day = 1
+                month += 1
+                if month > 12 {
+                    month = 1
+                    year += 1
+                }
+            }
+        }
+
+        let fund = FundData(platform: "bench", ticker: "CLOSED5K", config: config, entries: entries)
+        let streamingFingerprint = FundSummary.historyFingerprint(for: fund)
+        let referenceFingerprint = referenceDataHistoryFingerprint(for: fund)
+        XCTAssertEqual(streamingFingerprint, referenceFingerprint)
+
+        // Confirm FundSummary hits persisted cache on the 5,000-entry closed fund
+        var cachedFund = fund
+        let sentinel = ClosedFundMetrics(
+            totalInvestedUsd: 50_000, totalReturnedUsd: 65_000,
+            totalDividendsUsd: 500, totalCashInterestUsd: 100, totalExpensesUsd: 50,
+            netGainUsd: 15_550, returnPct: 0.311, apy: 0.12,
+            startDate: "2010-01-01", endDate: entries[entryCount - 1].date, durationDays: 5000
+        )
+        cachedFund.config.history_cache = FundHistoryCache(
+            entryFingerprint: referenceFingerprint,
+            closedMetrics: sentinel
+        )
+        let summary = FundSummary(cachedFund, asOfDate: "2026-01-01")
+        XCTAssertEqual(summary.closedHistoryFingerprint, referenceFingerprint)
+        XCTAssertEqual(summary.closedMetrics?.totalInvestedUsd, 50_000)
+
+        let clock = ContinuousClock()
+        let iterations = 10
+
+        let optimizedDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = FundSummary.historyFingerprint(for: fund)
+            }
+        }
+        let baselineDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = referenceDataHistoryFingerprint(for: fund)
+            }
+        }
+
+        XCTAssertGreaterThan(optimizedDuration, .zero)
+        XCTAssertGreaterThan(baselineDuration, .zero)
     }
 
     // MARK: - Audit Entries
