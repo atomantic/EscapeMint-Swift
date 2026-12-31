@@ -362,13 +362,6 @@ struct IntroGuideView: View {
             postSelectDashboard()
         }
     }
-
-    @MainActor
-    private static func defaultShowMainWindow() {
-        #if os(macOS)
-        AppDelegate.showOrCreateMainWindow()
-        #endif
-    }
 }
 
 #if DEBUG

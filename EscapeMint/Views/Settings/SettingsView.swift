@@ -851,30 +851,6 @@ struct SettingsView: View {
         await statsRefresher.refresh(from: store, isDataTabVisible: shouldRefreshDataStats)
     }
 
-    enum WelcomeDismissOutcome: Equatable, Sendable {
-        case createFund
-        case importBackup
-        case confirmLoadTestData
-        case openStrategyGuide
-        case ignored
-    }
-
-    nonisolated static func welcomeDismissOutcome(
-        for action: WelcomeAction,
-        isDataBusy: Bool
-    ) -> WelcomeDismissOutcome {
-        switch action {
-        case .createFund:
-            return .createFund
-        case .importBackup:
-            return isDataBusy ? .ignored : .importBackup
-        case .exploreSampleData:
-            return isDataBusy ? .ignored : .confirmLoadTestData
-        case .openStrategyGuide:
-            return .openStrategyGuide
-        }
-    }
-
     @MainActor
     static func navigateToDashboard(
         showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
@@ -884,28 +860,21 @@ struct SettingsView: View {
         postSelectDashboard()
     }
 
-    @MainActor
-    private static func defaultShowMainWindow() {
-        #if os(macOS)
-        AppDelegate.showOrCreateMainWindow()
-        #endif
-    }
-
     private func handleWelcomeDismiss() {
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
-        switch Self.welcomeDismissOutcome(for: action, isDataBusy: isDataBusy) {
-        case .createFund:
-            showCreateFund = true
-        case .importBackup:
-            importCoordinator.pickImport(mode: .backupOrFolder)
-        case .confirmLoadTestData:
-            showLoadTestConfirm = true
-        case .openStrategyGuide:
-            showStrategyGuide = true
-        case .ignored:
-            break
-        }
+        let outcome = WelcomeFlowView.welcomeDismissOutcome(
+            for: action,
+            requiresSampleDataConfirmation: true,
+            isDataBusy: isDataBusy
+        )
+        WelcomeFlowView.dispatchWelcomeDismiss(
+            outcome,
+            onCreateFund: { showCreateFund = true },
+            onImportBackup: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onConfirmLoadSampleData: { showLoadTestConfirm = true },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     private var isDataBusy: Bool {

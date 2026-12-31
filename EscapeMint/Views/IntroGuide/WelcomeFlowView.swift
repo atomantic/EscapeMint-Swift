@@ -15,6 +15,15 @@ enum WelcomeAction: Equatable, Sendable {
     case openStrategyGuide
 }
 
+enum WelcomeDismissOutcome: Equatable, Sendable {
+    case createFund
+    case importBackup
+    case loadSampleData
+    case confirmLoadSampleData
+    case openStrategyGuide
+    case ignored
+}
+
 /// 3-card first-run welcome sheet:
 /// 1. Core two-way DCA summary + financial disclaimer
 /// 2. Interval tracking & Harvest vs. Accumulate modes
@@ -39,6 +48,49 @@ struct WelcomeFlowView: View {
         hasInlineHandler: Bool
     ) -> Bool {
         !hasExistingFunds && hasInlineHandler
+    }
+
+    nonisolated static func welcomeDismissOutcome(
+        for action: WelcomeAction,
+        requiresSampleDataConfirmation: Bool,
+        isDataBusy: Bool
+    ) -> WelcomeDismissOutcome {
+        switch action {
+        case .createFund:
+            return .createFund
+        case .importBackup:
+            return isDataBusy ? .ignored : .importBackup
+        case .exploreSampleData:
+            guard !isDataBusy else { return .ignored }
+            return requiresSampleDataConfirmation ? .confirmLoadSampleData : .loadSampleData
+        case .openStrategyGuide:
+            return .openStrategyGuide
+        }
+    }
+
+    @MainActor
+    static func dispatchWelcomeDismiss(
+        _ outcome: WelcomeDismissOutcome,
+        onCreateFund: @MainActor () -> Void,
+        onImportBackup: @MainActor () -> Void,
+        onLoadSampleData: @MainActor () -> Void = {},
+        onConfirmLoadSampleData: @MainActor () -> Void,
+        onOpenStrategyGuide: @MainActor () -> Void
+    ) {
+        switch outcome {
+        case .createFund:
+            onCreateFund()
+        case .importBackup:
+            onImportBackup()
+        case .loadSampleData:
+            onLoadSampleData()
+        case .confirmLoadSampleData:
+            onConfirmLoadSampleData()
+        case .openStrategyGuide:
+            onOpenStrategyGuide()
+        case .ignored:
+            break
+        }
     }
 
     nonisolated static func existingPortfolioSubtitle(fundCount: Int) -> String {

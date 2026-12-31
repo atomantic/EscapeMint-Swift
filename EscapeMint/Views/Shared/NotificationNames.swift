@@ -15,6 +15,15 @@ enum NotificationUserInfoKey {
     static let fundId = "fundId"
 }
 
+/// Focuses or reopens the main macOS portfolio window, skipping AppKit window calls under unit tests.
+@MainActor
+func defaultShowMainWindow() {
+    #if os(macOS)
+    guard !RuntimeEnvironment.isRunningUnitTests else { return }
+    AppDelegate.showOrCreateMainWindow()
+    #endif
+}
+
 // MARK: - Links From Outside the App
 
 /// A fund opened from a reminder, Spotlight, or deep link. The main view isn't on screen while the
@@ -31,13 +40,6 @@ enum PendingFundLink {
         fundId = id
         showMainWindow()
         postSelectFund(id)
-    }
-
-    private static func defaultShowMainWindow() {
-        #if os(macOS)
-        guard !RuntimeEnvironment.isRunningUnitTests else { return }
-        AppDelegate.showOrCreateMainWindow()
-        #endif
     }
 
     /// The waiting fund, if any. Clears it, so a link opens once.
