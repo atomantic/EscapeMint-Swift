@@ -2817,4 +2817,446 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertFalse(coordinator.isConfirmingUnknownPortfolioReplace)
         XCTAssertFalse(coordinator.isShowingUnknownPortfolioReplaceAlert)
     }
+
+    // MARK: - Direct hydration and parallel directory preflight
+
+    func testReplaceAllReceiptDoesNotOverwriteNewerHydrationOrRoundedValues() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "replace-receipt-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let disk = FundStore(fundsDirectory: fundsDir)
+        let fund = FundData(platform: "receipt", ticker: "a",
+                            config: FundConfig(fund_type: .stock, status: .active),
+                            entries: [FundEntry(date: "2025-01-01", value: 123)])
+        try await disk.writeFund(fund)
+        let dataStore = FundDataStore(store: disk)
+        await dataStore.reload()
+
+        let backup = root.appending(path: "backup.json", directoryHint: .notDirectory)
+        let input = BackupFund(id: fund.id, platform: fund.platform, ticker: fund.ticker,
+                               config: fund.config, entries: [FundEntry(date: "2025-01-01", value: 12.123456789)])
+        try JSONEncoder.pretty.encode(BackupDocument(funds: [input], backupDate: "2025-01-01T00:00:00Z"))
+            .write(to: backup)
+        let prepared = try await dataStore.prepareBackupImport(backup)
+
+        let first = try await dataStore.importPreparedBackupWithResult(prepared, replacingExisting: true)
+        let committed = await disk.readFundById(fund.id)
+        XCTAssertEqual(first.committedFunds, committed.map { [$0] })
+        XCTAssertEqual(dataStore.fund(byId: fund.id), committed)
+
+        await disk.setOnReplaceAllReceipt {
+            _ = await dataStore.appendEntry(fundId: fund.id, entry: FundEntry(date: "2025-01-02", value: 456))
+        }
+        let second = try await dataStore.importPreparedBackupWithResult(prepared, replacingExisting: true)
+        await disk.setOnReplaceAllReceipt(nil)
+        XCTAssertEqual(second.importedCount, 1)
+        XCTAssertNil(second.committedFunds, "A newer disk mutation makes direct hydration unsafe")
+        let latest = await disk.readFundById(fund.id)
+        XCTAssertEqual(latest?.entries.count, 2)
+        XCTAssertEqual(dataStore.fund(byId: fund.id), latest)
+        XCTAssertTrue(dataStore.hasSyncedSummaries)
+    }
+
+    func testSuccessfulReplaceAllAndMergeHydrateFundDataStoreWithoutDirectoryRescanWhileFailureReloads() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-hydrate-import-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let replaceSourceDir = root.appending(path: "replace-src", directoryHint: .isDirectory)
+        let directMergeDir = root.appending(path: "direct-merge-src", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: replaceSourceDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directMergeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let diskStore = FundStore(fundsDirectory: fundsDir)
+        try await diskStore.writeFund(FundData(
+            platform: "legacy",
+            ticker: "old",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [FundEntry(date: "2025-01-01", value: 100)]
+        ))
+
+        let countingStore = CountingImportFundStore(inner: diskStore)
+        let dataStore = FundDataStore(store: countingStore)
+        await dataStore.reload()
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 1)
+        XCTAssertEqual(dataStore.funds.map(\.id), ["legacy-old"])
+        countingStore.resetReadCounts()
+
+        // 1. Replace All from prepared folder hydrates directly without readFundDirectory().
+        for (id, ticker, value) in [("hydr-a", "a", 200.0), ("hydr-b", "b", 300.0)] {
+            let cfg = FundConfig(fund_id: id, platform: "hydr", ticker: ticker, fund_type: .stock, status: .active)
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: replaceSourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try Data(buildTSV([FundEntry(date: "2025-02-01", value: value)]).utf8)
+                .write(to: replaceSourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+
+        let replacePrepared = try await dataStore.prepareDirectoryImport(replaceSourceDir)
+        let replaceResult = try await dataStore.importPreparedBackupWithResult(replacePrepared, replacingExisting: true)
+        XCTAssertEqual(replaceResult.importedCount, 2)
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 0, "Successful Replace All must not rescan disk")
+        XCTAssertEqual(countingStore.readFundsCalls, 0, "Successful Replace All must hydrate directly from memory")
+        XCTAssertEqual(Set(dataStore.funds.map(\.id)), Set(["hydr-a", "hydr-b"]))
+        XCTAssertEqual(dataStore.fund(byId: "hydr-a")?.entries.first?.value, 200)
+        XCTAssertEqual(dataStore.fund(byId: "hydr-b")?.entries.first?.value, 300)
+        XCTAssertTrue(dataStore.hasSyncedSummaries)
+        XCTAssertNotNil(dataStore.summary(byId: "hydr-a"))
+        XCTAssertEqual(dataStore.pendingFundCount, 0)
+
+        // 2. Merge from prepared backup JSON updates existing and adds new fund without readFundDirectory().
+        let mergeBackupURL = root.appending(path: "merge-backup.json", directoryHint: .notDirectory)
+        let mergeFunds = [
+            BackupFund(
+                id: "hydr-a",
+                platform: "hydr",
+                ticker: "a",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [FundEntry(date: "2025-03-01", value: 777)]
+            ),
+            BackupFund(
+                id: "hydr-c",
+                platform: "hydr",
+                ticker: "c",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [FundEntry(date: "2025-03-01", value: 555)]
+            )
+        ]
+        try JSONEncoder.pretty.encode(BackupDocument(funds: mergeFunds, backupDate: "2025-03-01T00:00:00Z"))
+            .write(to: mergeBackupURL)
+        let mergePrepared = try await dataStore.prepareBackupImport(mergeBackupURL)
+        let mergeResult = try await dataStore.importPreparedBackupWithResult(mergePrepared, replacingExisting: false)
+        XCTAssertEqual(mergeResult.importedCount, 2)
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 0, "Successful Merge must not rescan disk")
+        XCTAssertEqual(countingStore.readFundsCalls, 0, "Successful Merge on loaded store must hydrate directly")
+        XCTAssertEqual(Set(dataStore.funds.map(\.id)), Set(["hydr-a", "hydr-b", "hydr-c"]))
+        XCTAssertEqual(dataStore.fund(byId: "hydr-a")?.entries.first?.value, 777)
+        XCTAssertEqual(dataStore.fund(byId: "hydr-b")?.entries.first?.value, 300)
+        XCTAssertEqual(dataStore.fund(byId: "hydr-c")?.entries.first?.value, 555)
+        XCTAssertTrue(dataStore.hasSyncedSummaries)
+
+        // 3. Direct folder import (`importFromDirectoryWithResult`) also hydrates directly without readFundDirectory().
+        let directCfg = FundConfig(fund_id: "hydr-d", platform: "hydr", ticker: "d", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(directCfg)
+            .write(to: directMergeDir.appending(path: "hydr-d.json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-04-01", value: 888)]).utf8)
+            .write(to: directMergeDir.appending(path: "hydr-d.tsv", directoryHint: .notDirectory))
+        let directResult = try await dataStore.importFromDirectoryWithResult(directMergeDir)
+        XCTAssertEqual(directResult.importedCount, 1)
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 0, "Successful direct folder import must not rescan disk")
+        XCTAssertEqual(dataStore.fund(byId: "hydr-d")?.entries.first?.value, 888)
+
+        // 4. Failed import must still trigger a full reload() (`readFundDirectory()`).
+        countingStore.setFailNextImport(true)
+        do {
+            _ = try await dataStore.importPreparedBackupWithResult(replacePrepared, replacingExisting: true)
+            XCTFail("Expected injected import failure")
+        } catch {
+            // Expected
+        }
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 1, "Failed import must trigger full reload()")
+    }
+
+    func testParallelDirectoryPreflightPreservesSortedFundsSkippedItemsAndStats() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-parallel-preflight-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let sourceDir = root.appending(path: "source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = FundStore(fundsDirectory: fundsDir)
+        await store.resetPairCommitStats()
+
+        // Create 12 valid funds in reverse order to verify deterministic sorted output under concurrency.
+        let validIDs = (1...12).map { String(format: "pf-%02d", $0) }
+        for id in validIDs.reversed() {
+            let cfg = FundConfig(fund_id: id, platform: "pf", ticker: id, fund_type: .stock, status: .active)
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try Data(buildTSV([FundEntry(date: "2025-01-15", value: 125)]).utf8)
+                .write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+
+        // Missing .json
+        try Data(buildTSV([FundEntry(date: "2025-01-15", value: 50)]).utf8)
+            .write(to: sourceDir.appending(path: "pf-00-nojson.tsv", directoryHint: .notDirectory))
+        // Bad TSV
+        let badTSVCfg = FundConfig(fund_id: "pf-05-badtsv", platform: "pf", ticker: "badtsv", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(badTSVCfg)
+            .write(to: sourceDir.appending(path: "pf-05-badtsv.json", directoryHint: .notDirectory))
+        try Data("date\tvalue\n2025-01-15\tnot-a-number\n".utf8)
+            .write(to: sourceDir.appending(path: "pf-05-badtsv.tsv", directoryHint: .notDirectory))
+        // Missing required platform/ticker metadata
+        let noMetaCfg = FundConfig(fund_id: "pf-09-nometa", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(noMetaCfg)
+            .write(to: sourceDir.appending(path: "pf-09-nometa.json", directoryHint: .notDirectory))
+        try Data(buildTSV([FundEntry(date: "2025-01-15", value: 75)]).utf8)
+            .write(to: sourceDir.appending(path: "pf-09-nometa.tsv", directoryHint: .notDirectory))
+        // Orphan .json without matching .tsv
+        let orphanCfg = FundConfig(fund_id: "pf-99-orphan", platform: "pf", ticker: "orphan", fund_type: .stock, status: .active)
+        try JSONEncoder.pretty.encode(orphanCfg)
+            .write(to: sourceDir.appending(path: "pf-99-orphan.json", directoryHint: .notDirectory))
+
+        let prepared = try await store.prepareDirectoryImport(from: sourceDir)
+
+        XCTAssertEqual(prepared.funds.map(\.id), validIDs, "Staged funds must remain strictly sorted")
+        for staged in prepared.funds {
+            let fundData = try XCTUnwrap(staged.fundData, "Staged folder fund must retain parsed FundData")
+            XCTAssertEqual(fundData.id, staged.id)
+            XCTAssertEqual(fundData.platform, "pf")
+            XCTAssertEqual(fundData.entries.count, 1)
+            XCTAssertEqual(fundData.entries.first?.value, 125)
+        }
+
+        XCTAssertEqual(
+            prepared.skippedItems.map(\.id),
+            ["pf-00-nojson", "pf-05-badtsv", "pf-09-nometa", "pf-99-orphan"],
+            "Skipped items must preserve exact sorted order (TSV skips then orphan JSON skips)"
+        )
+        XCTAssertEqual(prepared.skippedItems[0].reason, "Missing config (.json) file")
+        XCTAssertTrue(prepared.skippedItems[2].reason.contains("missing required platform and ticker metadata"))
+        XCTAssertEqual(prepared.skippedItems[3].reason, "Missing history (.tsv) file")
+
+        let stats = await store.pairCommitStats
+        XCTAssertEqual(stats.configJSONDecodes, 14)
+        XCTAssertEqual(stats.tsvFullParses, 13)
+    }
+
+    func testFiftyFundFolderPreflightAndReplaceAllHydrationBenchmark() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-50fund-bench-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let sourceDir = root.appending(path: "source", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fundCount = 50
+        let entries: [FundEntry] = (1...20).map { day in
+            FundEntry(
+                date: String(format: "2025-01-%02d", day),
+                value: Double(1000 + day * 25),
+                action: .BUY,
+                amount: 100
+            )
+        }
+        let tsvData = Data(buildTSV(entries).utf8)
+        for index in 0..<fundCount {
+            let id = String(format: "bench-f%02d", index)
+            let cfg = FundConfig(
+                fund_id: id,
+                platform: "bench",
+                ticker: String(format: "f%02d", index),
+                fund_type: .stock,
+                status: .active,
+                target_apy: 0.12
+            )
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try tsvData
+                .write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+
+        let diskStore = FundStore(fundsDirectory: fundsDir)
+        let countingStore = CountingImportFundStore(inner: diskStore)
+        let dataStore = FundDataStore(store: countingStore)
+        await dataStore.reload()
+        countingStore.resetReadCounts()
+
+        let clock = ContinuousClock()
+        let preflightStart = clock.now
+        let prepared = try await dataStore.prepareDirectoryImport(sourceDir)
+        let preflightDuration = preflightStart.duration(to: clock.now)
+
+        let commitStart = clock.now
+        let result = try await dataStore.importPreparedBackupWithResult(prepared, replacingExisting: true)
+        let commitAndHydrateDuration = commitStart.duration(to: clock.now)
+
+        XCTAssertEqual(prepared.fundCount, fundCount)
+        XCTAssertEqual(result.importedCount, fundCount)
+        XCTAssertEqual(dataStore.funds.count, fundCount)
+        XCTAssertTrue(dataStore.hasSyncedSummaries)
+        XCTAssertEqual(countingStore.readFundDirectoryCalls, 0, "50-fund Replace All must not rescan disk")
+        XCTAssertEqual(countingStore.readFundsCalls, 0)
+        XCTAssertLessThan(
+            preflightDuration + commitAndHydrateDuration,
+            .seconds(10),
+            "50-fund preflight (\(preflightDuration)) + replaceAll/hydrate (\(commitAndHydrateDuration)) exceeded budget"
+        )
+    }
+}
+
+/// Counting `FundStoreProtocol` wrapper around an isolated `FundStore` used to verify
+/// that successful Replace All and Merge commits hydrate `FundDataStore` directly
+/// without invoking `readFundDirectory()`, while failed commits still trigger `reload()`.
+private final class CountingImportFundStore: FundStoreProtocol, @unchecked Sendable {
+    private struct Counters {
+        var readFundDirectoryCalls = 0
+        var readFundsCalls = 0
+        var failNextImport = false
+    }
+
+    private let inner: FundStore
+    private let lock = OSAllocatedUnfairLock(initialState: Counters())
+
+    init(inner: FundStore) {
+        self.inner = inner
+    }
+
+    var readFundDirectoryCalls: Int { lock.withLock { $0.readFundDirectoryCalls } }
+    var readFundsCalls: Int { lock.withLock { $0.readFundsCalls } }
+
+    func resetReadCounts() {
+        lock.withLock {
+            $0.readFundDirectoryCalls = 0
+            $0.readFundsCalls = 0
+        }
+    }
+
+    func setFailNextImport(_ fail: Bool) {
+        lock.withLock { $0.failNextImport = fail }
+    }
+
+    private func consumeFailureIfArmed() throws {
+        let shouldFail = lock.withLock { state -> Bool in
+            if state.failNextImport {
+                state.failNextImport = false
+                return true
+            }
+            return false
+        }
+        if shouldFail {
+            throw MockImportError.directoryFailed
+        }
+    }
+
+    nonisolated var isICloud: Bool { inner.isICloud }
+    func resolveStorageLocation() async { await inner.resolveStorageLocation() }
+    func hasICloudAccount() async -> Bool { await inner.hasICloudAccount() }
+    func retryICloudIfNeeded(maxAttempts: Int, delay: Duration) async -> Bool {
+        await inner.retryICloudIfNeeded(maxAttempts: maxAttempts, delay: delay)
+    }
+    func migrateToICloudIfNeeded() async throws { try await inner.migrateToICloudIfNeeded() }
+    func takeSyncConflicts() async -> [SyncConflictRecord] { await inner.takeSyncConflicts() }
+    nonisolated func readAllFundConfigs() throws -> FundConfigListing { try inner.readAllFundConfigs() }
+    nonisolated func readFundEntries(id: String) -> [FundEntry]? { inner.readFundEntries(id: id) }
+    nonisolated func requestPendingICloudDownloads() { inner.requestPendingICloudDownloads() }
+    nonisolated func hasDownloadedFundFiles(id: String) -> Bool { inner.hasDownloadedFundFiles(id: id) }
+
+    func readFundDirectory() async throws -> FundDirectorySnapshot {
+        lock.withLock { $0.readFundDirectoryCalls += 1 }
+        return try await inner.readFundDirectory()
+    }
+
+    func readFunds(ids: Set<String>) async throws -> [String: FundReadResult] {
+        lock.withLock { $0.readFundsCalls += 1 }
+        return try await inner.readFunds(ids: ids)
+    }
+
+    func writeFund(_ fund: FundData, allowClearingEntries: Bool) async throws {
+        try await inner.writeFund(fund, allowClearingEntries: allowClearingEntries)
+    }
+    func writeFunds(_ funds: [FundData]) async throws { try await inner.writeFunds(funds) }
+    func renameFund(from oldId: String, to newFund: FundData) async throws {
+        try await inner.renameFund(from: oldId, to: newFund)
+    }
+    func renameFunds(_ edits: [(oldId: String, newFund: FundData)]) async throws {
+        try await inner.renameFunds(edits)
+    }
+    func appendEntry(fundId: String, entry: FundEntry) async throws {
+        try await inner.appendEntry(fundId: fundId, entry: entry)
+    }
+    func appendEntries(_ writes: [(fundId: String, entry: FundEntry)]) async throws {
+        try await inner.appendEntries(writes)
+    }
+    func replaceEntries(fundId: String, entries: [FundEntry], allowClearingEntries: Bool) async throws {
+        try await inner.replaceEntries(fundId: fundId, entries: entries, allowClearingEntries: allowClearingEntries)
+    }
+    func replaceEntries(_ writes: [(fundId: String, entries: [FundEntry], allowClearingEntries: Bool)]) async throws {
+        try await inner.replaceEntries(writes)
+    }
+    func updateConfig(fundId: String, config: FundConfig) async throws -> Bool {
+        try await inner.updateConfig(fundId: fundId, config: config)
+    }
+    func updateFundStatus(
+        fundId: String,
+        expected: FundStatus?,
+        to status: FundStatus
+    ) async throws -> FundStatusUpdateResult {
+        try await inner.updateFundStatus(fundId: fundId, expected: expected, to: status)
+    }
+    func updateHistoryCache(fundId: String, cache: FundHistoryCache?) async throws -> Bool {
+        try await inner.updateHistoryCache(fundId: fundId, cache: cache)
+    }
+    func updateHistoryCaches(_ updates: [(fundId: String, cache: FundHistoryCache?)]) async -> HistoryCacheBatchResult {
+        await inner.updateHistoryCaches(updates)
+    }
+    func deleteFund(id: String) async throws { try await inner.deleteFund(id: id) }
+    func deletePlatform(named platform: String) async throws -> Int {
+        try await inner.deletePlatform(named: platform)
+    }
+    func backupFund(id: String) async throws -> URL { try await inner.backupFund(id: id) }
+    func dataStats() async -> FundStore.DataStats { await inner.dataStats() }
+    func testFundCount() async -> Int { await inner.testFundCount() }
+    func existingFundIDs() async throws -> Set<String> { try await inner.existingFundIDs() }
+    func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
+        try await inner.prepareDirectoryImport(from: sourceDir)
+    }
+    func importFromDirectory(_ sourceDir: URL) async throws -> Int {
+        try consumeFailureIfArmed()
+        return try await inner.importFromDirectory(sourceDir)
+    }
+    func importFromDirectoryWithResult(_ sourceDir: URL) async throws -> PortfolioImportResult {
+        try consumeFailureIfArmed()
+        return try await inner.importFromDirectoryWithResult(sourceDir)
+    }
+    func backupJSONFundCount(_ jsonURL: URL) async throws -> Int {
+        try await inner.backupJSONFundCount(jsonURL)
+    }
+    func prepareBackupImport(from jsonURL: URL) async throws -> PreparedBackupImport {
+        try await inner.prepareBackupImport(from: jsonURL)
+    }
+    func importPreparedBackup(_ prepared: PreparedBackupImport) async throws -> Int {
+        try consumeFailureIfArmed()
+        return try await inner.importPreparedBackup(prepared)
+    }
+    func importPreparedBackupWithResult(_ prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        try consumeFailureIfArmed()
+        return try await inner.importPreparedBackupWithResult(prepared)
+    }
+    func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
+        try consumeFailureIfArmed()
+        return try await inner.replaceAllFunds(from: prepared)
+    }
+    func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        try consumeFailureIfArmed()
+        return try await inner.replaceAllFundsWithResult(from: prepared)
+    }
+    func importFromBackupJSON(_ jsonURL: URL) async throws -> Int {
+        try consumeFailureIfArmed()
+        return try await inner.importFromBackupJSON(jsonURL)
+    }
+    func importFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try consumeFailureIfArmed()
+        return try await inner.importFromBackupJSONWithResult(jsonURL)
+    }
+    func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
+        try consumeFailureIfArmed()
+        return try await inner.replaceAllFundsFromBackupJSON(jsonURL)
+    }
+    func replaceAllFundsFromBackupJSONWithResult(_ jsonURL: URL) async throws -> PortfolioImportResult {
+        try consumeFailureIfArmed()
+        return try await inner.replaceAllFundsFromBackupJSONWithResult(jsonURL)
+    }
+    func exportToBackupJSON() async throws -> URL { try await inner.exportToBackupJSON() }
+    func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?) {
+        try await inner.backupAndClearFunds()
+    }
+    func loadTestData() async throws -> Int { try await inner.loadTestData() }
+    func deleteTestFunds() async throws -> Int { try await inner.deleteTestFunds() }
 }

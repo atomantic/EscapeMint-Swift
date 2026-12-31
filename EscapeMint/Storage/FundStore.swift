@@ -115,6 +115,24 @@ struct SkippedImportFund: Sendable, Equatable {
 struct PortfolioImportResult: Sendable, Equatable {
     let importedCount: Int
     let skippedFunds: [SkippedImportFund]
+    /// Exact fund IDs whose on-disk writes succeeded (in commit order).
+    /// Empty when a `FundStoreProtocol` fake does not populate it.
+    let committedFundIDs: [String]
+    /// Validated `FundData` payloads for committed funds when available so
+    /// `FundDataStore` can hydrate memory directly without re-reading disk.
+    let committedFunds: [FundData]?
+
+    init(
+        importedCount: Int,
+        skippedFunds: [SkippedImportFund],
+        committedFundIDs: [String] = [],
+        committedFunds: [FundData]? = nil
+    ) {
+        self.importedCount = importedCount
+        self.skippedFunds = skippedFunds
+        self.committedFundIDs = committedFundIDs
+        self.committedFunds = committedFunds
+    }
 
     var hasPartialFailures: Bool { !skippedFunds.isEmpty }
     var skippedFundIDs: [String] { skippedFunds.map(\.id) }
@@ -125,6 +143,21 @@ struct StagedBackupFund: Sendable, Equatable {
     let id: String
     let configData: Data
     let tsvData: Data
+    /// Normalized in-memory `FundData` produced during preflight validation so
+    /// `FundDataStore` can hydrate directly after commit without re-reading disk.
+    let fundData: FundData?
+
+    init(
+        id: String,
+        configData: Data,
+        tsvData: Data,
+        fundData: FundData? = nil
+    ) {
+        self.id = id
+        self.configData = configData
+        self.tsvData = tsvData
+        self.fundData = fundData
+    }
 }
 
 /// Validated import payload staged once during preflight and reused on commit.
@@ -912,6 +945,24 @@ actor FundStore {
 
     func setOnImportStaging(_ hook: (@Sendable () -> Void)?) {
         importStagingHookLock.withLock { $0 = hook }
+    }
+
+    /// Test-only async hook invoked during the off-actor staging phase of
+    /// `replaceAllFundsWithResult(from:)` (after Phase 1 root/fence capture and before
+    /// Phase 3 atomic directory swap) so concurrency tests can pause off-actor staging
+    /// and verify concurrent actor reads, metadata checks, or root-switch fencing.
+    private nonisolated let replaceAllStagingHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnReplaceAllStaging(_ hook: (@Sendable () async -> Void)?) {
+        replaceAllStagingHookLock.withLock { $0 = hook }
+    }
+
+    /// Test-only pause after the replacement commits but before its receipt is delivered,
+    /// allowing deterministic reproduction of concurrent writes during off-actor cleanup.
+    private nonisolated let replaceAllReceiptHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnReplaceAllReceipt(_ hook: (@Sendable () async -> Void)?) {
+        replaceAllReceiptHookLock.withLock { $0 = hook }
     }
 
     /// Snapshot of actor-side mutation generations captured before off-actor direct-import
@@ -1907,29 +1958,65 @@ actor FundStore {
         }
     }
 
-    /// The local copy and iCloud were just written with the same funds.
-    private func recordAllFundsSynced(_ funds: [StagedBackupFund]) {
-        guard isICloud, let localFunds = localFundsDirectory(), let synced = syncedCopyDirectory() else { return }
+    /// Stage `.synced-funds` copies, `sync-manifest` (statted from the staged local root
+    /// whose inodes/mtimes survive the same-volume directory rename), and `account` marker
+    /// off the actor executor with bounded parallelism. Best-effort: returns `false` and
+    /// removes the staging directory on failure so the next launch falls back to iCloud.
+    private nonisolated static func stageSyncedCopiesOffActor(
+        _ funds: [StagedBackupFund],
+        syncPlan: ReplaceAllSyncPlan
+    ) async -> Bool {
         do {
-            if fileManager.fileExists(atPath: synced.path(percentEncoded: false)) { try fileManager.removeItem(at: synced) }
-            try fileManager.createDirectory(at: synced, withIntermediateDirectories: true)
+            try await writeStagedFundsOffActor(funds, to: syncPlan.stagingSynced)
             var manifest = SyncManifest()
             for fund in funds {
-                let copy = FundFiles(id: fund.id, in: synced)
-                try fund.configData.write(to: copy.config)
-                try fund.tsvData.write(to: copy.tsv)
-                applyCompleteProtection(to: copy.config)
-                applyCompleteProtection(to: copy.tsv)
-                if let metadata = Self.syncedFundMetadata(for: FundFiles(id: fund.id, in: localFunds)) {
+                let localFiles = FundFiles(id: fund.id, in: syncPlan.localStagingDirectory)
+                if let metadata = syncedFundMetadata(for: localFiles) {
                     manifest.entries[fund.id] = metadata
                 }
             }
-            try writeSyncManifest(manifest, in: synced)
-            try accountMarker.write(to: synced.appending(path: "account", directoryHint: .notDirectory), options: .atomic)
+            let manifestURL = syncPlan.stagingSynced.appending(path: syncManifestFilename, directoryHint: .notDirectory)
+            let manifestData = try JSONEncoder().encode(manifest)
+            try manifestData.write(to: manifestURL, options: .atomic)
+            applyCompleteProtection(to: manifestURL)
+            try syncPlan.accountMarker.write(
+                to: syncPlan.stagingSynced.appending(path: "account", directoryHint: .notDirectory),
+                options: .atomic
+            )
+            return true
         } catch {
-            // Without copies the next launch keeps iCloud's version, as on a first run.
-            try? fileManager.removeItem(at: synced)
+            try? FileManager.default.removeItem(at: syncPlan.stagingSynced)
+            logger.warning("couldn't record synced funds: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// Atomically swap the pre-staged `.synced-funds` directory into place on the actor,
+    /// returning any displaced previous `.synced-funds` rollback directory for off-actor cleanup.
+    private func finalizeStagedSyncedCopies(
+        syncPlan: ReplaceAllSyncPlan,
+        stagedSyncReady: Bool
+    ) -> URL? {
+        guard stagedSyncReady else {
+            try? fileManager.removeItem(at: syncPlan.synced)
+            return nil
+        }
+        var movedOldSynced: URL?
+        do {
+            if fileManager.fileExists(atPath: syncPlan.synced.path(percentEncoded: false)) {
+                try fileManager.moveItem(at: syncPlan.synced, to: syncPlan.rollbackSynced)
+                movedOldSynced = syncPlan.rollbackSynced
+            }
+            try fileManager.moveItem(at: syncPlan.stagingSynced, to: syncPlan.synced)
+            syncManifestWriteCount += 1
+            return movedOldSynced
+        } catch {
+            if let movedOldSynced, !fileManager.fileExists(atPath: syncPlan.synced.path(percentEncoded: false)) {
+                try? fileManager.removeItem(at: movedOldSynced)
+            }
+            try? fileManager.removeItem(at: syncPlan.synced)
             Self.logger.warning("couldn't record synced funds: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 
@@ -3101,7 +3188,7 @@ actor FundStore {
     /// modifying any live portfolio files. Returns staged valid pairs alongside skipped/invalid items.
     nonisolated func prepareDirectoryImport(from sourceDir: URL) async throws -> PreparedBackupImport {
         try Task.checkCancellation()
-        let staged = try stageDirectoryImport(from: sourceDir)
+        let staged = try await stageDirectoryImport(from: sourceDir)
         try Task.checkCancellation()
         await recordDirectoryStagingStats(
             configJSONDecodes: staged.configJSONDecodes,
@@ -3110,12 +3197,116 @@ actor FundStore {
         return staged.prepared
     }
 
+    private struct DirectoryImportItemOutcome: Sendable {
+        let index: Int
+        let staged: StagedBackupFund?
+        let skipped: SkippedImportFund?
+        let configJSONDecodes: Int
+        let tsvFullParses: Int
+    }
+
+    private nonisolated static func stageDirectoryImportItem(
+        tsvFile: URL,
+        in sourceDir: URL,
+        index: Int
+    ) -> DirectoryImportItemOutcome {
+        let baseName = tsvFile.deletingPathExtension().lastPathComponent
+        guard isSafeFundID(baseName) else {
+            logger.warning("skipping directory import with unsafe id: \(baseName, privacy: .private)")
+            return DirectoryImportItemOutcome(
+                index: index,
+                staged: nil,
+                skipped: SkippedImportFund(id: baseName, reason: "Invalid or unsafe fund identifier"),
+                configJSONDecodes: 0,
+                tsvFullParses: 0
+            )
+        }
+        let jsonFile = sourceDir.appending(path: "\(baseName).json", directoryHint: .notDirectory)
+        guard FileManager.default.fileExists(atPath: jsonFile.path(percentEncoded: false)) else {
+            return DirectoryImportItemOutcome(
+                index: index,
+                staged: nil,
+                skipped: SkippedImportFund(id: baseName, reason: "Missing config (.json) file"),
+                configJSONDecodes: 0,
+                tsvFullParses: 0
+            )
+        }
+        var configJSONDecodes = 0
+        var tsvFullParses = 0
+        do {
+            let configData = try Data(contentsOf: jsonFile)
+            let tsvData = try Data(contentsOf: tsvFile)
+            // Do not let a mismatched persisted identifier redirect this pair.
+            configJSONDecodes += 1
+            var config = try JSONDecoder().decode(FundConfig.self, from: configData)
+            if let persistedID = config.fund_id, !persistedID.isEmpty,
+               persistedID != baseName || !isSafeFundID(persistedID) {
+                throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
+            }
+            // `readFundConfig` requires persisted __platform and __ticker; reject missing or
+            // blank metadata during preflight rather than deriving from filename (persisted IDs
+            // can survive rename) or replacing a readable live fund with an unreadable pair.
+            let rawPlatform = config.platform
+            let rawTicker = config.ticker
+            let hasPlatform = !(rawPlatform?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let hasTicker = !(rawTicker?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            if !hasPlatform || !hasTicker {
+                let missing: String
+                if !hasPlatform && !hasTicker {
+                    missing = "platform and ticker"
+                } else if !hasPlatform {
+                    missing = "platform"
+                } else {
+                    missing = "ticker"
+                }
+                throw NSError(
+                    domain: "FundStore",
+                    code: 6,
+                    userInfo: [NSLocalizedDescriptionKey: "Directory import config is missing required \(missing) metadata"]
+                )
+            }
+            tsvFullParses += 1
+            guard let content = String(data: tsvData, encoding: .utf8),
+                  let entries = readableTSV(content) else {
+                throw incompletePortfolio
+            }
+            if config.fund_id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+                config.fund_id = baseName
+            }
+            config.platform = nil
+            config.ticker = nil
+            let fundData = FundData(
+                platform: rawPlatform ?? "",
+                ticker: rawTicker ?? "",
+                config: config,
+                entries: entries
+            )
+            return DirectoryImportItemOutcome(
+                index: index,
+                staged: StagedBackupFund(id: baseName, configData: configData, tsvData: tsvData, fundData: fundData),
+                skipped: nil,
+                configJSONDecodes: configJSONDecodes,
+                tsvFullParses: tsvFullParses
+            )
+        } catch {
+            logger.warning("skipping directory fund '\(baseName, privacy: .private)': \(error.localizedDescription, privacy: .public)")
+            return DirectoryImportItemOutcome(
+                index: index,
+                staged: nil,
+                skipped: SkippedImportFund(id: baseName, reason: error.localizedDescription),
+                configJSONDecodes: configJSONDecodes,
+                tsvFullParses: tsvFullParses
+            )
+        }
+    }
+
     private nonisolated func stageDirectoryImport(
         from sourceDir: URL
-    ) throws -> (prepared: PreparedBackupImport, configJSONDecodes: Int, tsvFullParses: Int) {
+    ) async throws -> (prepared: PreparedBackupImport, configJSONDecodes: Int, tsvFullParses: Int) {
         if let hook = importStagingHookLock.withLock({ $0 }) {
             hook()
         }
+        try Task.checkCancellation()
         let fm = FileManager.default
         // Propagate enumeration errors — previously `try?` silently swallowed a security-scope
         // expiry or permission-denied failure, returning 0 with no user-facing indication.
@@ -3136,59 +3327,44 @@ actor FundStore {
         staged.reserveCapacity(tsvFiles.count)
         var configJSONDecodes = 0
         var tsvFullParses = 0
-        let decoder = JSONDecoder()
 
-        for tsvFile in tsvFiles {
-            let baseName = tsvFile.deletingPathExtension().lastPathComponent
-            guard Self.isSafeFundID(baseName) else {
-                Self.logger.warning("skipping directory import with unsafe id: \(baseName, privacy: .private)")
-                skipped.append(SkippedImportFund(id: baseName, reason: "Invalid or unsafe fund identifier"))
-                continue
-            }
-            let jsonFile = sourceDir.appending(path: "\(baseName).json", directoryHint: .notDirectory)
-            guard fm.fileExists(atPath: jsonFile.path(percentEncoded: false)) else {
-                skipped.append(SkippedImportFund(id: baseName, reason: "Missing config (.json) file"))
-                continue
-            }
-            do {
-                let configData = try Data(contentsOf: jsonFile)
-                let tsvData = try Data(contentsOf: tsvFile)
-                // Do not let a mismatched persisted identifier redirect this pair.
-                configJSONDecodes += 1
-                let config = try decoder.decode(FundConfig.self, from: configData)
-                if let persistedID = config.fund_id, !persistedID.isEmpty,
-                   persistedID != baseName || !Self.isSafeFundID(persistedID) {
-                    throw NSError(domain: "FundStore", code: 6, userInfo: [NSLocalizedDescriptionKey: "Directory import ID does not match file name"])
-                }
-                // `readFundConfig` requires persisted __platform and __ticker; reject missing or
-                // blank metadata during preflight rather than deriving from filename (persisted IDs
-                // can survive rename) or replacing a readable live fund with an unreadable pair.
-                let hasPlatform = !(config.platform?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                let hasTicker = !(config.ticker?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                if !hasPlatform || !hasTicker {
-                    let missing: String
-                    if !hasPlatform && !hasTicker {
-                        missing = "platform and ticker"
-                    } else if !hasPlatform {
-                        missing = "platform"
-                    } else {
-                        missing = "ticker"
+        if !tsvFiles.isEmpty {
+            let limit = max(1, min(Self.maxConcurrentDirectoryReads, tsvFiles.count))
+            var outcomes: [DirectoryImportItemOutcome?] = Array(repeating: nil, count: tsvFiles.count)
+
+            await withTaskGroup(of: DirectoryImportItemOutcome.self) { group in
+                var nextIndex = 0
+                for _ in 0..<limit {
+                    let index = nextIndex
+                    let tsvFile = tsvFiles[index]
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        Self.stageDirectoryImportItem(tsvFile: tsvFile, in: sourceDir, index: index)
                     }
-                    throw NSError(
-                        domain: "FundStore",
-                        code: 6,
-                        userInfo: [NSLocalizedDescriptionKey: "Directory import config is missing required \(missing) metadata"]
-                    )
                 }
-                tsvFullParses += 1
-                guard let content = String(data: tsvData, encoding: .utf8),
-                      readableTSV(content) != nil else {
-                    throw Self.incompletePortfolio
+
+                while let outcome = await group.next() {
+                    outcomes[outcome.index] = outcome
+                    if nextIndex < tsvFiles.count {
+                        let indexToLoad = nextIndex
+                        let tsvFile = tsvFiles[indexToLoad]
+                        nextIndex += 1
+                        group.addTask(priority: .userInitiated) {
+                            Self.stageDirectoryImportItem(tsvFile: tsvFile, in: sourceDir, index: indexToLoad)
+                        }
+                    }
                 }
-                staged.append(StagedBackupFund(id: baseName, configData: configData, tsvData: tsvData))
-            } catch {
-                Self.logger.warning("skipping directory fund '\(baseName, privacy: .private)': \(error.localizedDescription, privacy: .public)")
-                skipped.append(SkippedImportFund(id: baseName, reason: error.localizedDescription))
+            }
+
+            try Task.checkCancellation()
+            for outcome in outcomes.compactMap({ $0 }) {
+                configJSONDecodes += outcome.configJSONDecodes
+                tsvFullParses += outcome.tsvFullParses
+                if let fund = outcome.staged {
+                    staged.append(fund)
+                } else if let skippedItem = outcome.skipped {
+                    skipped.append(skippedItem)
+                }
             }
         }
 
@@ -3232,7 +3408,7 @@ actor FundStore {
         try Task.checkCancellation()
         let fence = await captureDirectImportFenceSnapshot()
         try Task.checkCancellation()
-        let staged = try stageDirectoryImport(from: sourceDir)
+        let staged = try await stageDirectoryImport(from: sourceDir)
         try Task.checkCancellation()
         return try await commitStagedDirectoryImport(
             staged.prepared,
@@ -3377,7 +3553,21 @@ actor FundStore {
             )
             let configData = try JSONEncoder.pretty.encode(config)
             let tsvData = Data(buildTSV(fund.entries).utf8)
-            staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData))
+            // Hydrate the exact serialized representation: TSV rounds monetary values
+            // and normalizes entries, so raw backup entries can differ from disk.
+            guard let persistedEntries = readableTSV(String(decoding: tsvData, as: UTF8.self)) else {
+                throw Self.incompletePortfolio
+            }
+            var memoryConfig = try JSONDecoder().decode(FundConfig.self, from: configData)
+            memoryConfig.platform = nil
+            memoryConfig.ticker = nil
+            let fundData = FundData(
+                platform: fund.platform,
+                ticker: fund.ticker,
+                config: memoryConfig,
+                entries: persistedEntries
+            )
+            staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData, fundData: fundData))
         }
         guard allowEmpty || !staged.isEmpty else {
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
@@ -3403,12 +3593,20 @@ actor FundStore {
             throw NSError(domain: "FundStore", code: 8, userInfo: [NSLocalizedDescriptionKey: "Backup contains no usable funds"])
         }
         var imported = 0
+        var committedIDs: [String] = []
+        var committedFundData: [FundData] = []
         var writeFailures: [SkippedImportFund] = []
+        committedIDs.reserveCapacity(prepared.funds.count)
+        committedFundData.reserveCapacity(prepared.funds.count)
         withStorageMutation {
             for fund in prepared.funds {
                 do {
                     try replaceValidatedFundPair(id: fund.id, configData: fund.configData, tsvData: fund.tsvData)
                     imported += 1
+                    committedIDs.append(fund.id)
+                    if let fundData = fund.fundData {
+                        committedFundData.append(fundData)
+                    }
                 } catch {
                     Self.logger.warning("skipping imported fund '\(fund.id, privacy: .private)': \(error.localizedDescription, privacy: .public)")
                     writeFailures.append(SkippedImportFund(id: fund.id, reason: error.localizedDescription))
@@ -3424,7 +3622,9 @@ actor FundStore {
         // Report partial success with explicit skipped/failed items so the UI warns clearly.
         return PortfolioImportResult(
             importedCount: imported,
-            skippedFunds: prepared.skippedItems + writeFailures
+            skippedFunds: prepared.skippedItems + writeFailures,
+            committedFundIDs: committedIDs,
+            committedFunds: committedFundData.count == committedIDs.count ? committedFundData : nil
         )
     }
 
@@ -3450,19 +3650,56 @@ actor FundStore {
         return try await commitDirectBackupImport(prepared, fence: fence)
     }
 
+    private struct ReplaceAllRootPlan: Sendable, Equatable {
+        let live: URL
+        let staging: URL
+        let rollback: URL
+    }
+
+    private struct ReplaceAllSyncPlan: Sendable, Equatable {
+        let localFunds: URL
+        let localStagingDirectory: URL
+        let synced: URL
+        let stagingSynced: URL
+        let rollbackSynced: URL
+        let accountMarker: Data
+    }
+
+    private struct ReplaceAllStagingPlan: Sendable {
+        let fundsDirectory: URL
+        let isICloud: Bool
+        let deletionDirectories: [URL]
+        let replacements: [ReplaceAllRootPlan]
+        let syncPlan: ReplaceAllSyncPlan?
+    }
+
+    private enum ReplaceAllCommitOutcome: Sendable {
+        case committed(rollbackDirectories: [URL], result: PortfolioImportResult, generation: UInt64)
+        case rootChanged
+    }
+
     /// Replace both the active and fallback roots. Keep every original directory
     /// until all replacements commit, so neither fallback nor a later migration can
     /// resurrect removed funds. Roll back every changed root on any commit failure.
-    func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
-        try replaceAllFundsSyncWithResult(from: prepared).importedCount
+    nonisolated func replaceAllFunds(from prepared: PreparedBackupImport) async throws -> Int {
+        try await replaceAllFundsWithResult(from: prepared).importedCount
     }
 
-    func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
-        try replaceAllFundsSyncWithResult(from: prepared)
+    nonisolated func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
+        try Task.checkCancellation()
+        let fence = await captureDirectImportFenceSnapshot()
+        return try await replaceAllFundsOffActor(from: prepared, directImportFence: fence)
     }
 
-    private func replaceAllFundsSyncWithResult(from prepared: PreparedBackupImport) throws -> PortfolioImportResult {
+    /// Phase 1 (on-actor): resolve storage roots, validate fund IDs and mandatory import
+    /// fence, and capture a root-fenced plan for off-actor staging.
+    private func prepareReplaceAllStagingPlan(
+        for prepared: PreparedBackupImport,
+        directImportFence: DirectImportFenceSnapshot
+    ) throws -> ReplaceAllStagingPlan {
+        try Task.checkCancellation()
         resolveStorageLocation()
+        try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
         let staged = prepared.funds
         guard !staged.isEmpty else {
             if prepared.sourceKind == .folder {
@@ -3474,39 +3711,132 @@ actor FundStore {
             try requireSafeFundID(fund.id)
         }
         let transactionID = UUID().uuidString
-        let replacements = deletionDirectories().map { live in
+        let roots = deletionDirectories()
+        let replacements = roots.map { live in
             let parent = live.deletingLastPathComponent()
-            return (
+            return ReplaceAllRootPlan(
                 live: live,
                 staging: parent.appending(path: ".fund-import-\(transactionID)", directoryHint: .isDirectory),
                 rollback: parent.appending(path: ".fund-rollback-\(transactionID)", directoryHint: .isDirectory)
             )
         }
-        defer {
-            for replacement in replacements {
-                try? fileManager.removeItem(at: replacement.staging)
+        let syncPlan: ReplaceAllSyncPlan?
+        if isICloud,
+           let localFunds = localFundsDirectory(),
+           let synced = syncedCopyDirectory(),
+           let localReplacement = replacements.first(where: { $0.live == localFunds }) {
+            let syncParent = synced.deletingLastPathComponent()
+            syncPlan = ReplaceAllSyncPlan(
+                localFunds: localFunds,
+                localStagingDirectory: localReplacement.staging,
+                synced: synced,
+                stagingSynced: syncParent.appending(path: ".synced-funds-import-\(transactionID)", directoryHint: .isDirectory),
+                rollbackSynced: syncParent.appending(path: ".synced-funds-rollback-\(transactionID)", directoryHint: .isDirectory),
+                accountMarker: accountMarker
+            )
+        } else {
+            syncPlan = nil
+        }
+        return ReplaceAllStagingPlan(
+            fundsDirectory: fundsDirectory,
+            isICloud: isICloud,
+            deletionDirectories: roots,
+            replacements: replacements,
+            syncPlan: syncPlan
+        )
+    }
+
+    /// Phase 2 (off-actor): write all fund `.json` and `.tsv` files plus complete protection
+    /// attributes into a private staging directory using bounded parallelism.
+    private nonisolated static func writeStagedFundsOffActor(
+        _ staged: [StagedBackupFund],
+        to directory: URL
+    ) async throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        guard !staged.isEmpty else { return }
+        let limit = max(1, min(maxConcurrentDirectoryReads, staged.count))
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var nextIndex = 0
+            for _ in 0..<limit {
+                let fund = staged[nextIndex]
+                nextIndex += 1
+                group.addTask(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    let configURL = directory.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+                    let tsvURL = directory.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
+                    try fund.configData.write(to: configURL)
+                    try fund.tsvData.write(to: tsvURL)
+                    applyCompleteProtection(to: configURL)
+                    applyCompleteProtection(to: tsvURL)
+                }
+            }
+
+            while try await group.next() != nil {
+                if nextIndex < staged.count {
+                    let fund = staged[nextIndex]
+                    nextIndex += 1
+                    group.addTask(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        let configURL = directory.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
+                        let tsvURL = directory.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
+                        try fund.configData.write(to: configURL)
+                        try fund.tsvData.write(to: tsvURL)
+                        applyCompleteProtection(to: configURL)
+                        applyCompleteProtection(to: tsvURL)
+                    }
+                }
             }
         }
-        // Complete all preparation before moving either live root.
-        // Each staging directory is private until atomically moved into place, so
-        // direct writes avoid per-file temp-and-rename overhead inside the container.
-        for replacement in replacements {
-            try fileManager.createDirectory(at: replacement.staging, withIntermediateDirectories: true)
-            for fund in staged {
-                let configURL = replacement.staging.appending(path: "\(fund.id).json", directoryHint: .notDirectory)
-                let tsvURL = replacement.staging.appending(path: "\(fund.id).tsv", directoryHint: .notDirectory)
-                try fund.configData.write(to: configURL)
-                try fund.tsvData.write(to: tsvURL)
-                applyCompleteProtection(to: configURL)
-                applyCompleteProtection(to: tsvURL)
+    }
+
+    private nonisolated static func removeStagingDirectoriesOffActor(_ directories: [URL]) {
+        let fm = FileManager.default
+        for directory in directories {
+            try? fm.removeItem(at: directory)
+        }
+    }
+
+    private nonisolated static func removeRollbackDirectoriesOffActor(_ directories: [URL]) {
+        let fm = FileManager.default
+        for rollback in directories {
+            do {
+                try fm.removeItem(at: rollback)
+            } catch {
+                logger.warning("committed fund rollback cleanup failed at \(rollback.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Phase 3 (on-actor): validate the storage root/fence, atomically swap live directories
+    /// under `withStorageMutation`, record the portfolio-wide mutation, and finalize `.synced-funds`.
+    private func commitStagedReplaceAll(
+        _ prepared: PreparedBackupImport,
+        plan: ReplaceAllStagingPlan,
+        stagedSyncReady: Bool,
+        directImportFence: DirectImportFenceSnapshot
+    ) throws -> ReplaceAllCommitOutcome {
+        try Task.checkCancellation()
+        resolveStorageLocation()
+        try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
+        guard fundsDirectory == plan.fundsDirectory,
+              isICloud == plan.isICloud,
+              deletionDirectories() == plan.deletionDirectories else {
+            return .rootChanged
+        }
+        if let syncPlan = plan.syncPlan {
+            guard localFundsDirectory() == syncPlan.localFunds,
+                  syncedCopyDirectory() == syncPlan.synced,
+                  accountMarker == syncPlan.accountMarker else {
+                return .rootChanged
             }
         }
 
+        let staged = prepared.funds
         var movedOriginals = Set<URL>()
         var installed = Set<URL>()
         try withStorageMutation {
             do {
-                for replacement in replacements {
+                for replacement in plan.replacements {
                     if fileManager.fileExists(atPath: replacement.live.path(percentEncoded: false)) {
                         try fileManager.moveItem(at: replacement.live, to: replacement.rollback)
                         movedOriginals.insert(replacement.live)
@@ -3518,7 +3848,7 @@ actor FundStore {
                 var restorationErrors: [String] = []
                 // Continue restoring other roots even if one restoration fails. Never
                 // delete a rollback directory in this path: it may be the only copy.
-                for replacement in replacements.reversed() {
+                for replacement in plan.replacements.reversed() {
                     do {
                         if installed.contains(replacement.live) {
                             try fileManager.removeItem(at: replacement.live)
@@ -3538,26 +3868,98 @@ actor FundStore {
                 throw commitError
             }
         }
-        // Both roots now contain the replacement. Only now are originals obsolete.
-        for replacement in replacements where movedOriginals.contains(replacement.live) {
-            do {
-                try fileManager.removeItem(at: replacement.rollback)
-            } catch {
-                Self.logger.warning("committed fund rollback cleanup failed at \(replacement.rollback.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
-        }
-        recordAllFundsSynced(staged)
+
         recordPortfolioWideMutation()
-        return PortfolioImportResult(importedCount: staged.count, skippedFunds: prepared.skippedItems)
+        var rollbackDirectories = plan.replacements
+            .filter { movedOriginals.contains($0.live) }
+            .map(\.rollback)
+        if let syncPlan = plan.syncPlan,
+           let rollbackSynced = finalizeStagedSyncedCopies(syncPlan: syncPlan, stagedSyncReady: stagedSyncReady) {
+            rollbackDirectories.append(rollbackSynced)
+        }
+        let committedIDs = staged.map(\.id)
+        let hydrated = staged.compactMap(\.fundData)
+        let result = PortfolioImportResult(
+            importedCount: staged.count,
+            skippedFunds: prepared.skippedItems,
+            committedFundIDs: committedIDs,
+            committedFunds: hydrated.count == staged.count ? hydrated : nil
+        )
+        return .committed(rollbackDirectories: rollbackDirectories, result: result, generation: portfolioMutationGeneration)
     }
 
-    private func commitDirectReplaceAll(
-        _ prepared: PreparedBackupImport,
-        fence: DirectImportFenceSnapshot
-    ) throws -> PortfolioImportResult {
+    private nonisolated func replaceAllFundsOffActor(
+        from prepared: PreparedBackupImport,
+        directImportFence: DirectImportFenceSnapshot
+    ) async throws -> PortfolioImportResult {
         try Task.checkCancellation()
-        try validateDirectImportFence(fence, for: prepared, replacingAll: true)
-        return try replaceAllFundsSyncWithResult(from: prepared)
+        let plan = try await prepareReplaceAllStagingPlan(
+            for: prepared,
+            directImportFence: directImportFence
+        )
+        var stagingDirectories = plan.replacements.map(\.staging)
+        if let syncPlan = plan.syncPlan {
+            stagingDirectories.append(syncPlan.stagingSynced)
+        }
+
+        let outcome: ReplaceAllCommitOutcome
+        do {
+            // Phase 2: write private staging directories and optional `.synced-funds` off-actor.
+            for replacement in plan.replacements {
+                try await Self.writeStagedFundsOffActor(prepared.funds, to: replacement.staging)
+            }
+            let stagedSyncReady: Bool
+            if let syncPlan = plan.syncPlan {
+                stagedSyncReady = await Self.stageSyncedCopiesOffActor(prepared.funds, syncPlan: syncPlan)
+            } else {
+                stagedSyncReady = false
+            }
+            if let hook = replaceAllStagingHookLock.withLock({ $0 }) {
+                await hook()
+            }
+            try Task.checkCancellation()
+
+            // Phase 3: brief actor commit with fence validation and atomic directory swaps.
+            outcome = try await commitStagedReplaceAll(
+                prepared,
+                plan: plan,
+                stagedSyncReady: stagedSyncReady,
+                directImportFence: directImportFence
+            )
+        } catch {
+            Self.removeStagingDirectoriesOffActor(stagingDirectories)
+            throw error
+        }
+
+        Self.removeStagingDirectoriesOffActor(stagingDirectories)
+        switch outcome {
+        case .committed(let rollbackDirectories, let result, let generation):
+            // Phase 4: delete obsolete rollback directories off the FundStore actor.
+            if !rollbackDirectories.isEmpty {
+                await Task.detached(priority: .utility) {
+                    Self.removeRollbackDirectoriesOffActor(rollbackDirectories)
+                }.value
+            }
+            if let hook = replaceAllReceiptHookLock.withLock({ $0 }) {
+                await hook()
+            }
+            // Cleanup is deliberately off-actor. A subsequent disk mutation may have
+            // committed during that await, so only expose a hydratable result while
+            // the committed portfolio is still current; the successful import receipt
+            // itself remains valid even after newer writes.
+            let current = await captureDirectImportFenceSnapshot()
+            guard current.portfolioGeneration == generation,
+                  current.storageDirectory == plan.fundsDirectory else {
+                return PortfolioImportResult(
+                    importedCount: result.importedCount,
+                    skippedFunds: result.skippedFunds,
+                    committedFundIDs: result.committedFundIDs
+                )
+            }
+            return result
+        case .rootChanged:
+            throw Self.directImportConflictError(replacingAll: true)
+        }
     }
 
     nonisolated func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
@@ -3570,7 +3972,7 @@ actor FundStore {
         try Task.checkCancellation()
         let prepared = try prepareBackupImportSync(from: jsonURL)
         try Task.checkCancellation()
-        return try await commitDirectReplaceAll(prepared, fence: fence)
+        return try await replaceAllFundsOffActor(from: prepared, directImportFence: fence)
     }
 
     private static var incompletePortfolio: NSError {

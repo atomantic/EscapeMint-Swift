@@ -1707,6 +1707,51 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertNil(installedBackup, "Refused replace-all must not install staged funds")
     }
 
+    /// Prepared confirmation must fence the actual swap, not just direct JSON imports.
+    func testPreparedReplaceAllRefusesCommitAfterConcurrentAppend() async throws {
+        let id = try await makeFund(tag: "prepared-replace")
+        try await store.appendEntry(fundId: id, entry: Self.makeEntry(1))
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "prepared-replace-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try XCTUnwrap(store.readFundEntries(id: id))
+        let source = FundStore(fundsDirectory: root)
+        let loaded = await store.readFundById(id)
+        let live = try XCTUnwrap(loaded)
+        try await source.writeFund(live)
+        let prepared = try await store.prepareDirectoryImport(from: root)
+        let storeRef = store
+        await storeRef.setOnReplaceAllStaging {
+            try? await storeRef.appendEntry(fundId: id, entry: Self.makeEntry(2))
+        }
+        do {
+            _ = try await storeRef.replaceAllFundsWithResult(from: prepared)
+            XCTFail("Expected conflict instead of overwriting concurrent append")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        await storeRef.setOnReplaceAllStaging(nil)
+        let entries = try XCTUnwrap(storeRef.readFundEntries(id: id))
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.first, original.first)
+
+        // A cancelled prepared replacement must also leave the appended edit intact.
+        await storeRef.setOnReplaceAllStaging {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let cancelled = Task { try await storeRef.replaceAllFundsWithResult(from: prepared) }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancellation before the swap")
+        } catch is CancellationError {
+            // Expected.
+        }
+        await storeRef.setOnReplaceAllStaging(nil)
+        XCTAssertEqual(storeRef.readFundEntries(id: id), entries)
+    }
+
     /// Verifies cancelling a direct merge or replace-all task before or during off-actor
     /// staging throws `CancellationError` and leaves live portfolio data untouched.
     func testCancelledDirectImportsDoNotModifyLivePortfolio() async throws {
@@ -1955,6 +2000,199 @@ final class FundStoreConcurrencyTests: XCTestCase {
         let stats = await storeRef.pairCommitStats
         XCTAssertEqual(stats.livePairCommits, 0)
         XCTAssertEqual(stats.liveFileWrites, 0)
+    }
+
+    /// Verifies `replaceAllFundsWithResult(from:)` stages replacement files off the `FundStore`
+    /// actor so concurrent actor reads and metadata checks complete while Replace All staging
+    /// is paused at a test hook, and cleans up all temporary staging and rollback directories.
+    func testReplaceAllStagesOffActorWithoutBlockingActorReadsOrMetadataChecks() async throws {
+        let liveFundId = try await makeFund(tag: "replace-offactor-live")
+        try await store.appendEntry(fundId: liveFundId, entry: Self.makeEntry(1))
+
+        let sourceDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-replace-offactor-src-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: sourceDir) }
+
+        let replacementIDs = ["replaceoff-a", "replaceoff-b"]
+        let validTSV = Data(buildTSV([FundEntry(date: "2025-03-01", value: 450)]).utf8)
+        for (idx, id) in replacementIDs.enumerated() {
+            let cfg = FundConfig(
+                fund_id: id,
+                platform: "replaceoff",
+                ticker: idx == 0 ? "a" : "b",
+                fund_type: .stock,
+                status: .active
+            )
+            try JSONEncoder.pretty.encode(cfg)
+                .write(to: sourceDir.appending(path: "\(id).json", directoryHint: .notDirectory))
+            try validTSV
+                .write(to: sourceDir.appending(path: "\(id).tsv", directoryHint: .notDirectory))
+        }
+
+        let storeRef = store
+        addTeardownBlock { [storeRef] in
+            await storeRef.setOnReplaceAllStaging(nil)
+            for id in replacementIDs {
+                try? await storeRef.deleteFund(id: id)
+            }
+        }
+
+        let prepared = try await storeRef.prepareDirectoryImport(from: sourceDir)
+        XCTAssertEqual(prepared.fundCount, 2)
+
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let waitResult = OSAllocatedUnfairLock<DispatchTimeoutResult?>(initialState: nil)
+        await storeRef.setOnReplaceAllStaging {
+            entered.signal()
+            let result = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: release.wait(timeout: .now() + 5))
+                }
+            }
+            waitResult.withLock { $0 = result }
+        }
+        defer { release.signal() }
+
+        let replaceTask = Task {
+            try await storeRef.replaceAllFundsWithResult(from: prepared)
+        }
+
+        let enterWait = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: entered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enterWait, .success, "replaceAllFundsWithResult should enter off-actor staging")
+
+        // Concurrent actor read and metadata checks must complete while Replace All is paused.
+        let liveRead = await storeRef.readFundById(liveFundId)
+        XCTAssertEqual(liveRead?.entries.count, 1, "readFundById must not block on Replace All staging")
+        let stats = await storeRef.dataStats()
+        XCTAssertGreaterThanOrEqual(stats.fundCount, 1, "dataStats must not block on Replace All staging")
+        let existingIDs = try await storeRef.existingFundIDs()
+        XCTAssertTrue(existingIDs.contains(liveFundId), "existingFundIDs must not block on Replace All staging")
+        XCTAssertNil(
+            waitResult.withLock { $0 },
+            "Concurrent reads and metadata checks must finish before Replace All staging barrier is released"
+        )
+
+        release.signal()
+        let result = try await replaceTask.value
+        await storeRef.setOnReplaceAllStaging(nil)
+        XCTAssertEqual(
+            waitResult.withLock { $0 },
+            .success,
+            "Replace All staging barrier must exit via release, not timeout"
+        )
+        XCTAssertEqual(result.importedCount, 2)
+        XCTAssertEqual(result.committedFundIDs, replacementIDs)
+        XCTAssertEqual(result.committedFunds?.map(\.id), replacementIDs)
+
+        let removedLive = await storeRef.readFundById(liveFundId)
+        XCTAssertNil(removedLive, "Replaced live fund should no longer exist")
+        for id in replacementIDs {
+            let loaded = await storeRef.readFundById(id)
+            XCTAssertEqual(loaded?.entries.first?.value, 450)
+        }
+
+        let parentContents = try FileManager.default.contentsOfDirectory(
+            atPath: storeRef.fundsDirectory.deletingLastPathComponent().path(percentEncoded: false)
+        )
+        XCTAssertTrue(
+            parentContents.filter { $0.hasPrefix(".fund-import-") || $0.hasPrefix(".fund-rollback-") }.isEmpty,
+            "All temporary staging and rollback directories must be cleaned up after commit"
+        )
+    }
+
+    /// Verifies that if `retryICloudIfNeeded()` switches storage roots while Replace All
+    /// off-actor staging is paused, Phase 3 detects the root mismatch, removes orphaned
+    /// staging directories without moving them into the wrong root, and refuses stale work.
+    func testReplaceAllRefusesWhenStorageRootSwitchesDuringStaging() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-replace-root-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let localDocuments = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
+        let localFundsDir = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let iCloudRoot = root.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let iCloudFundsDir = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: localFundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: iCloudFundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cloudURLBox = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let switchingStore = FundStore(
+            fileManager: BackupScanICloudFileManager(localDocuments: localDocuments),
+            skipICloud: false,
+            ubiquityURLProvider: { cloudURLBox.withLock { $0 } }
+        )
+        await switchingStore.resolveStorageLocation()
+        XCTAssertFalse(switchingStore.isICloud)
+
+        let backupURL = root.appending(path: "switch-backup.json", directoryHint: .notDirectory)
+        let backupFunds = [
+            BackupFund(
+                id: "switch-btc",
+                platform: "switch",
+                ticker: "btc",
+                config: FundConfig(fund_type: .crypto, status: .active),
+                entries: [FundEntry(date: "2025-04-01", value: 900)]
+            ),
+            BackupFund(
+                id: "switch-eth",
+                platform: "switch",
+                ticker: "eth",
+                config: FundConfig(fund_type: .crypto, status: .active),
+                entries: [FundEntry(date: "2025-04-01", value: 600)]
+            )
+        ]
+        try JSONEncoder.pretty.encode(BackupDocument(funds: backupFunds, backupDate: "2025-04-01T00:00:00Z"))
+            .write(to: backupURL)
+        let prepared = try await switchingStore.prepareBackupImport(from: backupURL)
+
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        await switchingStore.setOnReplaceAllStaging {
+            let attempt = attempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            cloudURLBox.withLock { $0 = iCloudRoot }
+            _ = await switchingStore.retryICloudIfNeeded(maxAttempts: 1, delay: .zero)
+        }
+        defer {
+            Task { await switchingStore.setOnReplaceAllStaging(nil) }
+        }
+
+        do {
+            _ = try await switchingStore.replaceAllFundsWithResult(from: prepared)
+            XCTFail("Expected conflict instead of retry against a changed storage root")
+        } catch let error as NSError {
+            XCTAssertEqual(error.domain, "FundStore")
+            XCTAssertEqual(error.code, FundStore.directImportConflictErrorCode)
+        }
+        await switchingStore.setOnReplaceAllStaging(nil)
+
+        XCTAssertTrue(switchingStore.isICloud)
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+
+        let cloudFunds = try await FundStore(fundsDirectory: iCloudFundsDir).readAllFunds()
+        let localFunds = try await FundStore(fundsDirectory: localFundsDir).readAllFunds()
+        XCTAssertTrue(cloudFunds.isEmpty)
+        XCTAssertTrue(localFunds.isEmpty)
+
+        for parent in [localDocuments, iCloudFundsDir.deletingLastPathComponent()] {
+            let entries = try FileManager.default.contentsOfDirectory(atPath: parent.path(percentEncoded: false))
+            XCTAssertTrue(
+                entries.filter {
+                    $0.hasPrefix(".fund-import-")
+                        || $0.hasPrefix(".fund-rollback-")
+                        || $0.hasPrefix(".synced-funds-import-")
+                        || $0.hasPrefix(".synced-funds-rollback-")
+                }.isEmpty,
+                "No orphaned staging or rollback directories should remain in \(parent.path)"
+            )
+        }
     }
 }
 
