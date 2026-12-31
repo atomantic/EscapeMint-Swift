@@ -152,15 +152,6 @@ struct AccessibleTableRowModifier: ViewModifier {
 }
 
 extension View {
-    /// Combines a custom `Grid` or `HStack` table row into a single accessible
-    /// element with explicit column names and optional `.isButton` trait.
-    func accessibleTableRow(columns: [AccessibleTableColumn], isButton: Bool = true) -> some View {
-        modifier(AccessibleTableRowModifier(
-            label: AccessibleTableRowSummary.label(columns: columns),
-            isButton: isButton
-        ))
-    }
-
     /// Lazily combines a custom `Grid` or `HStack` table row into a single accessible
     /// element when an assistive technology (`accessibilityEnabled`, VoiceOver, or
     /// Switch Control) is active, skipping column array construction and duplicate
