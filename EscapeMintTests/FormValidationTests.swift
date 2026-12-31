@@ -203,6 +203,34 @@ final class FormValidationTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testEditEntryFailureBannerPrefersFreshStoreErrorOverGenericConflict() {
+        let storeWarning = "Wait for the linked cash fund (fakestore-cash) to finish deleting before saving changes."
+        let bannerWithStoreError = EditEntryView.failureBannerMessage(
+            for: .saveConflict,
+            storeError: storeWarning,
+            storeSeverity: .warning
+        )
+        XCTAssertEqual(bannerWithStoreError.message, storeWarning)
+        XCTAssertEqual(bannerWithStoreError.severity, .warning)
+
+        let fallbackSaveBanner = EditEntryView.failureBannerMessage(
+            for: .saveConflict,
+            storeError: nil,
+            storeSeverity: .error
+        )
+        XCTAssertEqual(fallbackSaveBanner.message, EditEntryView.FailureKind.saveConflict.message)
+        XCTAssertEqual(fallbackSaveBanner.severity, .warning)
+
+        let fallbackDeleteBanner = EditEntryView.failureBannerMessage(
+            for: .deleteFailed,
+            storeError: "",
+            storeSeverity: .warning
+        )
+        XCTAssertEqual(fallbackDeleteBanner.message, EditEntryView.FailureKind.deleteFailed.message)
+        XCTAssertEqual(fallbackDeleteBanner.severity, .error)
+    }
+
     // MARK: - Segmented Tab Validation
 
     func testFormTabValidationMarksInactiveInvalidTabsOnly() {

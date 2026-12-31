@@ -492,10 +492,22 @@ struct ContentView: View {
                 .tint(.mint)
                 .onReceive(NotificationCenter.default.publisher(for: .selectDashboard)) { _ in
                     selectedTab = 0
-                    dashboardPath = NavigationPath()
+                    dashboardPath = []
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .selectBacktest)) { _ in
                     selectedTab = 1
+                }
+                .onChange(
+                    of: NavigationPruningKey(
+                        isLoaded: store.isLoaded,
+                        revision: store.revision,
+                        hasReadError: store.readError != nil,
+                        isReloadReady: store.loadingPhase == .ready,
+                        pendingFundIds: store.pendingFundIds
+                    ),
+                    initial: true
+                ) { _, _ in
+                    pruneNavigationPaths()
                 }
                 #endif
             }
@@ -941,7 +953,7 @@ struct ContentView: View {
         case .dashboard:
             _ = PendingFundLink.take()
             selectedTab = 0
-            dashboardPath = NavigationPath()
+            dashboardPath = []
         case .fund(let fundId):
             // Queues through PendingFundLink so biometric lock stays enforced
             // and navigation runs only after the user unlocks.
@@ -963,7 +975,17 @@ struct ContentView: View {
     }
 
     #if os(iOS)
-    @State private var dashboardPath = NavigationPath()
+    private struct NavigationPruningKey: Equatable {
+        let isLoaded: Bool
+        let revision: Int
+        let hasReadError: Bool
+        let isReloadReady: Bool
+        let pendingFundIds: Set<String>
+    }
+
+    @State private var dashboardPath: [FundDestination] = []
+    @State private var auditTrailPath: [FundDestination] = []
+    @State private var platformsPath: [PlatformTabDestination] = []
 
     private func applyLaunchNavigationArguments() {
         if let tabValue = Self.launchValue(after: "-startTab", environmentKey: "ESCAPEMINT_START_TAB"),
@@ -973,26 +995,134 @@ struct ContentView: View {
 
         if let fundId = Self.launchValue(after: "-selectFund", environmentKey: "ESCAPEMINT_SELECT_FUND") {
             selectedTab = 0
-            dashboardPath = NavigationPath()
-            dashboardPath.append(FundDestination(fundId: fundId))
+            dashboardPath = [FundDestination(fundId: fundId)]
         }
     }
 
     private func showFund(_ id: String) {
         _ = PendingFundLink.take()
         selectedTab = 0
-        dashboardPath = NavigationPath()
-        dashboardPath.append(FundDestination(fundId: id))
+        dashboardPath = [FundDestination(fundId: id)]
+    }
+
+    private func applyNavigationPaths(_ next: IOSTabNavigationPaths) {
+        if next.dashboard != dashboardPath {
+            dashboardPath = next.dashboard
+        }
+        if next.auditTrail != auditTrailPath {
+            auditTrailPath = next.auditTrail
+        }
+        if next.platforms != platformsPath {
+            platformsPath = next.platforms
+        }
+    }
+
+    private func currentNavigationPaths() -> IOSTabNavigationPaths {
+        IOSTabNavigationPaths(
+            dashboard: dashboardPath,
+            auditTrail: auditTrailPath,
+            platforms: platformsPath
+        )
+    }
+
+    private func renamingState(for paths: IOSTabNavigationPaths) -> (fundIds: Set<String>, platforms: Set<String>) {
+        var renamingFundIds = Set<String>()
+        var renamingPlatforms = Set<String>()
+        for destination in paths.dashboard where store.isRenaming(fundId: destination.fundId) {
+            renamingFundIds.insert(destination.fundId)
+        }
+        for destination in paths.auditTrail where store.isRenaming(fundId: destination.fundId) {
+            renamingFundIds.insert(destination.fundId)
+        }
+        for destination in paths.platforms {
+            switch destination {
+            case .platform(let platformDestination) where store.isRenaming(platform: platformDestination.platform):
+                renamingPlatforms.insert(platformDestination.platform)
+            case .fund(let fundDestination) where store.isRenaming(fundId: fundDestination.fundId):
+                renamingFundIds.insert(fundDestination.fundId)
+            default:
+                break
+            }
+        }
+        return (renamingFundIds, renamingPlatforms)
+    }
+
+    private func pruneNavigationPaths() {
+        let isAuthoritative = store.isLoaded && store.readError == nil && store.loadingPhase == .ready
+        guard isAuthoritative else { return }
+        let current = currentNavigationPaths()
+        guard !current.dashboard.isEmpty || !current.auditTrail.isEmpty || !current.platforms.isEmpty else {
+            return
+        }
+        let validFundIds = Set(store.funds.map(\.id))
+        let validPlatforms = Set(store.funds.map(\.platform))
+        let pendingFundIds = store.pendingFundIds
+        let pendingPlatforms = Set(store.pendingFunds.values.map(\.platform))
+        let hasUnavailableConfigs = !pendingFundIds.subtracting(store.pendingFunds.keys).isEmpty
+        var fundPlatformsById: [String: String] = [:]
+        for fund in store.pendingFunds.values {
+            fundPlatformsById[fund.id] = fund.platform
+        }
+        for fund in store.funds {
+            fundPlatformsById[fund.id] = fund.platform
+        }
+        let renaming = renamingState(for: current)
+        let pruned = current.pruningDeletedDestinations(
+            validFundIds: validFundIds,
+            validPlatforms: validPlatforms,
+            pendingFundIds: pendingFundIds,
+            pendingPlatforms: pendingPlatforms,
+            hasUnavailableConfigs: hasUnavailableConfigs,
+            fundPlatformsById: fundPlatformsById,
+            renamingFundIds: renaming.fundIds,
+            renamingPlatforms: renaming.platforms,
+            isAuthoritative: isAuthoritative
+        )
+        applyNavigationPaths(pruned)
+    }
+
+    private func handleFundRemoved(fundId: String, verifiedDeleted: Bool) {
+        if verifiedDeleted {
+            let current = currentNavigationPaths()
+            let canPrunePlatforms = store.isLoaded && store.readError == nil && store.loadingPhase == .ready
+            let pendingFundIds = store.pendingFundIds
+            let hasUnavailableConfigs = !pendingFundIds.subtracting(store.pendingFunds.keys).isEmpty
+            let renaming = renamingState(for: current)
+            let updated = current.removingVerifiedDeletedFund(
+                id: fundId,
+                validPlatforms: Set(store.funds.map(\.platform)),
+                pendingPlatforms: Set(store.pendingFunds.values.map(\.platform)),
+                hasUnavailableConfigs: hasUnavailableConfigs,
+                renamingPlatforms: renaming.platforms,
+                canPrunePlatforms: canPrunePlatforms
+            )
+            applyNavigationPaths(updated)
+        }
+        pruneNavigationPaths()
+    }
+
+    private func updateRenamedFundPaths(from oldId: String, to newId: String) {
+        let updated = currentNavigationPaths().replacingFundId(from: oldId, to: newId)
+        applyNavigationPaths(updated)
+        pruneNavigationPaths()
+    }
+
+    private func makeFundDetailView(for destination: FundDestination) -> FundDetailView {
+        FundDetailView(
+            fundId: destination.fundId,
+            autoShowAddEntry: destination.autoShowAddEntry,
+            onFundRemoved: { removedId, verifiedDeleted in
+                handleFundRemoved(fundId: removedId, verifiedDeleted: verifiedDeleted)
+            },
+            onFundRenamed: { oldId, newId in updateRenamedFundPaths(from: oldId, to: newId) }
+        )
     }
 
     private var dashboardTab: some View {
         NavigationStack(path: $dashboardPath) {
             DashboardView()
                 .navigationDestination(for: FundDestination.self) { destination in
-                    FundDetailView(
-                        fundId: destination.fundId,
-                        autoShowAddEntry: destination.autoShowAddEntry
-                    )
+                    makeFundDetailView(for: destination)
                 }
         }
     }
@@ -1002,28 +1132,24 @@ struct ContentView: View {
     }
 
     private var auditTrailTab: some View {
-        NavigationStack {
+        NavigationStack(path: $auditTrailPath) {
             AuditTrailView()
                 .navigationDestination(for: FundDestination.self) { destination in
-                    FundDetailView(
-                        fundId: destination.fundId,
-                        autoShowAddEntry: destination.autoShowAddEntry
-                    )
+                    makeFundDetailView(for: destination)
                 }
         }
     }
 
     private var platformsTab: some View {
-        NavigationStack {
+        NavigationStack(path: $platformsPath) {
             PlatformsView()
-                .navigationDestination(for: PlatformDestination.self) { destination in
-                    PlatformDetailView(platform: destination.platform)
-                }
-                .navigationDestination(for: FundDestination.self) { destination in
-                    FundDetailView(
-                        fundId: destination.fundId,
-                        autoShowAddEntry: destination.autoShowAddEntry
-                    )
+                .navigationDestination(for: PlatformTabDestination.self) { destination in
+                    switch destination {
+                    case .platform(let platformDestination):
+                        PlatformDetailView(platform: platformDestination.platform)
+                    case .fund(let fundDestination):
+                        makeFundDetailView(for: fundDestination)
+                    }
                 }
         }
     }
@@ -1079,7 +1205,7 @@ struct ContentView: View {
     #endif
 }
 
-struct FundDestination: Hashable {
+struct FundDestination: Hashable, Sendable {
     let fundId: String
     let autoShowAddEntry: Bool
 
@@ -1089,8 +1215,182 @@ struct FundDestination: Hashable {
     }
 }
 
-struct PlatformDestination: Hashable {
+struct PlatformDestination: Hashable, Sendable {
     let platform: String
+}
+
+enum PlatformTabDestination: Hashable, Sendable {
+    case platform(PlatformDestination)
+    case fund(FundDestination)
+}
+
+/// Pure, platform-independent representation of the fund-bearing iOS tab
+/// navigation stacks (`Dashboard`, `Audit Trail`, and `Platforms`).
+struct IOSTabNavigationPaths: Equatable, Sendable {
+    var dashboard: [FundDestination] = []
+    var auditTrail: [FundDestination] = []
+    var platforms: [PlatformTabDestination] = []
+
+    /// Prunes deleted fund destinations from every managed tab stack, reconciles
+    /// pushed platform parents when a fund changes platform (including stable-ID
+    /// renames), and removes any unattached platform destination whose platform no
+    /// longer has funds in the store. Pending/unavailable records and in-flight
+    /// renames are preserved, and non-authoritative snapshots (e.g. incomplete
+    /// reloads or read errors) leave all paths untouched.
+    func pruningDeletedDestinations(
+        validFundIds: Set<String>,
+        validPlatforms: Set<String>,
+        pendingFundIds: Set<String> = [],
+        pendingPlatforms: Set<String> = [],
+        hasUnavailableConfigs: Bool = false,
+        fundPlatformsById: [String: String] = [:],
+        renamingFundIds: Set<String> = [],
+        renamingPlatforms: Set<String> = [],
+        isAuthoritative: Bool = true
+    ) -> IOSTabNavigationPaths {
+        guard isAuthoritative else { return self }
+
+        let keepFund: (FundDestination) -> Bool = { destination in
+            validFundIds.contains(destination.fundId)
+                || pendingFundIds.contains(destination.fundId)
+                || renamingFundIds.contains(destination.fundId)
+        }
+        let keepPlatform: (PlatformDestination) -> Bool = { destination in
+            hasUnavailableConfigs
+                || validPlatforms.contains(destination.platform)
+                || pendingPlatforms.contains(destination.platform)
+                || renamingPlatforms.contains(destination.platform)
+        }
+
+        var reconciledPlatforms: [PlatformTabDestination] = []
+        reconciledPlatforms.reserveCapacity(platforms.count)
+        for destination in platforms {
+            switch destination {
+            case .platform(let platformDestination):
+                reconciledPlatforms.append(.platform(platformDestination))
+            case .fund(let fundDestination):
+                guard keepFund(fundDestination) else { continue }
+                if let currentPlatform = fundPlatformsById[fundDestination.fundId] {
+                    if case .platform(let parentPlatform) = reconciledPlatforms.last {
+                        if parentPlatform.platform != currentPlatform {
+                            reconciledPlatforms[reconciledPlatforms.count - 1] = .platform(
+                                PlatformDestination(platform: currentPlatform)
+                            )
+                        }
+                    } else {
+                        reconciledPlatforms.append(.platform(PlatformDestination(platform: currentPlatform)))
+                    }
+                }
+                reconciledPlatforms.append(.fund(fundDestination))
+            }
+        }
+
+        var prunedPlatforms: [PlatformTabDestination] = []
+        prunedPlatforms.reserveCapacity(reconciledPlatforms.count)
+        for (index, destination) in reconciledPlatforms.enumerated() {
+            switch destination {
+            case .fund:
+                prunedPlatforms.append(destination)
+            case .platform(let platformDestination):
+                let hasFollowingFund: Bool
+                if index + 1 < reconciledPlatforms.count,
+                   case .fund = reconciledPlatforms[index + 1] {
+                    hasFollowingFund = true
+                } else {
+                    hasFollowingFund = false
+                }
+                if hasFollowingFund || keepPlatform(platformDestination) {
+                    prunedPlatforms.append(destination)
+                }
+            }
+        }
+
+        return IOSTabNavigationPaths(
+            dashboard: dashboard.filter(keepFund),
+            auditTrail: auditTrail.filter(keepFund),
+            platforms: prunedPlatforms
+        )
+    }
+
+    /// Removes a specific fund whose deletion has been verified (e.g. an explicit
+    /// in-app delete) across all managed stacks, even if global pruning is paused
+    /// due to a read error or pending records. Platform parents are only pruned
+    /// when `canPrunePlatforms` is true and no unavailable configs remain.
+    func removingVerifiedDeletedFund(
+        id deletedFundId: String,
+        validPlatforms: Set<String>,
+        pendingPlatforms: Set<String> = [],
+        hasUnavailableConfigs: Bool = false,
+        renamingPlatforms: Set<String> = [],
+        canPrunePlatforms: Bool = true
+    ) -> IOSTabNavigationPaths {
+        let keepFund: (FundDestination) -> Bool = { $0.fundId != deletedFundId }
+        let remainingPlatforms = platforms.filter { destination in
+            switch destination {
+            case .platform:
+                return true
+            case .fund(let fundDestination):
+                return keepFund(fundDestination)
+            }
+        }
+
+        let keepPlatform: (PlatformDestination) -> Bool = { destination in
+            !canPrunePlatforms
+                || hasUnavailableConfigs
+                || validPlatforms.contains(destination.platform)
+                || pendingPlatforms.contains(destination.platform)
+                || renamingPlatforms.contains(destination.platform)
+        }
+
+        var prunedPlatforms: [PlatformTabDestination] = []
+        prunedPlatforms.reserveCapacity(remainingPlatforms.count)
+        for (index, destination) in remainingPlatforms.enumerated() {
+            switch destination {
+            case .fund:
+                prunedPlatforms.append(destination)
+            case .platform(let platformDestination):
+                let hasFollowingFund: Bool
+                if index + 1 < remainingPlatforms.count,
+                   case .fund = remainingPlatforms[index + 1] {
+                    hasFollowingFund = true
+                } else {
+                    hasFollowingFund = false
+                }
+                if hasFollowingFund || keepPlatform(platformDestination) {
+                    prunedPlatforms.append(destination)
+                }
+            }
+        }
+
+        return IOSTabNavigationPaths(
+            dashboard: dashboard.filter(keepFund),
+            auditTrail: auditTrail.filter(keepFund),
+            platforms: prunedPlatforms
+        )
+    }
+
+    /// Updates pushed fund routes across all managed tabs after an in-place rename
+    /// so subsequent store updates do not treat the old ID as deleted.
+    func replacingFundId(from oldId: String, to newId: String) -> IOSTabNavigationPaths {
+        guard oldId != newId else { return self }
+        let replaceFund: (FundDestination) -> FundDestination = { destination in
+            guard destination.fundId == oldId else { return destination }
+            return FundDestination(fundId: newId, autoShowAddEntry: false)
+        }
+
+        return IOSTabNavigationPaths(
+            dashboard: dashboard.map(replaceFund),
+            auditTrail: auditTrail.map(replaceFund),
+            platforms: platforms.map { destination in
+                switch destination {
+                case .platform:
+                    destination
+                case .fund(let fundDestination):
+                    .fund(replaceFund(fundDestination))
+                }
+            }
+        )
+    }
 }
 
 #if os(iOS)

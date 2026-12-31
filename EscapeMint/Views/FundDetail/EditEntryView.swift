@@ -145,23 +145,40 @@ struct EditEntryView: View {
         }
     }
 
+    static func failureBannerMessage(
+        for failure: FailureKind,
+        storeError: String?,
+        storeSeverity: BannerSeverity
+    ) -> BannerMessage {
+        if let storeError, !storeError.isEmpty {
+            return BannerMessage(message: storeError, severity: storeSeverity)
+        }
+        return BannerMessage(message: failure.message, severity: failure.severity)
+    }
+
     private func save() {
         guard !isSaving, let updated = model.buildEditedEntry() else { return }
         isSaving = true
 
         Task {
+            let errorRevisionBefore = store.diskWriteErrorRevision
             let ok = await store.replaceEntry(fundId: fundId, original: entry, index: entryIndex, with: updated)
-            finish(ok, failure: .saveConflict)
+            finish(ok, failure: .saveConflict, errorRevisionBefore: errorRevisionBefore)
         }
     }
 
-    private func finish(_ ok: Bool, failure: FailureKind) {
+    private func finish(_ ok: Bool, failure: FailureKind, errorRevisionBefore: Int) {
         if ok {
             dismiss()
             onSaved()
         } else {
             isSaving = false
-            failureBanner = BannerMessage(message: failure.message, severity: failure.severity)
+            let hasFreshStoreError = store.diskWriteErrorRevision != errorRevisionBefore
+            failureBanner = Self.failureBannerMessage(
+                for: failure,
+                storeError: hasFreshStoreError ? store.lastDiskWriteError : nil,
+                storeSeverity: store.lastDiskWriteSeverity
+            )
         }
     }
 
@@ -169,8 +186,9 @@ struct EditEntryView: View {
         guard !isSaving else { return }
         isSaving = true
         Task {
+            let errorRevisionBefore = store.diskWriteErrorRevision
             let ok = await store.deleteEntry(fundId: fundId, original: entry, index: entryIndex)
-            finish(ok, failure: .deleteFailed)
+            finish(ok, failure: .deleteFailed, errorRevisionBefore: errorRevisionBefore)
         }
     }
 }
