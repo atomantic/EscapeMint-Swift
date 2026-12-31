@@ -349,9 +349,9 @@ struct FundSummary {
     /// here simply hides the no-data card.
     private static func buildClosedMetrics(fund: FundData) -> (metrics: ClosedFundMetrics?, fingerprint: String?) {
         guard fund.config.status == .closed else { return (nil, nil) }
-        // Sort once and reuse for both the fingerprint and the metrics derivation. The cache
-        // miss path used to sort twice (here and inside historyFingerprint) — wasted O(n log n).
-        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        // Reuse sortedChronologically's O(E) zero-copy fast path when entries are already ordered,
+        // and share the result across both the fingerprint and metrics derivation.
+        let sortedEntries = sortedChronologically(fund.entries)
         guard !sortedEntries.isEmpty else { return (nil, nil) }
         let fingerprint = historyFingerprint(config: fund.config, sortedEntries: sortedEntries)
         if let cache = fund.config.history_cache,
@@ -400,23 +400,54 @@ struct FundSummary {
     /// Bytes are streamed into SHA256 incrementally to avoid allocating a large intermediate
     /// payload string.
     static func historyFingerprint(for fund: FundData) -> String {
-        // Public convenience for tests / external callers: sort + delegate.
-        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        // Public convenience for tests / external callers: ensure chronological order + delegate.
+        let sortedEntries = sortedChronologically(fund.entries)
         return historyFingerprint(config: fund.config, sortedEntries: sortedEntries)
     }
 
     private static func historyFingerprint(config: FundConfig, sortedEntries: [FundEntry]) -> String {
         var hasher = SHA256()
-        func feed(_ s: String) { hasher.update(data: Data(s.utf8)) }
+        let pipeByte = UInt8(ascii: "|")
+        let newlineByte = UInt8(ascii: "\n")
+        let someTagByte = UInt8(ascii: "S")
+        let noneTagByte = UInt8(ascii: "N")
+
+        func feedByte(_ byte: UInt8) {
+            var value = byte
+            withUnsafeBytes(of: &value) { hasher.update(bufferPointer: $0) }
+        }
+        func feed(_ s: String) {
+            let fed = s.utf8.withContiguousStorageIfAvailable { buffer in
+                guard !buffer.isEmpty else { return }
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            }
+            if fed == nil {
+                var copy = s
+                copy.withUTF8 { buffer in
+                    guard !buffer.isEmpty else { return }
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+                }
+            }
+        }
         func feedDouble(_ d: Double) {
             var bits = d.bitPattern.bigEndian
-            withUnsafeBytes(of: &bits) { hasher.update(data: Data($0)) }
+            withUnsafeBytes(of: &bits) { hasher.update(bufferPointer: $0) }
         }
         func feedOptDouble(_ d: Double?) {
-            if let v = d { feed("S"); feedDouble(v) } else { feed("N") }
+            if let v = d {
+                feedByte(someTagByte)
+                feedDouble(v)
+            } else {
+                feedByte(noneTagByte)
+            }
         }
         func feedOptStr(_ s: String?) {
-            if let v = s { feed("S"); feed(v) } else { feed("N") }
+            if let v = s {
+                feedByte(someTagByte)
+                feed(v)
+            } else {
+                feedByte(noneTagByte)
+            }
         }
         let manageCash = config.manage_cash == true
         // Effective cash APY: 0 when manage_cash is off, since cash_apy can't affect output in
@@ -426,7 +457,7 @@ struct FundSummary {
         feed("cache_version:\(historyCacheVersion)\n")
         feed("status:\(config.status?.rawValue ?? "")\n")
         feed("manage_cash:\(manageCash)\n")
-        feed("cash_apy:"); feedDouble(effectiveCashApy); feed("\n")
+        feed("cash_apy:"); feedDouble(effectiveCashApy); feedByte(newlineByte)
         feed("count:\(sortedEntries.count)\n")
         // Only the entry fields that flow into entriesToTrades / entriesToDividends /
         // entriesToExpenses / entriesToCashFlows (and from there into computeClosedFundMetrics
@@ -435,13 +466,13 @@ struct FundSummary {
         // only thrash the cache when a user edits them. If you change a converter to read a
         // new entry field, ADD it here AND bump `historyCacheVersion`.
         for e in sortedEntries {
-            feed(e.date); feed("|")
-            feedDouble(e.value); feed("|")
-            feedOptStr(e.action?.rawValue); feed("|")
-            feedOptDouble(e.amount); feed("|")
-            feedOptDouble(e.shares); feed("|")
-            feedOptDouble(e.dividend); feed("|")
-            feedOptDouble(e.expense); feed("\n")
+            feed(e.date); feedByte(pipeByte)
+            feedDouble(e.value); feedByte(pipeByte)
+            feedOptStr(e.action?.rawValue); feedByte(pipeByte)
+            feedOptDouble(e.amount); feedByte(pipeByte)
+            feedOptDouble(e.shares); feedByte(pipeByte)
+            feedOptDouble(e.dividend); feedByte(pipeByte)
+            feedOptDouble(e.expense); feedByte(newlineByte)
         }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
