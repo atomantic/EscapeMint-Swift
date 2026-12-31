@@ -1039,4 +1039,214 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             "Long multi-paragraph help text should wrap vertically within compact width at .accessibility5"
         )
     }
+
+    // MARK: - DynamicTypeLineLimitModifier & AuditTrailEntriesListView Equality
+
+    func testDynamicTypeLineLimitResolvesLineLimitAcrossStandardAndAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: nil, dynamicTypeSize: size),
+                "Default nil standardLimit must preserve uncapped wrapping at standard sizes"
+            )
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
+                1
+            )
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 2, dynamicTypeSize: size),
+                2
+            )
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 0, dynamicTypeSize: size),
+                1,
+                "Non-positive standard limits should clamp to 1"
+            )
+        }
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: nil, dynamicTypeSize: size),
+                "Accessibility text sizes must remain uncapped when standardLimit is nil"
+            )
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
+                "Accessibility text sizes must remove single-line limits"
+            )
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 2, dynamicTypeSize: size),
+                "Accessibility text sizes must remove multi-line limits"
+            )
+        }
+    }
+
+    func testDynamicTypeLineLimitResolvesFixedSizeAcrossStandardAndAccessibilitySizes() {
+        let standardDefault = DynamicTypeLineLimitModifier.resolvedFixedSize(
+            dynamicTypeSize: .large,
+            fixedHorizontalAtStandardSize: false
+        )
+        XCTAssertFalse(standardDefault.horizontal)
+        XCTAssertFalse(standardDefault.vertical)
+
+        let standardBadge = DynamicTypeLineLimitModifier.resolvedFixedSize(
+            dynamicTypeSize: .large,
+            fixedHorizontalAtStandardSize: true
+        )
+        XCTAssertTrue(standardBadge.horizontal)
+        XCTAssertFalse(standardBadge.vertical)
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            let defaultFixed = DynamicTypeLineLimitModifier.resolvedFixedSize(
+                dynamicTypeSize: size,
+                fixedHorizontalAtStandardSize: false
+            )
+            XCTAssertFalse(defaultFixed.horizontal)
+            XCTAssertTrue(defaultFixed.vertical)
+
+            let badgeFixed = DynamicTypeLineLimitModifier.resolvedFixedSize(
+                dynamicTypeSize: size,
+                fixedHorizontalAtStandardSize: true
+            )
+            XCTAssertFalse(badgeFixed.horizontal, "Badges must release horizontal fixed sizing at accessibility sizes")
+            XCTAssertTrue(badgeFixed.vertical, "Badges must allow vertical expansion at accessibility sizes")
+        }
+    }
+
+    @MainActor
+    func testAuditTrailEntriesListViewEqualityIncludesIsAccessibilitySize() {
+        let key = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .date,
+            sortDirection: .descending
+        )
+        let entry = AuditEntry(
+            id: "audit-1",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "coinbase",
+            fundId: "coinbase-btc",
+            value: 10_500,
+            action: .BUY,
+            amount: 250,
+            dividend: nil,
+            expense: nil,
+            notes: "Rebalanced after dip"
+        )
+
+        let standardA = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: false)
+        let standardB = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: false)
+        let accessibility = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: true)
+
+        XCTAssertEqual(standardA, standardB)
+        XCTAssertNotEqual(
+            standardA,
+            accessibility,
+            "Changing Dynamic Type accessibility state must invalidate AuditTrailEntriesListView.equatable() cache"
+        )
+    }
+
+    @MainActor
+    func testAuditTrailEntriesListViewWrapsLongPlatformAndMonetaryLabelsAtStandardAndAXSizes() {
+        let narrowWidth: CGFloat = 220
+        let proposal = CGSize(width: narrowWidth, height: 1000)
+
+        let shortEntry = AuditEntry(
+            id: "audit-short",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "coinbase",
+            fundId: "coinbase-btc",
+            value: 100,
+            action: .BUY,
+            amount: 10,
+            dividend: nil,
+            expense: nil,
+            notes: nil
+        )
+        let longEntry = AuditEntry(
+            id: "audit-long",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "interactive brokers institutional wealth management",
+            fundId: "ibkr-btc",
+            value: 1_234_567.89,
+            action: .BUY,
+            amount: 987_654_321.99,
+            dividend: nil,
+            expense: nil,
+            notes: nil
+        )
+
+        let standardShort = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [shortEntry],
+            isAccessibilitySize: false
+        )
+        .environment(\.dynamicTypeSize, .xxxLarge)
+        let standardLong = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [longEntry],
+            isAccessibilitySize: false
+        )
+        .environment(\.dynamicTypeSize, .xxxLarge)
+
+        let axShort = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [shortEntry],
+            isAccessibilitySize: true
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+        let axLong = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [longEntry],
+            isAccessibilitySize: true
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let standardShortSize = NSHostingController(rootView: standardShort).sizeThatFits(in: proposal)
+        let standardLongSize = NSHostingController(rootView: standardLong).sizeThatFits(in: proposal)
+        let axShortSize = NSHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = NSHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let standardShortSize = UIHostingController(rootView: standardShort).sizeThatFits(in: proposal)
+        let standardLongSize = UIHostingController(rootView: standardLong).sizeThatFits(in: proposal)
+        let axShortSize = UIHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = UIHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            standardLongSize.width,
+            narrowWidth + 0.5,
+            "Audit card must stay within narrow width at standard .xxxLarge"
+        )
+        XCTAssertGreaterThan(
+            standardLongSize.height,
+            standardShortSize.height,
+            "Long platform and monetary labels must wrap rather than ellipsize at standard .xxxLarge"
+        )
+        XCTAssertLessThanOrEqual(
+            axLongSize.width,
+            narrowWidth + 0.5,
+            "Audit card must stay within narrow width at .accessibility5"
+        )
+        XCTAssertGreaterThan(
+            axLongSize.height,
+            axShortSize.height,
+            "Long platform and monetary labels must wrap onto multiple lines at .accessibility5"
+        )
+    }
 }
