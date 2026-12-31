@@ -2290,6 +2290,161 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after synchronous fallback completes")
     }
 
+    /// Reproduces the two-actor race where a second `FundStore` instance targeting the same
+    /// directory persists a new entry while the first actor's `backupAndClearFunds()` is in
+    /// its off-actor write phase. Because actor-local generation is unchanged on the first
+    /// actor, shared compare-and-delete coordination must detect the on-disk fingerprint
+    /// drift, delete the stale 1-entry backup, retry, and commit a 2-entry backup before
+    /// deleting the fund.
+    func testBackupAndClearFundsRetriesWhenSecondActorMutatesDuringWritePhase() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-two-actor-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store1 = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let store2 = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+
+        let fund = FundData(
+            platform: "twoactor",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.15),
+            entries: [Self.makeEntry(1)]
+        )
+        try await store1.writeFund(fund)
+        let fundId = fund.id
+
+        let writeAttempts = OSAllocatedUnfairLock(initialState: 0)
+        let writeEntered = DispatchSemaphore(value: 0)
+        let releaseWrite = DispatchSemaphore(value: 0)
+        await store1.setOnBackupExportWrite {
+            let attempt = writeAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            writeEntered.signal()
+            _ = releaseWrite.wait(timeout: .now() + 5)
+        }
+        defer {
+            releaseWrite.signal()
+            Task { await store1.setOnBackupExportWrite(nil) }
+        }
+
+        let clearTask = Task {
+            try await store1.backupAndClearFunds()
+        }
+
+        let enteredWrite = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enteredWrite, .success, "store1 should enter detached write phase on attempt 1")
+
+        // Second actor writes a 2nd entry without bumping store1's actor-local generation.
+        try await store2.appendEntry(fundId: fundId, entry: Self.makeEntry(2))
+        let persistedBySecondActor = await store2.readFundById(fundId)
+        XCTAssertEqual(persistedBySecondActor?.entries.count, 2)
+        releaseWrite.signal()
+
+        let result = try await clearTask.value
+        await store1.setOnBackupExportWrite(nil)
+
+        XCTAssertEqual(
+            writeAttempts.withLock { $0 },
+            2,
+            "Compare-and-delete must reject attempt 1 when a second actor mutated the fund on disk"
+        )
+        XCTAssertEqual(result.count, 1)
+        let backupURL = try XCTUnwrap(result.backupURL)
+
+        let backupFiles = try FileManager.default
+            .contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        XCTAssertEqual(
+            backupFiles.map(\.lastPathComponent),
+            [backupURL.lastPathComponent],
+            "Stale 1-entry backup from rejected attempt must be deleted"
+        )
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        let exported = try XCTUnwrap(decoded.funds.first { $0.id == fundId })
+        XCTAssertEqual(
+            exported.entries.count,
+            2,
+            "Committed backup must preserve the 2nd entry persisted by the second actor"
+        )
+        let remaining = try await store1.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after retried backupAndClearFunds")
+    }
+
+    /// Triggers a second-actor write during every off-actor write attempt so all optimistic
+    /// compare-and-delete retries are exhausted, proving the shared-lock synchronous fallback
+    /// serializes against the second actor and preserves every persisted entry in the backup.
+    func testBackupAndClearFundsFallsBackWithSharedCoordinationUnderSustainedSecondActorContention() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-two-actor-fallback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store1 = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let store2 = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+
+        let fund = FundData(
+            platform: "twoactorfb",
+            ticker: "eth",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(0)]
+        )
+        try await store1.writeFund(fund)
+        let fundId = fund.id
+
+        let writeAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await store1.setOnBackupExportWrite {
+            let attempt = writeAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            let done = DispatchSemaphore(value: 0)
+            Task {
+                try? await store2.appendEntry(fundId: fundId, entry: Self.makeEntry(attempt))
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 5)
+        }
+        defer {
+            Task { await store1.setOnBackupExportWrite(nil) }
+        }
+
+        let result = try await store1.backupAndClearFunds()
+        await store1.setOnBackupExportWrite(nil)
+
+        let totalWriteAttempts = writeAttempts.withLock { $0 }
+        XCTAssertEqual(totalWriteAttempts, 4, "Should exhaust all 4 off-actor attempts before shared-lock fallback")
+        XCTAssertEqual(result.count, 1)
+        let backupURL = try XCTUnwrap(result.backupURL)
+
+        let backupFiles = try FileManager.default
+            .contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        XCTAssertEqual(backupFiles.map(\.lastPathComponent), [backupURL.lastPathComponent])
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        let exported = try XCTUnwrap(decoded.funds.first { $0.id == fundId })
+        XCTAssertEqual(
+            exported.entries.count,
+            1 + totalWriteAttempts,
+            "Shared-lock fallback backup must capture every entry persisted by the second actor"
+        )
+        let remaining = try await store1.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after shared-lock fallback completes")
+    }
+
     /// Multi-fund benchmark comparing baseline serial backup scan + encode against
     /// off-actor bounded-parallel `FundStore.backupAndClearFunds()`, recording wall-clock
     /// runtime, parallel scan duration, and concurrent actor-responsiveness latency.

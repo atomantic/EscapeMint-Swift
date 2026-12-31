@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import os
 #if canImport(Darwin)
@@ -561,6 +562,38 @@ actor FundStore {
         let mutationGeneration: UInt64
     }
     private nonisolated let stateLock: OSAllocatedUnfairLock<DirectoryState>
+    private nonisolated static let directoryMutationLocks = OSAllocatedUnfairLock<[String: NSLock]>(initialState: [:])
+    private var isHoldingDirectoryMutationLock = false
+
+    private nonisolated static func directoryLock(for directory: URL) -> NSLock {
+        let key = directory.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
+        return directoryMutationLocks.withLock { locks in
+            if let existing = locks[key] {
+                return existing
+            }
+            let lock = NSLock()
+            locks[key] = lock
+            return lock
+        }
+    }
+
+    private nonisolated static func lockDirectoryDescriptor(at directory: URL) -> Int32 {
+        let path = directory.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false)
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return -1 }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            _ = close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    private nonisolated static func unlockDirectoryDescriptor(_ fd: Int32) {
+        guard fd >= 0 else { return }
+        _ = flock(fd, LOCK_UN)
+        _ = close(fd)
+    }
 
     nonisolated var fundsDirectory: URL {
         stateLock.withLock { $0.fundsDirectory }
@@ -570,6 +603,17 @@ actor FundStore {
     }
 
     private func withStorageMutation<T>(_ body: () throws -> T) rethrows -> T {
+        let acquiredSharedLock: (lock: NSLock, fd: Int32)?
+        if !isHoldingDirectoryMutationLock {
+            let dir = fundsDirectory
+            let lock = Self.directoryLock(for: dir)
+            lock.lock()
+            let fd = Self.lockDirectoryDescriptor(at: dir)
+            isHoldingDirectoryMutationLock = true
+            acquiredSharedLock = (lock, fd)
+        } else {
+            acquiredSharedLock = nil
+        }
         stateLock.withLock {
             $0.activeMutations += 1
             $0.mutationGeneration &+= 1
@@ -578,6 +622,11 @@ actor FundStore {
             stateLock.withLock {
                 $0.activeMutations -= 1
                 $0.mutationGeneration &+= 1
+            }
+            if let acquired = acquiredSharedLock {
+                isHoldingDirectoryMutationLock = false
+                Self.unlockDirectoryDescriptor(acquired.fd)
+                acquired.lock.unlock()
             }
         }
         return try body()
@@ -991,11 +1040,28 @@ actor FundStore {
 
     private static let syncManifestFilename = "sync-manifest"
 
-    private struct FileMetadataStamp: Codable, Equatable {
+    private struct FileMetadataStamp: Codable, Equatable, Sendable {
         let size: Int64
         let modificationTimeSeconds: Int64
         let modificationTimeNanoseconds: Int64
         let fileSystemNumber: UInt64
+    }
+
+    private struct FileContentFingerprint: Equatable, Sendable {
+        let stamp: FileMetadataStamp
+        let sha256: Data
+    }
+
+    private struct BackedUpFundRecord: Sendable {
+        let fund: FundData
+        let configFingerprint: FileContentFingerprint
+        let tsvFingerprint: FileContentFingerprint
+    }
+
+    private enum FingerprintedReadResult<Value: Sendable>: Sendable {
+        case loaded(Value, FileContentFingerprint)
+        case changedDuringRead
+        case unavailable
     }
 
     private struct SyncedFundMetadata: Codable, Equatable {
@@ -1082,6 +1148,26 @@ actor FundStore {
             modificationTimeNanoseconds: Int64(modTime.tv_nsec),
             fileSystemNumber: UInt64(info.st_ino)
         )
+    }
+
+    private nonisolated static func readFileWithFingerprint(at url: URL) -> FingerprintedReadResult<Data> {
+        guard let stampBefore = fileMetadataStamp(at: url) else {
+            return .unavailable
+        }
+        guard let data = try? Data(contentsOf: url),
+              let stampAfter = fileMetadataStamp(at: url),
+              stampBefore == stampAfter else {
+            return .changedDuringRead
+        }
+        let digest = Data(SHA256.hash(data: data))
+        return .loaded(data, FileContentFingerprint(stamp: stampBefore, sha256: digest))
+    }
+
+    private nonisolated static func matchesFileFingerprint(at url: URL, expected: FileContentFingerprint) -> Bool {
+        guard case .loaded(_, let current) = readFileWithFingerprint(at: url) else {
+            return false
+        }
+        return current == expected
     }
 
     private nonisolated static func syncedFundMetadata(for files: FundFiles) -> SyncedFundMetadata? {
@@ -2297,9 +2383,28 @@ actor FundStore {
         return readableTSV(content)
     }
 
-    /// Shared JSON config reader — used by both readAllFundConfigs and readFund
-    nonisolated func readFundConfig(jsonURL: URL, decoder: JSONDecoder = JSONDecoder()) -> FundData? {
-        guard var config = decodeJSONFile(jsonURL, as: FundConfig.self, decoder: decoder),
+    private nonisolated func readFundEntriesWithFingerprint(
+        id: String,
+        in dir: URL
+    ) -> FingerprintedReadResult<[FundEntry]> {
+        guard Self.isSafeFundID(id) else { return .unavailable }
+        let tsvURL = dir.appending(path: "\(id).tsv", directoryHint: .notDirectory)
+        switch Self.readFileWithFingerprint(at: tsvURL) {
+        case .loaded(let data, let fingerprint):
+            guard let content = String(data: data, encoding: .utf8),
+                  let entries = readableTSV(content) else {
+                return .unavailable
+            }
+            return .loaded(entries, fingerprint)
+        case .changedDuringRead:
+            return .changedDuringRead
+        case .unavailable:
+            return .unavailable
+        }
+    }
+
+    private nonisolated func parseFundConfig(data: Data, jsonURL: URL, decoder: JSONDecoder) -> FundData? {
+        guard var config = try? decoder.decode(FundConfig.self, from: data),
               let platform = config.platform, let ticker = config.ticker else { return nil }
         let filenameID = jsonURL.deletingPathExtension().lastPathComponent
         guard Self.isSafeFundID(filenameID) else { return nil }
@@ -2315,6 +2420,29 @@ actor FundStore {
         config.platform = nil
         config.ticker = nil
         return FundData(platform: platform, ticker: ticker, config: config, entries: [])
+    }
+
+    /// Shared JSON config reader — used by both readAllFundConfigs and readFund
+    nonisolated func readFundConfig(jsonURL: URL, decoder: JSONDecoder = JSONDecoder()) -> FundData? {
+        guard let data = try? Data(contentsOf: jsonURL) else { return nil }
+        return parseFundConfig(data: data, jsonURL: jsonURL, decoder: decoder)
+    }
+
+    private nonisolated func readFundConfigWithFingerprint(
+        jsonURL: URL,
+        decoder: JSONDecoder = JSONDecoder()
+    ) -> FingerprintedReadResult<FundData> {
+        switch Self.readFileWithFingerprint(at: jsonURL) {
+        case .loaded(let data, let fingerprint):
+            guard let fund = parseFundConfig(data: data, jsonURL: jsonURL, decoder: decoder) else {
+                return .unavailable
+            }
+            return .loaded(fund, fingerprint)
+        case .changedDuringRead:
+            return .changedDuringRead
+        case .unavailable:
+            return .unavailable
+        }
     }
 
     func readFund(tsvURL: URL) -> FundData? {
@@ -2943,21 +3071,22 @@ actor FundStore {
     }
 
     /// Back up all readable fund pairs off-actor with bounded parallel reads and a
-    /// detached atomic JSON write, then validate the snapshot fence on the actor
-    /// before deleting only the pairs included in the committed backup.
+    /// detached atomic JSON write, then validate the snapshot fence and compare exact
+    /// on-disk fingerprints under the shared directory mutation lock before deleting
+    /// only the unchanged pairs included in the committed backup.
     nonisolated func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?) {
         for _ in 0..<Self.maxBackupExportScanAttempts {
-            guard let (snapshot, fence) = try await scanConsistentDirectoryForBackupAttempt() else {
+            guard let (records, fence) = try await scanConsistentDirectoryForBackupClearAttempt() else {
                 continue
             }
-            let funds = snapshot.funds
-            guard !funds.isEmpty else {
+            guard !records.isEmpty else {
                 if try await validateEmptyBackupClear(fence: fence) {
                     return (0, nil)
                 }
                 continue
             }
 
+            let funds = records.map(\.fund)
             let backupsDir = backupsDirectory
             let writeHook = backupExportWriteHookLock.withLock { $0 }
             let writeTask = Task.detached(priority: .userInitiated) {
@@ -2977,13 +3106,13 @@ actor FundStore {
                 throw CancellationError()
             }
 
-            if try await commitBackupClear(funds: funds, backupURL: backupURL, fence: fence) {
-                return (funds.count, backupURL)
+            if try await commitBackupClear(records: records, backupURL: backupURL, fence: fence) {
+                return (records.count, backupURL)
             }
         }
 
-        // Sustained concurrent mutations exhausted off-actor retries; fall back to an
-        // actor-serialized pass so Clear All Data always makes forward progress.
+        // Sustained concurrent mutations exhausted off-actor retries; fall back to a
+        // shared-lock serialized pass so Clear All Data always makes forward progress.
         try Task.checkCancellation()
         return try await backupAndClearFundsSynchronously()
     }
@@ -3000,8 +3129,19 @@ actor FundStore {
         return true
     }
 
+    private func matchesBackedUpFundOnDisk(_ record: BackedUpFundRecord, in directory: URL) -> Bool {
+        guard Self.isSafeFundID(record.fund.id) else { return false }
+        let configURL = directory.appending(path: "\(record.fund.id).json", directoryHint: .notDirectory)
+        let tsvURL = directory.appending(path: "\(record.fund.id).tsv", directoryHint: .notDirectory)
+        guard !hasICloudPlaceholder(for: configURL), !hasICloudPlaceholder(for: tsvURL) else {
+            return false
+        }
+        return Self.matchesFileFingerprint(at: configURL, expected: record.configFingerprint)
+            && Self.matchesFileFingerprint(at: tsvURL, expected: record.tsvFingerprint)
+    }
+
     private func commitBackupClear(
-        funds: [FundData],
+        records: [BackedUpFundRecord],
         backupURL: URL,
         fence: ScanFence
     ) throws -> Bool {
@@ -3013,51 +3153,121 @@ actor FundStore {
             try? fileManager.removeItem(at: backupURL)
             return false
         }
-        try clearBackedUpFunds(funds, backupURL: backupURL)
+        let committed = try clearBackedUpFundsIfUnchanged(
+            records,
+            backupURL: backupURL,
+            expectedDirectory: fence.fundsDirectory
+        )
+        guard committed else {
+            try? fileManager.removeItem(at: backupURL)
+            return false
+        }
         return true
     }
 
-    /// Actor-serialized fallback when sustained concurrent mutations exhaust off-actor
-    /// retries. Keeps validation, backup, and deletion in one actor turn.
+    /// Shared-lock serialized fallback when sustained concurrent mutations exhaust
+    /// off-actor retries. Holds the shared directory mutation lock across validation,
+    /// backup, and compare-and-delete so no cooperating writer can interleave, and still
+    /// verifies on-disk fingerprints before deleting any fund pair.
     private func backupAndClearFundsSynchronously() throws -> (count: Int, backupURL: URL?) {
-        let funds = try fundsForBackup()
-        guard !funds.isEmpty else {
-            // An empty cloud listing cannot authorize deleting local-only data.
-            if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path(percentEncoded: false)),
-               try !fileManager.contentsOfDirectory(atPath: local.path(percentEncoded: false)).isEmpty {
-                throw Self.incompletePortfolio
+        resolveStorageLocation()
+        return try withStorageMutation {
+            let records = try readFundsWithFingerprintsForBackupSynchronously()
+            guard !records.isEmpty else {
+                // An empty cloud listing cannot authorize deleting local-only data.
+                if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path(percentEncoded: false)),
+                   try !fileManager.contentsOfDirectory(atPath: local.path(percentEncoded: false)).isEmpty {
+                    throw Self.incompletePortfolio
+                }
+                return (0, nil)
             }
-            return (0, nil)
+            let funds = records.map(\.fund)
+            let backupURL = try saveBackup(funds, in: backupsDirectory)
+            let deletedCount = try clearBackedUpFundsComparingFingerprints(
+                records,
+                backupURL: backupURL
+            )
+            return (deletedCount, backupURL)
         }
-        let backupURL = try saveBackup(funds, in: backupsDirectory)
-        try clearBackedUpFunds(funds, backupURL: backupURL)
-        return (funds.count, backupURL)
     }
 
-    /// Only delete the pairs included in this backup, never an unrelated or newly arrived file.
-    private func clearBackedUpFunds(_ funds: [FundData], backupURL: URL) throws {
-        recordPortfolioWideMutation()
-
-        // The local fallback may contain changes made while offline. Preserve
-        // its exact bytes outside the migration path instead of erasing them.
+    /// All-or-nothing compare-and-delete under the shared directory mutation lock.
+    /// Returns `false` without deleting anything if any backed-up fund pair changed or
+    /// disappeared on disk since the off-actor scan (e.g. written by another `FundStore`
+    /// instance or external process).
+    private func clearBackedUpFundsIfUnchanged(
+        _ records: [BackedUpFundRecord],
+        backupURL: URL,
+        expectedDirectory: URL
+    ) throws -> Bool {
         var deletedIds: [String] = []
-        deletedIds.reserveCapacity(funds.count)
+        deletedIds.reserveCapacity(records.count)
         defer {
             if isICloud {
                 removeSyncedCopies(ids: deletedIds)
             }
         }
-        try withStorageMutation {
+        return try withStorageMutation {
+            guard fundsDirectory == expectedDirectory else {
+                return false
+            }
+            for record in records where !matchesBackedUpFundOnDisk(record, in: fundsDirectory) {
+                return false
+            }
+            recordPortfolioWideMutation()
+            // The local fallback may contain changes made while offline. Preserve
+            // its exact bytes outside the migration path instead of erasing them.
             if isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
                fileManager.fileExists(atPath: local.path(percentEncoded: false)) {
                 let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
                 try fileManager.moveItem(at: local, to: archive)
             }
-            for fund in funds {
-                try deleteFundFiles(id: fund.id, in: fundsDirectory)
-                recordFundMutation(id: fund.id)
-                deletedIds.append(fund.id)
+            for record in records {
+                try deleteFundFiles(id: record.fund.id, in: fundsDirectory)
+                recordFundMutation(id: record.fund.id)
+                deletedIds.append(record.fund.id)
             }
+            return true
+        }
+    }
+
+    /// Compare-and-delete for the synchronous fallback path. Only deletes fund pairs
+    /// whose on-disk files still match the exact fingerprinted bytes included in
+    /// `backupURL`, preserving any uncoordinated external update made during backup.
+    private func clearBackedUpFundsComparingFingerprints(
+        _ records: [BackedUpFundRecord],
+        backupURL: URL
+    ) throws -> Int {
+        var deletedIds: [String] = []
+        deletedIds.reserveCapacity(records.count)
+        defer {
+            if isICloud {
+                removeSyncedCopies(ids: deletedIds)
+            }
+        }
+        return try withStorageMutation {
+            let matchingRecords = records.filter { matchesBackedUpFundOnDisk($0, in: fundsDirectory) }
+            guard !matchingRecords.isEmpty else {
+                try? fileManager.removeItem(at: backupURL)
+                throw NSError(domain: "FundStore", code: Self.directImportConflictErrorCode, userInfo: [
+                    NSLocalizedDescriptionKey: "Portfolio changed concurrently during backup and clear. Please try again."
+                ])
+            }
+            recordPortfolioWideMutation()
+            // The local fallback may contain changes made while offline. Preserve
+            // its exact bytes outside the migration path instead of erasing them.
+            if matchingRecords.count == records.count,
+               isICloud, let local = localFundsDirectory(), local.standardizedFileURL != fundsDirectory.standardizedFileURL,
+               fileManager.fileExists(atPath: local.path(percentEncoded: false)) {
+                let archive = backupURL.deletingPathExtension().appendingPathExtension("local")
+                try fileManager.moveItem(at: local, to: archive)
+            }
+            for record in matchingRecords {
+                try deleteFundFiles(id: record.fund.id, in: fundsDirectory)
+                recordFundMutation(id: record.fund.id)
+                deletedIds.append(record.fund.id)
+            }
+            return deletedIds.count
         }
     }
 
@@ -3671,8 +3881,153 @@ actor FundStore {
         return directory
     }
 
-    private func fundsForBackup() throws -> [FundData] {
-        try readFundDirectoryForBackupSynchronously().funds
+    private func readFundsWithFingerprintsForBackupSynchronously() throws -> [BackedUpFundRecord] {
+        resolveStorageLocation()
+        let dir = fundsDirectory
+        for _ in 0..<Self.maxBackupExportScanAttempts {
+            let files = try fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            let decoder = JSONDecoder()
+            var loadedConfigs: [(fund: FundData, configFingerprint: FileContentFingerprint)] = []
+            var ids = Set<String>()
+            var changedDuringRead = false
+
+            for file in files {
+                guard let url = Self.fundFileURL(for: file) else { continue }
+                ids.insert(url.deletingPathExtension().lastPathComponent)
+                guard file.pathExtension == "json" else { continue }
+                switch readFundConfigWithFingerprint(jsonURL: file, decoder: decoder) {
+                case .loaded(let fund, let fingerprint):
+                    loadedConfigs.append((fund, fingerprint))
+                case .changedDuringRead:
+                    changedDuringRead = true
+                case .unavailable:
+                    break
+                }
+            }
+            if changedDuringRead {
+                continue
+            }
+
+            let unavailableIDs = ids.subtracting(loadedConfigs.map { $0.fund.id })
+            guard unavailableIDs.isEmpty else {
+                throw Self.incompletePortfolio
+            }
+
+            var records: [BackedUpFundRecord] = []
+            records.reserveCapacity(loadedConfigs.count)
+            for (configFund, configFingerprint) in loadedConfigs {
+                switch readFundEntriesWithFingerprint(id: configFund.id, in: dir) {
+                case .loaded(let entries, let tsvFingerprint):
+                    var fund = configFund
+                    fund.entries = entries
+                    records.append(BackedUpFundRecord(
+                        fund: fund,
+                        configFingerprint: configFingerprint,
+                        tsvFingerprint: tsvFingerprint
+                    ))
+                case .changedDuringRead:
+                    changedDuringRead = true
+                case .unavailable:
+                    throw Self.incompletePortfolio
+                }
+                if changedDuringRead {
+                    break
+                }
+            }
+            if changedDuringRead {
+                continue
+            }
+            return records
+        }
+        throw Self.incompletePortfolio
+    }
+
+    private nonisolated func scanConsistentDirectoryForBackupClearAttempt() async throws -> (records: [BackedUpFundRecord], fence: ScanFence)? {
+        try Task.checkCancellation()
+        let fence = await captureStableScanFence()
+        try Task.checkCancellation()
+
+        let dir = fence.fundsDirectory
+        let configFingerprints = OSAllocatedUnfairLock<[String: FileContentFingerprint]>(initialState: [:])
+        let sawConcurrentConfigChange = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let listing: FundConfigListing
+        do {
+            listing = try await readAllFundConfigsAsync(in: dir) { jsonURL, decoder in
+                switch self.readFundConfigWithFingerprint(jsonURL: jsonURL, decoder: decoder) {
+                case .loaded(let fund, let fingerprint):
+                    configFingerprints.withLock { $0[fund.id] = fingerprint }
+                    return fund
+                case .changedDuringRead:
+                    sawConcurrentConfigChange.withLock { $0 = true }
+                    return nil
+                case .unavailable:
+                    return nil
+                }
+            }
+        } catch {
+            try Task.checkCancellation()
+            if !isScanFenceValid(fence) {
+                return nil
+            }
+            throw error
+        }
+        if sawConcurrentConfigChange.withLock({ $0 }) {
+            return nil
+        }
+
+        if let scanHook = backupExportScanHookLock.withLock({ $0 }) {
+            await scanHook()
+        }
+        try Task.checkCancellation()
+
+        let tsvFingerprints = OSAllocatedUnfairLock<[String: FileContentFingerprint]>(initialState: [:])
+        let sawConcurrentTSVChange = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let snapshot = await Self.scanDirectory(
+            listing,
+            maxConcurrency: Self.maxConcurrentDirectoryReads,
+            readEntries: { id in
+                switch self.readFundEntriesWithFingerprint(id: id, in: dir) {
+                case .loaded(let entries, let fingerprint):
+                    tsvFingerprints.withLock { $0[id] = fingerprint }
+                    return entries
+                case .changedDuringRead:
+                    sawConcurrentTSVChange.withLock { $0 = true }
+                    return nil
+                case .unavailable:
+                    return nil
+                }
+            }
+        )
+        try Task.checkCancellation()
+
+        if sawConcurrentTSVChange.withLock({ $0 }) {
+            return nil
+        }
+
+        guard isScanFenceValid(fence) else {
+            return nil
+        }
+
+        guard snapshot.pending.isEmpty, snapshot.unavailableIDs.isEmpty else {
+            throw Self.incompletePortfolio
+        }
+
+        let capturedConfigFingerprints = configFingerprints.withLock { $0 }
+        let capturedTSVFingerprints = tsvFingerprints.withLock { $0 }
+        var records: [BackedUpFundRecord] = []
+        records.reserveCapacity(snapshot.funds.count)
+        for fund in snapshot.funds {
+            guard let configFP = capturedConfigFingerprints[fund.id],
+                  let tsvFP = capturedTSVFingerprints[fund.id] else {
+                return nil
+            }
+            records.append(BackedUpFundRecord(
+                fund: fund,
+                configFingerprint: configFP,
+                tsvFingerprint: tsvFP
+            ))
+        }
+        return (records, fence)
     }
 
     private nonisolated func scanConsistentDirectoryForBackupAttempt() async throws -> (snapshot: FundDirectorySnapshot, fence: ScanFence)? {
