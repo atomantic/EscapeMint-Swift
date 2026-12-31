@@ -417,7 +417,7 @@ struct FundSummary {
             withUnsafeBytes(of: &value) { hasher.update(bufferPointer: $0) }
         }
         func feed(_ s: String) {
-            let fed = s.utf8.withContiguousStorageIfAvailable { buffer in
+            let fed: Void? = s.utf8.withContiguousStorageIfAvailable { buffer in
                 guard !buffer.isEmpty else { return }
                 hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
             }
