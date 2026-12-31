@@ -783,13 +783,6 @@ final class PortfolioImportCoordinator {
         )
     }
 
-    func importDirectory(from url: URL) {
-        guard beginImport() else { return }
-        Task {
-            await runDirectoryImport(from: url)
-        }
-    }
-
     /// Performs a folder-based fund import. Exposed internally for direct async testing.
     func performDirectoryImport(from url: URL) async {
         guard beginImport() else { return }

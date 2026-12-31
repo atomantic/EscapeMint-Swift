@@ -112,69 +112,117 @@ final class OnboardingAndImportTests: XCTestCase {
         XCTAssertFalse(ContentView.isLockScreenActive(isAuthEnabled: false, isUnlocked: false))
 
         // Locked at launch: welcome sheet must never present over LockScreenView.
-        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
-            isLocked: true,
-            hasHandledLaunchWelcome: false,
-            isLoadingTestData: false,
-            introCompleted: false,
-            showIntroOnLaunch: true
-        ))
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: true,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: true
+            ),
+            .deferUntilReady
+        )
 
         // Once unlocked on first run or with showIntroOnLaunch enabled, welcome presents once.
-        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: false,
-            isLoadingTestData: false,
-            introCompleted: false,
-            showIntroOnLaunch: false
-        ))
-        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: false,
-            isLoadingTestData: false,
-            introCompleted: true,
-            showIntroOnLaunch: true
-        ))
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .present
+        )
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: true,
+                showIntroOnLaunch: true
+            ),
+            .present
+        )
 
         // Already handled in this launch, or launched with -loadTestData, or completed without showIntroOnLaunch.
-        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: true,
-            isLoadingTestData: false,
-            introCompleted: false,
-            showIntroOnLaunch: true
-        ))
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: true,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: true
+            ),
+            .skip(markIntroCompleted: false)
+        )
         // If locking interrupted an open welcome sheet, unlocking in the same session reopens it.
-        XCTAssertTrue(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: true,
-            welcomeDismissedByLock: true,
-            isLoadingTestData: false,
-            introCompleted: false,
-            showIntroOnLaunch: false
-        ))
-        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
-            isLocked: true,
-            hasHandledLaunchWelcome: true,
-            welcomeDismissedByLock: true,
-            isLoadingTestData: false,
-            introCompleted: false,
-            showIntroOnLaunch: false
-        ))
-        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: false,
-            isLoadingTestData: true,
-            introCompleted: false,
-            showIntroOnLaunch: true
-        ))
-        XCTAssertFalse(ContentView.shouldAutoPresentWelcome(
-            isLocked: false,
-            hasHandledLaunchWelcome: false,
-            isLoadingTestData: false,
-            introCompleted: true,
-            showIntroOnLaunch: false
-        ))
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: true,
+                welcomeDismissedByLock: true,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .present
+        )
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: true,
+                hasHandledLaunchWelcome: true,
+                welcomeDismissedByLock: true,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: false
+            ),
+            .deferUntilReady
+        )
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: true,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: false,
+                showIntroOnLaunch: true
+            ),
+            .skip(markIntroCompleted: false)
+        )
+        XCTAssertEqual(
+            ContentView.launchWelcomeDecision(
+                isLocked: false,
+                hasHandledLaunchWelcome: false,
+                isLoadingTestData: false,
+                isConfigLoaded: true,
+                isLoaded: true,
+                hasExistingFunds: false,
+                introCompleted: true,
+                showIntroOnLaunch: false
+            ),
+            .skip(markIntroCompleted: false)
+        )
     }
 
     func testLaunchWelcomeDecisionWaitsForStoreLoadAndSkipsWhenFundsExist() {
@@ -892,7 +940,6 @@ final class OnboardingAndImportTests: XCTestCase {
         coordinator.pendingBackupFundCount = 3
         coordinator.confirmBackupImport(mode: .merge)
         await coordinator.performBackupImport(from: backupURL, mode: .merge)
-        coordinator.importDirectory(from: folderURL)
         await coordinator.performDirectoryImport(from: folderURL)
 
         await gate.open()
