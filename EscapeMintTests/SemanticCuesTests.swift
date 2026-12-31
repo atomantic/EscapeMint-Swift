@@ -182,4 +182,41 @@ final class SemanticCuesTests: XCTestCase {
         XCTAssertEqual(IntroStepState.current.accessibilityValue, "Current step")
         XCTAssertEqual(IntroStepState.upcoming.accessibilityValue, "Upcoming")
     }
+
+    // MARK: - LegendAreaSwatch Dynamic Type Wrapping
+
+    @MainActor
+    func testLegendAreaSwatchWrapsMultiWordLabelAtAccessibilitySizes() {
+        let narrowWidth: CGFloat = 100
+        let proposal = CGSize(width: narrowWidth, height: 400)
+
+        let shortSwatch = LegendAreaSwatch(color: .mint, label: "Buy", dash: [2, 2], hatch: .forwardSlash)
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let longSwatch = LegendAreaSwatch(
+            color: .mint,
+            label: "Buy zone (below target)",
+            dash: [2, 2],
+            hatch: .forwardSlash
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let shortSize = NSHostingController(rootView: shortSwatch).sizeThatFits(in: proposal)
+        let longSize = NSHostingController(rootView: longSwatch).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let shortSize = UIHostingController(rootView: shortSwatch).sizeThatFits(in: proposal)
+        let longSize = UIHostingController(rootView: longSwatch).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            longSize.width,
+            narrowWidth + 0.5,
+            "LegendAreaSwatch must stay within container width when wrapping at .accessibility5"
+        )
+        XCTAssertGreaterThan(
+            longSize.height,
+            shortSize.height,
+            "Long multi-word LegendAreaSwatch label should wrap onto multiple lines at .accessibility5"
+        )
+    }
 }

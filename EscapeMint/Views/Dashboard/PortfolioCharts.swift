@@ -1410,8 +1410,7 @@ struct LegendLine: View {
             .frame(width: 14, height: 8)
             .accessibilityHidden(true)
             Text(label).font(.caption2).foregroundStyle(.textSecondary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                .dynamicTypeLineLimit()
         }
         .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
     }

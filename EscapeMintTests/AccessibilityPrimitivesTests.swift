@@ -978,4 +978,113 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             "Long multi-paragraph help text should wrap vertically within compact width at .accessibility5"
         )
     }
+
+    // MARK: - DynamicTypeLineLimitModifier & AuditTrailEntriesListView Equality
+
+    func testDynamicTypeLineLimitResolvesLineLimitAcrossStandardAndAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
+                1
+            )
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 2, dynamicTypeSize: size),
+                2
+            )
+            XCTAssertEqual(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 0, dynamicTypeSize: size),
+                1,
+                "Non-positive standard limits should clamp to 1"
+            )
+        }
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
+                "Accessibility text sizes must remove single-line limits"
+            )
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 2, dynamicTypeSize: size),
+                "Accessibility text sizes must remove multi-line limits"
+            )
+        }
+    }
+
+    func testDynamicTypeLineLimitResolvesFixedSizeAcrossStandardAndAccessibilitySizes() {
+        let standardDefault = DynamicTypeLineLimitModifier.resolvedFixedSize(
+            dynamicTypeSize: .large,
+            fixedHorizontalAtStandardSize: false
+        )
+        XCTAssertFalse(standardDefault.horizontal)
+        XCTAssertFalse(standardDefault.vertical)
+
+        let standardBadge = DynamicTypeLineLimitModifier.resolvedFixedSize(
+            dynamicTypeSize: .large,
+            fixedHorizontalAtStandardSize: true
+        )
+        XCTAssertTrue(standardBadge.horizontal)
+        XCTAssertFalse(standardBadge.vertical)
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            let defaultFixed = DynamicTypeLineLimitModifier.resolvedFixedSize(
+                dynamicTypeSize: size,
+                fixedHorizontalAtStandardSize: false
+            )
+            XCTAssertFalse(defaultFixed.horizontal)
+            XCTAssertTrue(defaultFixed.vertical)
+
+            let badgeFixed = DynamicTypeLineLimitModifier.resolvedFixedSize(
+                dynamicTypeSize: size,
+                fixedHorizontalAtStandardSize: true
+            )
+            XCTAssertFalse(badgeFixed.horizontal, "Badges must release horizontal fixed sizing at accessibility sizes")
+            XCTAssertTrue(badgeFixed.vertical, "Badges must allow vertical expansion at accessibility sizes")
+        }
+    }
+
+    func testAuditTrailEntriesListViewEqualityIncludesIsAccessibilitySize() {
+        let key = AuditTrailView.FilterKey(
+            revision: 1,
+            platform: nil,
+            action: nil,
+            ticker: "",
+            dateFrom: nil,
+            dateTo: nil,
+            sortColumn: .date,
+            sortDirection: .descending
+        )
+        let entry = AuditEntry(
+            id: "audit-1",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "coinbase",
+            fundId: "coinbase-btc",
+            value: 10_500,
+            action: .BUY,
+            amount: 250,
+            dividend: nil,
+            expense: nil,
+            notes: "Rebalanced after dip"
+        )
+
+        let standardA = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: false)
+        let standardB = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: false)
+        let accessibility = AuditTrailEntriesListView(completedKey: key, entries: [entry], isAccessibilitySize: true)
+
+        XCTAssertEqual(standardA, standardB)
+        XCTAssertNotEqual(
+            standardA,
+            accessibility,
+            "Changing Dynamic Type accessibility state must invalidate AuditTrailEntriesListView.equatable() cache"
+        )
+    }
 }

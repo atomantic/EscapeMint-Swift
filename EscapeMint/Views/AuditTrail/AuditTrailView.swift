@@ -1048,7 +1048,8 @@ struct AuditTrailView: View {
                         } else {
                             AuditTrailEntriesListView(
                                 completedKey: reportState.completedKey,
-                                entries: report.entries
+                                entries: report.entries,
+                                isAccessibilitySize: typeSize.isAccessibilitySize
                             )
                             .equatable()
                         }
@@ -1883,10 +1884,22 @@ struct AuditTrailEntriesTableView: View, Equatable {
 struct AuditTrailEntriesListView: View, Equatable {
     let completedKey: AuditTrailView.FilterKey?
     let entries: [AuditEntry]
+    let isAccessibilitySize: Bool
+
+    init(
+        completedKey: AuditTrailView.FilterKey?,
+        entries: [AuditEntry],
+        isAccessibilitySize: Bool = false
+    ) {
+        self.completedKey = completedKey
+        self.entries = entries
+        self.isAccessibilitySize = isAccessibilitySize
+    }
 
     nonisolated static func == (lhs: AuditTrailEntriesListView, rhs: AuditTrailEntriesListView) -> Bool {
         lhs.completedKey == rhs.completedKey
             && lhs.entries.count == rhs.entries.count
+            && lhs.isAccessibilitySize == rhs.isAccessibilitySize
     }
 
     var body: some View {
@@ -1903,44 +1916,72 @@ struct AuditTrailEntriesListView: View, Equatable {
                         || entry.expense != nil
                         || effectiveFee != nil
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack {
+                        AdaptiveStack(
+                            horizontalAlignment: .leading,
+                            verticalAlignment: .center,
+                            horizontalSpacing: 6,
+                            verticalSpacing: 2
+                        ) {
                             Text(entry.ticker.uppercased())
                                 .font(.callout).fontWeight(.semibold).foregroundStyle(.mint)
+                                .dynamicTypeLineLimit()
                             Text(entry.platform.capitalized)
                                 .font(.caption).foregroundStyle(.textSecondary)
-                            Spacer()
+                                .dynamicTypeLineLimit()
+                            if !isAccessibilitySize {
+                                Spacer(minLength: 4)
+                            }
                             Text(entry.date)
                                 .font(.caption).foregroundStyle(.textMuted)
+                                .dynamicTypeLineLimit()
                         }
-                        HStack(spacing: 8) {
-                            Text(resolvedAction.rawValue)
-                                .font(.caption).fontWeight(.medium)
-                                .foregroundStyle(Color.forAction(resolvedAction))
-                            Spacer(minLength: 8)
-                            Text("Value \(formatCurrency(entry.value))")
-                                .font(.caption).foregroundStyle(.textPrimary)
+                        if isAccessibilitySize {
+                            FlowLayout(spacing: 8, lineSpacing: 4, alignment: .leading) {
+                                Text(resolvedAction.rawValue)
+                                    .font(.caption).fontWeight(.medium)
+                                    .foregroundStyle(Color.forAction(resolvedAction))
+                                    .dynamicTypeLineLimit()
+                                Text("Value \(formatCurrency(entry.value))")
+                                    .font(.caption).foregroundStyle(.textPrimary)
+                                    .dynamicTypeLineLimit()
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(spacing: 8) {
+                                Text(resolvedAction.rawValue)
+                                    .font(.caption).fontWeight(.medium)
+                                    .foregroundStyle(Color.forAction(resolvedAction))
+                                Spacer(minLength: 8)
+                                Text("Value \(formatCurrency(entry.value))")
+                                    .font(.caption).foregroundStyle(.textPrimary)
+                            }
                         }
                         if hasOptionalMonetaryFields {
                             FlowLayout(spacing: 10, lineSpacing: 4, alignment: .leading) {
                                 if let amt = entry.amount {
                                     Text("Amount \(formatCurrency(amt))")
                                         .font(.caption).foregroundStyle(.textSecondary)
+                                        .dynamicTypeLineLimit()
                                 }
                                 if let div = positiveDividend {
                                     Text("+\(formatCurrency(div))")
                                         .font(.caption).foregroundStyle(.mint)
+                                        .dynamicTypeLineLimit()
                                 }
                                 if let interest = effectiveInterest {
                                     Text("Int \(formatCurrency(interest))")
                                         .font(.caption).foregroundStyle(interest < 0 ? .destructiveText : .mint)
+                                        .dynamicTypeLineLimit()
                                 }
                                 if let exp = entry.expense {
                                     Text("Exp \(formatCurrency(exp))")
                                         .font(.caption).foregroundStyle(.destructiveText)
+                                        .dynamicTypeLineLimit()
                                 }
                                 if let fee = effectiveFee {
                                     Text("Fee \(formatCurrency(fee))")
                                         .font(.caption).foregroundStyle(.destructiveText)
+                                        .dynamicTypeLineLimit()
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1949,7 +1990,7 @@ struct AuditTrailEntriesListView: View, Equatable {
                             Text(notes)
                                 .font(.caption)
                                 .foregroundStyle(.textMuted)
-                                .lineLimit(2)
+                                .dynamicTypeLineLimit(standardLimit: 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }

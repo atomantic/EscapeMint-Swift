@@ -338,3 +338,55 @@ extension View {
         modifier(DisabledReasonHintModifier(reason: reason, isDisabled: isDisabled))
     }
 }
+
+// MARK: - Dynamic Type Line Limit (WCAG 2.2 SC 1.4.4: G179, SC 1.4.10)
+
+/// Keeps a compact line limit at standard Dynamic Type sizes while removing
+/// line limits and allowing vertical expansion at accessibility text sizes.
+struct DynamicTypeLineLimitModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let standardLimit: Int
+    let fixedHorizontalAtStandardSize: Bool
+
+    nonisolated static func resolvedLineLimit(
+        standardLimit: Int,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Int? {
+        dynamicTypeSize.isAccessibilitySize ? nil : max(1, standardLimit)
+    }
+
+    nonisolated static func resolvedFixedSize(
+        dynamicTypeSize: DynamicTypeSize,
+        fixedHorizontalAtStandardSize: Bool = false
+    ) -> (horizontal: Bool, vertical: Bool) {
+        if dynamicTypeSize.isAccessibilitySize {
+            return (horizontal: false, vertical: true)
+        }
+        return (horizontal: fixedHorizontalAtStandardSize, vertical: false)
+    }
+
+    func body(content: Content) -> some View {
+        let fixed = Self.resolvedFixedSize(
+            dynamicTypeSize: dynamicTypeSize,
+            fixedHorizontalAtStandardSize: fixedHorizontalAtStandardSize
+        )
+        content
+            .lineLimit(Self.resolvedLineLimit(standardLimit: standardLimit, dynamicTypeSize: dynamicTypeSize))
+            .fixedSize(horizontal: fixed.horizontal, vertical: fixed.vertical)
+    }
+}
+
+extension View {
+    /// Applies `standardLimit` at standard Dynamic Type sizes and removes the line
+    /// limit with vertical expansion when an accessibility text size is active.
+    func dynamicTypeLineLimit(
+        standardLimit: Int = 1,
+        fixedHorizontalAtStandardSize: Bool = false
+    ) -> some View {
+        modifier(DynamicTypeLineLimitModifier(
+            standardLimit: standardLimit,
+            fixedHorizontalAtStandardSize: fixedHorizontalAtStandardSize
+        ))
+    }
+}
