@@ -272,6 +272,7 @@ protocol FundStoreProtocol: Sendable {
     func takeSyncConflicts() async -> [SyncConflictRecord]
 
     nonisolated func readAllFundConfigs() throws -> FundConfigListing
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing
     /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
     /// readable header-only file. Callers must never treat `nil` as an empty fund (#157).
     nonisolated func readFundEntries(id: String) -> [FundEntry]?
@@ -407,6 +408,12 @@ extension FundStoreProtocol {
             }
         }
         return result
+    }
+
+    /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
+    /// `FundStore` overrides this to overlap config reads across bounded parallel workers.
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing {
+        try readAllFundConfigs()
     }
 
     /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
@@ -948,6 +955,14 @@ actor FundStore {
 
     func setOnReplaceAllStaging(_ hook: (@Sendable () async -> Void)?) {
         replaceAllStagingHookLock.withLock { $0 = hook }
+    }
+
+    /// Test-only pause after the replacement commits but before its receipt is delivered,
+    /// allowing deterministic reproduction of concurrent writes during off-actor cleanup.
+    private nonisolated let replaceAllReceiptHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnReplaceAllReceipt(_ hook: (@Sendable () async -> Void)?) {
+        replaceAllReceiptHookLock.withLock { $0 = hook }
     }
 
     /// Snapshot of actor-side mutation generations captured before off-actor direct-import
@@ -2132,9 +2147,7 @@ actor FundStore {
     nonisolated func readFundDirectory() async throws -> FundDirectorySnapshot {
         await resolveStorageLocation()
         let dir = fundsDirectory
-        let listing = try await Task.detached(priority: .userInitiated) {
-            try self.readAllFundConfigs(in: dir)
-        }.value
+        let listing = try await readAllFundConfigsAsync(in: dir)
         return await Self.scanDirectory(
             listing,
             maxConcurrency: Self.maxConcurrentDirectoryReads,
@@ -2212,14 +2225,84 @@ actor FundStore {
         try readAllFundConfigs(in: fundsDirectory)
     }
 
+    /// Read only JSON configs (no TSV entries) concurrently with bounded parallelism off the
+    /// actor executor, reusing one `JSONDecoder` per worker task.
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing {
+        try await readAllFundConfigsAsync(in: fundsDirectory)
+    }
+
+    nonisolated func readAllFundConfigsAsync(
+        in dir: URL,
+        maxConcurrency: Int = FundStore.maxConcurrentDirectoryReads,
+        priority: TaskPriority = .userInitiated,
+        readConfig: (@Sendable (URL, JSONDecoder) -> FundData?)? = nil
+    ) async throws -> FundConfigListing {
+        try Task.checkCancellation()
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        try Task.checkCancellation()
+
+        var jsonFiles: [URL] = []
+        var ids = Set<String>()
+        for file in files {
+            guard let url = Self.fundFileURL(for: file) else { continue }
+            ids.insert(url.deletingPathExtension().lastPathComponent)
+            if file.pathExtension == "json" {
+                jsonFiles.append(file)
+            }
+        }
+        guard !jsonFiles.isEmpty else {
+            return FundConfigListing(configs: [], unavailableIDs: ids)
+        }
+
+        let orderedJSONFiles = jsonFiles
+        let workerCount = max(1, min(maxConcurrency, orderedJSONFiles.count))
+        let configReader: @Sendable (URL, JSONDecoder) -> FundData? = readConfig ?? { jsonURL, decoder in
+            self.readFundConfig(jsonURL: jsonURL, decoder: decoder)
+        }
+        let nextIndex = OSAllocatedUnfairLock(initialState: 0)
+        let ordered: [FundData?] = await withTaskGroup(of: [(Int, FundData)].self) { group in
+            for _ in 0..<workerCount {
+                group.addTask(priority: priority) {
+                    let decoder = JSONDecoder()
+                    var workerResults: [(Int, FundData)] = []
+                    while !Task.isCancelled {
+                        let index = nextIndex.withLock { current -> Int in
+                            let value = current
+                            current += 1
+                            return value
+                        }
+                        guard index < orderedJSONFiles.count else { break }
+                        if let config = configReader(orderedJSONFiles[index], decoder) {
+                            workerResults.append((index, config))
+                        }
+                    }
+                    return workerResults
+                }
+            }
+
+            var results: [FundData?] = Array(repeating: nil, count: orderedJSONFiles.count)
+            for await workerResults in group {
+                for (index, config) in workerResults {
+                    results[index] = config
+                }
+            }
+            return results
+        }
+        try Task.checkCancellation()
+
+        let configs = ordered.compactMap { $0 }
+        return FundConfigListing(configs: configs, unavailableIDs: ids.subtracting(configs.map(\.id)))
+    }
+
     private nonisolated func readAllFundConfigs(in dir: URL) throws -> FundConfigListing {
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let decoder = JSONDecoder()
         var configs: [FundData] = []
         var ids = Set<String>()
         for file in files {
             guard let url = Self.fundFileURL(for: file) else { continue }
             ids.insert(url.deletingPathExtension().lastPathComponent)
-            if file.pathExtension == "json", let config = readFundConfig(jsonURL: file) {
+            if file.pathExtension == "json", let config = readFundConfig(jsonURL: file, decoder: decoder) {
                 configs.append(config)
             }
         }
@@ -2300,8 +2383,8 @@ actor FundStore {
     }
 
     /// Shared JSON config reader — used by both readAllFundConfigs and readFund
-    private nonisolated func readFundConfig(jsonURL: URL) -> FundData? {
-        guard var config = decodeJSONFile(jsonURL, as: FundConfig.self),
+    nonisolated func readFundConfig(jsonURL: URL, decoder: JSONDecoder = JSONDecoder()) -> FundData? {
+        guard var config = decodeJSONFile(jsonURL, as: FundConfig.self, decoder: decoder),
               let platform = config.platform, let ticker = config.ticker else { return nil }
         let filenameID = jsonURL.deletingPathExtension().lastPathComponent
         guard Self.isSafeFundID(filenameID) else { return nil }
@@ -3051,10 +3134,8 @@ actor FundStore {
         await resolveStorageLocation()
         while true {
             let dir = fundsDirectory
-            let count = await Task.detached(priority: .utility) {
-                guard let listing = try? self.readAllFundConfigs(in: dir) else { return 0 }
-                return listing.configs.filter { isTestPlatform($0.platform) }.count
-            }.value
+            let listing = try? await readAllFundConfigsAsync(in: dir, priority: .utility)
+            let count = listing?.configs.filter { isTestPlatform($0.platform) }.count ?? 0
             if let hook = statsScanSuspendHookLock.withLock({ $0 }) {
                 await hook()
             }
@@ -3472,14 +3553,19 @@ actor FundStore {
             )
             let configData = try JSONEncoder.pretty.encode(config)
             let tsvData = Data(buildTSV(fund.entries).utf8)
-            var memoryConfig = config
+            // Hydrate the exact serialized representation: TSV rounds monetary values
+            // and normalizes entries, so raw backup entries can differ from disk.
+            guard let persistedEntries = readableTSV(String(decoding: tsvData, as: UTF8.self)) else {
+                throw Self.incompletePortfolio
+            }
+            var memoryConfig = try JSONDecoder().decode(FundConfig.self, from: configData)
             memoryConfig.platform = nil
             memoryConfig.ticker = nil
             let fundData = FundData(
                 platform: fund.platform,
                 ticker: fund.ticker,
                 config: memoryConfig,
-                entries: sortedChronologically(fund.entries)
+                entries: persistedEntries
             )
             staged.append(StagedBackupFund(id: fund.id, configData: configData, tsvData: tsvData, fundData: fundData))
         }
@@ -3588,7 +3674,7 @@ actor FundStore {
     }
 
     private enum ReplaceAllCommitOutcome: Sendable {
-        case committed(rollbackDirectories: [URL], result: PortfolioImportResult)
+        case committed(rollbackDirectories: [URL], result: PortfolioImportResult, generation: UInt64)
         case rootChanged
     }
 
@@ -3600,20 +3686,20 @@ actor FundStore {
     }
 
     nonisolated func replaceAllFundsWithResult(from prepared: PreparedBackupImport) async throws -> PortfolioImportResult {
-        try await replaceAllFundsOffActor(from: prepared, directImportFence: nil)
+        try Task.checkCancellation()
+        let fence = await captureDirectImportFenceSnapshot()
+        return try await replaceAllFundsOffActor(from: prepared, directImportFence: fence)
     }
 
-    /// Phase 1 (on-actor): resolve storage roots, validate fund IDs and optional direct-import
+    /// Phase 1 (on-actor): resolve storage roots, validate fund IDs and mandatory import
     /// fence, and capture a root-fenced plan for off-actor staging.
     private func prepareReplaceAllStagingPlan(
         for prepared: PreparedBackupImport,
-        directImportFence: DirectImportFenceSnapshot?
+        directImportFence: DirectImportFenceSnapshot
     ) throws -> ReplaceAllStagingPlan {
         try Task.checkCancellation()
         resolveStorageLocation()
-        if let directImportFence {
-            try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
-        }
+        try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
         let staged = prepared.funds
         guard !staged.isEmpty else {
             if prepared.sourceKind == .folder {
@@ -3727,13 +3813,11 @@ actor FundStore {
         _ prepared: PreparedBackupImport,
         plan: ReplaceAllStagingPlan,
         stagedSyncReady: Bool,
-        directImportFence: DirectImportFenceSnapshot?
+        directImportFence: DirectImportFenceSnapshot
     ) throws -> ReplaceAllCommitOutcome {
         try Task.checkCancellation()
         resolveStorageLocation()
-        if let directImportFence {
-            try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
-        }
+        try validateDirectImportFence(directImportFence, for: prepared, replacingAll: true)
         guard fundsDirectory == plan.fundsDirectory,
               isICloud == plan.isICloud,
               deletionDirectories() == plan.deletionDirectories else {
@@ -3801,72 +3885,81 @@ actor FundStore {
             committedFundIDs: committedIDs,
             committedFunds: hydrated.count == staged.count ? hydrated : nil
         )
-        return .committed(rollbackDirectories: rollbackDirectories, result: result)
+        return .committed(rollbackDirectories: rollbackDirectories, result: result, generation: portfolioMutationGeneration)
     }
 
     private nonisolated func replaceAllFundsOffActor(
         from prepared: PreparedBackupImport,
-        directImportFence: DirectImportFenceSnapshot?
+        directImportFence: DirectImportFenceSnapshot
     ) async throws -> PortfolioImportResult {
-        let maxAttempts = directImportFence == nil ? 3 : 1
-        for attempt in 0..<maxAttempts {
+        try Task.checkCancellation()
+        let plan = try await prepareReplaceAllStagingPlan(
+            for: prepared,
+            directImportFence: directImportFence
+        )
+        var stagingDirectories = plan.replacements.map(\.staging)
+        if let syncPlan = plan.syncPlan {
+            stagingDirectories.append(syncPlan.stagingSynced)
+        }
+
+        let outcome: ReplaceAllCommitOutcome
+        do {
+            // Phase 2: write private staging directories and optional `.synced-funds` off-actor.
+            for replacement in plan.replacements {
+                try await Self.writeStagedFundsOffActor(prepared.funds, to: replacement.staging)
+            }
+            let stagedSyncReady: Bool
+            if let syncPlan = plan.syncPlan {
+                stagedSyncReady = await Self.stageSyncedCopiesOffActor(prepared.funds, syncPlan: syncPlan)
+            } else {
+                stagedSyncReady = false
+            }
+            if let hook = replaceAllStagingHookLock.withLock({ $0 }) {
+                await hook()
+            }
             try Task.checkCancellation()
-            let plan = try await prepareReplaceAllStagingPlan(
-                for: prepared,
+
+            // Phase 3: brief actor commit with fence validation and atomic directory swaps.
+            outcome = try await commitStagedReplaceAll(
+                prepared,
+                plan: plan,
+                stagedSyncReady: stagedSyncReady,
                 directImportFence: directImportFence
             )
-            var stagingDirectories = plan.replacements.map(\.staging)
-            if let syncPlan = plan.syncPlan {
-                stagingDirectories.append(syncPlan.stagingSynced)
-            }
-
-            let outcome: ReplaceAllCommitOutcome
-            do {
-                // Phase 2: write private staging directories and optional `.synced-funds` off-actor.
-                for replacement in plan.replacements {
-                    try await Self.writeStagedFundsOffActor(prepared.funds, to: replacement.staging)
-                }
-                let stagedSyncReady: Bool
-                if let syncPlan = plan.syncPlan {
-                    stagedSyncReady = await Self.stageSyncedCopiesOffActor(prepared.funds, syncPlan: syncPlan)
-                } else {
-                    stagedSyncReady = false
-                }
-                if let hook = replaceAllStagingHookLock.withLock({ $0 }) {
-                    await hook()
-                }
-                try Task.checkCancellation()
-
-                // Phase 3: brief actor commit with fence validation and atomic directory swaps.
-                outcome = try await commitStagedReplaceAll(
-                    prepared,
-                    plan: plan,
-                    stagedSyncReady: stagedSyncReady,
-                    directImportFence: directImportFence
-                )
-            } catch {
-                Self.removeStagingDirectoriesOffActor(stagingDirectories)
-                throw error
-            }
-
+        } catch {
             Self.removeStagingDirectoriesOffActor(stagingDirectories)
-            switch outcome {
-            case .committed(let rollbackDirectories, let result):
-                // Phase 4: delete obsolete rollback directories off the FundStore actor.
-                if !rollbackDirectories.isEmpty {
-                    await Task.detached(priority: .utility) {
-                        Self.removeRollbackDirectoriesOffActor(rollbackDirectories)
-                    }.value
-                }
-                return result
-            case .rootChanged:
-                if attempt + 1 < maxAttempts {
-                    continue
-                }
-                throw Self.directImportConflictError(replacingAll: true)
-            }
+            throw error
         }
-        throw Self.directImportConflictError(replacingAll: true)
+
+        Self.removeStagingDirectoriesOffActor(stagingDirectories)
+        switch outcome {
+        case .committed(let rollbackDirectories, let result, let generation):
+            // Phase 4: delete obsolete rollback directories off the FundStore actor.
+            if !rollbackDirectories.isEmpty {
+                await Task.detached(priority: .utility) {
+                    Self.removeRollbackDirectoriesOffActor(rollbackDirectories)
+                }.value
+            }
+            if let hook = replaceAllReceiptHookLock.withLock({ $0 }) {
+                await hook()
+            }
+            // Cleanup is deliberately off-actor. A subsequent disk mutation may have
+            // committed during that await, so only expose a hydratable result while
+            // the committed portfolio is still current; the successful import receipt
+            // itself remains valid even after newer writes.
+            let current = await captureDirectImportFenceSnapshot()
+            guard current.portfolioGeneration == generation,
+                  current.storageDirectory == plan.fundsDirectory else {
+                return PortfolioImportResult(
+                    importedCount: result.importedCount,
+                    skippedFunds: result.skippedFunds,
+                    committedFundIDs: result.committedFundIDs
+                )
+            }
+            return result
+        case .rootChanged:
+            throw Self.directImportConflictError(replacingAll: true)
+        }
     }
 
     nonisolated func replaceAllFundsFromBackupJSON(_ jsonURL: URL) async throws -> Int {
@@ -3914,15 +4007,7 @@ actor FundStore {
             let dir = fence.fundsDirectory
             let listing: FundConfigListing
             do {
-                let listTask = Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    return try self.readAllFundConfigs(in: dir)
-                }
-                listing = try await withTaskCancellationHandler {
-                    try await listTask.value
-                } onCancel: {
-                    listTask.cancel()
-                }
+                listing = try await readAllFundConfigsAsync(in: dir)
             } catch {
                 try Task.checkCancellation()
                 if !isScanFenceValid(fence) {

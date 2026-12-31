@@ -4,9 +4,13 @@ import os
 /// Read and JSON-decode a file at `url`, returning `nil` if the file is missing,
 /// unreadable, or fails to decode as `T`. Collapses the repeated
 /// `try? Data(contentsOf:)` + `try? JSONDecoder().decode(...)` guard pattern.
-func decodeJSONFile<T: Decodable>(_ url: URL, as type: T.Type = T.self) -> T? {
+func decodeJSONFile<T: Decodable>(
+    _ url: URL,
+    as type: T.Type = T.self,
+    decoder: JSONDecoder = JSONDecoder()
+) -> T? {
     guard let data = try? Data(contentsOf: url),
-          let decoded = try? JSONDecoder().decode(T.self, from: data) else {
+          let decoded = try? decoder.decode(T.self, from: data) else {
         return nil
     }
     return decoded
@@ -228,6 +232,43 @@ func flexibleGregorianDayOrdinal(_ dateStr: String) -> Int? {
 /// pattern used across views, charts, and the backtest range pickers.
 func parseISODate(_ dateStr: String, fallback: Date = Date()) -> Date {
     parseISODateOptional(dateStr) ?? fallback
+}
+
+/// Find the earliest valid ISO date in `dateStrings` in a single pass without
+/// allocating intermediate arrays. Tracks canonical `yyyy-MM-dd` strings lexicographically
+/// via `parseISODateComponents` and falls back to `parseISODateOptional` only for
+/// non-canonical strings, returning `nil` when no valid date is present.
+func earliestISODate<S: Sequence>(in dateStrings: S) -> Date? where S.Element == String {
+    var earliestCanonical: String?
+    var earliestNonCanonical: Date?
+
+    for dateStr in dateStrings {
+        if parseISODateComponents(dateStr) != nil {
+            if let current = earliestCanonical {
+                if dateStr < current {
+                    earliestCanonical = dateStr
+                }
+            } else {
+                earliestCanonical = dateStr
+            }
+        } else if let parsed = parseISODateOptional(dateStr) {
+            if let current = earliestNonCanonical {
+                if parsed < current {
+                    earliestNonCanonical = parsed
+                }
+            } else {
+                earliestNonCanonical = parsed
+            }
+        }
+    }
+
+    if let earliestCanonical, let canonicalDate = parseISODateOptional(earliestCanonical) {
+        if let earliestNonCanonical {
+            return min(canonicalDate, earliestNonCanonical)
+        }
+        return canonicalDate
+    }
+    return earliestNonCanonical
 }
 
 /// Format a Double with up to `maxDecimals` fractional digits, stripping trailing

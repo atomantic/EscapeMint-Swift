@@ -27,16 +27,47 @@ func computeSummariesFromPortfolio(
     }
 }
 
+/// Single-pass entry date bounds and latest entry metadata for a fund.
+struct FundEntryMetadata: Sendable, Equatable {
+    let earliestDate: String?
+    let latestDate: String?
+    let latestEntry: FundEntry?
+}
+
+/// Compute the earliest entry date, latest entry date, and latest entry (with
+/// same-date ties resolved to the last-appended entry, matching `Array.latestByDate`)
+/// for a single fund in one O(E) pass.
+func computeFundEntryMetadata(_ fund: FundData) -> FundEntryMetadata {
+    var earliest: String?
+    var latestEntry: FundEntry?
+    for entry in fund.entries {
+        if let currentEarliest = earliest {
+            if entry.date < currentEarliest {
+                earliest = entry.date
+            }
+        } else {
+            earliest = entry.date
+        }
+        if let best = latestEntry {
+            if entry.date >= best.date {
+                latestEntry = entry
+            }
+        } else {
+            latestEntry = entry
+        }
+    }
+    return FundEntryMetadata(
+        earliestDate: earliest,
+        latestDate: latestEntry?.date,
+        latestEntry: latestEntry
+    )
+}
+
 /// Compute the earliest and latest entry dates for a single fund in O(E) time.
 /// Returns `(nil, nil)` for funds with no entries.
 func computeFundDateBounds(_ fund: FundData) -> (earliest: String?, latest: String?) {
-    var earliest: String?
-    var latest: String?
-    for entry in fund.entries {
-        if earliest == nil || entry.date < earliest! { earliest = entry.date }
-        if latest == nil || entry.date > latest! { latest = entry.date }
-    }
-    return (earliest, latest)
+    let metadata = computeFundEntryMetadata(fund)
+    return (metadata.earliestDate, metadata.latestDate)
 }
 
 func computePortfolioMetrics(_ funds: [FundData], asOfDate: String? = nil) -> PortfolioMetrics {
@@ -52,17 +83,39 @@ func computePortfolioMetrics(_ funds: [FundData], asOfDate: String? = nil) -> Po
 func computePortfolioAggregate(
     _ funds: [FundData],
     perFundMetrics: [(FundMetrics, FundState)],
-    perFundDateBounds: [(earliest: String?, latest: String?)]? = nil
+    perFundDateBounds: [(earliest: String?, latest: String?)]? = nil,
+    latestEntryByFundId: [String: FundEntry]? = nil
 ) -> PortfolioMetrics {
     var computed = perFundMetrics
 
-    // Resolve cash from platform cash funds for manage_cash=false funds
-    let fundById = Dictionary(uniqueKeysWithValues: funds.map { ($0.id, $0) })
-    for i in funds.indices {
-        let fund = funds[i]
-        if fund.config.manage_cash == false {
-            let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
-            computed[i].1.cashAvailableUsd = platformCashBalance(fundById[cashFundId])
+    // Resolve cash from platform cash funds for manage_cash=false funds.
+    // When callers supply `latestEntryByFundId`, resolve each balance in O(1).
+    // Otherwise memoize `platformCashBalance` per `cashFundId` so each cash fund
+    // is scanned at most once across all dependent trading funds.
+    if let latestEntryByFundId {
+        for i in funds.indices {
+            let fund = funds[i]
+            if fund.config.manage_cash == false {
+                let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
+                computed[i].1.cashAvailableUsd = latestEntryByFundId[cashFundId]?.cashFundBalance ?? 0
+            }
+        }
+    } else {
+        let fundById = Dictionary(uniqueKeysWithValues: funds.map { ($0.id, $0) })
+        var cashBalanceByFundId: [String: Double] = [:]
+        for i in funds.indices {
+            let fund = funds[i]
+            if fund.config.manage_cash == false {
+                let cashFundId = resolveCashFundId(config: fund.config, platform: fund.platform)
+                let balance: Double
+                if let cached = cashBalanceByFundId[cashFundId] {
+                    balance = cached
+                } else {
+                    balance = platformCashBalance(fundById[cashFundId])
+                    cashBalanceByFundId[cashFundId] = balance
+                }
+                computed[i].1.cashAvailableUsd = balance
+            }
         }
     }
 

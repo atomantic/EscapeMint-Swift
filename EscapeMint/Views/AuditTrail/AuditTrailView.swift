@@ -1,4 +1,3 @@
-import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -110,7 +109,10 @@ struct AuditTrailView: View {
     @State private var recomputeNonce: Int = 0
     @State private var filterAnnouncementText: String? = nil
     @State private var filterAnnouncementToken: Int = 0
-    @State private var csvExportCoordinator = AuditCSVExportCoordinator()
+    @State private var csvExportCoordinator = FileExportCoordinator(
+        savePanelTitle: "Export Audit Trail",
+        allowedContentTypes: [.commaSeparatedText]
+    )
     @State private var activeBanner: BannerMessage? = nil
     @State private var auth = AuthManager.shared
 
@@ -644,50 +646,8 @@ struct AuditTrailView: View {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Date {
-        var earliestCanonical: String?
-        var earliestNonCanonical: Date?
-
-        for entry in entries {
-            if parseISODateComponents(entry.date) != nil {
-                if let current = earliestCanonical {
-                    if entry.date < current {
-                        earliestCanonical = entry.date
-                    }
-                } else {
-                    earliestCanonical = entry.date
-                }
-            } else {
-                let parsed = parseISODate(entry.date, fallback: .distantFuture)
-                if parsed != .distantFuture {
-                    if let current = earliestNonCanonical {
-                        if parsed < current {
-                            earliestNonCanonical = parsed
-                        }
-                    } else {
-                        earliestNonCanonical = parsed
-                    }
-                }
-            }
-        }
-
-        let earliest: Date?
-        if let earliestCanonical {
-            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
-            if canonicalDate != .distantFuture {
-                if let earliestNonCanonical {
-                    earliest = min(canonicalDate, earliestNonCanonical)
-                } else {
-                    earliest = canonicalDate
-                }
-            } else {
-                earliest = earliestNonCanonical
-            }
-        } else {
-            earliest = earliestNonCanonical
-        }
-
-        return defaultFromDate(
-            earliestEntryDate: earliest,
+        defaultFromDate(
+            earliestEntryDate: earliestISODate(in: entries.lazy.map(\.date)),
             dateTo: dateTo,
             referenceDate: referenceDate,
             calendar: calendar
@@ -943,10 +903,6 @@ struct AuditTrailView: View {
         }
         try data.write(to: url, options: .atomic)
         return url
-    }
-
-    nonisolated static func writeCSVAtomically(from sourceURL: URL, to destinationURL: URL) throws {
-        try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
     }
 
     var body: some View {
@@ -1553,28 +1509,30 @@ struct AuditTrailView: View {
     }
 
     #if os(iOS)
-    private var shareSheetBinding: Binding<AuditCSVShareItem?> {
+    private var shareSheetBinding: Binding<ExportShareItem?> {
         Binding(
             get: { csvExportCoordinator.activeShareItem },
             set: { newValue in
                 if newValue == nil {
-                    csvExportCoordinator.clearActiveShareItem()
+                    csvExportCoordinator.dismissActiveSharePresentation()
                 }
             }
         )
     }
 
     private func handleShareExportCompletion(
-        for item: AuditCSVShareItem,
+        for item: ExportShareItem,
         completed: Bool,
         error: Error?
     ) {
-        guard csvExportCoordinator.shouldAcceptExport(generation: item.generation) else { return }
-        if let error, !SettingsView.isUserCancellation(error) {
-            let message = "CSV export failed. \(error.localizedDescription)"
-            presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
-        } else if completed {
+        switch csvExportCoordinator.completeShare(for: item, completed: completed, error: error) {
+        case .saved:
             presentBanner("Audit trail exported", severity: .success)
+        case .failed(let errorDescription):
+            let message = "CSV export failed. \(errorDescription)"
+            presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
+        case .cancelled, .ignored:
+            break
         }
     }
     #endif
@@ -1585,24 +1543,35 @@ struct AuditTrailView: View {
               !csvExportCoordinator.isExporting,
               !isAppLocked else { return }
         let suggestedFilename = Self.defaultCSVFilename()
+        let produceTemporaryCSV: @Sendable () async throws -> URL = {
+            try Task.checkCancellation()
+            let writeTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try AuditTrailView.writeTemporaryCSV(for: entries, filename: suggestedFilename)
+            }
+            return try await withTaskCancellationHandler {
+                try await writeTask.value
+            } onCancel: {
+                writeTask.cancel()
+            }
+        }
         Task {
             do {
                 #if os(macOS)
-                let outcome = try await csvExportCoordinator.exportCSV(
-                    entries: entries,
-                    suggestedFilename: suggestedFilename
+                let outcome = try await csvExportCoordinator.exportFile(
+                    suggestedFilename: suggestedFilename,
+                    produceTemporaryFile: produceTemporaryCSV
                 )
                 if case .saved = outcome, !isAppLocked {
                     presentBanner("Audit trail exported", severity: .success)
                 }
                 #else
-                _ = try await csvExportCoordinator.prepareShareCSV(
-                    entries: entries,
-                    suggestedFilename: suggestedFilename
+                _ = try await csvExportCoordinator.prepareShare(
+                    produceTemporaryFile: produceTemporaryCSV
                 )
                 #endif
             } catch {
-                guard !isAppLocked, !(error is CancellationError) else { return }
+                guard !isAppLocked, !FileExportCoordinator.isUserCancellation(error) else { return }
                 let message = "CSV export failed. \(error.localizedDescription)"
                 presentBanner(message, severity: .error, copyText: message, copyLabel: "Copy Error")
             }
@@ -2004,131 +1973,6 @@ struct AuditTrailEntriesListView: View, Equatable {
                 }
             }
         }
-    }
-}
-
-typealias AuditCSVShareItem = ExportShareItem
-
-/// Lock-aware coordinator for Audit Trail CSV export across macOS (`NSSavePanel`)
-/// and iOS (`ShareSheetView`). Delegates state, lock gating, generation invalidation,
-/// save-panel presentation, and deterministic temporary file cleanup to `FileExportCoordinator`.
-@MainActor
-@Observable
-final class AuditCSVExportCoordinator {
-    struct Operations: Sendable {
-        var writeTemporaryCSV: @Sendable ([AuditEntry], String) async throws -> URL
-        var writeCSVAtomically: @Sendable (URL, URL) async throws -> Void
-        var removeTemporaryFile: @Sendable (URL) -> Void
-
-        static func makeLive(
-            writeTemporaryCSV: @escaping @Sendable ([AuditEntry], String) async throws -> URL = { entries, filename in
-                try Task.checkCancellation()
-                let writeTask = Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    return try AuditTrailView.writeTemporaryCSV(for: entries, filename: filename)
-                }
-                return try await withTaskCancellationHandler {
-                    try await writeTask.value
-                } onCancel: {
-                    writeTask.cancel()
-                }
-            },
-            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
-                try AuditTrailView.writeCSVAtomically(from: sourceURL, to: destinationURL)
-            },
-            removeFile: @escaping @Sendable (URL) -> Void = { url in
-                try? FileManager.default.removeItem(at: url)
-            }
-        ) -> Operations {
-            Operations(
-                writeTemporaryCSV: writeTemporaryCSV,
-                writeCSVAtomically: { sourceURL, destinationURL in
-                    try Task.checkCancellation()
-                    let writeTask = Task.detached(priority: .userInitiated) {
-                        try Task.checkCancellation()
-                        try writeFile(sourceURL, destinationURL)
-                    }
-                    try await withTaskCancellationHandler {
-                        try await writeTask.value
-                    } onCancel: {
-                        writeTask.cancel()
-                    }
-                },
-                removeTemporaryFile: { url in
-                    Task.detached(priority: .utility) {
-                        removeFile(url)
-                    }
-                }
-            )
-        }
-
-        static let live = makeLive()
-    }
-
-    typealias ExportOutcome = FileExportOutcome
-
-    enum ShareOutcome: Equatable, Sendable {
-        case ready(AuditCSVShareItem)
-        case blockedByLock
-    }
-
-    typealias SavePanelPresenter = FileExportCoordinator.SavePanelPresenter
-
-    var isPresentationSuppressed: Bool { coordinator.isPresentationSuppressed }
-    var exportGeneration: Int { coordinator.exportGeneration }
-    var activeShareItem: AuditCSVShareItem? { coordinator.activeShareItem }
-    var isExporting: Bool { coordinator.isExporting }
-
-    private let operations: Operations
-    private let coordinator: FileExportCoordinator
-
-    init(
-        operations: Operations = .live,
-        isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
-        presentSavePanel: SavePanelPresenter? = nil
-    ) {
-        self.operations = operations
-        self.coordinator = FileExportCoordinator(
-            savePanelTitle: "Export Audit Trail",
-            allowedContentTypes: [.commaSeparatedText],
-            writeFileAtomically: operations.writeCSVAtomically,
-            removeTemporaryFile: operations.removeTemporaryFile,
-            isUnlocked: isUnlocked,
-            presentSavePanel: presentSavePanel
-        )
-    }
-
-    func setPresentationSuppressed(_ suppressed: Bool) {
-        coordinator.setPresentationSuppressed(suppressed)
-    }
-
-    func invalidateActiveExport() {
-        coordinator.invalidateActiveExport()
-    }
-
-    func clearActiveShareItem(matching id: UUID? = nil) {
-        coordinator.clearActiveShareItem(matching: id)
-    }
-
-    func shouldAcceptExport(generation: Int) -> Bool {
-        coordinator.shouldAcceptExport(generation: generation)
-    }
-
-    func exportCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ExportOutcome {
-        try await coordinator.exportFile(suggestedFilename: suggestedFilename) { [operations] in
-            try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        }
-    }
-
-    func prepareShareCSV(entries: [AuditEntry], suggestedFilename: String) async throws -> ShareOutcome {
-        try Task.checkCancellation()
-        guard let item = try await coordinator.prepareShare(produceTemporaryFile: { [operations] in
-            try await operations.writeTemporaryCSV(entries, suggestedFilename)
-        }) else {
-            try Task.checkCancellation()
-            return .blockedByLock
-        }
-        return .ready(item)
     }
 }
 

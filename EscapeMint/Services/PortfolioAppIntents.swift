@@ -26,16 +26,6 @@ struct PortfolioIntentPayload: Equatable, Sendable {
     let freshnessCaption: String?
 }
 
-func portfolioResponse(
-    isExternalPortfolioLocked: Bool? = nil,
-    _ summary: (WidgetSnapshot?) -> String
-) -> String {
-    guard !(isExternalPortfolioLocked ?? WidgetSnapshotTransport.externalPortfolioAccessIsLocked) else {
-        return lockedPortfolioMessage
-    }
-    return summary(loadSnapshot())
-}
-
 func portfolioIntentPayload(
     snapshot: WidgetSnapshot? = nil,
     useProvidedSnapshot: Bool = false,
