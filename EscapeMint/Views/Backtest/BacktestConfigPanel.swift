@@ -374,7 +374,12 @@ struct BacktestConfigPanel: View, SizeClassAware {
         }
 
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: 6,
+                verticalSpacing: 6
+            ) {
                 Text("Allocation")
                     .font(.caption)
                     .fontWeight(.medium)
@@ -383,13 +388,14 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
                 Text("\(totalAllocationPercent)%")
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .dynamicTypeLineLimit(standardLimit: 1, fixedHorizontalAtStandardSize: true)
                     .tagBadge(tone: allocationTotalTone)
                     .accessibilityLabel(allocationTotalAccessibilityLabel)
                     .accessibilityIdentifier("allocation-total-badge")
 
-                Spacer(minLength: 4)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 4)
+                }
 
                 if showNormalizeButton {
                     Button {
@@ -399,11 +405,10 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     } label: {
                         Text("Normalize to 100%")
                             .font(.caption2.weight(.medium))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .dynamicTypeLineLimit(standardLimit: 1, fixedHorizontalAtStandardSize: true)
                             .tagBadge(tone: .warning)
                     }
-                    .buttonStyle(.accessiblePlain)
+                    .buttonStyle(.accessiblePlain(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .center))
                     .accessibilityLabel("Normalize allocation to 100 percent")
                     .accessibilityIdentifier("btn-normalize-allocation")
                 }
@@ -515,20 +520,22 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
             if showInstruments, !segments.isEmpty { AllocationScale(maximum: scale) }
             if !segments.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 6)], alignment: .leading, spacing: 3) {
+                FlowLayout(spacing: 8, lineSpacing: 4, alignment: .leading) {
                     ForEach(segments, id: \.label) { segment in
                         HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 2)
                                 .fill(segment.color)
                                 .overlay { RoundedRectangle(cornerRadius: 2).stroke(Color.controlBorder, lineWidth: 0.75) }
                                 .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
                             Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
                                 .foregroundStyle(.textSecondary)
-                                .lineLimit(1)
+                                .dynamicTypeLineLimit(standardLimit: 1)
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

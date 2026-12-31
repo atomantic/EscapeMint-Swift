@@ -305,7 +305,7 @@ struct LegendAreaSwatch: View {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.textMuted)
-                .lineLimit(1)
+                .dynamicTypeLineLimit(standardLimit: 1)
         }
     }
 }

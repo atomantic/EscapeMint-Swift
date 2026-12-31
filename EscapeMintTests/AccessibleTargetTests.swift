@@ -600,6 +600,117 @@ final class AccessibleTargetTests: XCTestCase {
         XCTAssertTrue(Self.bareFocusableButtonLines(in: snippet).isEmpty)
     }
 
+    func testDynamicTypeReflowGuardedViewsAvoidFixedLineLimitsAndNarrowGrids() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let semanticCuesSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/Shared/SemanticCues.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let swatchStart = semanticCuesSource.range(of: "struct LegendAreaSwatch: View"),
+              let swatchEnd = semanticCuesSource.range(of: "// MARK: - Intro Step Progress State") else {
+            XCTFail("Could not locate LegendAreaSwatch in SemanticCues.swift")
+            return
+        }
+        let swatchSection = String(semanticCuesSource[swatchStart.lowerBound..<swatchEnd.lowerBound])
+        XCTAssertTrue(
+            Self.unguardedFixedLineLimitLines(in: swatchSection).isEmpty,
+            "LegendAreaSwatch must use .dynamicTypeLineLimit() instead of unguarded .lineLimit(1)/.lineLimit(2)"
+        )
+        XCTAssertTrue(
+            swatchSection.contains(".dynamicTypeLineLimit(standardLimit: 1)"),
+            "LegendAreaSwatch must adopt .dynamicTypeLineLimit(standardLimit: 1)"
+        )
+        XCTAssertFalse(
+            swatchSection.contains(".fixedSize(horizontal:"),
+            "LegendAreaSwatch must not apply horizontal fixedSize that can exceed a narrow FlowLayout proposal at .xxxLarge"
+        )
+
+        let backtestSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/Backtest/BacktestConfigPanel.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let allocStart = backtestSource.range(of: "private var allocationColumn: some View"),
+              let allocEnd = backtestSource.range(of: "private var allocationBarSegments:") else {
+            XCTFail("Could not locate allocationColumn / allocationBar in BacktestConfigPanel.swift")
+            return
+        }
+        let allocSection = String(backtestSource[allocStart.lowerBound..<allocEnd.lowerBound])
+        XCTAssertTrue(
+            Self.unguardedFixedLineLimitLines(in: allocSection).isEmpty,
+            "BacktestConfigPanel allocation header and legend must not use unguarded .lineLimit(1)/.lineLimit(2)"
+        )
+        XCTAssertNil(
+            allocSection.range(of: #"minimum:\s*74\b"#, options: .regularExpression),
+            "BacktestConfigPanel allocationBar must use FlowLayout instead of a fixed 74pt adaptive grid minimum"
+        )
+        XCTAssertTrue(
+            allocSection.contains("AdaptiveStack("),
+            "BacktestConfigPanel allocation header must reuse AdaptiveStack"
+        )
+        XCTAssertTrue(
+            allocSection.contains("FlowLayout("),
+            "BacktestConfigPanel allocationBar must reuse FlowLayout"
+        )
+        XCTAssertTrue(
+            allocSection.contains(".dynamicTypeLineLimit("),
+            "BacktestConfigPanel allocation controls must adopt .dynamicTypeLineLimit()"
+        )
+
+        let auditSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/AuditTrail/AuditTrailView.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let listStart = auditSource.range(of: "struct AuditTrailEntriesListView: View, Equatable"),
+              let listEnd = auditSource.range(of: "typealias AuditCSVShareItem") else {
+            XCTFail("Could not locate AuditTrailEntriesListView in AuditTrailView.swift")
+            return
+        }
+        let listSection = String(auditSource[listStart.lowerBound..<listEnd.lowerBound])
+        XCTAssertTrue(
+            Self.unguardedFixedLineLimitLines(in: listSection).isEmpty,
+            "AuditTrailEntriesListView must not use unguarded .lineLimit(1)/.lineLimit(2)"
+        )
+        XCTAssertTrue(
+            listSection.contains("isAccessibilitySize"),
+            "AuditTrailEntriesListView must track isAccessibilitySize for Equatable invalidation"
+        )
+        XCTAssertTrue(
+            listSection.contains("AdaptiveStack("),
+            "AuditTrailEntriesListView header row must reuse AdaptiveStack"
+        )
+        XCTAssertTrue(
+            listSection.contains("FlowLayout("),
+            "AuditTrailEntriesListView metric rows must reuse FlowLayout"
+        )
+        XCTAssertTrue(
+            listSection.contains(".dynamicTypeLineLimit(standardLimit: 2)"),
+            "AuditTrailEntriesListView notes must use .dynamicTypeLineLimit(standardLimit: 2)"
+        )
+        XCTAssertFalse(
+            listSection.contains(".dynamicTypeLineLimit(standardLimit: 1"),
+            "AuditTrailEntriesListView formerly uncapped fields must not cap to 1 line at standard sizes"
+        )
+    }
+
+    func testFixedLineLimitAuditFlagsUnguardedLiteralCapsAndAllowsAdaptiveHelpers() {
+        let snippet = """
+        Text("Clipped single")
+            .lineLimit(1)
+        Text("Clipped double")
+            .lineLimit(2)
+        Text("Adaptive helper")
+            .dynamicTypeLineLimit(standardLimit: 2)
+        Text("Guarded ternary")
+            .lineLimit(isAccessibility ? nil : 1)
+        // .lineLimit(1) inside a comment is ignored
+        """
+
+        XCTAssertEqual(Self.unguardedFixedLineLimitLines(in: snippet), [2, 4])
+    }
+
     private static func auditedSwiftSourceFiles() throws -> [(relativePath: String, source: String)] {
         let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
             .deletingLastPathComponent()
@@ -1032,6 +1143,22 @@ final class AccessibleTargetTests: XCTestCase {
         trimmed.hasPrefix("Button(")
             || trimmed.hasPrefix("Button ")
             || trimmed.hasPrefix("Button{")
+    }
+
+    /// Heuristic line-based source scan returning 1-based line numbers of literal
+    /// `.lineLimit(1)` or `.lineLimit(2)` calls outside comments and string literals.
+    static func unguardedFixedLineLimitLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var violations: [Int] = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripStringLiterals(stripLineComment(line))
+            if code.range(of: #"\.lineLimit\(\s*[12]\s*\)"#, options: .regularExpression) != nil {
+                violations.append(index + 1)
+            }
+        }
+
+        return violations
     }
 
     /// Walks backward from a leading-dot modifier line to the target view/control

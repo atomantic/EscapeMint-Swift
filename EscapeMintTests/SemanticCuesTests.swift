@@ -182,4 +182,85 @@ final class SemanticCuesTests: XCTestCase {
         XCTAssertEqual(IntroStepState.current.accessibilityValue, "Current step")
         XCTAssertEqual(IntroStepState.upcoming.accessibilityValue, "Upcoming")
     }
+
+    // MARK: - LegendAreaSwatch Dynamic Type Wrapping
+
+    @MainActor
+    func testLegendAreaSwatchWrapsMultiWordLabelAtAccessibilitySizes() {
+        let narrowWidth: CGFloat = 100
+        let proposal = CGSize(width: narrowWidth, height: 400)
+
+        let shortSwatch = LegendAreaSwatch(color: .brandMint, label: "Buy", dash: [2, 2], hatch: .forwardSlash)
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let longSwatch = LegendAreaSwatch(
+            color: .brandMint,
+            label: "Buy zone (below target)",
+            dash: [2, 2],
+            hatch: .forwardSlash
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let shortSize = NSHostingController(rootView: shortSwatch).sizeThatFits(in: proposal)
+        let longSize = NSHostingController(rootView: longSwatch).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let shortSize = UIHostingController(rootView: shortSwatch).sizeThatFits(in: proposal)
+        let longSize = UIHostingController(rootView: longSwatch).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            longSize.width,
+            narrowWidth + 0.5,
+            "LegendAreaSwatch must stay within container width when wrapping at .accessibility5"
+        )
+        XCTAssertGreaterThan(
+            longSize.height,
+            shortSize.height,
+            "Long multi-word LegendAreaSwatch label should wrap onto multiple lines at .accessibility5"
+        )
+    }
+
+    @MainActor
+    func testLegendAreaSwatchDoesNotExceedNarrowFlowLayoutAtXXXLarge() {
+        let narrowWidth: CGFloat = 100
+        let proposal = CGSize(width: narrowWidth, height: 400)
+
+        let singleSwatch = LegendAreaSwatch(
+            color: .brandMint,
+            label: "Buy zone (below target)",
+            dash: [2, 2],
+            hatch: .forwardSlash
+        )
+        .environment(\.dynamicTypeSize, .xxxLarge)
+
+        let flowLegend = FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
+            LegendAreaSwatch(color: .brandMint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
+            LegendAreaSwatch(color: .chartRed, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
+        }
+        .environment(\.dynamicTypeSize, .xxxLarge)
+
+        #if os(macOS)
+        let singleSize = NSHostingController(rootView: singleSwatch).sizeThatFits(in: proposal)
+        let flowSize = NSHostingController(rootView: flowLegend).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let singleSize = UIHostingController(rootView: singleSwatch).sizeThatFits(in: proposal)
+        let flowSize = UIHostingController(rootView: flowLegend).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            singleSize.width,
+            narrowWidth + 0.5,
+            "LegendAreaSwatch must not exceed a narrow proposal width at .xxxLarge"
+        )
+        XCTAssertLessThanOrEqual(
+            flowSize.width,
+            narrowWidth + 0.5,
+            "FlowLayout containing LegendAreaSwatch items must stay within narrow width at .xxxLarge"
+        )
+        XCTAssertGreaterThan(
+            flowSize.height,
+            singleSize.height,
+            "Two LegendAreaSwatch items should wrap onto separate FlowLayout rows in a narrow container at .xxxLarge"
+        )
+    }
 }
