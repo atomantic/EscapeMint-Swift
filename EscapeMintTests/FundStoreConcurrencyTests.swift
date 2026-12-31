@@ -1736,6 +1736,20 @@ final class FundStoreConcurrencyTests: XCTestCase {
         let entries = try XCTUnwrap(storeRef.readFundEntries(id: id))
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(entries.first, original.first)
+
+        // A cancelled prepared replacement must also leave the appended edit intact.
+        await storeRef.setOnReplaceAllStaging {
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        let cancelled = Task { try await storeRef.replaceAllFundsWithResult(from: prepared) }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Expected cancellation before the swap")
+        } catch is CancellationError {
+            // Expected.
+        }
+        await storeRef.setOnReplaceAllStaging(nil)
+        XCTAssertEqual(storeRef.readFundEntries(id: id), entries)
     }
 
     /// Verifies cancelling a direct merge or replace-all task before or during off-actor
