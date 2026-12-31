@@ -937,51 +937,71 @@ struct CreateFundView: View {
     }
 
     @ViewBuilder
+    private func simulatedCashHandoffCard(
+        message: String,
+        primaryTitle: String,
+        isPrimaryDisabled: Bool = false,
+        style: FundFormStyle,
+        primaryAction: @escaping @MainActor () -> Void,
+        secondaryTitle: String? = nil,
+        secondaryAction: (@MainActor () -> Void)? = nil
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(message, systemImage: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            FlowLayout(spacing: 8, lineSpacing: 6, alignment: .leading) {
+                Button(primaryTitle, action: primaryAction)
+                    .buttonStyle(.bordered)
+                    .tint(.mint)
+                    .controlSize(.small)
+                    .minAccessibleTarget()
+                    .disabled(isPrimaryDisabled)
+                    .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
+
+                if let secondaryTitle, let secondaryAction {
+                    Button(secondaryTitle, action: secondaryAction)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .minAccessibleTarget()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, style == .macCard ? 2 : 0)
+    }
+
+    @ViewBuilder
     private func simulatedCashHandoffContent(state: SimulatedCashHandoffState, style: FundFormStyle) -> some View {
         switch state {
         case .hidden:
             EmptyView()
         case .directCash(let amount, let isApplied):
             let formatted = formatCurrency(amount)
-            VStack(alignment: .leading, spacing: 8) {
-                Label(
-                    "Backtest simulated \(formatted) starting cash. Starting balance stays blank by default — enter your actual balance below or apply the simulated amount.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-                Button(isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest") {
+            simulatedCashHandoffCard(
+                message: "Backtest simulated \(formatted) starting cash. Starting balance stays blank by default — enter your actual balance below or apply the simulated amount.",
+                primaryTitle: isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest",
+                isPrimaryDisabled: isApplied,
+                style: style,
+                primaryAction: {
                     Self.applySimulatedCashToDirectCash(
                         simulatedInitialCash: preset?.simulatedInitialCash,
                         cashBalance: &cashBalance,
                         appliedSimulatedCash: &appliedSimulatedCash
                     )
                 }
-                .buttonStyle(.bordered)
-                .tint(.mint)
-                .controlSize(.small)
-                .minAccessibleTarget()
-                .disabled(isApplied)
-                .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, style == .macCard ? 2 : 0)
+            )
         case .existingPlatformCash(let amount, let cashFundId, let platformDisplay, let manageCash):
             let formatted = formatCurrency(amount)
-            VStack(alignment: .leading, spacing: 8) {
-                Label(
-                    manageCash
-                        ? "Backtest simulated \(formatted) starting cash. This fund manages its own cash by default, and \(platformDisplay) already has an active platform cash fund (\(cashFundId)) that will not be overwritten."
-                        : "Backtest simulated \(formatted) starting cash. \(platformDisplay) already has an active platform cash fund (\(cashFundId)), so its existing balance will be used without overwriting it.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-                Button(manageCash ? "Use existing \(platformDisplay) cash fund" : "Manage cash in fund instead") {
+            simulatedCashHandoffCard(
+                message: manageCash
+                    ? "Backtest simulated \(formatted) starting cash. This fund manages its own cash by default, and \(platformDisplay) already has an active platform cash fund (\(cashFundId)) that will not be overwritten."
+                    : "Backtest simulated \(formatted) starting cash. \(platformDisplay) already has an active platform cash fund (\(cashFundId)), so its existing balance will be used without overwriting it.",
+                primaryTitle: manageCash ? "Use existing \(platformDisplay) cash fund" : "Manage cash in fund instead",
+                style: style,
+                primaryAction: {
                     fields.manageCash.toggle()
                     Self.reconcileSimulatedCashAfterManageCashChange(
                         simulatedInitialCash: preset?.simulatedInitialCash,
@@ -991,26 +1011,14 @@ struct CreateFundView: View {
                         appliedSimulatedCash: &appliedSimulatedCash
                     )
                 }
-                .buttonStyle(.bordered)
-                .tint(.mint)
-                .controlSize(.small)
-                .minAccessibleTarget()
-                .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, style == .macCard ? 2 : 0)
+            )
         case .fundManagedAvailable(let amount):
             let formatted = formatCurrency(amount)
-            VStack(alignment: .leading, spacing: 8) {
-                Label(
-                    "Backtest simulated \(formatted) starting cash. This fund manages its own cash by default, or you can switch to shared platform cash with this starting balance.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-                Button("Use \(formatted) in shared platform cash") {
+            simulatedCashHandoffCard(
+                message: "Backtest simulated \(formatted) starting cash. This fund manages its own cash by default, or you can switch to shared platform cash with this starting balance.",
+                primaryTitle: "Use \(formatted) in shared platform cash",
+                style: style,
+                primaryAction: {
                     Self.applySimulatedCashToSharedPlatform(
                         simulatedInitialCash: preset?.simulatedInitialCash,
                         platform: platform,
@@ -1020,14 +1028,7 @@ struct CreateFundView: View {
                         appliedSimulatedCash: &appliedSimulatedCash
                     )
                 }
-                .buttonStyle(.bordered)
-                .tint(.mint)
-                .controlSize(.small)
-                .minAccessibleTarget()
-                .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, style == .macCard ? 2 : 0)
+            )
         case .sharedPlatformCash(let amount, let isApplied, let platformDisplay):
             let formatted = formatCurrency(amount)
             let message: String = {
@@ -1039,48 +1040,37 @@ struct CreateFundView: View {
                 }
                 return "Backtest simulated \(formatted) starting cash. Real platform cash starts blank — enter your actual balance in Options or confirm using the simulated amount."
             }()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Label(message, systemImage: "info.circle")
-                    .font(.caption)
-                    .foregroundStyle(.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                FlowLayout(spacing: 8, lineSpacing: 6, alignment: .leading) {
-                    Button(isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest") {
-                        Self.applySimulatedCashToSharedPlatform(
-                            simulatedInitialCash: preset?.simulatedInitialCash,
-                            platform: platform,
-                            platformCashFundId: platformCashFundId,
-                            manageCash: &fields.manageCash,
-                            cashBalance: &cashBalance,
-                            appliedSimulatedCash: &appliedSimulatedCash
-                        )
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.mint)
-                    .controlSize(.small)
-                    .minAccessibleTarget()
-                    .disabled(isApplied)
-                    .accessibilityIdentifier("btn-create-fund-use-simulated-cash")
-
-                    if isApplied {
-                        Button("Keep fund-managed cash") {
-                            fields.manageCash = true
-                            Self.clearSimulationDerivedCashIfNeeded(
-                                cashBalance: &cashBalance,
-                                appliedSimulatedCash: &appliedSimulatedCash,
-                                simulatedInitialCash: preset?.simulatedInitialCash
-                            )
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .minAccessibleTarget()
-                    }
+            let secondaryAction: (@MainActor () -> Void)? = if isApplied {
+                {
+                    fields.manageCash = true
+                    Self.clearSimulationDerivedCashIfNeeded(
+                        cashBalance: &cashBalance,
+                        appliedSimulatedCash: &appliedSimulatedCash,
+                        simulatedInitialCash: preset?.simulatedInitialCash
+                    )
                 }
+            } else {
+                nil
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, style == .macCard ? 2 : 0)
+
+            simulatedCashHandoffCard(
+                message: message,
+                primaryTitle: isApplied ? "Using \(formatted) from Backtest" : "Use \(formatted) from Backtest",
+                isPrimaryDisabled: isApplied,
+                style: style,
+                primaryAction: {
+                    Self.applySimulatedCashToSharedPlatform(
+                        simulatedInitialCash: preset?.simulatedInitialCash,
+                        platform: platform,
+                        platformCashFundId: platformCashFundId,
+                        manageCash: &fields.manageCash,
+                        cashBalance: &cashBalance,
+                        appliedSimulatedCash: &appliedSimulatedCash
+                    )
+                },
+                secondaryTitle: isApplied ? "Keep fund-managed cash" : nil,
+                secondaryAction: secondaryAction
+            )
         }
     }
 
