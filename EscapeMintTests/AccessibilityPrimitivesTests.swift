@@ -986,6 +986,10 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
         ]
         for size in standardSizes {
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: nil, dynamicTypeSize: size),
+                "Default nil standardLimit must preserve uncapped wrapping at standard sizes"
+            )
             XCTAssertEqual(
                 DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
                 1
@@ -1005,6 +1009,10 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
         ]
         for size in accessibilitySizes {
+            XCTAssertNil(
+                DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: nil, dynamicTypeSize: size),
+                "Accessibility text sizes must remain uncapped when standardLimit is nil"
+            )
             XCTAssertNil(
                 DynamicTypeLineLimitModifier.resolvedLineLimit(standardLimit: 1, dynamicTypeSize: size),
                 "Accessibility text sizes must remove single-line limits"
@@ -1085,6 +1093,98 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             standardA,
             accessibility,
             "Changing Dynamic Type accessibility state must invalidate AuditTrailEntriesListView.equatable() cache"
+        )
+    }
+
+    @MainActor
+    func testAuditTrailEntriesListViewWrapsLongPlatformAndMonetaryLabelsAtStandardAndAXSizes() {
+        let narrowWidth: CGFloat = 220
+        let proposal = CGSize(width: narrowWidth, height: 1000)
+
+        let shortEntry = AuditEntry(
+            id: "audit-short",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "coinbase",
+            fundId: "coinbase-btc",
+            value: 100,
+            action: .BUY,
+            amount: 10,
+            dividend: nil,
+            expense: nil,
+            notes: nil
+        )
+        let longEntry = AuditEntry(
+            id: "audit-long",
+            date: "2026-03-10",
+            ticker: "BTC",
+            platform: "interactive brokers institutional wealth management",
+            fundId: "ibkr-btc",
+            value: 1_234_567.89,
+            action: .BUY,
+            amount: 987_654_321.99,
+            dividend: nil,
+            expense: nil,
+            notes: nil
+        )
+
+        let standardShort = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [shortEntry],
+            isAccessibilitySize: false
+        )
+        .environment(\.dynamicTypeSize, .xxxLarge)
+        let standardLong = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [longEntry],
+            isAccessibilitySize: false
+        )
+        .environment(\.dynamicTypeSize, .xxxLarge)
+
+        let axShort = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [shortEntry],
+            isAccessibilitySize: true
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+        let axLong = AuditTrailEntriesListView(
+            completedKey: nil,
+            entries: [longEntry],
+            isAccessibilitySize: true
+        )
+        .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let standardShortSize = NSHostingController(rootView: standardShort).sizeThatFits(in: proposal)
+        let standardLongSize = NSHostingController(rootView: standardLong).sizeThatFits(in: proposal)
+        let axShortSize = NSHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = NSHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let standardShortSize = UIHostingController(rootView: standardShort).sizeThatFits(in: proposal)
+        let standardLongSize = UIHostingController(rootView: standardLong).sizeThatFits(in: proposal)
+        let axShortSize = UIHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = UIHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            standardLongSize.width,
+            narrowWidth + 0.5,
+            "Audit card must stay within narrow width at standard .xxxLarge"
+        )
+        XCTAssertGreaterThan(
+            standardLongSize.height,
+            standardShortSize.height,
+            "Long platform and monetary labels must wrap rather than ellipsize at standard .xxxLarge"
+        )
+        XCTAssertLessThanOrEqual(
+            axLongSize.width,
+            narrowWidth + 0.5,
+            "Audit card must stay within narrow width at .accessibility5"
+        )
+        XCTAssertGreaterThan(
+            axLongSize.height,
+            axShortSize.height,
+            "Long platform and monetary labels must wrap onto multiple lines at .accessibility5"
         )
     }
 }

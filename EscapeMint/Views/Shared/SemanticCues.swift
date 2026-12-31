@@ -267,7 +267,6 @@ struct LegendAreaSwatch: View {
     let label: String
     var dash: [CGFloat] = []
     var hatch: LegendHatchDirection = .none
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 4) {
@@ -306,9 +305,8 @@ struct LegendAreaSwatch: View {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.textMuted)
-                .dynamicTypeLineLimit()
+                .dynamicTypeLineLimit(standardLimit: 1)
         }
-        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
     }
 }
 

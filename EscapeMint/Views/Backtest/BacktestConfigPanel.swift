@@ -388,7 +388,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
 
                 Text("\(totalAllocationPercent)%")
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .dynamicTypeLineLimit(fixedHorizontalAtStandardSize: true)
+                    .dynamicTypeLineLimit(standardLimit: 1, fixedHorizontalAtStandardSize: true)
                     .tagBadge(tone: allocationTotalTone)
                     .accessibilityLabel(allocationTotalAccessibilityLabel)
                     .accessibilityIdentifier("allocation-total-badge")
@@ -405,7 +405,7 @@ struct BacktestConfigPanel: View, SizeClassAware {
                     } label: {
                         Text("Normalize to 100%")
                             .font(.caption2.weight(.medium))
-                            .dynamicTypeLineLimit(fixedHorizontalAtStandardSize: true)
+                            .dynamicTypeLineLimit(standardLimit: 1, fixedHorizontalAtStandardSize: true)
                             .tagBadge(tone: .warning)
                     }
                     .buttonStyle(.accessiblePlain(alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .center))
@@ -531,9 +531,8 @@ struct BacktestConfigPanel: View, SizeClassAware {
                             Text("\(segment.label) \(Int((segment.pct * 100).rounded()))%")
                                 .font(.caption2)
                                 .foregroundStyle(.textSecondary)
-                                .dynamicTypeLineLimit()
+                                .dynamicTypeLineLimit(standardLimit: 1)
                         }
-                        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

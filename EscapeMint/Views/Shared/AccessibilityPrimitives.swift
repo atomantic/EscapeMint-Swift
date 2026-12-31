@@ -341,19 +341,20 @@ extension View {
 
 // MARK: - Dynamic Type Line Limit (WCAG 2.2 SC 1.4.4: G179, SC 1.4.10)
 
-/// Keeps a compact line limit at standard Dynamic Type sizes while removing
-/// line limits and allowing vertical expansion at accessibility text sizes.
+/// Keeps an optional compact line limit at standard Dynamic Type sizes while
+/// removing line limits and allowing vertical expansion at accessibility text sizes.
 struct DynamicTypeLineLimitModifier: ViewModifier {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    let standardLimit: Int
+    let standardLimit: Int?
     let fixedHorizontalAtStandardSize: Bool
 
     nonisolated static func resolvedLineLimit(
-        standardLimit: Int,
+        standardLimit: Int?,
         dynamicTypeSize: DynamicTypeSize
     ) -> Int? {
-        dynamicTypeSize.isAccessibilitySize ? nil : max(1, standardLimit)
+        guard !dynamicTypeSize.isAccessibilitySize else { return nil }
+        return standardLimit.map { max(1, $0) }
     }
 
     nonisolated static func resolvedFixedSize(
@@ -378,10 +379,11 @@ struct DynamicTypeLineLimitModifier: ViewModifier {
 }
 
 extension View {
-    /// Applies `standardLimit` at standard Dynamic Type sizes and removes the line
-    /// limit with vertical expansion when an accessibility text size is active.
+    /// Applies `standardLimit` (when non-nil) at standard Dynamic Type sizes and
+    /// removes the line limit with vertical expansion when an accessibility text
+    /// size is active.
     func dynamicTypeLineLimit(
-        standardLimit: Int = 1,
+        standardLimit: Int? = nil,
         fixedHorizontalAtStandardSize: Bool = false
     ) -> some View {
         modifier(DynamicTypeLineLimitModifier(

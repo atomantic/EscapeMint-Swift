@@ -489,12 +489,12 @@ final class AccessibleTargetTests: XCTestCase {
             "LegendAreaSwatch must use .dynamicTypeLineLimit() instead of unguarded .lineLimit(1)/.lineLimit(2)"
         )
         XCTAssertTrue(
-            swatchSection.contains(".dynamicTypeLineLimit("),
-            "LegendAreaSwatch must adopt the shared .dynamicTypeLineLimit() helper"
+            swatchSection.contains(".dynamicTypeLineLimit(standardLimit: 1)"),
+            "LegendAreaSwatch must adopt .dynamicTypeLineLimit(standardLimit: 1)"
         )
-        XCTAssertTrue(
-            swatchSection.contains("dynamicTypeSize.isAccessibilitySize"),
-            "LegendAreaSwatch must release horizontal fixedSize at accessibility text sizes"
+        XCTAssertFalse(
+            swatchSection.contains(".fixedSize(horizontal:"),
+            "LegendAreaSwatch must not apply horizontal fixedSize that can exceed a narrow FlowLayout proposal at .xxxLarge"
         )
 
         let backtestSource = try String(
@@ -557,6 +557,10 @@ final class AccessibleTargetTests: XCTestCase {
         XCTAssertTrue(
             listSection.contains(".dynamicTypeLineLimit(standardLimit: 2)"),
             "AuditTrailEntriesListView notes must use .dynamicTypeLineLimit(standardLimit: 2)"
+        )
+        XCTAssertFalse(
+            listSection.contains(".dynamicTypeLineLimit(standardLimit: 1"),
+            "AuditTrailEntriesListView formerly uncapped fields must not cap to 1 line at standard sizes"
         )
     }
 
