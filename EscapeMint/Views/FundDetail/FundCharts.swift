@@ -89,11 +89,57 @@ struct DualSeriesChartMetadata: Equatable {
 
 // MARK: - Chart Views
 
-struct ValueChartView: View {
+/// Compares optional chart point arrays in O(1) when a non-nil `dataVersion` is present,
+/// distinguishing `nil` (loading) from `[]` (empty). Falls back to element-wise equality
+/// only when both sides have `dataVersion == nil`.
+func versionedPointsEqual<Point: Equatable>(
+    lhsVersion: String?,
+    lhsPoints: [Point]?,
+    rhsVersion: String?,
+    rhsPoints: [Point]?
+) -> Bool {
+    guard lhsVersion == rhsVersion, lhsPoints?.count == rhsPoints?.count else {
+        return false
+    }
+    if lhsVersion == nil {
+        return lhsPoints == rhsPoints
+    }
+    return true
+}
+
+/// Compares non-optional chart point arrays in O(1) when a non-nil `dataVersion` is present.
+/// Falls back to element-wise equality only when both sides have `dataVersion == nil`.
+func versionedPointsEqual<Point: Equatable>(
+    lhsVersion: String?,
+    lhsPoints: [Point],
+    rhsVersion: String?,
+    rhsPoints: [Point]
+) -> Bool {
+    guard lhsVersion == rhsVersion, lhsPoints.count == rhsPoints.count else {
+        return false
+    }
+    if lhsVersion == nil {
+        return lhsPoints == rhsPoints
+    }
+    return true
+}
+
+struct ValueChartView: View, Equatable {
     let points: [ValuePoint]?
     var dollarDecimals: Int = 2
     var showTarget: Bool = true
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: ValueChartView, rhs: ValueChartView) -> Bool {
+        lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.showTarget == rhs.showTarget
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     nonisolated static func readoutLines(
         for point: ValuePoint,
@@ -242,7 +288,7 @@ enum DualSeriesAreaMode {
 /// Applies `apyAutoBounds` when `isPercent` is true, clamps every plotted point to
 /// `domain`, displays latest formatted values in the legend, and shows consistent
 /// loading/empty states.
-struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View {
+struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View, Equatable {
     let title: String
     let yAxisTitle: String
     let boundsKey: String
@@ -259,6 +305,88 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
     let formatValue: @Sendable (Double) -> String
 
     @State private var cachedMeta: DualSeriesChartMetadata?
+
+    private struct MetadataTrigger: Equatable {
+        let dataVersion: String?
+        let pointsCount: Int?
+        let bounds: ChartBounds?
+        let isPercent: Bool
+        let hasSecondary: Bool
+        let fallbackPoints: [Point]?
+
+        init(
+            dataVersion: String?,
+            points: [Point]?,
+            bounds: ChartBounds?,
+            isPercent: Bool,
+            hasSecondary: Bool
+        ) {
+            self.dataVersion = dataVersion
+            self.pointsCount = points?.count
+            self.bounds = bounds
+            self.isPercent = isPercent
+            self.hasSecondary = hasSecondary
+            self.fallbackPoints = dataVersion == nil ? points : nil
+        }
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.dataVersion == rhs.dataVersion,
+                  lhs.pointsCount == rhs.pointsCount,
+                  lhs.bounds == rhs.bounds,
+                  lhs.isPercent == rhs.isPercent,
+                  lhs.hasSecondary == rhs.hasSecondary else {
+                return false
+            }
+            if lhs.dataVersion == nil {
+                return lhs.fallbackPoints == rhs.fallbackPoints
+            }
+            return true
+        }
+    }
+
+    private var metadataTrigger: MetadataTrigger {
+        MetadataTrigger(
+            dataVersion: dataVersion,
+            points: points,
+            bounds: bounds,
+            isPercent: isPercent,
+            hasSecondary: secondary != nil
+        )
+    }
+
+    private nonisolated static func seriesDisplayEqual(
+        _ lhs: DualSeriesSpec<Point>?,
+        _ rhs: DualSeriesSpec<Point>?
+    ) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (l?, r?):
+            return l.label == r.label && l.color == r.color && l.style == r.style
+        default:
+            return false
+        }
+    }
+
+    nonisolated static func == (lhs: DualSeriesChartCard<Point>, rhs: DualSeriesChartCard<Point>) -> Bool {
+        lhs.title == rhs.title
+            && lhs.yAxisTitle == rhs.yAxisTitle
+            && lhs.boundsKey == rhs.boundsKey
+            && lhs.isPercent == rhs.isPercent
+            && lhs.yFormat == rhs.yFormat
+            && lhs.seriesSuffix == rhs.seriesSuffix
+            && lhs.areaMode == rhs.areaMode
+            && lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && Self.seriesDisplayEqual(lhs.primary, rhs.primary)
+            && Self.seriesDisplayEqual(lhs.secondary, rhs.secondary)
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     private func computeMetadata(for pts: [Point]?, bounds: ChartBounds?) -> DualSeriesChartMetadata? {
         guard let pts, !pts.isEmpty else { return nil }
@@ -456,22 +584,32 @@ struct DualSeriesChartCard<Point: DateIdentifiable & Sendable & Equatable>: View
                 EMChartLoadingPlaceholder()
             }
         }
-        .onChange(of: points, initial: true) { _, newPoints in
-            cachedMeta = computeMetadata(for: newPoints, bounds: bounds)
-        }
-        .onChange(of: bounds) { _, newBounds in
-            cachedMeta = computeMetadata(for: points, bounds: newBounds)
+        .onChange(of: metadataTrigger, initial: true) { _, _ in
+            cachedMeta = computeMetadata(for: points, bounds: bounds)
         }
     }
 }
 
-struct PLChartView: View {
+struct PLChartView: View, Equatable {
     let points: [PLPoint]?
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
     var isCash: Bool = false
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: PLChartView, rhs: PLChartView) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && lhs.isCash == rhs.isCash
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     nonisolated static func primarySeries() -> DualSeriesSpec<PLPoint> {
         DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realized)
@@ -533,12 +671,24 @@ struct PLChartView: View {
     }
 }
 
-struct APYChartView: View {
+struct APYChartView: View, Equatable {
     let points: [APYPoint]?
     var fundId: String = ""
     var bounds: ChartBounds?
     var isCash: Bool = false
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: APYChartView, rhs: APYChartView) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && lhs.isCash == rhs.isCash
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     nonisolated static func primarySeries() -> DualSeriesSpec<APYPoint> {
         DualSeriesSpec(label: "Realized", color: .mint, style: .solid, value: \.realizedAPY)
@@ -598,10 +748,20 @@ struct APYChartView: View {
     }
 }
 
-struct CapturedProfitChartView: View {
+struct CapturedProfitChartView: View, Equatable {
     let points: [ProfitPoint]?
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: CapturedProfitChartView, rhs: CapturedProfitChartView) -> Bool {
+        lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     nonisolated static func readoutLines(
         for point: ProfitPoint,

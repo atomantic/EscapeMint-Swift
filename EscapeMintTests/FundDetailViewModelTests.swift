@@ -950,4 +950,126 @@ final class FundDetailPresentationTests: XCTestCase {
             trend: .neutral
         ))
     }
+
+    // MARK: - Cached Entry Flags on FundSummary
+
+    func testFundSummaryCachesCapturedProfitAndShareFlags() {
+        var config = FundConfig()
+        config.fund_type = .stock
+
+        let emptyFund = FundData(platform: "p", ticker: "empty", config: config, entries: [])
+        let emptySummary = FundSummary(emptyFund, asOfDate: "2026-01-15")
+        XCTAssertFalse(emptySummary.hasCapturedProfitEntries)
+        XCTAssertFalse(emptySummary.hasNonzeroShares)
+
+        let buyNoShares = FundData(
+            platform: "p",
+            ticker: "buy",
+            config: config,
+            entries: [
+                FundEntry(date: "2026-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 0),
+                FundEntry(date: "2026-01-05", value: 1_050, action: .SELL, amount: 0),
+            ]
+        )
+        let buyNoSharesSummary = FundSummary(buyNoShares, asOfDate: "2026-01-15")
+        XCTAssertFalse(buyNoSharesSummary.hasCapturedProfitEntries, "Zero-amount SELL must not count as captured profit")
+        XCTAssertFalse(buyNoSharesSummary.hasNonzeroShares, "Zero shares must not count as nonzero shares")
+
+        let dividendFund = FundData(
+            platform: "p",
+            ticker: "div",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1_000, dividend: 12.5)]
+        )
+        let dividendSummary = FundSummary(dividendFund, asOfDate: "2026-01-15")
+        XCTAssertTrue(dividendSummary.hasCapturedProfitEntries)
+        XCTAssertFalse(dividendSummary.hasNonzeroShares)
+
+        let interestFund = FundData(
+            platform: "p",
+            ticker: "int",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1_000, cash_interest: 3.25)]
+        )
+        let interestSummary = FundSummary(interestFund, asOfDate: "2026-01-15")
+        XCTAssertTrue(interestSummary.hasCapturedProfitEntries)
+        XCTAssertFalse(interestSummary.hasNonzeroShares)
+
+        let sellFund = FundData(
+            platform: "p",
+            ticker: "sell",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 900, action: .SELL, amount: 100)]
+        )
+        let sellSummary = FundSummary(sellFund, asOfDate: "2026-01-15")
+        XCTAssertTrue(sellSummary.hasCapturedProfitEntries)
+        XCTAssertFalse(sellSummary.hasNonzeroShares)
+
+        let sharesFund = FundData(
+            platform: "p",
+            ticker: "shares",
+            config: config,
+            entries: [FundEntry(date: "2026-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: -2.5)]
+        )
+        let sharesSummary = FundSummary(sharesFund, asOfDate: "2026-01-15")
+        XCTAssertFalse(sharesSummary.hasCapturedProfitEntries)
+        XCTAssertTrue(sharesSummary.hasNonzeroShares)
+
+        let bothFund = FundData(
+            platform: "p",
+            ticker: "both",
+            config: config,
+            entries: [
+                FundEntry(date: "2026-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 10),
+                FundEntry(date: "2026-01-10", value: 1_100, dividend: 5),
+            ]
+        )
+        let computed = computeFundMetricsForFund(bothFund, asOfDate: "2026-01-15")
+        let bothFromComputed = FundSummary(
+            bothFund,
+            metrics: computed.metrics,
+            state: computed.state,
+            asOfDate: "2026-01-15"
+        )
+        XCTAssertTrue(bothFromComputed.hasCapturedProfitEntries)
+        XCTAssertTrue(bothFromComputed.hasNonzeroShares)
+    }
+
+    func testFundSummaryReusingPreservesCachedEntryFlags() {
+        var config = FundConfig()
+        config.fund_type = .stock
+
+        let populatedFund = FundData(
+            platform: "p",
+            ticker: "reuse",
+            config: config,
+            entries: [
+                FundEntry(date: "2026-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 5),
+                FundEntry(date: "2026-01-10", value: 1_100, action: .SELL, amount: 250),
+            ]
+        )
+        let cachedTrue = FundSummary(populatedFund, asOfDate: "2026-01-15")
+        XCTAssertTrue(cachedTrue.hasCapturedProfitEntries)
+        XCTAssertTrue(cachedTrue.hasNonzeroShares)
+
+        let reusedTrue = FundSummary(
+            reusing: cachedTrue,
+            fund: populatedFund,
+            metrics: cachedTrue.metrics,
+            state: cachedTrue.state
+        )
+        XCTAssertTrue(reusedTrue.hasCapturedProfitEntries)
+        XCTAssertTrue(reusedTrue.hasNonzeroShares)
+
+        let emptyFund = FundData(platform: "p", ticker: "reuse-empty", config: config, entries: [])
+        let cachedFalse = FundSummary(emptyFund, asOfDate: "2026-01-15")
+        let reusedFalse = FundSummary(
+            reusing: cachedFalse,
+            fund: emptyFund,
+            metrics: cachedFalse.metrics,
+            state: cachedFalse.state
+        )
+        XCTAssertFalse(reusedFalse.hasCapturedProfitEntries)
+        XCTAssertFalse(reusedFalse.hasNonzeroShares)
+    }
 }

@@ -247,6 +247,10 @@ struct FundSummary {
 
     /// Whether this fund is due for its next DCA action (interval elapsed since last entry)
     let isDueForAction: Bool
+    /// Whether any entry records captured profit (dividend, cash interest, or positive sell amount).
+    let hasCapturedProfitEntries: Bool
+    /// Whether any entry records a nonzero share count.
+    let hasNonzeroShares: Bool
 
     // Convenience accessors from metrics
     var currentValue: Double { metrics.currentValue }
@@ -286,6 +290,9 @@ struct FundSummary {
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
+        let entryFlags = Self.computeEntryFlags(entries: fund.entries)
+        self.hasCapturedProfitEntries = entryFlags.hasCapturedProfit
+        self.hasNonzeroShares = entryFlags.hasNonzeroShares
     }
 
     init(_ fund: FundData, metrics: FundMetrics, state: FundState, asOfDate: String? = nil) {
@@ -300,6 +307,9 @@ struct FundSummary {
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
+        let entryFlags = Self.computeEntryFlags(entries: fund.entries)
+        self.hasCapturedProfitEntries = entryFlags.hasCapturedProfit
+        self.hasNonzeroShares = entryFlags.hasNonzeroShares
     }
 
     /// Reuse an unchanged fund's cached summary while refreshing portfolio-derived fields
@@ -320,6 +330,8 @@ struct FundSummary {
         self.closedMetrics = cached.closedMetrics
         self.closedHistoryFingerprint = cached.closedHistoryFingerprint
         self.isDueForAction = cached.isDueForAction
+        self.hasCapturedProfitEntries = cached.hasCapturedProfitEntries
+        self.hasNonzeroShares = cached.hasNonzeroShares
     }
 
     /// DCA recommendation for `fund` in `state`: adds margin headroom to cash when margin is
@@ -337,6 +349,26 @@ struct FundSummary {
 
     private static func computeIsDueForAction(fund: FundData, today: String) -> Bool {
         tradingFundDueStatus(fund, today: today) != nil
+    }
+
+    private static func computeEntryFlags(entries: [FundEntry]) -> (hasCapturedProfit: Bool, hasNonzeroShares: Bool) {
+        var hasCapturedProfit = false
+        var hasNonzeroShares = false
+        for entry in entries {
+            if !hasCapturedProfit,
+               (entry.dividend ?? 0) > 0
+                || (entry.cash_interest ?? 0) > 0
+                || (entry.action == .SELL && (entry.amount ?? 0) > 0) {
+                hasCapturedProfit = true
+            }
+            if !hasNonzeroShares, (entry.shares ?? 0) != 0 {
+                hasNonzeroShares = true
+            }
+            if hasCapturedProfit && hasNonzeroShares {
+                break
+            }
+        }
+        return (hasCapturedProfit, hasNonzeroShares)
     }
 
     /// Returns the closed-fund metrics AND the fingerprint used to gate the cache, so callers
