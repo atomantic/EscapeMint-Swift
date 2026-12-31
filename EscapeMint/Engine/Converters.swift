@@ -4,9 +4,13 @@ import os
 /// Read and JSON-decode a file at `url`, returning `nil` if the file is missing,
 /// unreadable, or fails to decode as `T`. Collapses the repeated
 /// `try? Data(contentsOf:)` + `try? JSONDecoder().decode(...)` guard pattern.
-func decodeJSONFile<T: Decodable>(_ url: URL, as type: T.Type = T.self) -> T? {
+func decodeJSONFile<T: Decodable>(
+    _ url: URL,
+    as type: T.Type = T.self,
+    decoder: JSONDecoder = JSONDecoder()
+) -> T? {
     guard let data = try? Data(contentsOf: url),
-          let decoded = try? JSONDecoder().decode(T.self, from: data) else {
+          let decoded = try? decoder.decode(T.self, from: data) else {
         return nil
     }
     return decoded

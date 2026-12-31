@@ -872,13 +872,11 @@ final class FundDataStore {
         }
         recordSyncConflicts(await store.takeSyncConflicts())
 
-        // Phase 1: Load configs off the main thread (nonisolated does synchronous file I/O)
+        // Phase 1: Load configs off the main thread with bounded parallelism
         loadingPhase = .loadingConfigs
         let listing: FundConfigListing
         do {
-            listing = try await Task.detached(priority: .userInitiated) {
-                try store.readAllFundConfigs()
-            }.value
+            listing = try await store.readAllFundConfigsAsync()
         } catch {
             // Show a retryable error without publishing an empty widget or index.
             recordReadError(error)
