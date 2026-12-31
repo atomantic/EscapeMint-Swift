@@ -1318,6 +1318,14 @@ final class FundDataStore {
     func filteredPortfolio(platform: String?) -> PortfolioMetrics {
         guard let platform else { return portfolio }
         let matching = summaries.filter { $0.fund.platform == platform }
+        // Only reuse `fundMetricsCache` metadata when `summaries` has been published
+        // for the current `mutationGeneration`. While an optimistic mutation (such as
+        // `appendEntries`) is awaiting disk persistence or off-main recompute,
+        // `fundMetricsCache` and `fundVersions` reflect the newer committed entries
+        // while `summaries` still holds the prior published snapshot — computing
+        // metadata from each published `summary.fund` keeps all aggregate fields
+        // consistently old until publication.
+        let canUseCachedMetadata = hasSyncedSummaries
         var dateBounds: [(earliest: String?, latest: String?)] = []
         dateBounds.reserveCapacity(matching.count)
         var latestEntryByFundId: [String: FundEntry] = [:]
@@ -1325,7 +1333,7 @@ final class FundDataStore {
         for summary in matching {
             let fund = summary.fund
             let version = fundVersions[fund.id, default: 0]
-            if let cached = fundMetricsCache[fund.id], cached.version == version {
+            if canUseCachedMetadata, let cached = fundMetricsCache[fund.id], cached.version == version {
                 dateBounds.append((cached.earliestDate, cached.latestDate))
                 if let latest = cached.latestEntry {
                     latestEntryByFundId[fund.id] = latest

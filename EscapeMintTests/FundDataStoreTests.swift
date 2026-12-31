@@ -1079,6 +1079,109 @@ final class FundDataStoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.summary(byId: voo.id)).state.cashAvailableUsd, 2500, accuracy: 0.01)
     }
 
+    func testFilteredPortfolioRemainsConsistentDuringAppendEntriesRecomputePause() async throws {
+        let tradingConfig = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.20,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 250,
+            input_max_usd: 500,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: false,
+            accumulate: true
+        )
+        let cash = makeCashFund(value: 100)
+        let trading = FundData(
+            platform: platform,
+            ticker: "pause-vti",
+            config: tradingConfig,
+            entries: [
+                FundEntry(date: "2025-01-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+                FundEntry(date: "2025-01-11", value: 1100, cash: 0, action: .HOLD, shares: 10),
+            ]
+        )
+        track(cash)
+        track(trading)
+
+        @MainActor
+        final class PauseBox {
+            var recomputeCount = 0
+            var pausedHasSyncedSummaries: Bool?
+            var pausedFiltered: PortfolioMetrics?
+            var pausedTradingIndex: Int?
+            weak var store: FundDataStore?
+        }
+        let box = PauseBox()
+        let testPlatform = platform!
+        let tradingId = trading.id
+        let isolatedStore = FundDataStore(store: disk, beforeApplyingRecompute: {
+            box.recomputeCount += 1
+            if box.recomputeCount == 2, let store = box.store {
+                box.pausedHasSyncedSummaries = store.hasSyncedSummaries
+                box.pausedFiltered = store.filteredPortfolio(platform: testPlatform)
+                box.pausedTradingIndex = store.summaries
+                    .filter { $0.fund.platform == testPlatform }
+                    .firstIndex { $0.fund.id == tradingId }
+            }
+        })
+        box.store = isolatedStore
+
+        await isolatedStore.addFunds([cash, trading])
+        XCTAssertTrue(isolatedStore.hasSyncedSummaries)
+
+        let beforeFiltered = isolatedStore.filteredPortfolio(platform: testPlatform)
+        let beforeTradingIndex = try XCTUnwrap(
+            isolatedStore.summaries
+                .filter { $0.fund.platform == testPlatform }
+                .firstIndex { $0.fund.id == tradingId }
+        )
+        XCTAssertEqual(beforeFiltered.cashBalance, 100, accuracy: 0.01)
+        XCTAssertEqual(beforeFiltered.states[beforeTradingIndex].cashAvailableUsd, 100, accuracy: 0.01)
+        XCTAssertEqual(beforeFiltered.portfolioDays, 10)
+
+        let tradeEntry = FundEntry(date: "2025-03-01", value: 1300, cash: 0, action: .HOLD, shares: 10)
+        let cashEntry = FundEntry(date: "2025-03-01", value: 2500, cash: 2500, action: .DEPOSIT, amount: 2400)
+        await isolatedStore.appendEntries(writes: [(trading.id, tradeEntry), (cash.id, cashEntry)])
+
+        // During the pre-publication pause, filteredPortfolio must remain consistently old
+        // rather than mixing old totals/cashBalance with seeded cashAvailableUsd or portfolioDays.
+        XCTAssertEqual(box.recomputeCount, 2)
+        XCTAssertFalse(try XCTUnwrap(box.pausedHasSyncedSummaries))
+        let pausedFiltered = try XCTUnwrap(box.pausedFiltered)
+        let pausedTradingIndex = try XCTUnwrap(box.pausedTradingIndex)
+        assertPortfolioParity(pausedFiltered, beforeFiltered)
+        XCTAssertEqual(
+            pausedFiltered.states[pausedTradingIndex].cashAvailableUsd,
+            100,
+            accuracy: 0.01,
+            "paused filteredPortfolio must not leak seeded cashAvailableUsd before publication"
+        )
+        XCTAssertEqual(
+            pausedFiltered.portfolioDays,
+            10,
+            "paused filteredPortfolio must not leak seeded date bounds before publication"
+        )
+
+        // Once recompute publishes, filteredPortfolio must reflect the fresh committed state.
+        XCTAssertTrue(isolatedStore.hasSyncedSummaries)
+        XCTAssertEqual(isolatedStore.lastRecomputeStaleFundCount, 0)
+        let afterFiltered = isolatedStore.filteredPortfolio(platform: testPlatform)
+        let expectedAfter = computePortfolioMetrics(isolatedStore.funds, asOfDate: todayString())
+        assertPortfolioParity(afterFiltered, expectedAfter)
+        let afterTradingIndex = try XCTUnwrap(
+            isolatedStore.summaries
+                .filter { $0.fund.platform == testPlatform }
+                .firstIndex { $0.fund.id == tradingId }
+        )
+        XCTAssertEqual(afterFiltered.cashBalance, 2500, accuracy: 0.01)
+        XCTAssertEqual(afterFiltered.states[afterTradingIndex].cashAvailableUsd, 2500, accuracy: 0.01)
+        XCTAssertEqual(afterFiltered.portfolioDays, 59)
+    }
+
     func testSharedCashLatestEntryCacheSpeedupAndParityBenchmark() async throws {
         // Build a 2,000-entry shared platform cash fund and 30 non-cash-managed trading funds.
         let baseDate = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2019, month: 1, day: 1))!
