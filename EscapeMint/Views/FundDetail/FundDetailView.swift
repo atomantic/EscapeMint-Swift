@@ -447,7 +447,7 @@ struct FundDetailView: View {
                         #else
                         stateCard(summary: summary)
                         if shouldShowCharts(fund: fund, summary: summary) {
-                            chartsStackIOS(fund: fund)
+                            chartsStackIOS(fund: fund, summary: summary)
                         }
                         #endif
                     }
@@ -463,7 +463,7 @@ struct FundDetailView: View {
                 }
 
                 // Entries table
-                entriesTable(fund)
+                entriesTable(fund, summary: summary)
             }
             .padding()
         }
@@ -690,29 +690,43 @@ struct FundDetailView: View {
             let pts = series.points
             let ver = series.dataVersion
             DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+                .equatable()
             DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+                .equatable()
             DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                .equatable()
             DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+                .equatable()
             DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                .equatable()
             DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                .equatable()
         } else {
             EMChartLoadingPlaceholder()
         }
     }
 
     @ViewBuilder
-    private func standardChartContent(fund: FundData) -> some View {
+    private func standardChartContent(fund: FundData, summary: FundSummary) -> some View {
         let spot = versionedSpotBundle
         let bundle = spot?.bundle
         let ver = spot?.dataVersion
         let cb = fund.config.chart_bounds
         let d = dd
-        let isCash = isCashFund(fund.config.fund_type)
+        let isCash = summary.isCash
         ValueChartView(points: bundle?.value, dollarDecimals: d, showTarget: !isCash, dataVersion: ver)
+            .equatable()
         PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, isCash: isCash, dataVersion: ver)
+            .equatable()
         APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], isCash: isCash, dataVersion: ver)
-        if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
+            .equatable()
+        if FundSummary.hasCapturedProfitEntries(
+            for: fund,
+            summary: summary,
+            hasSyncedSummaries: store.hasSyncedSummaries
+        ) {
             CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d, dataVersion: ver)
+                .equatable()
         }
     }
 
@@ -743,7 +757,9 @@ struct FundDetailView: View {
                         let pts = series.points
                         let ver = series.dataVersion
                         DerivativesPLChart(points: pts, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: d, dataVersion: ver)
+                            .equatable()
                         DerivativesAPYChart(points: pts, fundId: fund.id, bounds: cb?["apy"], dataVersion: ver)
+                            .equatable()
                     } else {
                         loadingChartCard(title: "P&L")
                         loadingChartCard(title: "APY")
@@ -755,7 +771,9 @@ struct FundDetailView: View {
                     let cb = fund.config.chart_bounds
                     let isCash = summary.isCash
                     PLChartView(points: bundle?.pl, fundId: fund.id, bounds: cb?["pnl"], dollarDecimals: dd, isCash: isCash, dataVersion: ver)
+                        .equatable()
                     APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], isCash: isCash, dataVersion: ver)
+                        .equatable()
                 }
             }
             CardGrid(minimumWidth: 390) {
@@ -766,9 +784,13 @@ struct FundDetailView: View {
                         let pts = series.points
                         let ver = series.dataVersion
                         DerivativesValueChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                            .equatable()
                         DerivativesPriceChart(points: pts, fundId: fund.id, bounds: cb?["derivativesPrice"], dollarDecimals: d, dataVersion: ver)
+                            .equatable()
                         DerivativesMarginChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                            .equatable()
                         DerivativesCapturedProfitChart(points: pts, dollarDecimals: d, dataVersion: ver)
+                            .equatable()
                     } else {
                         loadingChartCard(title: "Value & Allocation")
                         loadingChartCard(title: "Price & Liquidation")
@@ -780,8 +802,14 @@ struct FundDetailView: View {
                     let bundle = spot?.bundle
                     let ver = spot?.dataVersion
                     ValueChartView(points: bundle?.value, dollarDecimals: dd, showTarget: !summary.isCash, dataVersion: ver)
-                    if fund.entries.contains(where: { ($0.dividend ?? 0) > 0 || ($0.cash_interest ?? 0) > 0 || ($0.action == .SELL && ($0.amount ?? 0) > 0) }) {
+                        .equatable()
+                    if FundSummary.hasCapturedProfitEntries(
+                        for: fund,
+                        summary: summary,
+                        hasSyncedSummaries: store.hasSyncedSummaries
+                    ) {
                         CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd, dataVersion: ver)
+                            .equatable()
                     }
                 }
             }
@@ -793,11 +821,11 @@ struct FundDetailView: View {
     // MARK: - Charts (iOS - stacked)
 
     @ViewBuilder
-    private func chartsStackIOS(fund: FundData) -> some View {
+    private func chartsStackIOS(fund: FundData, summary: FundSummary) -> some View {
         if fund.config.fund_type == .derivatives {
             derivativesChartContent()
         } else {
-            standardChartContent(fund: fund)
+            standardChartContent(fund: fund, summary: summary)
         }
     }
 
@@ -906,14 +934,21 @@ struct FundDetailView: View {
     }
 
     @ViewBuilder
-    private func entriesTable(_ fund: FundData) -> some View {
+    private func entriesTable(_ fund: FundData, summary: FundSummary) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Entries (\(fund.entries.count))")
                     .font(.headline).foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Spacer()
-                if getFeatures(fund.config.fund_type).supportsShares && fund.entries.contains(where: { ($0.shares ?? 0) != 0 }) {
+                let supportsShares = store.hasSyncedSummaries
+                    ? summary.features.supportsShares
+                    : getFeatures(fund.config.fund_type).supportsShares
+                if supportsShares && FundSummary.hasNonzeroShares(
+                    for: fund,
+                    summary: summary,
+                    hasSyncedSummaries: store.hasSyncedSummaries
+                ) {
                     recalcPricesButton(fund)
                 }
                 if advancedToolsEnabled {
