@@ -1059,6 +1059,7 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testAuditTrailEntriesListViewEqualityIncludesIsAccessibilitySize() {
         let key = AuditTrailView.FilterKey(
             revision: 1,

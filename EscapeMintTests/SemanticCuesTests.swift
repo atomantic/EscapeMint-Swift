@@ -190,10 +190,10 @@ final class SemanticCuesTests: XCTestCase {
         let narrowWidth: CGFloat = 100
         let proposal = CGSize(width: narrowWidth, height: 400)
 
-        let shortSwatch = LegendAreaSwatch(color: .mint, label: "Buy", dash: [2, 2], hatch: .forwardSlash)
+        let shortSwatch = LegendAreaSwatch(color: .brandMint, label: "Buy", dash: [2, 2], hatch: .forwardSlash)
             .environment(\.dynamicTypeSize, .accessibility5)
         let longSwatch = LegendAreaSwatch(
-            color: .mint,
+            color: .brandMint,
             label: "Buy zone (below target)",
             dash: [2, 2],
             hatch: .forwardSlash
@@ -226,7 +226,7 @@ final class SemanticCuesTests: XCTestCase {
         let proposal = CGSize(width: narrowWidth, height: 400)
 
         let singleSwatch = LegendAreaSwatch(
-            color: .mint,
+            color: .brandMint,
             label: "Buy zone (below target)",
             dash: [2, 2],
             hatch: .forwardSlash
@@ -234,7 +234,7 @@ final class SemanticCuesTests: XCTestCase {
         .environment(\.dynamicTypeSize, .xxxLarge)
 
         let flowLegend = FlowLayout(spacing: 16, lineSpacing: 4, alignment: .center) {
-            LegendAreaSwatch(color: .mint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
+            LegendAreaSwatch(color: .brandMint, label: "Buy zone (below target)", dash: [2, 2], hatch: .forwardSlash)
             LegendAreaSwatch(color: .chartRed, label: "Sell zone (above target)", dash: [5, 3], hatch: .backSlash)
         }
         .environment(\.dynamicTypeSize, .xxxLarge)
