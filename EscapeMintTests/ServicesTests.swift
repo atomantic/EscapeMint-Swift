@@ -2767,11 +2767,11 @@ final class ServicesTests: XCTestCase {
     }
 
     func testSettingsFileImporterCancellationDetection() {
-        XCTAssertTrue(SettingsView.isUserCancellation(CancellationError()))
-        XCTAssertTrue(SettingsView.isUserCancellation(
+        XCTAssertTrue(FileExportCoordinator.isUserCancellation(CancellationError()))
+        XCTAssertTrue(FileExportCoordinator.isUserCancellation(
             NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
         ))
-        XCTAssertFalse(SettingsView.isUserCancellation(
+        XCTAssertFalse(FileExportCoordinator.isUserCancellation(
             NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
         ))
     }
@@ -2788,14 +2788,14 @@ final class ServicesTests: XCTestCase {
 
         // Missing source must fail without destroying the existing destination file.
         let missingSource = dir.appending(path: "does-not-exist.json", directoryHint: .notDirectory)
-        XCTAssertThrowsError(try SettingsView.writeBackupAtomically(from: missingSource, to: dest))
+        XCTAssertThrowsError(try FileExportCoordinator.writeFileAtomically(from: missingSource, to: dest))
         XCTAssertEqual(try Data(contentsOf: dest), original, "Original backup must stay intact on failure")
 
         // Valid source atomically replaces the destination contents.
         let validSource = dir.appending(path: "new-backup.json", directoryHint: .notDirectory)
         let updated = Data("{\"version\":1,\"funds\":[\"updated\"]}".utf8)
         try updated.write(to: validSource)
-        try SettingsView.writeBackupAtomically(from: validSource, to: dest)
+        try FileExportCoordinator.writeFileAtomically(from: validSource, to: dest)
         XCTAssertEqual(try Data(contentsOf: dest), updated)
     }
 

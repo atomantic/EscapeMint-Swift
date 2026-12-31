@@ -330,7 +330,7 @@ final class PortfolioImportCoordinator {
         case .success(let url):
             handlePickedURL(url)
         case .failure(let error):
-            guard !SettingsView.isUserCancellation(error) else { return }
+            guard !FileExportCoordinator.isUserCancellation(error) else { return }
             importLogger.error("File importer failed: \(error.localizedDescription)")
             presentImportErrorBanner("Couldn’t open the selected file: \(error.localizedDescription)")
         }
@@ -781,13 +781,6 @@ final class PortfolioImportCoordinator {
             copyText: message,
             copyLabel: "Copy Error"
         )
-    }
-
-    func importDirectory(from url: URL) {
-        guard beginImport() else { return }
-        Task {
-            await runDirectoryImport(from: url)
-        }
     }
 
     /// Performs a folder-based fund import. Exposed internally for direct async testing.

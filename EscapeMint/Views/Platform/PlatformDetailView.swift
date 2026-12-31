@@ -270,112 +270,24 @@ struct PlatformDetailView: View {
 
     @ViewBuilder
     private func fundsTable(_ snapshot: PlatformDetailSnapshot) -> some View {
-        let headerLineLimit: Int? = dynamicTypeSize.isAccessibilitySize ? nil : 1
-        let realizedAPYMinWidth = Self.scaledTableWidth(Self.realizedAPYColumnMinWidth, scaleMetric: tableScaleMetric)
-        let liquidAPYMinWidth = Self.scaledTableWidth(Self.liquidAPYColumnMinWidth, scaleMetric: tableScaleMetric)
-        let tableMinWidth = Self.scaledTableWidth(Self.fundTableMinWidth, scaleMetric: tableScaleMetric)
-
         VStack(alignment: .leading, spacing: 8) {
             Text("Funds")
                 .font(.headline).foregroundStyle(.textPrimary)
                 .sectionHeading()
 
-            ScrollView(.horizontal, showsIndicators: true) {
-            LazyVStack(spacing: 0) {
-                Grid(horizontalSpacing: 8) {
-                    GridRow {
-                        ForEach(Array(Self.fundTableHeaders.enumerated()), id: \.offset) { index, header in
-                            Text(header)
-                                .lineLimit(headerLineLimit)
-                                .frame(
-                                    minWidth: index == 7 ? realizedAPYMinWidth : (index == 8 ? liquidAPYMinWidth : nil),
-                                    maxWidth: .infinity,
-                                    alignment: index < 2 ? .leading : .trailing
-                                )
-                        }
-                    }
-                }
-                .font(.caption2).fontWeight(.semibold)
-                .foregroundStyle(.textMuted)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Color.bgInput.opacity(0.5))
-                .accessibilityHidden(true)
-
-                ForEach(snapshot.orderedSummaries, id: \.fund.id) { s in
-                    Button {
-                        NotificationCenter.default.postSelectFund(id: s.fund.id)
-                    } label: {
-                        Grid(horizontalSpacing: 8) {
-                            GridRow {
-                                HStack(spacing: 4) {
-                                    CategoryBadge(category: s.fund.config.category, size: 9)
-                                    Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                    if s.fund.config.status == .closed {
-                                        Text("Closed").font(.caption2).foregroundStyle(.textMuted)
-                                            .padding(.horizontal, 4).padding(.vertical, 1)
-                                            .background(Color.bgInput, in: .rect(cornerRadius: 3))
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(s.features.label).foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text(formatCurrency(s.metrics.fundSize))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.currentValue))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                Text(formatCurrency(s.metrics.startInput))
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                                TrendTableCell(
-                                    value: formatCurrencySigned(s.unrealizedGains),
-                                    color: Color.gain(s.unrealizedGains),
-                                    trend: MetricTrend.forValue(s.unrealizedGains)
-                                )
-                                TrendTableCell(
-                                    value: formatCurrencySigned(s.effectiveRealized),
-                                    color: Color.gain(s.effectiveRealized, includingZero: false),
-                                    trend: MetricTrend.forValue(s.effectiveRealized)
-                                )
-                                TrendTableCell(
-                                    value: formatPercentSigned(s.effectiveRealizedAPY),
-                                    color: Color.gain(s.effectiveRealizedAPY, includingZero: false),
-                                    trend: MetricTrend.forValue(s.effectiveRealizedAPY),
-                                    minWidth: realizedAPYMinWidth
-                                )
-                                TrendTableCell(
-                                    value: formatPercentSigned(s.effectiveLiquidAPY),
-                                    color: Color.gain(s.effectiveLiquidAPY, includingZero: false),
-                                    trend: MetricTrend.forValue(s.effectiveLiquidAPY),
-                                    minWidth: liquidAPYMinWidth
-                                )
-                                Text("\(s.fund.entries.count)").foregroundStyle(.textMuted)
-                                    .frame(maxWidth: .infinity, alignment: .trailing)
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.textPrimary)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.bgCard)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
-                    .onHover { hovering in
-                        #if os(macOS)
-                        if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-                        #endif
-                    }
-                    .accessibleTableRow(columns: platformFundRowColumns(s), isButton: true)
-
-                    Divider().background(Color.bgInput)
-                }
-            }
-            .frame(minWidth: tableMinWidth, alignment: .leading)
-            }
-            .clipShape(.rect(cornerRadius: 8))
+            PlatformFundsTableView(
+                revision: currentKey.revision,
+                platform: platform,
+                summaries: snapshot.orderedSummaries,
+                tableScaleMetric: tableScaleMetric,
+                isAccessibilitySize: dynamicTypeSize.isAccessibilitySize,
+                onSelectFund: { NotificationCenter.default.postSelectFund(id: $0) }
+            )
+            .equatable()
         }
     }
 
-    private func platformFundRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
+    nonisolated static func platformFundRowColumns(_ s: FundSummary) -> [AccessibleTableColumn] {
         var columns: [AccessibleTableColumn] = [
             AccessibleTableColumn("Fund", value: s.fund.ticker.uppercased())
         ]
@@ -488,4 +400,196 @@ struct PlatformDetailView: View {
         #endif
     }
 
+}
+
+struct PlatformFundsTableView: View, Equatable {
+    let revision: Int
+    let platform: String
+    let summaries: [FundSummary]
+    let tableScaleMetric: CGFloat
+    let isAccessibilitySize: Bool
+    let onSelectFund: (String) -> Void
+
+    nonisolated static var maxViewportHeight: CGFloat {
+        #if os(macOS)
+        520
+        #else
+        440
+        #endif
+    }
+
+    nonisolated static func viewportHeight(
+        rowCount: Int,
+        scale: CGFloat = 1,
+        maxHeight: CGFloat = maxViewportHeight
+    ) -> CGFloat {
+        let effectiveScale = scale.isFinite ? max(1, scale) : 1
+        let headerHeight = (32 * effectiveScale).rounded()
+        let rowHeight = (32 * effectiveScale).rounded()
+        let estimatedContentHeight = headerHeight + CGFloat(max(rowCount, 1)) * rowHeight
+        return min(estimatedContentHeight, maxHeight)
+    }
+
+    nonisolated static func == (lhs: PlatformFundsTableView, rhs: PlatformFundsTableView) -> Bool {
+        lhs.revision == rhs.revision
+            && lhs.platform == rhs.platform
+            && lhs.summaries.count == rhs.summaries.count
+            && lhs.tableScaleMetric == rhs.tableScaleMetric
+            && lhs.isAccessibilitySize == rhs.isAccessibilitySize
+    }
+
+    var body: some View {
+        let headerLineLimit: Int? = isAccessibilitySize ? nil : 1
+        let realizedAPYMinWidth = PlatformDetailView.scaledTableWidth(
+            PlatformDetailView.realizedAPYColumnMinWidth,
+            scaleMetric: tableScaleMetric
+        )
+        let liquidAPYMinWidth = PlatformDetailView.scaledTableWidth(
+            PlatformDetailView.liquidAPYColumnMinWidth,
+            scaleMetric: tableScaleMetric
+        )
+        let tableMinWidth = PlatformDetailView.scaledTableWidth(
+            PlatformDetailView.fundTableMinWidth,
+            scaleMetric: tableScaleMetric
+        )
+        let scale = tableScaleMetric.isFinite ? max(1, tableScaleMetric / 100) : 1
+        let viewportHeight = Self.viewportHeight(rowCount: summaries.count, scale: scale)
+
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(summaries, id: \.fund.id) { summary in
+                        PlatformFundsRowView(
+                            summary: summary,
+                            realizedAPYMinWidth: realizedAPYMinWidth,
+                            liquidAPYMinWidth: liquidAPYMinWidth,
+                            onSelectFund: onSelectFund
+                        )
+                        .equatable()
+
+                        Divider().background(Color.bgInput)
+                    }
+                } header: {
+                    Grid(horizontalSpacing: 8) {
+                        GridRow {
+                            ForEach(Array(PlatformDetailView.fundTableHeaders.enumerated()), id: \.offset) { index, header in
+                                Text(header)
+                                    .lineLimit(headerLineLimit)
+                                    .frame(
+                                        minWidth: index == 7 ? realizedAPYMinWidth : (index == 8 ? liquidAPYMinWidth : nil),
+                                        maxWidth: .infinity,
+                                        alignment: index < 2 ? .leading : .trailing
+                                    )
+                            }
+                        }
+                    }
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(.textMuted)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.bgInput.opacity(0.5))
+                    .background(Color.bgCard)
+                    .accessibilityHidden(true)
+                }
+            }
+            .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                max(length, tableMinWidth)
+            }
+        }
+        .frame(height: viewportHeight)
+        .scrollIndicators(.visible)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+}
+
+struct PlatformFundsRowView: View, Equatable {
+    let summary: FundSummary
+    let realizedAPYMinWidth: CGFloat
+    let liquidAPYMinWidth: CGFloat
+    let onSelectFund: (String) -> Void
+
+    nonisolated static func == (lhs: PlatformFundsRowView, rhs: PlatformFundsRowView) -> Bool {
+        lhs.summary.fund.id == rhs.summary.fund.id
+            && lhs.summary.fund.ticker == rhs.summary.fund.ticker
+            && lhs.summary.fund.config.category == rhs.summary.fund.config.category
+            && lhs.summary.fund.config.status == rhs.summary.fund.config.status
+            && lhs.summary.features.label == rhs.summary.features.label
+            && lhs.summary.metrics.fundSize == rhs.summary.metrics.fundSize
+            && lhs.summary.currentValue == rhs.summary.currentValue
+            && lhs.summary.metrics.startInput == rhs.summary.metrics.startInput
+            && lhs.summary.unrealizedGains == rhs.summary.unrealizedGains
+            && lhs.summary.effectiveRealized == rhs.summary.effectiveRealized
+            && lhs.summary.effectiveRealizedAPY == rhs.summary.effectiveRealizedAPY
+            && lhs.summary.effectiveLiquidAPY == rhs.summary.effectiveLiquidAPY
+            && lhs.summary.fund.entries.count == rhs.summary.fund.entries.count
+            && lhs.realizedAPYMinWidth == rhs.realizedAPYMinWidth
+            && lhs.liquidAPYMinWidth == rhs.liquidAPYMinWidth
+    }
+
+    var body: some View {
+        Button {
+            onSelectFund(summary.fund.id)
+        } label: {
+            Grid(horizontalSpacing: 8) {
+                GridRow {
+                    HStack(spacing: 4) {
+                        CategoryBadge(category: summary.fund.config.category, size: 9)
+                        Text(summary.fund.ticker.uppercased()).fontWeight(.medium)
+                        if summary.fund.config.status == .closed {
+                            Text("Closed").font(.caption2).foregroundStyle(.textMuted)
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.bgInput, in: .rect(cornerRadius: 3))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(summary.features.label).foregroundStyle(.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(formatCurrency(summary.metrics.fundSize))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(formatCurrency(summary.currentValue))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(formatCurrency(summary.metrics.startInput))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    TrendTableCell(
+                        value: formatCurrencySigned(summary.unrealizedGains),
+                        color: Color.gain(summary.unrealizedGains),
+                        trend: MetricTrend.forValue(summary.unrealizedGains)
+                    )
+                    TrendTableCell(
+                        value: formatCurrencySigned(summary.effectiveRealized),
+                        color: Color.gain(summary.effectiveRealized, includingZero: false),
+                        trend: MetricTrend.forValue(summary.effectiveRealized)
+                    )
+                    TrendTableCell(
+                        value: formatPercentSigned(summary.effectiveRealizedAPY),
+                        color: Color.gain(summary.effectiveRealizedAPY, includingZero: false),
+                        trend: MetricTrend.forValue(summary.effectiveRealizedAPY),
+                        minWidth: realizedAPYMinWidth
+                    )
+                    TrendTableCell(
+                        value: formatPercentSigned(summary.effectiveLiquidAPY),
+                        color: Color.gain(summary.effectiveLiquidAPY, includingZero: false),
+                        trend: MetricTrend.forValue(summary.effectiveLiquidAPY),
+                        minWidth: liquidAPYMinWidth
+                    )
+                    Text("\(summary.fund.entries.count)").foregroundStyle(.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.textPrimary)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.bgCard)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
+        .onHover { hovering in
+            #if os(macOS)
+            if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            #endif
+        }
+        .accessibleTableRow(isButton: true) {
+            PlatformDetailView.platformFundRowColumns(summary)
+        }
+    }
 }

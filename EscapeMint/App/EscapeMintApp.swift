@@ -354,30 +354,6 @@ struct ContentView: View {
         return introCompleted ? .skip(markIntroCompleted: false) : .present
     }
 
-    nonisolated static func shouldAutoPresentWelcome(
-        isLocked: Bool,
-        hasHandledLaunchWelcome: Bool,
-        welcomeDismissedByLock: Bool = false,
-        isLoadingTestData: Bool,
-        introCompleted: Bool,
-        showIntroOnLaunch: Bool,
-        isConfigLoaded: Bool = true,
-        isLoaded: Bool = true,
-        hasExistingFunds: Bool = false
-    ) -> Bool {
-        launchWelcomeDecision(
-            isLocked: isLocked,
-            hasHandledLaunchWelcome: hasHandledLaunchWelcome,
-            welcomeDismissedByLock: welcomeDismissedByLock,
-            isLoadingTestData: isLoadingTestData,
-            isConfigLoaded: isConfigLoaded,
-            isLoaded: isLoaded,
-            hasExistingFunds: hasExistingFunds,
-            introCompleted: introCompleted,
-            showIntroOnLaunch: showIntroOnLaunch
-        ) == .present
-    }
-
     nonisolated static func allowsInlineSampleDataLoad(hasExistingFunds: Bool) -> Bool {
         !hasExistingFunds
     }

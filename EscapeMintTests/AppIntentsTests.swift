@@ -87,11 +87,6 @@ final class AppIntentsTests: XCTestCase {
     }
 
     func testLockedExternalPortfolioResponseDoesNotExposeSnapshotValues() {
-        let response = portfolioResponse(isExternalPortfolioLocked: true, PortfolioVoiceSummary.portfolioValue)
-        XCTAssertEqual(response, lockedPortfolioMessage)
-        XCTAssertFalse(response.contains("10,000"))
-        XCTAssertTrue(response.localizedCaseInsensitiveContains("locked"))
-
         let staleSnap = snapshot(updatedAt: utcDate(day: 14, hour: 12))
         let lockedPayload = portfolioIntentPayload(
             snapshot: staleSnap,
@@ -102,6 +97,8 @@ final class AppIntentsTests: XCTestCase {
             locale: Locale(identifier: "en_US")
         ) { PortfolioVoiceSummary.morningSummary($0) }
         XCTAssertEqual(lockedPayload.message, lockedPortfolioMessage)
+        XCTAssertFalse(lockedPayload.message.contains("10,000"))
+        XCTAssertTrue(lockedPayload.message.localizedCaseInsensitiveContains("locked"))
         XCTAssertNil(lockedPayload.freshnessCaption)
     }
 

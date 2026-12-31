@@ -1999,6 +1999,78 @@ final class FundDataStoreInjectionTests: XCTestCase {
         XCTAssertEqual(isoDateFormatter.string(from: emptyDefault), isoDateFormatter.string(from: expectedFallback))
     }
 
+    func testEarliestISODateHelperHandlesCanonicalNonCanonicalMalformedAndEmptyInputs() throws {
+        // Empty and malformed-only sequences return nil.
+        XCTAssertNil(earliestISODate(in: [String]()))
+        XCTAssertNil(earliestISODate(in: ["", "not-a-date", "2025-02-29", "2025-13-01"]))
+
+        // Non-canonical "2024-5-9" beats lexicographically smaller canonical "2024-06-01".
+        let mixedNonCanonicalEarlier = ["2025-03-15", "2025-02-29", "2024-06-01", "2024-5-9", "not-a-date"]
+        let nonCanonicalWinner = try XCTUnwrap(earliestISODate(in: mixedNonCanonicalEarlier))
+        XCTAssertEqual(isoDateFormatter.string(from: nonCanonicalWinner), "2024-05-09")
+
+        // Canonical "2023-01-10" beats non-canonical "2024-5-9".
+        let mixedCanonicalEarlier = mixedNonCanonicalEarlier + ["2023-01-10"]
+        let canonicalWinner = try XCTUnwrap(earliestISODate(in: mixedCanonicalEarlier))
+        XCTAssertEqual(isoDateFormatter.string(from: canonicalWinner), "2023-01-10")
+
+        // Non-canonical only (no canonical dates) + malformed strings, exercised via lazy sequence.
+        let nonCanonicalOnly = ["", "2024-12-1", "2024-5-9", "bad"]
+        let nonCanonicalOnlyWinner = try XCTUnwrap(earliestISODate(in: nonCanonicalOnly.lazy.map { $0 }))
+        XCTAssertEqual(isoDateFormatter.string(from: nonCanonicalOnlyWinner), "2024-05-09")
+    }
+
+    func testFundDataStoreEarliestAuditEntryDateHandlesNonCanonicalMalformedAndEmptyInputs() async throws {
+        // Empty store returns nil without materializing audit entries.
+        let emptyStore = FundDataStore(store: FakeFundStore(seed: []))
+        await emptyStore.loadIfNeeded()
+        XCTAssertNil(emptyStore.earliestAuditEntryDate)
+        XCTAssertFalse(emptyStore.hasCachedAuditEntries)
+
+        // Malformed-only entries return nil.
+        let malformedFund = makeFund(platform: "coinbase", ticker: "BAD", entries: [
+            FundEntry(date: "", value: 100),
+            FundEntry(date: "not-a-date", value: 100),
+            FundEntry(date: "2025-02-29", value: 100),
+        ])
+        let malformedStore = FundDataStore(store: FakeFundStore(seed: [malformedFund]))
+        await malformedStore.loadIfNeeded()
+        XCTAssertNil(malformedStore.earliestAuditEntryDate)
+        XCTAssertFalse(malformedStore.hasCachedAuditEntries)
+
+        // Mixed canonical, non-canonical, and malformed dates across funds:
+        // "2024-5-9" must beat lexicographically smaller "2024-06-01".
+        let btc = makeFund(platform: "coinbase", ticker: "BTC", entries: [
+            FundEntry(date: "2025-03-15", value: 1000, action: .BUY, amount: 500),
+            FundEntry(date: "2025-02-29", value: 1000),
+            FundEntry(date: "2024-06-01", value: 1500, action: .HOLD),
+        ])
+        let eth = makeFund(platform: "coinbase", ticker: "ETH", entries: [
+            FundEntry(date: "not-a-date", value: 200),
+            FundEntry(date: "2024-5-9", value: 300, action: .HOLD),
+        ])
+        let store = FundDataStore(store: FakeFundStore(seed: [btc, eth]))
+        await store.loadIfNeeded()
+        let mixedEarliest = try XCTUnwrap(store.earliestAuditEntryDate)
+        XCTAssertEqual(isoDateFormatter.string(from: mixedEarliest), "2024-05-09")
+        XCTAssertFalse(store.hasCachedAuditEntries)
+
+        // Appending an earlier canonical date invalidates the cache and updates earliestAuditEntryDate.
+        await store.appendEntry(
+            fundId: btc.id,
+            entry: FundEntry(date: "2023-01-10", value: 250, action: .BUY, amount: 250)
+        )
+        let canonicalEarliest = try XCTUnwrap(store.earliestAuditEntryDate)
+        XCTAssertEqual(isoDateFormatter.string(from: canonicalEarliest), "2023-01-10")
+        XCTAssertFalse(store.hasCachedAuditEntries)
+
+        // Deleting the fund with the canonical date falls back to the non-canonical-only fund.
+        await store.deleteFund(id: btc.id)
+        let nonCanonicalOnlyEarliest = try XCTUnwrap(store.earliestAuditEntryDate)
+        XCTAssertEqual(isoDateFormatter.string(from: nonCanonicalOnlyEarliest), "2024-05-09")
+        XCTAssertFalse(store.hasCachedAuditEntries)
+    }
+
     func testAuditReportExportDisabledAndPublicationFencedDuringInFlightMutations() async throws {
         let fundA = makeFund(platform: "coinbase", ticker: "BTC", entries: [
             FundEntry(date: "2025-01-01", value: 1000, action: .BUY, amount: 500),

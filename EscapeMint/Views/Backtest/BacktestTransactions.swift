@@ -67,23 +67,40 @@ enum BacktestTransactionsAccessibility {
     }
 }
 
-struct BacktestTransactions: View {
+struct BacktestTransactions: View, Equatable {
+    nonisolated static let maxViewportHeight: CGFloat = 500
+
+    let dataVersion: String
     let entries: [BacktestResult.BacktestEntry]
     let reversedEntries: [BacktestResult.BacktestEntry]
-    @Binding var sortOrder: BacktestView.SortOrder
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption2) private var columnScaleMetric: CGFloat = 100
+    let sortOrder: BacktestView.SortOrder
+    var columnScale: CGFloat = 1
+    var isAccessibilitySize: Bool = false
+    let onToggleSort: () -> Void
 
-    private var columnScale: CGFloat { columnScaleMetric / 100 }
+    nonisolated static func == (lhs: BacktestTransactions, rhs: BacktestTransactions) -> Bool {
+        lhs.dataVersion == rhs.dataVersion
+            && lhs.entries.count == rhs.entries.count
+            && lhs.reversedEntries.count == rhs.reversedEntries.count
+            && lhs.sortOrder == rhs.sortOrder
+            && lhs.columnScale == rhs.columnScale
+            && lhs.isAccessibilitySize == rhs.isAccessibilitySize
+    }
+
+    nonisolated static func viewportHeight(
+        rowCount: Int,
+        scale: CGFloat = 1,
+        maxHeight: CGFloat = maxViewportHeight
+    ) -> CGFloat {
+        let effectiveScale = scale.isFinite ? max(1, scale) : 1
+        let headerHeight = (26 * effectiveScale).rounded()
+        let rowHeight = (24 * effectiveScale).rounded()
+        let estimatedContentHeight = headerHeight + CGFloat(max(rowCount, 1)) * rowHeight
+        return min(estimatedContentHeight, maxHeight)
+    }
 
     private func scaledWidth(_ width: CGFloat) -> CGFloat {
         (width * columnScale).rounded()
-    }
-
-    private func toggleSortOrder() {
-        let nextOrder: BacktestView.SortOrder = sortOrder == .asc ? .desc : .asc
-        sortOrder = nextOrder
-        BacktestCache.shared.updateBacktestSortOrder(nextOrder == .asc ? .asc : .desc)
     }
 
     private var sortDirectionLabel: String {
@@ -92,16 +109,32 @@ struct BacktestTransactions: View {
 
     var body: some View {
         let sorted = sortOrder == .asc ? entries : reversedEntries
-        let isAccessibility = dynamicTypeSize.isAccessibilitySize
+        let viewportHeight = Self.viewportHeight(rowCount: sorted.count, scale: columnScale)
 
         VStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: true) {
-                VStack(spacing: 0) {
-                    headerRow(isAccessibility: isAccessibility)
-                    Divider().background(Color.textMuted.opacity(0.3))
-                    rowsScrollView(sorted: sorted)
+            ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(sorted) { entry in
+                            BacktestTransactionRowView(
+                                entry: entry,
+                                columnScale: columnScale,
+                                isAccessibilitySize: isAccessibilitySize
+                            )
+                            .equatable()
+                            Divider().background(Color.textMuted.opacity(0.15))
+                        }
+                    } header: {
+                        VStack(spacing: 0) {
+                            headerRow(isAccessibility: isAccessibilitySize)
+                            Divider().background(Color.textMuted.opacity(0.3))
+                        }
+                        .background(Color.bgCard)
+                    }
                 }
             }
+            .frame(height: viewportHeight, alignment: .top)
+            .frame(maxHeight: Self.maxViewportHeight)
             .scrollIndicators(.visible)
             .defaultScrollAnchor(.leading)
 
@@ -136,7 +169,7 @@ struct BacktestTransactions: View {
     }
 
     private func dateHeaderButton(title: String, width: CGFloat, isAccessibility: Bool) -> some View {
-        Button(action: toggleSortOrder) {
+        Button(action: onToggleSort) {
             HStack(spacing: 2) {
                 Text(title)
                 Text(sortOrder == .asc ? "\u{25B2}" : "\u{25BC}")
@@ -171,18 +204,6 @@ struct BacktestTransactions: View {
             .accessibilityHidden(true)
     }
 
-    private func rowsScrollView(sorted: [BacktestResult.BacktestEntry]) -> some View {
-        ScrollView(.vertical, showsIndicators: true) {
-            LazyVStack(spacing: 0) {
-                ForEach(sorted) { entry in
-                    entryRow(entry)
-                    Divider().background(Color.textMuted.opacity(0.15))
-                }
-            }
-        }
-        .frame(maxHeight: 500)
-    }
-
     private var footerBar: some View {
         HStack {
             Text("\(entries.count) entries")
@@ -192,11 +213,29 @@ struct BacktestTransactions: View {
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(Color.bg.opacity(0.5))
     }
+}
 
-    // MARK: - Entry Row
+struct BacktestTransactionRowView: View, Equatable {
+    let entry: BacktestResult.BacktestEntry
+    let columnScale: CGFloat
+    let isAccessibilitySize: Bool
 
-    @ViewBuilder
-    private func entryRow(_ entry: BacktestResult.BacktestEntry) -> some View {
+    nonisolated static func == (lhs: BacktestTransactionRowView, rhs: BacktestTransactionRowView) -> Bool {
+        lhs.entry.id == rhs.entry.id
+            && lhs.entry.date == rhs.entry.date
+            && lhs.entry.equity == rhs.entry.equity
+            && lhs.entry.cash == rhs.entry.cash
+            && lhs.entry.action == rhs.entry.action
+            && lhs.entry.amount == rhs.entry.amount
+            && lhs.columnScale == rhs.columnScale
+            && lhs.isAccessibilitySize == rhs.isAccessibilitySize
+    }
+
+    private func scaledWidth(_ width: CGFloat) -> CGFloat {
+        (width * columnScale).rounded()
+    }
+
+    var body: some View {
         let bgColor: Color = {
             switch entry.action {
             case .BUY: return Color.forAction(.BUY).opacity(0.05)
@@ -230,16 +269,15 @@ struct BacktestTransactions: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(bgColor)
-        .accessibleTableRow(
-            columns: BacktestTransactionsAccessibility.columns(for: entry),
-            isButton: false
-        )
+        .accessibleTableRow(isButton: false) {
+            BacktestTransactionsAccessibility.columns(for: entry)
+        }
     }
 
     private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color) -> some View {
         Text(text)
             .lineLimit(1)
-            .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.7)
+            .minimumScaleFactor(isAccessibilitySize ? 1.0 : 0.7)
             .frame(width: scaledWidth(width), alignment: alignment)
             .foregroundStyle(color)
     }

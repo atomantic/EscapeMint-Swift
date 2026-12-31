@@ -443,6 +443,234 @@ final class FundStoreConcurrencyTests: XCTestCase {
         }
     }
 
+    /// Verifies `FundStore.readAllFundConfigsAsync` overlaps JSON config reads with bounded
+    /// parallelism (1 < peak <= `maxConcurrentDirectoryReads`), reuses one `JSONDecoder` per
+    /// worker, preserves `configs` ordering and `unavailableIDs` for corrupt JSON / `.icloud`
+    /// stubs / TSV-only entries, keeps actor writes responsive, and short-circuits empty or
+    /// zero-JSON directories without spawning workers.
+    func testReadAllFundConfigsAsyncRunsBoundedParallelOffActorWithoutBlockingWrites() async throws {
+        let fundCount = 24
+        var fundIds: [String] = []
+        fundIds.reserveCapacity(fundCount)
+        for i in 0..<fundCount {
+            let id = try await makeFund(tag: "cfgpar\(i)")
+            fundIds.append(id)
+        }
+
+        let dir = store.fundsDirectory
+        let corruptURL = dir.appending(path: "corrupt-fund.json", directoryHint: .notDirectory)
+        let icloudStubURL = dir.appending(path: ".cloud-stub.json.icloud", directoryHint: .notDirectory)
+        let tsvOnlyURL = dir.appending(path: "tsv-only.tsv", directoryHint: .notDirectory)
+        try Data("not-valid-json".utf8).write(to: corruptURL)
+        try Data().write(to: icloudStubURL)
+        try Data("date\tvalue\n".utf8).write(to: tsvOnlyURL)
+        defer {
+            try? FileManager.default.removeItem(at: corruptURL)
+            try? FileManager.default.removeItem(at: icloudStubURL)
+            try? FileManager.default.removeItem(at: tsvOnlyURL)
+        }
+
+        let serialListing = try store.readAllFundConfigs()
+        XCTAssertEqual(serialListing.configs.count, fundCount)
+        XCTAssertTrue(serialListing.unavailableIDs.contains("corrupt-fund"))
+        XCTAssertTrue(serialListing.unavailableIDs.contains("cloud-stub"))
+        XCTAssertTrue(serialListing.unavailableIDs.contains("tsv-only"))
+
+        struct ConfigConcurrencyState: Sendable {
+            var active = 0
+            var peak = 0
+            var readCount = 0
+            var decoderIDs: Set<ObjectIdentifier> = []
+        }
+        let metrics = OSAllocatedUnfairLock(initialState: ConfigConcurrencyState())
+        let firstReadEntered = DispatchSemaphore(value: 0)
+        let releaseFirstRead = DispatchSemaphore(value: 0)
+        let pausedOnce = OSAllocatedUnfairLock(initialState: false)
+        let storeRef = store
+
+        let scanTask = Task {
+            try await storeRef.readAllFundConfigsAsync(
+                in: dir,
+                maxConcurrency: FundStore.maxConcurrentDirectoryReads,
+                readConfig: { jsonURL, decoder in
+                    let shouldPause = pausedOnce.withLock { alreadyPaused -> Bool in
+                        if !alreadyPaused {
+                            alreadyPaused = true
+                            return true
+                        }
+                        return false
+                    }
+                    let decoderID = ObjectIdentifier(decoder)
+                    metrics.withLock { state in
+                        state.active += 1
+                        state.peak = max(state.peak, state.active)
+                        state.readCount += 1
+                        state.decoderIDs.insert(decoderID)
+                    }
+                    if shouldPause {
+                        firstReadEntered.signal()
+                        releaseFirstRead.wait()
+                    } else {
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    let config = storeRef.readFundConfig(jsonURL: jsonURL, decoder: decoder)
+                    metrics.withLock { $0.active -= 1 }
+                    return config
+                }
+            )
+        }
+        defer { releaseFirstRead.signal() }
+
+        let waitResult = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: firstReadEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(waitResult, .success, "config scan should begin reading JSON configs")
+
+        // While the config scan is paused mid-flight, actor-isolated writes must complete immediately.
+        let targetId = fundIds[0]
+        try await store.appendEntry(fundId: targetId, entry: Self.makeEntry(777))
+        var updatedConfig = FundConfig(fund_type: .stock, status: .active)
+        updatedConfig.target_apy = 0.22
+        let wroteConfig = try await store.updateConfig(fundId: targetId, config: updatedConfig)
+        XCTAssertTrue(wroteConfig, "concurrent actor write must complete without waiting for config scan")
+
+        releaseFirstRead.signal()
+        let asyncListing = try await scanTask.value
+
+        XCTAssertEqual(
+            asyncListing.configs.map(\.id),
+            serialListing.configs.map(\.id),
+            "parallel config scan must preserve exact directory ordering"
+        )
+        XCTAssertEqual(
+            asyncListing.unavailableIDs,
+            serialListing.unavailableIDs,
+            "parallel config scan must report identical unavailableIDs"
+        )
+        let recorded = metrics.withLock { $0 }
+        XCTAssertEqual(recorded.readCount, fundCount + 1, "should attempt each .json file including corrupt JSON")
+        XCTAssertGreaterThan(recorded.peak, 1, "config scan should read multiple JSON files concurrently")
+        XCTAssertLessThanOrEqual(
+            recorded.peak,
+            FundStore.maxConcurrentDirectoryReads,
+            "config scan must respect maxConcurrentDirectoryReads bound"
+        )
+        XCTAssertLessThanOrEqual(
+            recorded.decoderIDs.count,
+            FundStore.maxConcurrentDirectoryReads,
+            "each worker should own at most one JSONDecoder"
+        )
+        XCTAssertLessThan(
+            recorded.decoderIDs.count,
+            recorded.readCount,
+            "workers should reuse JSONDecoder instances across multiple files"
+        )
+
+        // Empty directory and zero-JSON directory must return immediately without spawning workers.
+        let edgeDir = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-empty-cfg-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: edgeDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: edgeDir) }
+
+        let edgeCallbackCount = OSAllocatedUnfairLock(initialState: 0)
+        let emptyListing = try await storeRef.readAllFundConfigsAsync(in: edgeDir) { _, _ in
+            edgeCallbackCount.withLock { $0 += 1 }
+            return nil
+        }
+        XCTAssertTrue(emptyListing.configs.isEmpty)
+        XCTAssertTrue(emptyListing.unavailableIDs.isEmpty)
+        XCTAssertEqual(edgeCallbackCount.withLock { $0 }, 0)
+
+        try Data("date\tvalue\n".utf8)
+            .write(to: edgeDir.appending(path: "only-tsv.tsv", directoryHint: .notDirectory))
+        try Data()
+            .write(to: edgeDir.appending(path: ".only-cloud.json.icloud", directoryHint: .notDirectory))
+        let zeroJSONListing = try await storeRef.readAllFundConfigsAsync(in: edgeDir) { _, _ in
+            edgeCallbackCount.withLock { $0 += 1 }
+            return nil
+        }
+        XCTAssertTrue(zeroJSONListing.configs.isEmpty)
+        XCTAssertEqual(zeroJSONListing.unavailableIDs, Set(["only-tsv", "only-cloud"]))
+        XCTAssertEqual(edgeCallbackCount.withLock { $0 }, 0)
+    }
+
+    /// 50-fund before-and-after timing check comparing serial `readAllFundConfigs()` against
+    /// bounded-parallel `readAllFundConfigsAsync()` both on raw disk and with simulated
+    /// per-file I/O latency.
+    func testFiftyFundParallelConfigReadBenchmark() async throws {
+        let store = self.store
+        let fundCount = 50
+        for f in 0..<fundCount {
+            let platform = "cfgbench\(f)-\(UUID().uuidString.prefix(6).lowercased())"
+            let fund = FundData(
+                platform: platform,
+                ticker: "qqq",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: []
+            )
+            try await store.writeFund(fund)
+            let fundId = fund.id
+            addTeardownBlock { [store] in
+                try? await store.deleteFund(id: fundId)
+            }
+        }
+
+        let clock = ContinuousClock()
+
+        // 1. Raw disk comparison: serial vs bounded-parallel.
+        var serialListing = FundConfigListing(configs: [])
+        let serialDuration = try clock.measure {
+            serialListing = try store.readAllFundConfigs()
+        }
+        var parallelListing = FundConfigListing(configs: [])
+        let parallelDuration = try await clock.measure {
+            parallelListing = try await store.readAllFundConfigsAsync()
+        }
+        XCTAssertEqual(serialListing.configs.count, fundCount)
+        XCTAssertEqual(parallelListing.configs.map(\.id), serialListing.configs.map(\.id))
+        XCTAssertEqual(parallelListing.unavailableIDs, serialListing.unavailableIDs)
+
+        // 2. Simulated per-file I/O latency comparison: 1 worker (serial) vs 8 workers (parallel).
+        let dir = store.fundsDirectory
+        let simulatedLatency: TimeInterval = 0.005
+        var serialSimulatedListing = FundConfigListing(configs: [])
+        let serialSimulatedDuration = try await clock.measure {
+            serialSimulatedListing = try await store.readAllFundConfigsAsync(
+                in: dir,
+                maxConcurrency: 1
+            ) { jsonURL, decoder in
+                Thread.sleep(forTimeInterval: simulatedLatency)
+                return store.readFundConfig(jsonURL: jsonURL, decoder: decoder)
+            }
+        }
+        var parallelSimulatedListing = FundConfigListing(configs: [])
+        let parallelSimulatedDuration = try await clock.measure {
+            parallelSimulatedListing = try await store.readAllFundConfigsAsync(
+                in: dir,
+                maxConcurrency: FundStore.maxConcurrentDirectoryReads
+            ) { jsonURL, decoder in
+                Thread.sleep(forTimeInterval: simulatedLatency)
+                return store.readFundConfig(jsonURL: jsonURL, decoder: decoder)
+            }
+        }
+        XCTAssertEqual(serialSimulatedListing.configs.map(\.id), serialListing.configs.map(\.id))
+        XCTAssertEqual(parallelSimulatedListing.configs.map(\.id), serialListing.configs.map(\.id))
+        XCTAssertLessThan(
+            parallelSimulatedDuration,
+            serialSimulatedDuration,
+            "bounded-parallel config reads must outperform serial reads under per-file I/O latency"
+        )
+
+        let summary = "50-fund config read: serial=\(serialDuration), parallel=\(parallelDuration), "
+            + "simulatedSerial=\(serialSimulatedDuration), "
+            + "simulatedParallel=\(parallelSimulatedDuration) (<= \(FundStore.maxConcurrentDirectoryReads) workers)"
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
+        }
+    }
+
     // MARK: - Nonisolated Backup Export Concurrency & Benchmark
 
     /// Verifies `FundStore.exportToBackupJSON()` does not hold the `FundStore` actor lock

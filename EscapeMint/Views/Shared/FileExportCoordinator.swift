@@ -95,6 +95,41 @@ final class FileExportCoordinator {
         return nsError.domain == NSCocoaErrorDomain && nsError.code == NSUserCancelledError
     }
 
+    /// Wraps a synchronous atomic write hook in a cancellation-aware detached task
+    /// so heavy disk I/O runs off `@MainActor`.
+    nonisolated static func makeDetachedFileWriter(
+        writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
+            try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
+        }
+    ) -> @Sendable (URL, URL) async throws -> Void {
+        { sourceURL, destinationURL in
+            try Task.checkCancellation()
+            let writeTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                try writeFile(sourceURL, destinationURL)
+            }
+            try await withTaskCancellationHandler {
+                try await writeTask.value
+            } onCancel: {
+                writeTask.cancel()
+            }
+        }
+    }
+
+    /// Wraps a synchronous temporary-file cleanup hook in a utility-priority detached task
+    /// so file deletion runs off `@MainActor`.
+    nonisolated static func makeDetachedTemporaryFileRemover(
+        removeFile: @escaping @Sendable (URL) -> Void = { url in
+            try? FileManager.default.removeItem(at: url)
+        }
+    ) -> @Sendable (URL) -> Void {
+        { url in
+            Task.detached(priority: .utility) {
+                removeFile(url)
+            }
+        }
+    }
+
     private(set) var isPresentationSuppressed = false
     private(set) var exportGeneration = 0
     private(set) var activeShareItem: ExportShareItem?
@@ -119,23 +154,8 @@ final class FileExportCoordinator {
     init(
         savePanelTitle: String,
         allowedContentTypes: [UTType],
-        writeFileAtomically: @escaping @Sendable (URL, URL) async throws -> Void = { sourceURL, destinationURL in
-            try Task.checkCancellation()
-            let writeTask = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
-            }
-            try await withTaskCancellationHandler {
-                try await writeTask.value
-            } onCancel: {
-                writeTask.cancel()
-            }
-        },
-        removeTemporaryFile: @escaping @Sendable (URL) -> Void = { url in
-            Task.detached(priority: .utility) {
-                try? FileManager.default.removeItem(at: url)
-            }
-        },
+        writeFileAtomically: @escaping @Sendable (URL, URL) async throws -> Void = FileExportCoordinator.makeDetachedFileWriter(),
+        removeTemporaryFile: @escaping @Sendable (URL) -> Void = FileExportCoordinator.makeDetachedTemporaryFileRemover(),
         isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
         presentSavePanel: SavePanelPresenter? = nil,
         replaceStagedItem: @escaping @MainActor (URL, URL) throws -> Void = { stagedURL, destinationURL in
@@ -226,13 +246,7 @@ final class FileExportCoordinator {
         do {
             tempURL = try await produceTemporaryFile()
         } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || Self.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
+            return try classifyExportError(error, generation: generation)
         }
         defer {
             removeTemporaryFile(tempURL)
@@ -293,13 +307,7 @@ final class FileExportCoordinator {
                 createStagingTask.cancel()
             }
         } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || Self.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
+            return try classifyExportError(error, generation: generation)
         }
         let stagedURL = stagingDir.appending(path: destinationURL.lastPathComponent, directoryHint: .notDirectory)
         let cleanupStaging: @Sendable () async -> Void = {
@@ -312,13 +320,7 @@ final class FileExportCoordinator {
             try await writeFileAtomically(tempURL, stagedURL)
         } catch {
             await cleanupStaging()
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || Self.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
+            return try classifyExportError(error, generation: generation)
         }
 
         // Staging and heavy disk I/O finished off `@MainActor` above. Perform the
@@ -335,17 +337,21 @@ final class FileExportCoordinator {
             )
         } catch {
             await cleanupStaging()
-            guard shouldAcceptExport(generation: generation) else {
-                return .blockedByLock
-            }
-            if Task.isCancelled || Self.isUserCancellation(error) {
-                return .cancelled
-            }
-            throw error
+            return try classifyExportError(error, generation: generation)
         }
 
         await cleanupStaging()
         return outcome
+    }
+
+    private func classifyExportError(_ error: Error, generation: Int) throws -> FileExportOutcome {
+        guard shouldAcceptExport(generation: generation) else {
+            return .blockedByLock
+        }
+        if Task.isCancelled || Self.isUserCancellation(error) {
+            return .cancelled
+        }
+        throw error
     }
 
     private func commitStagedFileSynchronously(
@@ -400,13 +406,8 @@ final class FileExportCoordinator {
         do {
             tempURL = try await produceTemporaryFile()
         } catch {
-            guard shouldAcceptExport(generation: generation) else {
-                return nil
-            }
-            if Task.isCancelled || Self.isUserCancellation(error) {
-                return nil
-            }
-            throw error
+            _ = try classifyExportError(error, generation: generation)
+            return nil
         }
 
         guard shouldAcceptExport(generation: generation), !Task.isCancelled else {

@@ -27,6 +27,7 @@ struct BacktestView: View, SizeClassAware {
     @State private var sortOrder: SortOrder
     @State private var metricsGridWidth: CGFloat = 900
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var tableColumnScaleMetric: CGFloat = 100
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
 
     // First-run detection
@@ -39,7 +40,7 @@ struct BacktestView: View, SizeClassAware {
     private var isRunning: Bool { cache.isRunningBacktest }
     private var availableRange: BacktestDateRange? { cache.backtestAvailableRange }
 
-    enum SortOrder {
+    enum SortOrder: Equatable, Sendable {
         case asc, desc
     }
 
@@ -669,6 +670,7 @@ struct BacktestView: View, SizeClassAware {
     private var chartsGrid: some View {
         if let result, let prepared = preparedData, result.entries.count > 1 {
             BacktestChartsGrid(prepared: prepared)
+                .equatable()
         } else if isRunning {
             BacktestChartsPlaceholder()
         }
@@ -676,16 +678,27 @@ struct BacktestView: View, SizeClassAware {
 
     // MARK: - Entries Table
 
+    private func toggleSortOrder() {
+        let nextOrder: SortOrder = sortOrder == .asc ? .desc : .asc
+        sortOrder = nextOrder
+        BacktestCache.shared.updateBacktestSortOrder(nextOrder == .asc ? .asc : .desc)
+    }
+
     @ViewBuilder
     private var entriesTable: some View {
         if result == nil, isRunning {
             BacktestTablePlaceholder()
         } else if let result, let prepared = preparedData, !result.entries.isEmpty {
             BacktestTransactions(
+                dataVersion: prepared.versionToken,
                 entries: result.entries,
                 reversedEntries: prepared.reversedEntries,
-                sortOrder: $sortOrder
+                sortOrder: sortOrder,
+                columnScale: tableColumnScaleMetric / 100,
+                isAccessibilitySize: typeSize.isAccessibilitySize,
+                onToggleSort: toggleSortOrder
             )
+            .equatable()
         }
     }
 

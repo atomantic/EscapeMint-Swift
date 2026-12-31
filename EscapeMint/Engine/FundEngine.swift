@@ -801,15 +801,25 @@ func tradingFundDueStatus(_ fund: FundData, today: String) -> (daysOverdue: Int,
     return (daysOverdue, intervalDays)
 }
 
-func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [ActionableFund] {
+func computeActionableFunds(
+    _ funds: [FundData],
+    asOfDate: String? = nil,
+    latestEntryByFundId: [String: FundEntry]? = nil
+) -> [ActionableFund] {
     let today = asOfDate ?? todayString()
     let fundById = Dictionary(uniqueKeysWithValues: funds.map { ($0.id, $0) })
-    var latestEntryByFundId: [String: FundEntry] = [:]
-    latestEntryByFundId.reserveCapacity(funds.count)
-    for fund in funds {
-        if let latest = fund.entries.latestByDate {
-            latestEntryByFundId[fund.id] = latest
+    var lazyLatestByFundId: [String: FundEntry?] = [:]
+
+    func latestEntry(for fundId: String) -> FundEntry? {
+        if let latestEntryByFundId {
+            return latestEntryByFundId[fundId]
         }
+        if let cached = lazyLatestByFundId[fundId] {
+            return cached
+        }
+        let computed = fundById[fundId]?.entries.latestByDate
+        lazyLatestByFundId[fundId] = computed
+        return computed
     }
 
     var results: [ActionableFund] = []
@@ -827,9 +837,9 @@ func computeActionableFunds(_ funds: [FundData], asOfDate: String? = nil) -> [Ac
         // cash fund holding a balance, so don't trigger a cash-deposit alert.
         if config.manage_cash == false {
             let cashFundId = resolveCashFundId(config: config, platform: fund.platform)
-            var effectiveAvailable = latestEntryByFundId[cashFundId]?.cashFundBalance ?? 0
+            var effectiveAvailable = latestEntry(for: cashFundId)?.cashFundBalance ?? 0
             if config.margin_enabled == true,
-               let latestEntry = latestEntryByFundId[fund.id],
+               let latestEntry = latestEntry(for: fund.id),
                let marginAvail = latestEntry.margin_available, marginAvail > 0 {
                 effectiveAvailable += marginAvail
             }

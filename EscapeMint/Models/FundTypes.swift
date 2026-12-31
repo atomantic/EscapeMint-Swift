@@ -247,6 +247,10 @@ struct FundSummary {
 
     /// Whether this fund is due for its next DCA action (interval elapsed since last entry)
     let isDueForAction: Bool
+    /// Whether any entry records captured profit (dividend, cash interest, or positive sell amount).
+    let hasCapturedProfitEntries: Bool
+    /// Whether any entry records a nonzero share count.
+    let hasNonzeroShares: Bool
 
     // Convenience accessors from metrics
     var currentValue: Double { metrics.currentValue }
@@ -286,6 +290,9 @@ struct FundSummary {
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
+        let entryFlags = Self.computeEntryFlags(entries: fund.entries)
+        self.hasCapturedProfitEntries = entryFlags.hasCapturedProfit
+        self.hasNonzeroShares = entryFlags.hasNonzeroShares
     }
 
     init(_ fund: FundData, metrics: FundMetrics, state: FundState, asOfDate: String? = nil) {
@@ -300,6 +307,9 @@ struct FundSummary {
         self.closedMetrics = closed.metrics
         self.closedHistoryFingerprint = closed.fingerprint
         self.isDueForAction = Self.computeIsDueForAction(fund: fund, today: today)
+        let entryFlags = Self.computeEntryFlags(entries: fund.entries)
+        self.hasCapturedProfitEntries = entryFlags.hasCapturedProfit
+        self.hasNonzeroShares = entryFlags.hasNonzeroShares
     }
 
     /// Reuse an unchanged fund's cached summary while refreshing portfolio-derived fields
@@ -320,6 +330,8 @@ struct FundSummary {
         self.closedMetrics = cached.closedMetrics
         self.closedHistoryFingerprint = cached.closedHistoryFingerprint
         self.isDueForAction = cached.isDueForAction
+        self.hasCapturedProfitEntries = cached.hasCapturedProfitEntries
+        self.hasNonzeroShares = cached.hasNonzeroShares
     }
 
     /// DCA recommendation for `fund` in `state`: adds margin headroom to cash when margin is
@@ -339,6 +351,61 @@ struct FundSummary {
         tradingFundDueStatus(fund, today: today) != nil
     }
 
+    static func entryHasCapturedProfit(_ entry: FundEntry) -> Bool {
+        (entry.dividend ?? 0) > 0
+            || (entry.cash_interest ?? 0) > 0
+            || (entry.action == .SELL && (entry.amount ?? 0) > 0)
+    }
+
+    static func entryHasNonzeroShares(_ entry: FundEntry) -> Bool {
+        (entry.shares ?? 0) != 0
+    }
+
+    /// Returns the cached captured-profit flag when summaries are synced with the latest
+    /// committed `funds` generation, or falls back to a live scan of `fund.entries` while
+    /// persistence/recompute is in flight.
+    static func hasCapturedProfitEntries(
+        for fund: FundData,
+        summary: FundSummary,
+        hasSyncedSummaries: Bool
+    ) -> Bool {
+        if hasSyncedSummaries {
+            return summary.hasCapturedProfitEntries
+        }
+        return fund.entries.contains(where: entryHasCapturedProfit)
+    }
+
+    /// Returns the cached nonzero-shares flag when summaries are synced with the latest
+    /// committed `funds` generation, or falls back to a live scan of `fund.entries` while
+    /// persistence/recompute is in flight.
+    static func hasNonzeroShares(
+        for fund: FundData,
+        summary: FundSummary,
+        hasSyncedSummaries: Bool
+    ) -> Bool {
+        if hasSyncedSummaries {
+            return summary.hasNonzeroShares
+        }
+        return fund.entries.contains(where: entryHasNonzeroShares)
+    }
+
+    private static func computeEntryFlags(entries: [FundEntry]) -> (hasCapturedProfit: Bool, hasNonzeroShares: Bool) {
+        var hasCapturedProfit = false
+        var hasNonzeroShares = false
+        for entry in entries {
+            if !hasCapturedProfit, entryHasCapturedProfit(entry) {
+                hasCapturedProfit = true
+            }
+            if !hasNonzeroShares, entryHasNonzeroShares(entry) {
+                hasNonzeroShares = true
+            }
+            if hasCapturedProfit && hasNonzeroShares {
+                break
+            }
+        }
+        return (hasCapturedProfit, hasNonzeroShares)
+    }
+
     /// Returns the closed-fund metrics AND the fingerprint used to gate the cache, so callers
     /// (the persistence path) can reuse the fingerprint without re-hashing the entry history.
     /// `(nil, nil)` for non-closed funds AND for empty-history closed funds. The empty case
@@ -349,9 +416,9 @@ struct FundSummary {
     /// here simply hides the no-data card.
     private static func buildClosedMetrics(fund: FundData) -> (metrics: ClosedFundMetrics?, fingerprint: String?) {
         guard fund.config.status == .closed else { return (nil, nil) }
-        // Sort once and reuse for both the fingerprint and the metrics derivation. The cache
-        // miss path used to sort twice (here and inside historyFingerprint) — wasted O(n log n).
-        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        // Reuse sortedChronologically's O(E) zero-copy fast path when entries are already ordered,
+        // and share the result across both the fingerprint and metrics derivation.
+        let sortedEntries = sortedChronologically(fund.entries)
         guard !sortedEntries.isEmpty else { return (nil, nil) }
         let fingerprint = historyFingerprint(config: fund.config, sortedEntries: sortedEntries)
         if let cache = fund.config.history_cache,
@@ -400,23 +467,54 @@ struct FundSummary {
     /// Bytes are streamed into SHA256 incrementally to avoid allocating a large intermediate
     /// payload string.
     static func historyFingerprint(for fund: FundData) -> String {
-        // Public convenience for tests / external callers: sort + delegate.
-        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        // Public convenience for tests / external callers: ensure chronological order + delegate.
+        let sortedEntries = sortedChronologically(fund.entries)
         return historyFingerprint(config: fund.config, sortedEntries: sortedEntries)
     }
 
     private static func historyFingerprint(config: FundConfig, sortedEntries: [FundEntry]) -> String {
         var hasher = SHA256()
-        func feed(_ s: String) { hasher.update(data: Data(s.utf8)) }
+        let pipeByte = UInt8(ascii: "|")
+        let newlineByte = UInt8(ascii: "\n")
+        let someTagByte = UInt8(ascii: "S")
+        let noneTagByte = UInt8(ascii: "N")
+
+        func feedByte(_ byte: UInt8) {
+            var value = byte
+            withUnsafeBytes(of: &value) { hasher.update(bufferPointer: $0) }
+        }
+        func feed(_ s: String) {
+            let fed: Void? = s.utf8.withContiguousStorageIfAvailable { buffer in
+                guard !buffer.isEmpty else { return }
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            }
+            if fed == nil {
+                var copy = s
+                copy.withUTF8 { buffer in
+                    guard !buffer.isEmpty else { return }
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+                }
+            }
+        }
         func feedDouble(_ d: Double) {
             var bits = d.bitPattern.bigEndian
-            withUnsafeBytes(of: &bits) { hasher.update(data: Data($0)) }
+            withUnsafeBytes(of: &bits) { hasher.update(bufferPointer: $0) }
         }
         func feedOptDouble(_ d: Double?) {
-            if let v = d { feed("S"); feedDouble(v) } else { feed("N") }
+            if let v = d {
+                feedByte(someTagByte)
+                feedDouble(v)
+            } else {
+                feedByte(noneTagByte)
+            }
         }
         func feedOptStr(_ s: String?) {
-            if let v = s { feed("S"); feed(v) } else { feed("N") }
+            if let v = s {
+                feedByte(someTagByte)
+                feed(v)
+            } else {
+                feedByte(noneTagByte)
+            }
         }
         let manageCash = config.manage_cash == true
         // Effective cash APY: 0 when manage_cash is off, since cash_apy can't affect output in
@@ -426,7 +524,7 @@ struct FundSummary {
         feed("cache_version:\(historyCacheVersion)\n")
         feed("status:\(config.status?.rawValue ?? "")\n")
         feed("manage_cash:\(manageCash)\n")
-        feed("cash_apy:"); feedDouble(effectiveCashApy); feed("\n")
+        feed("cash_apy:"); feedDouble(effectiveCashApy); feedByte(newlineByte)
         feed("count:\(sortedEntries.count)\n")
         // Only the entry fields that flow into entriesToTrades / entriesToDividends /
         // entriesToExpenses / entriesToCashFlows (and from there into computeClosedFundMetrics
@@ -435,13 +533,13 @@ struct FundSummary {
         // only thrash the cache when a user edits them. If you change a converter to read a
         // new entry field, ADD it here AND bump `historyCacheVersion`.
         for e in sortedEntries {
-            feed(e.date); feed("|")
-            feedDouble(e.value); feed("|")
-            feedOptStr(e.action?.rawValue); feed("|")
-            feedOptDouble(e.amount); feed("|")
-            feedOptDouble(e.shares); feed("|")
-            feedOptDouble(e.dividend); feed("|")
-            feedOptDouble(e.expense); feed("\n")
+            feed(e.date); feedByte(pipeByte)
+            feedDouble(e.value); feedByte(pipeByte)
+            feedOptStr(e.action?.rawValue); feedByte(pipeByte)
+            feedOptDouble(e.amount); feedByte(pipeByte)
+            feedOptDouble(e.shares); feedByte(pipeByte)
+            feedOptDouble(e.dividend); feedByte(pipeByte)
+            feedOptDouble(e.expense); feedByte(newlineByte)
         }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()

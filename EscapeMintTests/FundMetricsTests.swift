@@ -1,4 +1,6 @@
+import CryptoKit
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 import os
 @testable import EscapeMint
@@ -129,7 +131,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-04-01", value: 1010, cash: 1010, action: .HOLD, expense: 2),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.map(\.realized), [0, 0, 7, 5])
         XCTAssertEqual(points.map(\.liquid), [0, 0, 7, 5])
@@ -143,7 +145,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-02-01", value: 1006, cash: 1006, action: .HOLD, cash_interest: 2),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.map(\.date), ["2026-01-01", "2026-02-01"])
         XCTAssertEqual(points.map(\.realized), [4, 6])
@@ -158,7 +160,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-03-01", value: 1200, action: .SELL, amount: 1200, shares: 10),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.count, 3)
         XCTAssertEqual(points[1].realized, 25, accuracy: 0.01)
@@ -1115,6 +1117,278 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(metrics.totalReturnedUsd, 1200, accuracy: 0.01)
     }
 
+    /// Reference `Data`-based SHA-256 encoder mirroring the original `historyFingerprint`
+    /// implementation (unconditional `.sorted { $0.date < $1.date }` + `Data(...)` allocations)
+    /// so equivalence tests verify byte-identical digests across persisted caches.
+    private func referenceDataHistoryFingerprint(for fund: FundData) -> String {
+        let sortedEntries = fund.entries.sorted { $0.date < $1.date }
+        var hasher = SHA256()
+        func feed(_ s: String) { hasher.update(data: Data(s.utf8)) }
+        func feedDouble(_ d: Double) {
+            var bits = d.bitPattern.bigEndian
+            withUnsafeBytes(of: &bits) { hasher.update(data: Data($0)) }
+        }
+        func feedOptDouble(_ d: Double?) {
+            if let v = d { feed("S"); feedDouble(v) } else { feed("N") }
+        }
+        func feedOptStr(_ s: String?) {
+            if let v = s { feed("S"); feed(v) } else { feed("N") }
+        }
+        let manageCash = fund.config.manage_cash == true
+        let effectiveCashApy = manageCash ? (fund.config.cash_apy ?? 0) : 0
+        feed("cache_version:v1\n")
+        feed("status:\(fund.config.status?.rawValue ?? "")\n")
+        feed("manage_cash:\(manageCash)\n")
+        feed("cash_apy:"); feedDouble(effectiveCashApy); feed("\n")
+        feed("count:\(sortedEntries.count)\n")
+        for e in sortedEntries {
+            feed(e.date); feed("|")
+            feedDouble(e.value); feed("|")
+            feedOptStr(e.action?.rawValue); feed("|")
+            feedOptDouble(e.amount); feed("|")
+            feedOptDouble(e.shares); feed("|")
+            feedOptDouble(e.dividend); feed("|")
+            feedOptDouble(e.expense); feed("\n")
+        }
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testHistoryFingerprintMatchesReferenceDataEncodingAcrossEdgeCases() {
+        // Non-contiguous bridged NSString (UTF-16 backing) exercises the `withUTF8` fallback in `feed(_:)`.
+        let bridgedRaw = "2024-05-01-bridged-utf16"
+        let utf16Units = Array(bridgedRaw.utf16)
+        let bridgedDate = NSString(characters: utf16Units, length: utf16Units.count) as String
+
+        let entries: [FundEntry] = [
+            // All optionals nil
+            FundEntry(date: "2024-01-01", value: 0.0),
+            // Negative values and all optionals present
+            FundEntry(
+                date: "2024-02-15",
+                value: -125.75,
+                action: .BUY,
+                amount: -1.0,
+                shares: -2.5,
+                dividend: -0.01,
+                expense: -5.25
+            ),
+            // Partial optionals with positive values
+            FundEntry(
+                date: "2024-03-10",
+                value: 1500.5,
+                action: .SELL,
+                amount: 750.25,
+                shares: nil,
+                dividend: 12.34,
+                expense: nil
+            ),
+            // Bridged NSString date with nil action and explicit 0.0 fields
+            FundEntry(
+                date: bridgedDate,
+                value: 0.0,
+                action: nil,
+                amount: 0.0,
+                shares: 0.0,
+                dividend: 0.0,
+                expense: 0.0
+            ),
+        ]
+
+        // manage_cash = true vs false (including varying cash_apy while manage_cash = false)
+        let configManaged = makeConfig(status: .closed, cashApy: 0.045, manageCash: true)
+        let configUnmanagedA = makeConfig(status: .closed, cashApy: 0.045, manageCash: false)
+        let configUnmanagedB = makeConfig(status: .closed, cashApy: 0.099, manageCash: false)
+
+        let fundManaged = FundData(platform: "test", ticker: "EDGE", config: configManaged, entries: entries)
+        let fundUnmanagedA = FundData(platform: "test", ticker: "EDGE", config: configUnmanagedA, entries: entries)
+        let fundUnmanagedB = FundData(platform: "test", ticker: "EDGE", config: configUnmanagedB, entries: entries)
+
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundManaged),
+            referenceDataHistoryFingerprint(for: fundManaged)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedA),
+            referenceDataHistoryFingerprint(for: fundUnmanagedA)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedB),
+            referenceDataHistoryFingerprint(for: fundUnmanagedB)
+        )
+        // Flipping cash_apy when manage_cash == false remains a cache hit
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: fundUnmanagedA),
+            FundSummary.historyFingerprint(for: fundUnmanagedB)
+        )
+        XCTAssertNotEqual(
+            FundSummary.historyFingerprint(for: fundManaged),
+            FundSummary.historyFingerprint(for: fundUnmanagedA)
+        )
+
+        // -0.0 vs 0.0 must match reference bitPattern encoding and remain distinct
+        let posZeroFund = FundData(
+            platform: "test",
+            ticker: "ZERO",
+            config: configManaged,
+            entries: [FundEntry(date: "2024-01-01", value: 0.0, action: .HOLD, amount: 0.0)]
+        )
+        let negZeroFund = FundData(
+            platform: "test",
+            ticker: "ZERO",
+            config: configManaged,
+            entries: [FundEntry(date: "2024-01-01", value: -0.0, action: .HOLD, amount: -0.0)]
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: posZeroFund),
+            referenceDataHistoryFingerprint(for: posZeroFund)
+        )
+        XCTAssertEqual(
+            FundSummary.historyFingerprint(for: negZeroFund),
+            referenceDataHistoryFingerprint(for: negZeroFund)
+        )
+        XCTAssertNotEqual(
+            FundSummary.historyFingerprint(for: posZeroFund),
+            FundSummary.historyFingerprint(for: negZeroFund)
+        )
+    }
+
+    func testHistoryFingerprintMatchesReferenceForOutOfOrderAndSameDateTies() {
+        let config = makeConfig(status: .closed, cashApy: 0.04, manageCash: true)
+
+        // Out-of-order entries with multiple same-date ties
+        let outOfOrderEntries: [FundEntry] = [
+            FundEntry(date: "2024-03-01", value: 1300, action: .SELL, amount: 300, shares: 3),
+            FundEntry(date: "2024-01-15", value: 1000, action: .DEPOSIT, amount: 1000),
+            FundEntry(date: "2024-01-15", value: 1000, action: .BUY, amount: 500, shares: 5),
+            FundEntry(date: "2024-03-01", value: 1000, action: .WITHDRAW, amount: 300),
+            FundEntry(date: "2024-02-01", value: 1150, action: .HOLD, dividend: 15),
+        ]
+        // Same-date ties already in chronological order (fast-path in sortedChronologically)
+        let sortedWithTies: [FundEntry] = [
+            outOfOrderEntries[1],
+            outOfOrderEntries[2],
+            outOfOrderEntries[4],
+            outOfOrderEntries[0],
+            outOfOrderEntries[3],
+        ]
+        // Reversed relative order for same-date ties must produce a distinct hash
+        let swappedSameDateTies: [FundEntry] = [
+            outOfOrderEntries[2],
+            outOfOrderEntries[1],
+            outOfOrderEntries[4],
+            outOfOrderEntries[0],
+            outOfOrderEntries[3],
+        ]
+
+        let outOfOrderFund = FundData(platform: "test", ticker: "TIES", config: config, entries: outOfOrderEntries)
+        let sortedFund = FundData(platform: "test", ticker: "TIES", config: config, entries: sortedWithTies)
+        let swappedFund = FundData(platform: "test", ticker: "TIES", config: config, entries: swappedSameDateTies)
+
+        let outOfOrderDigest = FundSummary.historyFingerprint(for: outOfOrderFund)
+        let sortedDigest = FundSummary.historyFingerprint(for: sortedFund)
+        let swappedDigest = FundSummary.historyFingerprint(for: swappedFund)
+
+        XCTAssertEqual(outOfOrderDigest, referenceDataHistoryFingerprint(for: outOfOrderFund))
+        XCTAssertEqual(sortedDigest, referenceDataHistoryFingerprint(for: sortedFund))
+        XCTAssertEqual(swappedDigest, referenceDataHistoryFingerprint(for: swappedFund))
+        XCTAssertEqual(outOfOrderDigest, sortedDigest)
+        XCTAssertNotEqual(sortedDigest, swappedDigest)
+
+        // Verify FundSummary.buildClosedMetrics computes the same fingerprint and hits persisted cache
+        var cachedFund = outOfOrderFund
+        let sentinel = ClosedFundMetrics(
+            totalInvestedUsd: 12345, totalReturnedUsd: 23456,
+            totalDividendsUsd: 0, totalCashInterestUsd: 0, totalExpensesUsd: 0,
+            netGainUsd: 11111, returnPct: 0.9, apy: 1.2,
+            startDate: "2024-01-15", endDate: "2024-03-01", durationDays: 46
+        )
+        cachedFund.config.history_cache = FundHistoryCache(
+            entryFingerprint: referenceDataHistoryFingerprint(for: outOfOrderFund),
+            closedMetrics: sentinel
+        )
+        let summary = FundSummary(cachedFund, asOfDate: "2025-01-01")
+        XCTAssertEqual(summary.closedHistoryFingerprint, outOfOrderDigest)
+        XCTAssertEqual(summary.closedMetrics?.totalInvestedUsd, 12345)
+    }
+
+    func testClosedFundHistoryFingerprintBenchmark() {
+        var config = makeConfig(status: .closed, cashApy: 0.044, manageCash: true)
+        config.fund_type = .stock
+
+        let entryCount = 5_000
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(entryCount)
+
+        var year = 2010
+        var month = 1
+        var day = 1
+        var value = 1000.0
+        for i in 0..<entryCount {
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            if i == 0 {
+                entries.append(FundEntry(date: date, value: 0, action: .DEPOSIT, amount: 100_000))
+            } else if i == entryCount - 1 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: value, shares: 100))
+            } else if i % 25 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .SELL, amount: 150, shares: 1, dividend: 5))
+                value = max(100, value - 140)
+            } else if i % 10 == 0 {
+                entries.append(FundEntry(date: date, value: value, action: .HOLD, dividend: 2.5, expense: 0.25))
+            } else {
+                entries.append(FundEntry(date: date, value: value, action: .BUY, amount: 100, shares: 1))
+                value += 101
+            }
+            day += 1
+            if day > 28 {
+                day = 1
+                month += 1
+                if month > 12 {
+                    month = 1
+                    year += 1
+                }
+            }
+        }
+
+        let fund = FundData(platform: "bench", ticker: "CLOSED5K", config: config, entries: entries)
+        let streamingFingerprint = FundSummary.historyFingerprint(for: fund)
+        let referenceFingerprint = referenceDataHistoryFingerprint(for: fund)
+        XCTAssertEqual(streamingFingerprint, referenceFingerprint)
+
+        // Confirm FundSummary hits persisted cache on the 5,000-entry closed fund
+        var cachedFund = fund
+        let sentinel = ClosedFundMetrics(
+            totalInvestedUsd: 50_000, totalReturnedUsd: 65_000,
+            totalDividendsUsd: 500, totalCashInterestUsd: 100, totalExpensesUsd: 50,
+            netGainUsd: 15_550, returnPct: 0.311, apy: 0.12,
+            startDate: "2010-01-01", endDate: entries[entryCount - 1].date, durationDays: 5000
+        )
+        cachedFund.config.history_cache = FundHistoryCache(
+            entryFingerprint: referenceFingerprint,
+            closedMetrics: sentinel
+        )
+        let summary = FundSummary(cachedFund, asOfDate: "2026-01-01")
+        XCTAssertEqual(summary.closedHistoryFingerprint, referenceFingerprint)
+        XCTAssertEqual(summary.closedMetrics?.totalInvestedUsd, 50_000)
+
+        let clock = ContinuousClock()
+        let iterations = 10
+
+        let optimizedDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = FundSummary.historyFingerprint(for: fund)
+            }
+        }
+        let baselineDuration = clock.measure {
+            for _ in 0..<iterations {
+                _ = referenceDataHistoryFingerprint(for: fund)
+            }
+        }
+
+        XCTAssertGreaterThan(optimizedDuration, .zero)
+        XCTAssertGreaterThan(baselineDuration, .zero)
+    }
+
     // MARK: - Audit Entries
 
     @MainActor func testBuildAuditEntries() {
@@ -1783,7 +2057,7 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertEqual(csv, expected)
     }
 
-    @MainActor func testAuditCSVExportCoordinatorRespectsLockAndCleansUpTempFile() async throws {
+    @MainActor func testAuditCSVExportRespectsLockAndCleansUpTempFile() async throws {
         let sampleEntries = [
             AuditEntry(
                 id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
@@ -1800,34 +2074,38 @@ final class FundMetricsTests: XCTestCase {
         let destinationURL = tempDir.appending(path: "exported.csv", directoryHint: .notDirectory)
         var createdTempURL: URL?
 
-        let ops = AuditCSVExportCoordinator.Operations(
-            writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
-                try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
-                return url
-            },
-            writeCSVAtomically: { source, dest in
-                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-            },
-            removeTemporaryFile: { url in
-                try? FileManager.default.removeItem(at: url)
-            }
-        )
+        let produceCSV: @Sendable () async throws -> URL = {
+            let url = tempDir.appending(path: "tmp-audit.csv", directoryHint: .notDirectory)
+            try AuditTrailView.serializeCSV(sampleEntries).write(to: url, atomically: true, encoding: .utf8)
+            return url
+        }
+        let writeFile: @Sendable (URL, URL) async throws -> Void = { source, dest in
+            try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+        }
+        let removeFile: @Sendable (URL) -> Void = { url in
+            try? FileManager.default.removeItem(at: url)
+        }
 
-        let lockedCoordinator = AuditCSVExportCoordinator(
-            operations: ops,
+        let lockedCoordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: writeFile,
+            removeTemporaryFile: removeFile,
             isUnlocked: { false },
             presentSavePanel: { _, _ in destinationURL }
         )
-        let blockedOutcome = try await lockedCoordinator.exportCSV(
-            entries: sampleEntries,
-            suggestedFilename: "audit.csv"
+        let blockedOutcome = try await lockedCoordinator.exportFile(
+            suggestedFilename: "audit.csv",
+            produceTemporaryFile: produceCSV
         )
         XCTAssertEqual(blockedOutcome, .blockedByLock)
         XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
 
-        let liveCoordinator = AuditCSVExportCoordinator(
-            operations: ops,
+        let liveCoordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: writeFile,
+            removeTemporaryFile: removeFile,
             isUnlocked: { true },
             presentSavePanel: { filename, _ in
                 createdTempURL = tempDir.appending(path: "tmp-\(filename)", directoryHint: .notDirectory)
@@ -1835,9 +2113,9 @@ final class FundMetricsTests: XCTestCase {
             }
         )
 
-        let savedOutcome = try await liveCoordinator.exportCSV(
-            entries: sampleEntries,
-            suggestedFilename: "audit.csv"
+        let savedOutcome = try await liveCoordinator.exportFile(
+            suggestedFilename: "audit.csv",
+            produceTemporaryFile: produceCSV
         )
         XCTAssertEqual(savedOutcome, .saved(destinationURL))
         let written = try String(contentsOf: destinationURL, encoding: .utf8)
@@ -1895,22 +2173,25 @@ final class FundMetricsTests: XCTestCase {
         // 1. Lock -> unlock during detached write invalidates the old share operation and cleans up its file.
         let lockUnlockGate = WriteGate()
         let lockUnlockFile = tempDir.appending(path: "lock-unlock.csv", directoryHint: .notDirectory)
-        let lockUnlockOps = AuditCSVExportCoordinator.Operations(
-            writeTemporaryCSV: { entries, _ in
-                try AuditTrailView.serializeCSV(entries).write(to: lockUnlockFile, atomically: true, encoding: .utf8)
+        let writeFile: @Sendable (URL, URL) async throws -> Void = { source, dest in
+            try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+        }
+        let removeFile: @Sendable (URL) -> Void = { url in
+            try? FileManager.default.removeItem(at: url)
+        }
+        let lockUnlockCoordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: writeFile,
+            removeTemporaryFile: removeFile,
+            isUnlocked: { true }
+        )
+        let lockUnlockTask = Task { @MainActor in
+            try await lockUnlockCoordinator.prepareShare {
+                try AuditTrailView.serializeCSV(sampleEntries).write(to: lockUnlockFile, atomically: true, encoding: .utf8)
                 await lockUnlockGate.waitForRelease()
                 return lockUnlockFile
-            },
-            writeCSVAtomically: { source, dest in
-                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-            },
-            removeTemporaryFile: { url in
-                try? FileManager.default.removeItem(at: url)
             }
-        )
-        let lockUnlockCoordinator = AuditCSVExportCoordinator(operations: lockUnlockOps, isUnlocked: { true })
-        let lockUnlockTask = Task { @MainActor in
-            try await lockUnlockCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "lock-unlock.csv")
         }
         await lockUnlockGate.waitUntilStarted()
         XCTAssertTrue(lockUnlockCoordinator.isExporting)
@@ -1922,7 +2203,7 @@ final class FundMetricsTests: XCTestCase {
 
         await lockUnlockGate.release()
         let lockUnlockOutcome = try await lockUnlockTask.value
-        XCTAssertEqual(lockUnlockOutcome, .blockedByLock)
+        XCTAssertNil(lockUnlockOutcome)
         XCTAssertNil(lockUnlockCoordinator.activeShareItem)
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: lockUnlockFile.path(percentEncoded: false)),
@@ -1932,28 +2213,25 @@ final class FundMetricsTests: XCTestCase {
         // 2. View teardown (invalidateActiveExport) during detached write rejects old operation and cleans up its file.
         let teardownGate = WriteGate()
         let teardownFile = tempDir.appending(path: "teardown.csv", directoryHint: .notDirectory)
-        let teardownOps = AuditCSVExportCoordinator.Operations(
-            writeTemporaryCSV: { entries, _ in
-                try AuditTrailView.serializeCSV(entries).write(to: teardownFile, atomically: true, encoding: .utf8)
+        let teardownCoordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: writeFile,
+            removeTemporaryFile: removeFile,
+            isUnlocked: { true }
+        )
+        let teardownTask = Task { @MainActor in
+            try await teardownCoordinator.prepareShare {
+                try AuditTrailView.serializeCSV(sampleEntries).write(to: teardownFile, atomically: true, encoding: .utf8)
                 await teardownGate.waitForRelease()
                 return teardownFile
-            },
-            writeCSVAtomically: { source, dest in
-                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-            },
-            removeTemporaryFile: { url in
-                try? FileManager.default.removeItem(at: url)
             }
-        )
-        let teardownCoordinator = AuditCSVExportCoordinator(operations: teardownOps, isUnlocked: { true })
-        let teardownTask = Task { @MainActor in
-            try await teardownCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "teardown.csv")
         }
         await teardownGate.waitUntilStarted()
         teardownCoordinator.invalidateActiveExport()
         await teardownGate.release()
         let teardownOutcome = try await teardownTask.value
-        XCTAssertEqual(teardownOutcome, .blockedByLock)
+        XCTAssertNil(teardownOutcome)
         XCTAssertNil(teardownCoordinator.activeShareItem)
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: teardownFile.path(percentEncoded: false)),
@@ -1961,24 +2239,19 @@ final class FundMetricsTests: XCTestCase {
         )
 
         // 3. Normal share sets activeShareItem, enforces identity-scoped cleanup, and cleans up on lock.
-        let liveOps = AuditCSVExportCoordinator.Operations(
-            writeTemporaryCSV: { entries, filename in
-                let url = tempDir.appending(path: "\(UUID().uuidString)-\(filename)", directoryHint: .notDirectory)
-                try AuditTrailView.serializeCSV(entries).write(to: url, atomically: true, encoding: .utf8)
-                return url
-            },
-            writeCSVAtomically: { source, dest in
-                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-            },
-            removeTemporaryFile: { url in
-                try? FileManager.default.removeItem(at: url)
-            }
+        let shareCoordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: writeFile,
+            removeTemporaryFile: removeFile,
+            isUnlocked: { true }
         )
-        let shareCoordinator = AuditCSVExportCoordinator(operations: liveOps, isUnlocked: { true })
-        let readyOutcome = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live.csv")
-        guard case let .ready(item1) = readyOutcome else {
-            return XCTFail("Expected .ready share outcome, got \(readyOutcome)")
+        let readyItem1 = try await shareCoordinator.prepareShare {
+            let url = tempDir.appending(path: "\(UUID().uuidString)-live.csv", directoryHint: .notDirectory)
+            try AuditTrailView.serializeCSV(sampleEntries).write(to: url, atomically: true, encoding: .utf8)
+            return url
         }
+        let item1 = try XCTUnwrap(readyItem1)
         XCTAssertEqual(shareCoordinator.activeShareItem, item1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
@@ -1993,10 +2266,12 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: item1.url.path(percentEncoded: false)))
 
         // Locking while a share item is presented clears it and removes the temp file.
-        let readyOutcome2 = try await shareCoordinator.prepareShareCSV(entries: sampleEntries, suggestedFilename: "live2.csv")
-        guard case let .ready(item2) = readyOutcome2 else {
-            return XCTFail("Expected .ready share outcome, got \(readyOutcome2)")
+        let readyItem2 = try await shareCoordinator.prepareShare {
+            let url = tempDir.appending(path: "\(UUID().uuidString)-live2.csv", directoryHint: .notDirectory)
+            try AuditTrailView.serializeCSV(sampleEntries).write(to: url, atomically: true, encoding: .utf8)
+            return url
         }
+        let item2 = try XCTUnwrap(readyItem2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: item2.url.path(percentEncoded: false)))
         shareCoordinator.setPresentationSuppressed(true)
         XCTAssertNil(shareCoordinator.activeShareItem)
@@ -2039,33 +2314,32 @@ final class FundMetricsTests: XCTestCase {
         let removedURL = OSAllocatedUnfairLock<URL?>(initialState: nil)
         let removeGate = RemovalGate()
 
-        let coordinator = AuditCSVExportCoordinator(
-            operations: .makeLive(
-                writeFile: { source, dest in
-                    let isOffMain = !Thread.isMainThread
-                    writeOffMain.withLock { $0 = isOffMain }
-                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-                },
-                removeFile: { url in
-                    let isOffMain = !Thread.isMainThread
-                    removeOffMain.withLock { $0 = isOffMain }
-                    removedURL.withLock { $0 = url }
-                    try? FileManager.default.removeItem(at: url)
-                    Task { await removeGate.open() }
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: FileExportCoordinator.makeDetachedFileWriter { source, dest in
+                let isOffMain = !Thread.isMainThread
+                writeOffMain.withLock { $0 = isOffMain }
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: FileExportCoordinator.makeDetachedTemporaryFileRemover { url in
+                let isOffMain = !Thread.isMainThread
+                removeOffMain.withLock { $0 = isOffMain }
+                removedURL.withLock { $0 = url }
+                try? FileManager.default.removeItem(at: url)
+                Task { await removeGate.open() }
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
-        let outcome = try await coordinator.exportCSV(
-            entries: sampleEntries,
-            suggestedFilename: "audit-live.csv"
-        )
+        let outcome = try await coordinator.exportFile(suggestedFilename: "audit-live.csv") {
+            try AuditTrailView.writeTemporaryCSV(for: sampleEntries, filename: "audit-live.csv")
+        }
         await removeGate.wait()
 
         XCTAssertEqual(outcome, .saved(destinationURL))
-        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeCSVAtomically must run off the main thread")
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeFileAtomically must run off the main thread")
         XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
         let written = try String(contentsOf: destinationURL, encoding: .utf8)
         XCTAssertEqual(written, AuditTrailView.serializeCSV(sampleEntries))
@@ -2124,26 +2398,25 @@ final class FundMetricsTests: XCTestCase {
         let destinationURL = tempDir.appendingPathComponent("dest-lock-write.csv")
         let writeGate = WriteGate()
 
-        let coordinator = AuditCSVExportCoordinator(
-            operations: .init(
-                writeTemporaryCSV: { entries, _ in
-                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
-                    return tempCSVURL
-                },
-                writeCSVAtomically: { source, dest in
-                    await writeGate.waitForRelease()
-                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: { source, dest in
+                await writeGate.waitForRelease()
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         let exportTask = Task { @MainActor in
-            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "lock-write.csv")
+            try await coordinator.exportFile(suggestedFilename: "lock-write.csv") {
+                try AuditTrailView.serializeCSV(sampleEntries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                return tempCSVURL
+            }
         }
 
         await writeGate.waitUntilStarted()
@@ -2208,26 +2481,25 @@ final class FundMetricsTests: XCTestCase {
         let destinationURL = tempDir.appendingPathComponent("dest-cancel-write.csv")
         let writeGate = WriteGate()
 
-        let coordinator = AuditCSVExportCoordinator(
-            operations: .init(
-                writeTemporaryCSV: { entries, _ in
-                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
-                    return tempCSVURL
-                },
-                writeCSVAtomically: { source, dest in
-                    await writeGate.waitForRelease()
-                    try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: { source, dest in
+                await writeGate.waitForRelease()
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         let exportTask = Task { @MainActor in
-            try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "cancel-write.csv")
+            try await coordinator.exportFile(suggestedFilename: "cancel-write.csv") {
+                try AuditTrailView.serializeCSV(sampleEntries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                return tempCSVURL
+            }
         }
 
         await writeGate.waitUntilStarted()
@@ -2260,25 +2532,24 @@ final class FundMetricsTests: XCTestCase {
         let tempCSVURL = tempDir.appendingPathComponent("temp-missing-stage.csv")
         let destinationURL = tempDir.appendingPathComponent("dest-missing-stage.csv")
 
-        let coordinator = AuditCSVExportCoordinator(
-            operations: .init(
-                writeTemporaryCSV: { entries, _ in
-                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
-                    return tempCSVURL
-                },
-                writeCSVAtomically: { _, _ in
-                    // Intentionally produce no staged file to verify commit fails loudly.
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: { _, _ in
+                // Intentionally produce no staged file to verify commit fails loudly.
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         do {
-            let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "missing-stage.csv")
+            let outcome = try await coordinator.exportFile(suggestedFilename: "missing-stage.csv") {
+                try AuditTrailView.serializeCSV(sampleEntries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+                return tempCSVURL
+            }
             XCTFail("Expected missing staged file to throw failure, got \(outcome)")
         } catch let error as CocoaError {
             XCTAssertEqual(error.code, .fileReadNoSuchFile)
@@ -2293,7 +2564,7 @@ final class FundMetricsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempCSVURL.path))
     }
 
-    @MainActor func testAuditCSVExportCoordinatorDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
+    @MainActor func testAuditCSVExportDeinitDeletesOwnedTempFileAndPreservesUnrelated() async throws {
         let sampleEntries = [
             AuditEntry(
                 id: "1", date: "2025-01-15", ticker: "BTC", platform: "coinbase",
@@ -2311,30 +2582,22 @@ final class FundMetricsTests: XCTestCase {
         let unrelatedCSVURL = tempDir.appendingPathComponent("audit-unrelated.csv")
         try "keep,me\r\n".write(to: unrelatedCSVURL, atomically: true, encoding: .utf8)
 
-        let ops = AuditCSVExportCoordinator.Operations(
-            writeTemporaryCSV: { entries, _ in
-                try AuditTrailView.serializeCSV(entries).write(to: ownedCSVURL, atomically: true, encoding: .utf8)
-                return ownedCSVURL
-            },
-            writeCSVAtomically: { source, dest in
-                try AuditTrailView.writeCSVAtomically(from: source, to: dest)
+        var coordinator: FileExportCoordinator? = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
             },
             removeTemporaryFile: { url in
                 try? FileManager.default.removeItem(at: url)
-            }
-        )
-
-        var coordinator: AuditCSVExportCoordinator? = AuditCSVExportCoordinator(
-            operations: ops,
+            },
             isUnlocked: { true }
         )
-        let outcome = try await coordinator?.prepareShareCSV(
-            entries: sampleEntries,
-            suggestedFilename: "audit-owned.csv"
-        )
-        guard case .ready = outcome else {
-            return XCTFail("Expected .ready share outcome, got \(String(describing: outcome))")
+        let item = try await coordinator?.prepareShare {
+            try AuditTrailView.serializeCSV(sampleEntries).write(to: ownedCSVURL, atomically: true, encoding: .utf8)
+            return ownedCSVURL
         }
+        XCTAssertNotNil(item)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ownedCSVURL.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedCSVURL.path))
 
@@ -2375,34 +2638,33 @@ final class FundMetricsTests: XCTestCase {
         let capturedStagingDir = OSAllocatedUnfairLock<URL?>(initialState: nil)
         let stagedFileVerified = OSAllocatedUnfairLock<Bool>(initialState: false)
 
-        let coordinator = AuditCSVExportCoordinator(
-            operations: .init(
-                writeTemporaryCSV: { entries, _ in
-                    try AuditTrailView.serializeCSV(entries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
-                    return tempCSVURL
-                },
-                writeCSVAtomically: { source, dest in
-                    try await Task.detached(priority: .userInitiated) {
-                        try AuditTrailView.writeCSVAtomically(from: source, to: dest)
-                        let exists = FileManager.default.fileExists(atPath: dest.path)
-                        capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
-                        stagedFileVerified.withLock { $0 = exists }
-                    }.value
-                    // Flip isUnlocked=false right after staging finishes, immediately before
-                    // final commit, without calling setPresentationSuppressed or invalidateActiveExport.
-                    await MainActor.run {
-                        unlockedState.isUnlocked = false
-                    }
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Export Audit Trail",
+            allowedContentTypes: [.commaSeparatedText],
+            writeFileAtomically: { source, dest in
+                try await Task.detached(priority: .userInitiated) {
+                    try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+                    let exists = FileManager.default.fileExists(atPath: dest.path)
+                    capturedStagingDir.withLock { $0 = dest.deletingLastPathComponent() }
+                    stagedFileVerified.withLock { $0 = exists }
+                }.value
+                // Flip isUnlocked=false right after staging finishes, immediately before
+                // final commit, without calling setPresentationSuppressed or invalidateActiveExport.
+                await MainActor.run {
+                    unlockedState.isUnlocked = false
                 }
-            ),
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { unlockedState.isUnlocked },
             presentSavePanel: { _, _ in destinationURL }
         )
 
-        let outcome = try await coordinator.exportCSV(entries: sampleEntries, suggestedFilename: "final-lock.csv")
+        let outcome = try await coordinator.exportFile(suggestedFilename: "final-lock.csv") {
+            try AuditTrailView.serializeCSV(sampleEntries).write(to: tempCSVURL, atomically: true, encoding: .utf8)
+            return tempCSVURL
+        }
         XCTAssertEqual(outcome, .blockedByLock)
         XCTAssertTrue(
             stagedFileVerified.withLock { $0 },
