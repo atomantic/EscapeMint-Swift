@@ -489,6 +489,7 @@ struct BacktestChartsPlaceholder: View {
         } bottomTrailing: { plotMinHeight in
             chartPlaceholderCard("APY Breakdown", plotMinHeight: plotMinHeight)
         }
+        .accessibleLoadingPlaceholder("Loading backtest charts")
     }
 
     private func chartPlaceholderCard(_ title: String, plotMinHeight: CGFloat) -> some View {
