@@ -71,34 +71,24 @@ struct CardGridLayout: SwiftUI.Layout {
 
 /// Dynamic Type-aware grid wrapper backed by `CardGridLayout`.
 /// Automatically collapses to a single full-width column when `dynamicTypeSize.isAccessibilitySize` is true.
-struct CardGrid: View {
+struct CardGrid<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let minimumWidth: CGFloat
     let spacing: CGFloat
     let maxColumns: Int
-    private let renderContent: (@MainActor (CardGridLayout) -> AnyView)?
+    private let content: Content
 
-    init<Content: View>(
+    init(
         minimumWidth: CGFloat,
         spacing: CGFloat = 12,
         maxColumns: Int = .max,
         @ViewBuilder content: () -> Content
     ) {
-        let builtContent = content()
         self.minimumWidth = minimumWidth
         self.spacing = spacing
         self.maxColumns = maxColumns
-        self.renderContent = { layout in
-            AnyView(layout { builtContent })
-        }
-    }
-
-    nonisolated init(minimumWidth: CGFloat, spacing: CGFloat = 12, maxColumns: Int = .max) {
-        self.minimumWidth = minimumWidth
-        self.spacing = spacing
-        self.maxColumns = maxColumns
-        self.renderContent = nil
+        self.content = content()
     }
 
     nonisolated private var baseLayout: CardGridLayout {
@@ -113,18 +103,27 @@ struct CardGrid: View {
         baseLayout.rowCounts(for: count, width: width)
     }
 
-    nonisolated static func balancedColumns(count: Int, capacity: Int) -> Int {
-        CardGridLayout.balancedColumns(count: count, capacity: capacity)
-    }
-
     var body: some View {
         let effectiveLayout = CardGridLayout(
             minimumWidth: minimumWidth,
             spacing: spacing,
             maxColumns: CardGridLayout.effectiveMaxColumns(maxColumns, for: dynamicTypeSize)
         )
-        if let renderContent {
-            renderContent(effectiveLayout)
+        effectiveLayout {
+            content
         }
+    }
+}
+
+extension CardGrid where Content == EmptyView {
+    nonisolated init(minimumWidth: CGFloat, spacing: CGFloat = 12, maxColumns: Int = .max) {
+        self.minimumWidth = minimumWidth
+        self.spacing = spacing
+        self.maxColumns = maxColumns
+        self.content = EmptyView()
+    }
+
+    nonisolated static func balancedColumns(count: Int, capacity: Int) -> Int {
+        CardGridLayout.balancedColumns(count: count, capacity: capacity)
     }
 }

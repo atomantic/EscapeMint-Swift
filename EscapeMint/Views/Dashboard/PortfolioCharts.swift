@@ -54,11 +54,20 @@ struct AllocationPieSlice: Identifiable, Equatable, Sendable {
     }
 }
 
-struct FundAllocationChart: View {
+struct FundAllocationChart: View, Equatable {
     nonisolated static let maxIndividualSlices = 10
     nonisolated static let otherSliceColor: Color = .gray
 
     let summaries: [FundSummary]
+    var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: FundAllocationChart, rhs: FundAllocationChart) -> Bool {
+        guard lhs.dataVersion == rhs.dataVersion else { return false }
+        if lhs.dataVersion != nil {
+            return lhs.summaries.count == rhs.summaries.count
+        }
+        return Self.makeSlices(from: lhs.summaries) == Self.makeSlices(from: rhs.summaries)
+    }
 
     nonisolated static func makeSlices(from summaries: [FundSummary]) -> [AllocationPieSlice] {
         let positive = summaries
@@ -116,8 +125,17 @@ struct FundAllocationChart: View {
     }
 }
 
-struct PlatformAllocationChart: View {
+struct PlatformAllocationChart: View, Equatable {
     let summaries: [FundSummary]
+    var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: PlatformAllocationChart, rhs: PlatformAllocationChart) -> Bool {
+        guard lhs.dataVersion == rhs.dataVersion else { return false }
+        if lhs.dataVersion != nil {
+            return lhs.summaries.count == rhs.summaries.count
+        }
+        return Self.makeSlices(from: lhs.summaries) == Self.makeSlices(from: rhs.summaries)
+    }
 
     nonisolated static func makeSlices(from summaries: [FundSummary]) -> [AllocationPieSlice] {
         let palette = Color.platformPalette
@@ -126,7 +144,12 @@ struct PlatformAllocationChart: View {
             (platform.capitalized, sums.reduce(0.0) { $0 + $1.currentValue })
         }
         .filter { $0.1 > 0 }
-        .sorted { $0.1 > $1.1 }
+        .sorted {
+            if $0.1 != $1.1 {
+                return $0.1 > $1.1
+            }
+            return $0.0 < $1.0
+        }
         .enumerated()
         .map { i, item in
             AllocationPieSlice(
@@ -148,12 +171,25 @@ struct PlatformAllocationChart: View {
     }
 }
 
-struct PortfolioAllocationChart: View {
+struct PortfolioAllocationChart: View, Equatable {
+    struct CategorySlice: Equatable, Sendable {
+        let category: FundCategory
+        let label: String
+        let value: Double
+        let color: Color
+    }
+
+    struct MarginStats: Equatable, Sendable {
+        let available: Double
+        let borrowed: Double
+    }
+
     let summaries: [FundSummary]
+    var dataVersion: String? = nil
 
-    private static let categoryOrder: [FundCategory] = [.liquidity, .yield, .sov, .volatility]
+    private nonisolated static let categoryOrder: [FundCategory] = [.liquidity, .yield, .sov, .volatility]
 
-    private var categories: [(category: FundCategory, label: String, value: Double, color: Color)] {
+    nonisolated static func makeCategories(from summaries: [FundSummary]) -> [CategorySlice] {
         let grouped = Dictionary(grouping: summaries, by: { s -> FundCategory in
             if s.isCash { return .liquidity }
             return s.fund.config.category ?? .volatility
@@ -163,7 +199,7 @@ struct PortfolioAllocationChart: View {
             let info = categoryConfig[cat]
             let value = sums.reduce(0.0) { $0 + $1.currentValue }
             guard value > 0 else { return nil }
-            return (
+            return CategorySlice(
                 category: cat,
                 label: info?.label ?? cat.rawValue,
                 value: value,
@@ -172,11 +208,29 @@ struct PortfolioAllocationChart: View {
         }
     }
 
-    private var marginStats: (available: Double, borrowed: Double) {
-        summaries.reduce((0.0, 0.0)) { acc, s in
+    nonisolated static func makeMarginStats(from summaries: [FundSummary]) -> MarginStats {
+        let totals = summaries.reduce((0.0, 0.0)) { acc, s in
             let entry = s.fund.entries.last
             return (acc.0 + (entry?.margin_available ?? 0), acc.1 + (entry?.margin_borrowed ?? 0))
         }
+        return MarginStats(available: totals.0, borrowed: totals.1)
+    }
+
+    nonisolated static func == (lhs: PortfolioAllocationChart, rhs: PortfolioAllocationChart) -> Bool {
+        guard lhs.dataVersion == rhs.dataVersion else { return false }
+        if lhs.dataVersion != nil {
+            return lhs.summaries.count == rhs.summaries.count
+        }
+        return Self.makeCategories(from: lhs.summaries) == Self.makeCategories(from: rhs.summaries)
+            && Self.makeMarginStats(from: lhs.summaries) == Self.makeMarginStats(from: rhs.summaries)
+    }
+
+    private var categories: [CategorySlice] {
+        Self.makeCategories(from: summaries)
+    }
+
+    private var marginStats: MarginStats {
+        Self.makeMarginStats(from: summaries)
     }
 
     nonisolated static func makeChartDescriptor(
@@ -779,27 +833,52 @@ struct DashboardPerformanceChart: View, Equatable {
     }
 }
 
-struct DashboardAPYChart: View {
+private func timeSeriesPointsEqual(
+    _ lhs: [PortfolioTimeSeriesPoint],
+    _ rhs: [PortfolioTimeSeriesPoint],
+    lhsVersion: String?,
+    rhsVersion: String?
+) -> Bool {
+    guard lhsVersion == rhsVersion else { return false }
+    if lhsVersion != nil {
+        return lhs.count == rhs.count
+    }
+    return lhs == rhs
+}
+
+struct DashboardAPYChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardAPYChart, rhs: DashboardAPYChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     var body: some View {
         DashboardPerformanceChart(metric: .apy, points: points, dataVersion: dataVersion)
     }
 }
 
-struct DashboardGainChart: View {
+struct DashboardGainChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardGainChart, rhs: DashboardGainChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     var body: some View {
         DashboardPerformanceChart(metric: .gain, points: points, dataVersion: dataVersion)
     }
 }
 
-struct DashboardValueChart: View {
+struct DashboardValueChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardValueChart, rhs: DashboardValueChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
@@ -871,11 +950,15 @@ struct DashboardValueChart: View {
     }
 }
 
-struct DashboardFundSizeChart: View {
+struct DashboardFundSizeChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
 
     private let fundColors = Color.fundPalette
+
+    nonisolated static func == (lhs: DashboardFundSizeChart, rhs: DashboardFundSizeChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     nonisolated static let maxVisibleTickers = 5
     nonisolated static let otherReadoutStyle = ChartSeriesStyle(dash: [2, 2], lineWidth: 1.5, symbol: .plus)
@@ -1115,9 +1198,13 @@ private struct DashboardCashAssetStackedChart<Legend: View>: View {
     }
 }
 
-struct DashboardLiquidValueChart: View {
+struct DashboardLiquidValueChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardLiquidValueChart, rhs: DashboardLiquidValueChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
@@ -1162,7 +1249,7 @@ struct DashboardLiquidValueChart: View {
     }
 }
 
-struct DashboardMarginChart: View {
+struct DashboardMarginChart: View, Equatable {
     let marginData: [PortfolioTimeSeriesPoint]
     let dataVersion: String?
 
@@ -1174,6 +1261,10 @@ struct DashboardMarginChart: View {
     init(marginData: [PortfolioTimeSeriesPoint], dataVersion: String? = nil) {
         self.marginData = marginData
         self.dataVersion = dataVersion
+    }
+
+    nonisolated static func == (lhs: DashboardMarginChart, rhs: DashboardMarginChart) -> Bool {
+        timeSeriesPointsEqual(lhs.marginData, rhs.marginData, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
     }
 
     private func makeChartDescriptor(data: [PortfolioTimeSeriesPoint]) -> LazyAccessibleChartDescriptor? {
@@ -1247,9 +1338,13 @@ struct DashboardMarginChart: View {
     }
 }
 
-struct DashboardCashVsAssetChart: View {
+struct DashboardCashVsAssetChart: View, Equatable {
     let points: [PortfolioTimeSeriesPoint]
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DashboardCashVsAssetChart, rhs: DashboardCashVsAssetChart) -> Bool {
+        timeSeriesPointsEqual(lhs.points, rhs.points, lhsVersion: lhs.dataVersion, rhsVersion: rhs.dataVersion)
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard points.count >= 2, let first = points.first, let last = points.last else { return nil }
