@@ -1927,6 +1927,322 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertTrue(axV2.summary?.contains("$1,200") == true)
     }
 
+    // MARK: - Version-Keyed Chart View Equatable Conformance
+
+    @MainActor
+    func testSpotChartViewsVersionedEquatableAndUnversionedFallback() {
+        let valA = [ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 1_000, invested: 900, target: 950)]
+        let valB = [ValuePoint(id: "2026-01-01", date: "2026-01-01", value: 2_000, invested: 900, target: 950)]
+
+        // 1. ValueChartView: O(1) versioned check skips point scan; scalar & loading-vs-empty changes return false
+        XCTAssertEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: valB, dollarDecimals: 2, showTarget: true, dataVersion: "f#1")
+        )
+        XCTAssertNotEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: "f#2")
+        )
+        XCTAssertNotEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: valA, dollarDecimals: 0, showTarget: true, dataVersion: "f#1")
+        )
+        XCTAssertNotEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: false, dataVersion: "f#1")
+        )
+        XCTAssertNotEqual(
+            ValueChartView(points: nil, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: [], dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            "Loading (nil) and empty ([]) states must not compare equal"
+        )
+        XCTAssertEqual(
+            ValueChartView(points: nil, dollarDecimals: 2, showTarget: true, dataVersion: "f#1"),
+            ValueChartView(points: nil, dollarDecimals: 2, showTarget: true, dataVersion: "f#1")
+        )
+        // Unversioned fallback compares points directly
+        XCTAssertNotEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: nil),
+            ValueChartView(points: valB, dollarDecimals: 2, showTarget: true, dataVersion: nil)
+        )
+        XCTAssertEqual(
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: nil),
+            ValueChartView(points: valA, dollarDecimals: 2, showTarget: true, dataVersion: nil)
+        )
+
+        // 2. DualSeriesChartCard
+        let plA = [PLPoint(id: "2026-01-01", date: "2026-01-01", realized: 100, liquid: 200)]
+        let plB = [PLPoint(id: "2026-01-01", date: "2026-01-01", realized: 999, liquid: 888)]
+        let primarySpec = DualSeriesSpec<PLPoint>(label: "Realized", color: .brandMint, style: .solid, value: \.realized)
+        let secondarySpec = DualSeriesSpec<PLPoint>(label: "Liquid", color: .chartBlue, style: .dashed, value: \.liquid)
+        let altSecondarySpec = DualSeriesSpec<PLPoint>(label: "Other", color: .chartBlue, style: .dashed, value: \.liquid)
+        let boundsA = ChartBounds(yMin: 0, yMax: 500)
+        let boundsB = ChartBounds(yMin: 0, yMax: 1_000)
+
+        func makeDualCard(
+            points: [PLPoint]?,
+            dataVersion: String?,
+            bounds: ChartBounds? = boundsA,
+            fundId: String = "f1",
+            yFormat: AccessibleChartValueFormat = .currency(decimals: 2),
+            secondary: DualSeriesSpec<PLPoint>? = secondarySpec
+        ) -> DualSeriesChartCard<PLPoint> {
+            DualSeriesChartCard(
+                title: "P&L Over Time",
+                yAxisTitle: "P&L",
+                boundsKey: "pnl",
+                isPercent: false,
+                yFormat: yFormat,
+                seriesSuffix: "",
+                areaMode: .secondaryBaseline,
+                fundId: fundId,
+                dataVersion: dataVersion,
+                bounds: bounds,
+                points: points,
+                primary: primarySpec,
+                secondary: secondary,
+                formatValue: { formatCurrency($0, decimals: 2) }
+            )
+        }
+
+        XCTAssertEqual(makeDualCard(points: plA, dataVersion: "f1#1"), makeDualCard(points: plB, dataVersion: "f1#1"))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1"), makeDualCard(points: plA, dataVersion: "f1#2"))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1", bounds: boundsA), makeDualCard(points: plA, dataVersion: "f1#1", bounds: boundsB))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1", fundId: "f1"), makeDualCard(points: plA, dataVersion: "f1#1", fundId: "f2"))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1", yFormat: .currency(decimals: 2)), makeDualCard(points: plA, dataVersion: "f1#1", yFormat: .currency(decimals: 0)))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1", secondary: secondarySpec), makeDualCard(points: plA, dataVersion: "f1#1", secondary: nil))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: "f1#1", secondary: secondarySpec), makeDualCard(points: plA, dataVersion: "f1#1", secondary: altSecondarySpec))
+        XCTAssertNotEqual(makeDualCard(points: nil, dataVersion: "f1#1"), makeDualCard(points: [], dataVersion: "f1#1"))
+        XCTAssertNotEqual(makeDualCard(points: plA, dataVersion: nil), makeDualCard(points: plB, dataVersion: nil))
+        XCTAssertEqual(makeDualCard(points: plA, dataVersion: nil), makeDualCard(points: plA, dataVersion: nil))
+
+        // 3. PLChartView
+        XCTAssertEqual(
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: false, dataVersion: "f1#1"),
+            PLChartView(points: plB, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: false, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: false, dataVersion: "f1#1"),
+            PLChartView(points: plA, fundId: "f1", bounds: boundsB, dollarDecimals: 2, isCash: false, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: false, dataVersion: "f1#1"),
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 0, isCash: false, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: false, dataVersion: "f1#1"),
+            PLChartView(points: plA, fundId: "f1", bounds: boundsA, dollarDecimals: 2, isCash: true, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            PLChartView(points: nil, fundId: "f1", dataVersion: "f1#1"),
+            PLChartView(points: [], fundId: "f1", dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            PLChartView(points: plA, fundId: "f1", dataVersion: nil),
+            PLChartView(points: plB, fundId: "f1", dataVersion: nil)
+        )
+
+        // 4. APYChartView
+        let apyA = [APYPoint(id: "2026-01-01", date: "2026-01-01", realizedAPY: 0.10, liquidAPY: 0.20)]
+        let apyB = [APYPoint(id: "2026-01-01", date: "2026-01-01", realizedAPY: 0.50, liquidAPY: 0.60)]
+        XCTAssertEqual(
+            APYChartView(points: apyA, fundId: "f1", bounds: boundsA, isCash: false, dataVersion: "f1#1"),
+            APYChartView(points: apyB, fundId: "f1", bounds: boundsA, isCash: false, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            APYChartView(points: apyA, fundId: "f1", bounds: boundsA, isCash: false, dataVersion: "f1#1"),
+            APYChartView(points: apyA, fundId: "f1", bounds: boundsB, isCash: false, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            APYChartView(points: apyA, fundId: "f1", bounds: boundsA, isCash: false, dataVersion: "f1#1"),
+            APYChartView(points: apyA, fundId: "f1", bounds: boundsA, isCash: true, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            APYChartView(points: nil, fundId: "f1", dataVersion: "f1#1"),
+            APYChartView(points: [], fundId: "f1", dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            APYChartView(points: apyA, fundId: "f1", dataVersion: nil),
+            APYChartView(points: apyB, fundId: "f1", dataVersion: nil)
+        )
+
+        // 5. CapturedProfitChartView
+        let profitA = [ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 10, cumInterest: 5, cumExtracted: 20)]
+        let profitB = [ProfitPoint(id: "2026-01-01", date: "2026-01-01", cumDividend: 99, cumInterest: 5, cumExtracted: 20)]
+        XCTAssertEqual(
+            CapturedProfitChartView(points: profitA, dollarDecimals: 2, dataVersion: "f1#1"),
+            CapturedProfitChartView(points: profitB, dollarDecimals: 2, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            CapturedProfitChartView(points: profitA, dollarDecimals: 2, dataVersion: "f1#1"),
+            CapturedProfitChartView(points: profitA, dollarDecimals: 0, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            CapturedProfitChartView(points: nil, dollarDecimals: 2, dataVersion: "f1#1"),
+            CapturedProfitChartView(points: [], dollarDecimals: 2, dataVersion: "f1#1")
+        )
+        XCTAssertNotEqual(
+            CapturedProfitChartView(points: profitA, dollarDecimals: 2, dataVersion: nil),
+            CapturedProfitChartView(points: profitB, dollarDecimals: 2, dataVersion: nil)
+        )
+    }
+
+    @MainActor
+    func testDerivativesChartViewsVersionedEquatableAndUnversionedFallback() {
+        let derivA = [makeDerivativesPoint(date: "2026-01-01", avgEntry: 100, liqPrice: 50, position: 1, leverage: 2, liquidPL: 100)]
+        let derivB = [makeDerivativesPoint(date: "2026-01-01", avgEntry: 999, liqPrice: 50, position: 1, leverage: 4, liquidPL: 900)]
+        let boundsA = ChartBounds(yMin: 0, yMax: 500)
+        let boundsB = ChartBounds(yMin: 0, yMax: 1_000)
+
+        // 1. DerivativesPLChart
+        XCTAssertEqual(
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPLChart(points: derivB, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#2")
+        )
+        XCTAssertNotEqual(
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsB, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPLChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 0, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPLChart(points: derivA, fundId: "d1", dataVersion: nil),
+            DerivativesPLChart(points: derivB, fundId: "d1", dataVersion: nil)
+        )
+
+        // 2. DerivativesAPYChart
+        XCTAssertEqual(
+            DerivativesAPYChart(points: derivA, fundId: "d1", bounds: boundsA, dataVersion: "d1#1"),
+            DerivativesAPYChart(points: derivB, fundId: "d1", bounds: boundsA, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesAPYChart(points: derivA, fundId: "d1", bounds: boundsA, dataVersion: "d1#1"),
+            DerivativesAPYChart(points: derivA, fundId: "d1", bounds: boundsB, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesAPYChart(points: derivA, fundId: "d1", dataVersion: nil),
+            DerivativesAPYChart(points: derivB, fundId: "d1", dataVersion: nil)
+        )
+
+        // 3. DerivativesValueChart
+        XCTAssertEqual(
+            DerivativesValueChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesValueChart(points: derivB, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesValueChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesValueChart(points: derivA, dollarDecimals: 0, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesValueChart(points: derivA, dollarDecimals: 2, dataVersion: nil),
+            DerivativesValueChart(points: derivB, dollarDecimals: 2, dataVersion: nil)
+        )
+
+        // 4. DerivativesPriceChart
+        XCTAssertEqual(
+            DerivativesPriceChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPriceChart(points: derivB, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPriceChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPriceChart(points: derivA, fundId: "d1", bounds: boundsB, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPriceChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesPriceChart(points: derivA, fundId: "d1", bounds: boundsA, dollarDecimals: 0, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesPriceChart(points: derivA, fundId: "d1", dataVersion: nil),
+            DerivativesPriceChart(points: derivB, fundId: "d1", dataVersion: nil)
+        )
+
+        // 5. DerivativesMarginChart
+        XCTAssertEqual(
+            DerivativesMarginChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesMarginChart(points: derivB, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesMarginChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesMarginChart(points: derivA, dollarDecimals: 0, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesMarginChart(points: derivA, dollarDecimals: 2, dataVersion: nil),
+            DerivativesMarginChart(points: derivB, dollarDecimals: 2, dataVersion: nil)
+        )
+
+        // 6. DerivativesCapturedProfitChart
+        XCTAssertEqual(
+            DerivativesCapturedProfitChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesCapturedProfitChart(points: derivB, dollarDecimals: 2, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesCapturedProfitChart(points: derivA, dollarDecimals: 2, dataVersion: "d1#1"),
+            DerivativesCapturedProfitChart(points: derivA, dollarDecimals: 0, dataVersion: "d1#1")
+        )
+        XCTAssertNotEqual(
+            DerivativesCapturedProfitChart(points: derivA, dollarDecimals: 2, dataVersion: nil),
+            DerivativesCapturedProfitChart(points: derivB, dollarDecimals: 2, dataVersion: nil)
+        )
+    }
+
+    @MainActor
+    func testVersionedChartEqualityStaysO1OnTwoThousandPointSeries() {
+        let count = 2_000
+        let plSeriesA: [PLPoint] = (0..<count).map { i in
+            let date = String(format: "2025-%02d-%02d", (i / 28) % 12 + 1, (i % 28) + 1)
+            return PLPoint(id: "\(date)-\(i)", date: date, realized: Double(i), liquid: Double(i) * 1.1)
+        }
+        var plSeriesB = plSeriesA
+        plSeriesB[count - 1] = PLPoint(
+            id: plSeriesA[count - 1].id,
+            date: plSeriesA[count - 1].date,
+            realized: 999_999,
+            liquid: 999_999
+        )
+
+        let derivSeriesA: [DerivativesChartPoint] = (0..<count).map { i in
+            let date = String(format: "2025-%02d-%02d", (i / 28) % 12 + 1, (i % 28) + 1)
+            return makeDerivativesPoint(date: date, avgEntry: 100 + Double(i), liqPrice: 50, position: 1, leverage: 2)
+        }
+        var derivSeriesB = derivSeriesA
+        derivSeriesB[count - 1] = makeDerivativesPoint(
+            date: derivSeriesA[count - 1].date,
+            avgEntry: 999_999,
+            liqPrice: 50,
+            position: 1,
+            leverage: 2
+        )
+
+        let spotLHS = PLChartView(points: plSeriesA, fundId: "f1", bounds: nil, dollarDecimals: 2, isCash: false, dataVersion: "f1#42")
+        let spotRHS = PLChartView(points: plSeriesB, fundId: "f1", bounds: nil, dollarDecimals: 2, isCash: false, dataVersion: "f1#42")
+        let derivLHS = DerivativesPriceChart(points: derivSeriesA, fundId: "d1", bounds: nil, dollarDecimals: 2, dataVersion: "d1#42")
+        let derivRHS = DerivativesPriceChart(points: derivSeriesB, fundId: "d1", bounds: nil, dollarDecimals: 2, dataVersion: "d1#42")
+
+        // O(1) versioned equality ignores differing tail point without scanning the 2,000-element arrays.
+        let elapsed = ContinuousClock().measure {
+            for _ in 0..<1_000 {
+                XCTAssertTrue(spotLHS == spotRHS)
+                XCTAssertTrue(derivLHS == derivRHS)
+            }
+        }
+        XCTAssertLessThan(elapsed, .milliseconds(500), "1,000 versioned equality checks on 2,000-point series must remain O(1)")
+
+        // Unversioned fallback still detects the single differing tail element at index 1,999.
+        let unversionedSpotLHS = PLChartView(points: plSeriesA, fundId: "f1", dataVersion: nil)
+        let unversionedSpotRHS = PLChartView(points: plSeriesB, fundId: "f1", dataVersion: nil)
+        XCTAssertFalse(unversionedSpotLHS == unversionedSpotRHS)
+
+        let unversionedDerivLHS = DerivativesPriceChart(points: derivSeriesA, fundId: "d1", dataVersion: nil)
+        let unversionedDerivRHS = DerivativesPriceChart(points: derivSeriesB, fundId: "d1", dataVersion: nil)
+        XCTAssertFalse(unversionedDerivLHS == unversionedDerivRHS)
+    }
+
     // MARK: - Helpers
 
     private func assertNoStoredClosuresOrAnyView(

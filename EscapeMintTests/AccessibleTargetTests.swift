@@ -664,7 +664,7 @@ final class AccessibleTargetTests: XCTestCase {
             encoding: .utf8
         )
         guard let listStart = auditSource.range(of: "struct AuditTrailEntriesListView: View, Equatable"),
-              let listEnd = auditSource.range(of: "typealias AuditCSVShareItem") else {
+              let listEnd = auditSource.range(of: "#Preview(\"AuditTrail\")") else {
             XCTFail("Could not locate AuditTrailEntriesListView in AuditTrailView.swift")
             return
         }

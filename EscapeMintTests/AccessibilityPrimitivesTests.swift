@@ -1249,4 +1249,473 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             "Long platform and monetary labels must wrap onto multiple lines at .accessibility5"
         )
     }
+
+    // MARK: - Virtualized Tables: Lazy Accessibility, Equatable Isolation & Viewport Bounds
+
+    private static func makeSampleFundSummary(
+        platform: String = "coinbase",
+        ticker: String = "btc",
+        status: FundStatus = .active,
+        value: Double = 12_500,
+        entriesCount: Int = 2
+    ) -> FundSummary {
+        var entries: [FundEntry] = []
+        entries.reserveCapacity(max(entriesCount, 1))
+        for idx in 0..<max(entriesCount, 1) {
+            let day = String(format: "%02d", (idx % 28) + 1)
+            entries.append(
+                FundEntry(
+                    date: "2026-01-\(day)",
+                    value: idx == max(entriesCount, 1) - 1 ? value : 10_000,
+                    cash: 1_000,
+                    action: idx == 0 ? .BUY : .HOLD,
+                    amount: idx == 0 ? 10_000 : nil
+                )
+            )
+        }
+        let fund = FundData(
+            platform: platform,
+            ticker: ticker,
+            config: FundConfig(fund_type: .crypto, status: status, category: .volatility),
+            entries: entries
+        )
+        return FundSummary(fund, asOfDate: "2026-03-10")
+    }
+
+    private static func makeSampleBacktestEntries(count: Int) -> [BacktestResult.BacktestEntry] {
+        (0..<count).map { idx in
+            let day = String(format: "%02d", (idx % 28) + 1)
+            let month = String(format: "%02d", ((idx / 28) % 12) + 1)
+            return BacktestResult.BacktestEntry(
+                date: "2025-\(month)-\(day)",
+                equity: 10_000 + Double(idx * 15),
+                cash: 2_500,
+                fundSize: 12_500 + Double(idx * 15),
+                invested: 10_000,
+                totalInvested: 10_000,
+                totalExtracted: idx.isMultiple(of: 10) ? 100 : 0,
+                expectedTarget: 10_500 + Double(idx * 12),
+                action: idx.isMultiple(of: 4) ? .BUY : (idx.isMultiple(of: 10) ? .SELL : nil),
+                amount: idx.isMultiple(of: 4) ? 250 : (idx.isMultiple(of: 10) ? 100 : 0),
+                cashInterest: idx.isMultiple(of: 5) ? 3.5 : 0,
+                sumCashInterest: Double(idx) * 0.7,
+                dividend: idx.isMultiple(of: 12) ? 14.0 : 0,
+                sumDividends: Double(idx) * 1.1
+            )
+        }
+    }
+
+    @MainActor
+    func testThousandRowDashboardFundTableLazyAccessibilityCounts() {
+        let rowCount = 1_000
+        let templateActive = Self.makeSampleFundSummary(platform: "coinbase", ticker: "btc", status: .active, value: 12_500)
+        let templateClosed = Self.makeSampleFundSummary(platform: "robinhood", ticker: "qqq", status: .closed, value: 8_200)
+        let summaries = (0..<rowCount).map { $0.isMultiple(of: 5) ? templateClosed : templateActive }
+
+        let expectedActive = AccessibleTableRowSummary.label(columns: DashboardView.fundTableRowColumns(templateActive))
+        let expectedClosed = AccessibleTableRowSummary.label(columns: DashboardView.fundTableRowColumns(templateClosed))
+
+        var lazyBuildsOff = 0
+        for summary in summaries {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsOff += 1
+                return DashboardView.fundTableRowColumns(summary)
+            }
+            XCTAssertNil(
+                modifier.resolvedLabel(
+                    accessibilityEnabled: false,
+                    voiceOverEnabled: false,
+                    switchControlEnabled: false
+                )
+            )
+        }
+        XCTAssertEqual(lazyBuildsOff, 0, "DashboardView.fundTableRowColumns must not run when assistive technologies are off")
+
+        var lazyBuildsVoiceOver = 0
+        var lazyBuildsSwitchControl = 0
+        for (idx, summary) in summaries.enumerated() {
+            let expected = idx.isMultiple(of: 5) ? expectedClosed : expectedActive
+            let voModifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOver += 1
+                return DashboardView.fundTableRowColumns(summary)
+            }
+            XCTAssertEqual(voModifier.resolvedLabel(voiceOverEnabled: true), expected)
+
+            let scModifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsSwitchControl += 1
+                return DashboardView.fundTableRowColumns(summary)
+            }
+            XCTAssertEqual(scModifier.resolvedLabel(switchControlEnabled: true), expected)
+        }
+        XCTAssertEqual(lazyBuildsVoiceOver, rowCount)
+        XCTAssertEqual(lazyBuildsSwitchControl, rowCount)
+    }
+
+    @MainActor
+    func testThousandRowPlatformFundTableLazyAccessibilityCounts() {
+        let rowCount = 1_000
+        let templateActive = Self.makeSampleFundSummary(platform: "fidelity", ticker: "voo", status: .active, value: 14_000)
+        let templateClosed = Self.makeSampleFundSummary(platform: "fidelity", ticker: "arkk", status: .closed, value: 7_500)
+        let summaries = (0..<rowCount).map { $0.isMultiple(of: 4) ? templateClosed : templateActive }
+
+        let expectedActive = AccessibleTableRowSummary.label(columns: PlatformDetailView.platformFundRowColumns(templateActive))
+        let expectedClosed = AccessibleTableRowSummary.label(columns: PlatformDetailView.platformFundRowColumns(templateClosed))
+
+        var lazyBuildsOff = 0
+        for summary in summaries {
+            let modifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsOff += 1
+                return PlatformDetailView.platformFundRowColumns(summary)
+            }
+            XCTAssertNil(
+                modifier.resolvedLabel(
+                    accessibilityEnabled: false,
+                    voiceOverEnabled: false,
+                    switchControlEnabled: false
+                )
+            )
+        }
+        XCTAssertEqual(lazyBuildsOff, 0, "PlatformDetailView.platformFundRowColumns must not run when assistive technologies are off")
+
+        var lazyBuildsVoiceOver = 0
+        var lazyBuildsSwitchControl = 0
+        for (idx, summary) in summaries.enumerated() {
+            let expected = idx.isMultiple(of: 4) ? expectedClosed : expectedActive
+            let voModifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsVoiceOver += 1
+                return PlatformDetailView.platformFundRowColumns(summary)
+            }
+            XCTAssertEqual(voModifier.resolvedLabel(voiceOverEnabled: true), expected)
+
+            let scModifier = AccessibleTableRowModifier(isButton: true) {
+                lazyBuildsSwitchControl += 1
+                return PlatformDetailView.platformFundRowColumns(summary)
+            }
+            XCTAssertEqual(scModifier.resolvedLabel(switchControlEnabled: true), expected)
+        }
+        XCTAssertEqual(lazyBuildsVoiceOver, rowCount)
+        XCTAssertEqual(lazyBuildsSwitchControl, rowCount)
+    }
+
+    @MainActor
+    func testThousandRowBacktestTransactionsLazyAccessibilityCounts() {
+        let rowCount = 1_000
+        let entries = Self.makeSampleBacktestEntries(count: rowCount)
+
+        var expectedLabels: [String] = []
+        expectedLabels.reserveCapacity(rowCount)
+        for entry in entries {
+            expectedLabels.append(
+                AccessibleTableRowSummary.label(columns: BacktestTransactionsAccessibility.columns(for: entry))
+            )
+        }
+
+        var lazyBuildsOff = 0
+        for entry in entries {
+            let modifier = AccessibleTableRowModifier(isButton: false) {
+                lazyBuildsOff += 1
+                return BacktestTransactionsAccessibility.columns(for: entry)
+            }
+            XCTAssertNil(
+                modifier.resolvedLabel(
+                    accessibilityEnabled: false,
+                    voiceOverEnabled: false,
+                    switchControlEnabled: false
+                )
+            )
+        }
+        XCTAssertEqual(lazyBuildsOff, 0, "BacktestTransactionsAccessibility.columns must not run when assistive technologies are off")
+
+        var lazyBuildsVoiceOver = 0
+        var lazyBuildsSwitchControl = 0
+        for (idx, entry) in entries.enumerated() {
+            let voModifier = AccessibleTableRowModifier(isButton: false) {
+                lazyBuildsVoiceOver += 1
+                return BacktestTransactionsAccessibility.columns(for: entry)
+            }
+            XCTAssertEqual(voModifier.resolvedLabel(voiceOverEnabled: true), expectedLabels[idx])
+
+            let scModifier = AccessibleTableRowModifier(isButton: false) {
+                lazyBuildsSwitchControl += 1
+                return BacktestTransactionsAccessibility.columns(for: entry)
+            }
+            XCTAssertEqual(scModifier.resolvedLabel(switchControlEnabled: true), expectedLabels[idx])
+        }
+        XCTAssertEqual(lazyBuildsVoiceOver, rowCount)
+        XCTAssertEqual(lazyBuildsSwitchControl, rowCount)
+    }
+
+    @MainActor
+    func testDashboardFundTableAndRowEquatableAndViewportBounds() {
+        let summaryA = Self.makeSampleFundSummary(platform: "coinbase", ticker: "btc", value: 12_500)
+        let summaryB = Self.makeSampleFundSummary(platform: "robinhood", ticker: "qqq", value: 18_000)
+
+        let tableA = DashboardFundTableView(
+            revision: 3,
+            platformFilter: nil,
+            summaries: [summaryA, summaryB],
+            columnScale: 1.0,
+            onSelectFund: { _ in }
+        )
+        let tableSameKeyDifferentElements = DashboardFundTableView(
+            revision: 3,
+            platformFilter: nil,
+            summaries: [summaryB, summaryA],
+            columnScale: 1.0,
+            onSelectFund: { _ in }
+        )
+        XCTAssertEqual(tableA, tableSameKeyDifferentElements, "DashboardFundTableView equality must be O(1) on revision/filter/count/scale")
+
+        let tableDifferentRevision = DashboardFundTableView(
+            revision: 4,
+            platformFilter: nil,
+            summaries: [summaryA, summaryB],
+            columnScale: 1.0,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentRevision)
+
+        let tableDifferentFilter = DashboardFundTableView(
+            revision: 3,
+            platformFilter: "coinbase",
+            summaries: [summaryA, summaryB],
+            columnScale: 1.0,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentFilter)
+
+        let tableDifferentCount = DashboardFundTableView(
+            revision: 3,
+            platformFilter: nil,
+            summaries: [summaryA],
+            columnScale: 1.0,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentCount)
+
+        let tableDifferentScale = DashboardFundTableView(
+            revision: 3,
+            platformFilter: nil,
+            summaries: [summaryA, summaryB],
+            columnScale: 1.25,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentScale)
+
+        let widthsA: [CGFloat] = [90, 100, 85, 85, 85, 100, 95, 100, 95, 55]
+        let widthsB: [CGFloat] = [110, 100, 85, 85, 85, 100, 95, 100, 95, 55]
+        let rowA = DashboardFundRowView(summary: summaryA, scaledWidths: widthsA, onSelectFund: { _ in })
+        let rowSame = DashboardFundRowView(summary: summaryA, scaledWidths: widthsA, onSelectFund: { _ in })
+        let rowDifferentSummary = DashboardFundRowView(summary: summaryB, scaledWidths: widthsA, onSelectFund: { _ in })
+        let rowDifferentWidths = DashboardFundRowView(summary: summaryA, scaledWidths: widthsB, onSelectFund: { _ in })
+        XCTAssertEqual(rowA, rowSame)
+        XCTAssertNotEqual(rowA, rowDifferentSummary)
+        XCTAssertNotEqual(rowA, rowDifferentWidths)
+
+        let oneRow = DashboardFundTableView.viewportHeight(rowCount: 1, scale: 1)
+        let threeRows = DashboardFundTableView.viewportHeight(rowCount: 3, scale: 1)
+        let thousandRows = DashboardFundTableView.viewportHeight(rowCount: 1_000, scale: 1)
+        XCTAssertGreaterThan(oneRow, 0)
+        XCTAssertGreaterThan(threeRows, oneRow)
+        XCTAssertLessThan(threeRows, DashboardFundTableView.maxViewportHeight)
+        XCTAssertEqual(thousandRows, DashboardFundTableView.maxViewportHeight)
+    }
+
+    @MainActor
+    func testPlatformFundsTableAndRowEquatableAndViewportBounds() {
+        let summaryA = Self.makeSampleFundSummary(platform: "fidelity", ticker: "voo", value: 14_000)
+        let summaryB = Self.makeSampleFundSummary(platform: "fidelity", ticker: "qqq", value: 21_000)
+
+        let tableA = PlatformFundsTableView(
+            revision: 5,
+            platform: "fidelity",
+            summaries: [summaryA, summaryB],
+            tableScaleMetric: 100,
+            isAccessibilitySize: false,
+            onSelectFund: { _ in }
+        )
+        let tableSameKeyDifferentElements = PlatformFundsTableView(
+            revision: 5,
+            platform: "fidelity",
+            summaries: [summaryB, summaryA],
+            tableScaleMetric: 100,
+            isAccessibilitySize: false,
+            onSelectFund: { _ in }
+        )
+        XCTAssertEqual(tableA, tableSameKeyDifferentElements, "PlatformFundsTableView equality must be O(1) on revision/platform/count/metrics")
+
+        let tableDifferentRevision = PlatformFundsTableView(
+            revision: 6,
+            platform: "fidelity",
+            summaries: [summaryA, summaryB],
+            tableScaleMetric: 100,
+            isAccessibilitySize: false,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentRevision)
+
+        let tableDifferentPlatform = PlatformFundsTableView(
+            revision: 5,
+            platform: "robinhood",
+            summaries: [summaryA, summaryB],
+            tableScaleMetric: 100,
+            isAccessibilitySize: false,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentPlatform)
+
+        let tableDifferentScale = PlatformFundsTableView(
+            revision: 5,
+            platform: "fidelity",
+            summaries: [summaryA, summaryB],
+            tableScaleMetric: 130,
+            isAccessibilitySize: false,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentScale)
+
+        let tableDifferentAccessibility = PlatformFundsTableView(
+            revision: 5,
+            platform: "fidelity",
+            summaries: [summaryA, summaryB],
+            tableScaleMetric: 100,
+            isAccessibilitySize: true,
+            onSelectFund: { _ in }
+        )
+        XCTAssertNotEqual(tableA, tableDifferentAccessibility)
+
+        let rowA = PlatformFundsRowView(
+            summary: summaryA,
+            realizedAPYMinWidth: 90,
+            liquidAPYMinWidth: 85,
+            onSelectFund: { _ in }
+        )
+        let rowSame = PlatformFundsRowView(
+            summary: summaryA,
+            realizedAPYMinWidth: 90,
+            liquidAPYMinWidth: 85,
+            onSelectFund: { _ in }
+        )
+        let rowDifferentSummary = PlatformFundsRowView(
+            summary: summaryB,
+            realizedAPYMinWidth: 90,
+            liquidAPYMinWidth: 85,
+            onSelectFund: { _ in }
+        )
+        let rowDifferentWidth = PlatformFundsRowView(
+            summary: summaryA,
+            realizedAPYMinWidth: 110,
+            liquidAPYMinWidth: 85,
+            onSelectFund: { _ in }
+        )
+        XCTAssertEqual(rowA, rowSame)
+        XCTAssertNotEqual(rowA, rowDifferentSummary)
+        XCTAssertNotEqual(rowA, rowDifferentWidth)
+
+        let oneRow = PlatformFundsTableView.viewportHeight(rowCount: 1, scale: 1)
+        let threeRows = PlatformFundsTableView.viewportHeight(rowCount: 3, scale: 1)
+        let thousandRows = PlatformFundsTableView.viewportHeight(rowCount: 1_000, scale: 1)
+        XCTAssertGreaterThan(oneRow, 0)
+        XCTAssertGreaterThan(threeRows, oneRow)
+        XCTAssertLessThan(threeRows, PlatformFundsTableView.maxViewportHeight)
+        XCTAssertEqual(thousandRows, PlatformFundsTableView.maxViewportHeight)
+    }
+
+    @MainActor
+    func testBacktestTransactionsAndChartsGridEquatableAndViewportBounds() {
+        let entries = Self.makeSampleBacktestEntries(count: 10)
+        let preparedA = BacktestPreparedData(entries: entries, initialCash: 10_000)
+        let preparedB = BacktestPreparedData(entries: entries, initialCash: 10_000)
+
+        // Freshly constructed BacktestPreparedData carries a distinct UUID versionToken.
+        XCTAssertEqual(preparedA, preparedA)
+        XCTAssertNotEqual(preparedA, preparedB)
+
+        let chartsA = BacktestChartsGrid(prepared: preparedA)
+        let chartsSame = BacktestChartsGrid(prepared: preparedA)
+        let chartsDifferent = BacktestChartsGrid(prepared: preparedB)
+        XCTAssertEqual(chartsA, chartsSame)
+        XCTAssertNotEqual(chartsA, chartsDifferent)
+
+        let tableA = BacktestTransactions(
+            dataVersion: preparedA.versionToken,
+            entries: entries,
+            reversedEntries: preparedA.reversedEntries,
+            sortOrder: .desc,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: {}
+        )
+        let tableSame = BacktestTransactions(
+            dataVersion: preparedA.versionToken,
+            entries: entries,
+            reversedEntries: preparedA.reversedEntries,
+            sortOrder: .desc,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: {}
+        )
+        XCTAssertEqual(tableA, tableSame)
+
+        let tableDifferentVersion = BacktestTransactions(
+            dataVersion: preparedB.versionToken,
+            entries: entries,
+            reversedEntries: preparedB.reversedEntries,
+            sortOrder: .desc,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: {}
+        )
+        XCTAssertNotEqual(tableA, tableDifferentVersion)
+
+        let tableDifferentSort = BacktestTransactions(
+            dataVersion: preparedA.versionToken,
+            entries: entries,
+            reversedEntries: preparedA.reversedEntries,
+            sortOrder: .asc,
+            columnScale: 1.0,
+            isAccessibilitySize: false,
+            onToggleSort: {}
+        )
+        XCTAssertNotEqual(tableA, tableDifferentSort)
+
+        let tableDifferentScale = BacktestTransactions(
+            dataVersion: preparedA.versionToken,
+            entries: entries,
+            reversedEntries: preparedA.reversedEntries,
+            sortOrder: .desc,
+            columnScale: 1.3,
+            isAccessibilitySize: false,
+            onToggleSort: {}
+        )
+        XCTAssertNotEqual(tableA, tableDifferentScale)
+
+        let tableDifferentAccessibility = BacktestTransactions(
+            dataVersion: preparedA.versionToken,
+            entries: entries,
+            reversedEntries: preparedA.reversedEntries,
+            sortOrder: .desc,
+            columnScale: 1.0,
+            isAccessibilitySize: true,
+            onToggleSort: {}
+        )
+        XCTAssertNotEqual(tableA, tableDifferentAccessibility)
+
+        let rowA = BacktestTransactionRowView(entry: entries[0], columnScale: 1.0, isAccessibilitySize: false)
+        let rowSame = BacktestTransactionRowView(entry: entries[0], columnScale: 1.0, isAccessibilitySize: false)
+        let rowDifferentEntry = BacktestTransactionRowView(entry: entries[1], columnScale: 1.0, isAccessibilitySize: false)
+        let rowDifferentScale = BacktestTransactionRowView(entry: entries[0], columnScale: 1.2, isAccessibilitySize: false)
+        XCTAssertEqual(rowA, rowSame)
+        XCTAssertNotEqual(rowA, rowDifferentEntry)
+        XCTAssertNotEqual(rowA, rowDifferentScale)
+
+        let oneRow = BacktestTransactions.viewportHeight(rowCount: 1, scale: 1)
+        let fiveRows = BacktestTransactions.viewportHeight(rowCount: 5, scale: 1)
+        let thousandRows = BacktestTransactions.viewportHeight(rowCount: 1_000, scale: 1)
+        XCTAssertGreaterThan(oneRow, 0)
+        XCTAssertGreaterThan(fiveRows, oneRow)
+        XCTAssertLessThan(fiveRows, BacktestTransactions.maxViewportHeight)
+        XCTAssertEqual(thousandRows, BacktestTransactions.maxViewportHeight)
+        XCTAssertEqual(BacktestTransactions.maxViewportHeight, 500)
+    }
 }

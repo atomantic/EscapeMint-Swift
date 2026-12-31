@@ -421,7 +421,7 @@ extension ClosedRange<Double> {
 }
 
 // MARK: - P&L & APY Charts (Derivatives)
-struct DerivativesPLChart: View {
+struct DerivativesPLChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
@@ -430,6 +430,18 @@ struct DerivativesPLChart: View {
 
     nonisolated static let primarySeriesLabel = "Liquid"
     nonisolated static let secondarySeriesLabel = "Captured"
+
+    nonisolated static func == (lhs: DerivativesPLChart, rhs: DerivativesPLChart) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     var body: some View {
         let dd = dollarDecimals
@@ -452,11 +464,22 @@ struct DerivativesPLChart: View {
     }
 }
 
-struct DerivativesAPYChart: View {
+struct DerivativesAPYChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DerivativesAPYChart, rhs: DerivativesAPYChart) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     var body: some View {
         DualSeriesChartCard(
@@ -480,10 +503,20 @@ struct DerivativesAPYChart: View {
 
 // MARK: - Value & Allocation Chart
 
-struct DerivativesValueChart: View {
+struct DerivativesValueChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DerivativesValueChart, rhs: DerivativesValueChart) -> Bool {
+        lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }
@@ -599,13 +632,51 @@ struct DerivativesPriceChartData: Equatable {
     }
 }
 
-struct DerivativesPriceChart: View {
+struct DerivativesPriceChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var fundId: String = ""
     var bounds: ChartBounds?
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
     @State private var prepared: DerivativesPriceChartData?
+
+    private struct PreparedTrigger: Equatable {
+        let dataVersion: String?
+        let pointsCount: Int
+        let bounds: ChartBounds?
+        let fallbackPoints: [DerivativesChartPoint]?
+
+        init(dataVersion: String?, points: [DerivativesChartPoint], bounds: ChartBounds?) {
+            self.dataVersion = dataVersion
+            self.pointsCount = points.count
+            self.bounds = bounds
+            self.fallbackPoints = dataVersion == nil ? points : nil
+        }
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.dataVersion == rhs.dataVersion,
+                  lhs.pointsCount == rhs.pointsCount,
+                  lhs.bounds == rhs.bounds else {
+                return false
+            }
+            if lhs.dataVersion == nil {
+                return lhs.fallbackPoints == rhs.fallbackPoints
+            }
+            return true
+        }
+    }
+
+    nonisolated static func == (lhs: DerivativesPriceChart, rhs: DerivativesPriceChart) -> Bool {
+        lhs.fundId == rhs.fundId
+            && lhs.bounds == rhs.bounds
+            && lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     nonisolated static func makeChartDescriptor(
         prepared: DerivativesPriceChartData,
@@ -690,14 +761,8 @@ struct DerivativesPriceChart: View {
                 EMChartLoadingPlaceholder()
             }
         }
-        .onChange(of: points, initial: true) { _, newPoints in
-            prepared = DerivativesPriceChartData(points: newPoints, bounds: bounds, dataVersion: dataVersion)
-        }
-        .onChange(of: bounds) { _, newBounds in
-            prepared = DerivativesPriceChartData(points: points, bounds: newBounds, dataVersion: dataVersion)
-        }
-        .onChange(of: dataVersion) { _, newVersion in
-            prepared = DerivativesPriceChartData(points: points, bounds: bounds, dataVersion: newVersion)
+        .onChange(of: PreparedTrigger(dataVersion: dataVersion, points: points, bounds: bounds), initial: true) { _, _ in
+            prepared = DerivativesPriceChartData(points: points, bounds: bounds, dataVersion: dataVersion)
         }
     }
 }
@@ -708,11 +773,44 @@ func derivativesMaxLeverage(_ points: [DerivativesChartPoint]) -> Double {
     max(5.0, (points.map(\.leverage).max() ?? 5) * 1.2)
 }
 
-struct DerivativesMarginChart: View {
+struct DerivativesMarginChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
     @State private var maxLev: Double = 5.0
+
+    private struct LeverageTrigger: Equatable {
+        let dataVersion: String?
+        let pointsCount: Int
+        let fallbackPoints: [DerivativesChartPoint]?
+
+        init(dataVersion: String?, points: [DerivativesChartPoint]) {
+            self.dataVersion = dataVersion
+            self.pointsCount = points.count
+            self.fallbackPoints = dataVersion == nil ? points : nil
+        }
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.dataVersion == rhs.dataVersion,
+                  lhs.pointsCount == rhs.pointsCount else {
+                return false
+            }
+            if lhs.dataVersion == nil {
+                return lhs.fallbackPoints == rhs.fallbackPoints
+            }
+            return true
+        }
+    }
+
+    nonisolated static func == (lhs: DerivativesMarginChart, rhs: DerivativesMarginChart) -> Bool {
+        lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     private var primaryChart: some View {
         Chart {
@@ -824,18 +922,28 @@ struct DerivativesMarginChart: View {
                 EMChartEmptyState()
             }
         }
-        .onChange(of: points, initial: true) { _, newPoints in
-            maxLev = derivativesMaxLeverage(newPoints)
+        .onChange(of: LeverageTrigger(dataVersion: dataVersion, points: points), initial: true) { _, _ in
+            maxLev = derivativesMaxLeverage(points)
         }
     }
 }
 
 // MARK: - Captured Profit Chart (Derivatives)
 
-struct DerivativesCapturedProfitChart: View {
+struct DerivativesCapturedProfitChart: View, Equatable {
     let points: [DerivativesChartPoint]
     var dollarDecimals: Int = 2
     var dataVersion: String? = nil
+
+    nonisolated static func == (lhs: DerivativesCapturedProfitChart, rhs: DerivativesCapturedProfitChart) -> Bool {
+        lhs.dollarDecimals == rhs.dollarDecimals
+            && versionedPointsEqual(
+                lhsVersion: lhs.dataVersion,
+                lhsPoints: lhs.points,
+                rhsVersion: rhs.dataVersion,
+                rhsPoints: rhs.points
+            )
+    }
 
     private var chartDescriptor: LazyAccessibleChartDescriptor? {
         guard let first = points.first, let last = points.last else { return nil }

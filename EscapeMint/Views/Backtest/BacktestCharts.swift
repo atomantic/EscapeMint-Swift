@@ -29,7 +29,7 @@ struct BacktestAPYEntry: DateIdentifiable, Equatable, Sendable {
     }
 }
 
-struct BacktestPreparedData: Sendable {
+struct BacktestPreparedData: Sendable, Equatable {
     let versionToken: String
     let sampledEntries: [BacktestResult.BacktestEntry]
     let apyEntries: [BacktestAPYEntry]
@@ -38,6 +38,13 @@ struct BacktestPreparedData: Sendable {
     let apyDomain: ClosedRange<Double>
     let valueAllocationMaxY: Double
     let reversedEntries: [BacktestResult.BacktestEntry]
+
+    nonisolated static func == (lhs: BacktestPreparedData, rhs: BacktestPreparedData) -> Bool {
+        lhs.versionToken == rhs.versionToken
+            && lhs.sampledEntries.count == rhs.sampledEntries.count
+            && lhs.apyEntries.count == rhs.apyEntries.count
+            && lhs.reversedEntries.count == rhs.reversedEntries.count
+    }
 
     init(entries: [BacktestResult.BacktestEntry], initialCash: Double) {
         self.versionToken = UUID().uuidString
@@ -152,9 +159,13 @@ private struct BacktestChartQuadLayout<
 
 // MARK: - Charts Grid
 
-struct BacktestChartsGrid: View {
+struct BacktestChartsGrid: View, Equatable {
     @State private var chartCursor = ChartCursor()
     let prepared: BacktestPreparedData
+
+    nonisolated static func == (lhs: BacktestChartsGrid, rhs: BacktestChartsGrid) -> Bool {
+        lhs.prepared == rhs.prepared
+    }
 
     var body: some View {
         let sampled = prepared.sampledEntries
