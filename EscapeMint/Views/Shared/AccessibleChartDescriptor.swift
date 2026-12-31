@@ -916,6 +916,11 @@ struct LazyAccessibleChartDescriptor: AXChartDescriptorRepresentable, Equatable,
 }
 
 extension LazyAccessibleChartDescriptor {
+    private enum SummarySource {
+        case eager(String)
+        case deferred(@Sendable () -> String)
+    }
+
     private static func makeTimeSeriesKey<T: Sendable>(
         title: String,
         summary: String,
@@ -970,6 +975,62 @@ extension LazyAccessibleChartDescriptor {
         )
     }
 
+    private static func makeSeriesDescriptor<T: Sendable>(
+        title: String,
+        summary: SummarySource,
+        points: [T],
+        minPoints: Int,
+        date: (T) -> Date,
+        yDomain: ClosedRange<Double>?,
+        secondaryYDomain: ClosedRange<Double>?,
+        bounds: ChartBounds?,
+        mode: String?,
+        dataVersion: String?,
+        accessibilityLabel: String?,
+        series specs: [AccessibleSeriesSpec<T>],
+        buildDescriptor: @escaping @Sendable (String) -> AccessibleChartDescriptor?
+    ) -> LazyAccessibleChartDescriptor? {
+        let keySummary: String
+        let summaryBuilder: (@Sendable () -> String)?
+        switch summary {
+        case .eager(let text):
+            keySummary = text
+            summaryBuilder = nil
+        case .deferred(let builder):
+            if dataVersion != nil {
+                keySummary = ""
+                summaryBuilder = builder
+            } else {
+                keySummary = builder()
+                summaryBuilder = nil
+            }
+        }
+
+        guard let key = makeTimeSeriesKey(
+            title: title,
+            summary: keySummary,
+            points: points,
+            minPoints: minPoints,
+            date: date,
+            yDomain: yDomain,
+            secondaryYDomain: secondaryYDomain,
+            bounds: bounds,
+            mode: mode,
+            dataVersion: dataVersion,
+            series: specs
+        ) else {
+            return nil
+        }
+
+        return LazyAccessibleChartDescriptor(
+            key: key,
+            accessibilityLabel: accessibilityLabel,
+            summaryBuilder: summaryBuilder
+        ) {
+            buildDescriptor(summaryBuilder?() ?? keySummary)
+        }
+    }
+
     /// Builds a lazy time-series descriptor whose content fingerprint (or O(S) versioned key when
     /// `dataVersion` is supplied), identity key, and deferred `AccessibleChartDescriptor.timeSeries`
     /// builder all derive from a single `[AccessibleSeriesSpec<T>]` list without eagerly calling `dateLabel`.
@@ -992,9 +1053,9 @@ extension LazyAccessibleChartDescriptor {
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
     ) -> LazyAccessibleChartDescriptor? {
-        guard let key = makeTimeSeriesKey(
+        makeSeriesDescriptor(
             title: title,
-            summary: summary,
+            summary: .eager(summary),
             points: points,
             minPoints: minPoints,
             date: date,
@@ -1003,15 +1064,12 @@ extension LazyAccessibleChartDescriptor {
             bounds: bounds,
             mode: mode,
             dataVersion: dataVersion,
+            accessibilityLabel: accessibilityLabel,
             series: specs
-        ) else {
-            return nil
-        }
-
-        return LazyAccessibleChartDescriptor(key: key, accessibilityLabel: accessibilityLabel) {
+        ) { resolvedSummary in
             AccessibleChartDescriptor.timeSeries(
                 title: title,
-                summary: summary,
+                summary: resolvedSummary,
                 points: points,
                 date: date,
                 dateLabel: dateLabel,
@@ -1046,31 +1104,9 @@ extension LazyAccessibleChartDescriptor {
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
     ) -> LazyAccessibleChartDescriptor? {
-        guard let dataVersion else {
-            return timeSeries(
-                title: title,
-                summary: summary(),
-                points: points,
-                minPoints: minPoints,
-                date: date,
-                dateLabel: dateLabel,
-                yAxisTitle: yAxisTitle,
-                yFormat: yFormat,
-                yDomain: yDomain,
-                secondaryYDomain: secondaryYDomain,
-                additionalAxes: additionalAxes,
-                bounds: bounds,
-                mode: mode,
-                dataVersion: nil,
-                accessibilityLabel: accessibilityLabel,
-                maxPoints: maxPoints,
-                series: specs
-            )
-        }
-
-        guard let key = makeTimeSeriesKey(
+        makeSeriesDescriptor(
             title: title,
-            summary: "",
+            summary: .deferred(summary),
             points: points,
             minPoints: minPoints,
             date: date,
@@ -1079,19 +1115,12 @@ extension LazyAccessibleChartDescriptor {
             bounds: bounds,
             mode: mode,
             dataVersion: dataVersion,
-            series: specs
-        ) else {
-            return nil
-        }
-
-        return LazyAccessibleChartDescriptor(
-            key: key,
             accessibilityLabel: accessibilityLabel,
-            summaryBuilder: summary
-        ) {
+            series: specs
+        ) { resolvedSummary in
             AccessibleChartDescriptor.timeSeries(
                 title: title,
-                summary: summary(),
+                summary: resolvedSummary,
                 points: points,
                 date: date,
                 dateLabel: dateLabel,
@@ -1125,9 +1154,9 @@ extension LazyAccessibleChartDescriptor {
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
     ) -> LazyAccessibleChartDescriptor? {
-        guard let key = makeTimeSeriesKey(
+        makeSeriesDescriptor(
             title: title,
-            summary: summary,
+            summary: .eager(summary),
             points: points,
             minPoints: minPoints,
             date: date,
@@ -1136,15 +1165,12 @@ extension LazyAccessibleChartDescriptor {
             bounds: bounds,
             mode: mode,
             dataVersion: dataVersion,
+            accessibilityLabel: accessibilityLabel,
             series: specs
-        ) else {
-            return nil
-        }
-
-        return LazyAccessibleChartDescriptor(key: key, accessibilityLabel: accessibilityLabel) {
+        ) { resolvedSummary in
             AccessibleChartDescriptor.stackedArea(
                 title: title,
-                summary: summary,
+                summary: resolvedSummary,
                 points: points,
                 date: date,
                 dateLabel: dateLabel,
@@ -1176,29 +1202,9 @@ extension LazyAccessibleChartDescriptor {
         maxPoints: Int = 60,
         series specs: [AccessibleSeriesSpec<T>]
     ) -> LazyAccessibleChartDescriptor? {
-        guard let dataVersion else {
-            return stackedArea(
-                title: title,
-                summary: summary(),
-                points: points,
-                minPoints: minPoints,
-                date: date,
-                dateLabel: dateLabel,
-                yAxisTitle: yAxisTitle,
-                yFormat: yFormat,
-                yDomain: yDomain,
-                bounds: bounds,
-                mode: mode,
-                dataVersion: nil,
-                accessibilityLabel: accessibilityLabel,
-                maxPoints: maxPoints,
-                series: specs
-            )
-        }
-
-        guard let key = makeTimeSeriesKey(
+        makeSeriesDescriptor(
             title: title,
-            summary: "",
+            summary: .deferred(summary),
             points: points,
             minPoints: minPoints,
             date: date,
@@ -1207,19 +1213,12 @@ extension LazyAccessibleChartDescriptor {
             bounds: bounds,
             mode: mode,
             dataVersion: dataVersion,
-            series: specs
-        ) else {
-            return nil
-        }
-
-        return LazyAccessibleChartDescriptor(
-            key: key,
             accessibilityLabel: accessibilityLabel,
-            summaryBuilder: summary
-        ) {
+            series: specs
+        ) { resolvedSummary in
             AccessibleChartDescriptor.stackedArea(
                 title: title,
-                summary: summary(),
+                summary: resolvedSummary,
                 points: points,
                 date: date,
                 dateLabel: dateLabel,
