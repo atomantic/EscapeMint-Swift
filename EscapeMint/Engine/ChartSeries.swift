@@ -219,10 +219,9 @@ struct SpotChartBundle: Equatable, Sendable {
 
 // MARK: - Chart Computation Helpers
 
-/// Build all four spot chart series in a single pass from chronologically ordered entries
-/// and their precomputed `ComputedEntryRow`s. Produces outputs identical to the standalone
-/// `computeValuePoints`, `computePLPoints`, `computeAPYPoints`, and `computeProfitPoints`
-/// functions without re-sorting entries or running extra `FundAccumulator` walks.
+/// Build all four spot chart series (value, P&L, APY, and profit) in a single pass
+/// from chronologically ordered entries and their precomputed `ComputedEntryRow`s,
+/// without re-sorting entries or running extra `FundAccumulator` walks.
 func computeSpotChartBundle(
     orderedEntries: [FundEntry],
     rows: [ComputedEntryRow],
@@ -304,74 +303,6 @@ func computeSpotChartBundle(
     )
 }
 
-/// One point per date from the entries table's rows, so charts match the table.
-private func entryRowPoints<T: DateIdentifiable>(
-    entries: [FundEntry], config: FundConfig, point: (String, ComputedEntryRow) -> T
-) -> [T] {
-    let ordered = sortedChronologically(entries)
-    let rows = computeEntryRows(entries: ordered, config: config)
-    let sampled = sampleArray(latestPerDate(zip(ordered, rows)) { $0.0.date })
-    return sampled.map { point($0.0.date, $0.1) }
-}
-
-func computePLPoints(entries: [FundEntry], config: FundConfig) -> [PLPoint] {
-    entryRowPoints(entries: entries, config: config) { date, row in
-        PLPoint(id: date, date: date, realized: row.realized, liquid: row.liquidPnl)
-    }
-}
-
-func computeAPYPoints(entries: [FundEntry], config: FundConfig) -> [APYPoint] {
-    entryRowPoints(entries: entries, config: config) { date, row in
-        APYPoint(id: date, date: date, realizedAPY: row.realizedApy, liquidAPY: row.liquidApy)
-    }
-}
-
-func computeProfitPoints(entries: [FundEntry], config: FundConfig) -> [ProfitPoint] {
-    var acc = FundAccumulator(config: config)
-    var captured = 0.0
-    let all: [(date: String, cumDividend: Double, cumInterest: Double, cumExtracted: Double)] =
-        sortedChronologically(entries).map { entry in
-            // Captured profit counts gains only; losses show on the P&L chart.
-            captured += max(0, acc.apply(entry).extracted)
-            return (entry.date, acc.sumDividends, acc.sumCashInterest, captured)
-        }
-    return sampleArray(latestPerDate(all) { $0.date }).map { item in
-        ProfitPoint(
-            id: item.date,
-            date: item.date,
-            cumDividend: item.cumDividend,
-            cumInterest: item.cumInterest,
-            cumExtracted: item.cumExtracted
-        )
-    }
-}
-
-func computeValuePoints(entries: [FundEntry], config: FundConfig) -> [ValuePoint] {
-    let ordered = sortedChronologically(entries)
-    var acc = FundAccumulator(config: config)
-    let allWithInvested: [(entry: FundEntry, invested: Double)] = ordered.map { entry in
-        acc.apply(entry)
-        return (entry, acc.costBasis)
-    }
-
-    // Collapse to end-of-day, sample, then compute target per sampled point
-    let sampled = sampleArray(latestPerDate(allWithInvested) { $0.entry.date })
-
-    // Walk ordered entries once alongside the sampled dates, updating expected target incrementally.
-    var targetAcc = ExpectedTargetAccumulator(config: config)
-    var cursor = 0
-    return sampled.map { item in
-        while cursor < ordered.count && ordered[cursor].date <= item.entry.date {
-            if let trade = entryToTrade(ordered[cursor]) {
-                targetAcc.apply(trade)
-            }
-            cursor += 1
-        }
-        let target = targetAcc.target(asOf: item.entry.date)
-        return ValuePoint(id: item.entry.date, date: item.entry.date, value: item.entry.value, invested: item.invested, target: target)
-    }
-}
-
 func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [DerivativesChartPoint] {
     let cm = config.contract_multiplier ?? 0.01
     let imr = config.initial_margin_rate ?? 0.25
@@ -430,7 +361,7 @@ func computeDerivativesChartData(entries: [FundEntry], config: FundConfig) -> [D
         let liquidAPY = apy.liquid
 
         return DerivativesChartPoint(
-            id: entry.id,
+            id: entry.date,
             date: entry.date,
             currentNotional: currentNotional,
             costBasis: costBasis,

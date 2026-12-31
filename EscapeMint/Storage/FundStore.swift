@@ -239,6 +239,7 @@ protocol FundStoreProtocol: Sendable {
     func takeSyncConflicts() async -> [SyncConflictRecord]
 
     nonisolated func readAllFundConfigs() throws -> FundConfigListing
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing
     /// `nil` when the TSV is missing, not downloaded, or unreadable; `[]` only for a
     /// readable header-only file. Callers must never treat `nil` as an empty fund (#157).
     nonisolated func readFundEntries(id: String) -> [FundEntry]?
@@ -374,6 +375,12 @@ extension FundStoreProtocol {
             }
         }
         return result
+    }
+
+    /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
+    /// `FundStore` overrides this to overlap config reads across bounded parallel workers.
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing {
+        try readAllFundConfigs()
     }
 
     /// Default implementation keeps existing `FundStoreProtocol` fakes source-compatible.
@@ -2055,9 +2062,7 @@ actor FundStore {
     nonisolated func readFundDirectory() async throws -> FundDirectorySnapshot {
         await resolveStorageLocation()
         let dir = fundsDirectory
-        let listing = try await Task.detached(priority: .userInitiated) {
-            try self.readAllFundConfigs(in: dir)
-        }.value
+        let listing = try await readAllFundConfigsAsync(in: dir)
         return await Self.scanDirectory(
             listing,
             maxConcurrency: Self.maxConcurrentDirectoryReads,
@@ -2135,14 +2140,84 @@ actor FundStore {
         try readAllFundConfigs(in: fundsDirectory)
     }
 
+    /// Read only JSON configs (no TSV entries) concurrently with bounded parallelism off the
+    /// actor executor, reusing one `JSONDecoder` per worker task.
+    nonisolated func readAllFundConfigsAsync() async throws -> FundConfigListing {
+        try await readAllFundConfigsAsync(in: fundsDirectory)
+    }
+
+    nonisolated func readAllFundConfigsAsync(
+        in dir: URL,
+        maxConcurrency: Int = FundStore.maxConcurrentDirectoryReads,
+        priority: TaskPriority = .userInitiated,
+        readConfig: (@Sendable (URL, JSONDecoder) -> FundData?)? = nil
+    ) async throws -> FundConfigListing {
+        try Task.checkCancellation()
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        try Task.checkCancellation()
+
+        var jsonFiles: [URL] = []
+        var ids = Set<String>()
+        for file in files {
+            guard let url = Self.fundFileURL(for: file) else { continue }
+            ids.insert(url.deletingPathExtension().lastPathComponent)
+            if file.pathExtension == "json" {
+                jsonFiles.append(file)
+            }
+        }
+        guard !jsonFiles.isEmpty else {
+            return FundConfigListing(configs: [], unavailableIDs: ids)
+        }
+
+        let orderedJSONFiles = jsonFiles
+        let workerCount = max(1, min(maxConcurrency, orderedJSONFiles.count))
+        let configReader: @Sendable (URL, JSONDecoder) -> FundData? = readConfig ?? { jsonURL, decoder in
+            self.readFundConfig(jsonURL: jsonURL, decoder: decoder)
+        }
+        let nextIndex = OSAllocatedUnfairLock(initialState: 0)
+        let ordered: [FundData?] = await withTaskGroup(of: [(Int, FundData)].self) { group in
+            for _ in 0..<workerCount {
+                group.addTask(priority: priority) {
+                    let decoder = JSONDecoder()
+                    var workerResults: [(Int, FundData)] = []
+                    while !Task.isCancelled {
+                        let index = nextIndex.withLock { current -> Int in
+                            let value = current
+                            current += 1
+                            return value
+                        }
+                        guard index < orderedJSONFiles.count else { break }
+                        if let config = configReader(orderedJSONFiles[index], decoder) {
+                            workerResults.append((index, config))
+                        }
+                    }
+                    return workerResults
+                }
+            }
+
+            var results: [FundData?] = Array(repeating: nil, count: orderedJSONFiles.count)
+            for await workerResults in group {
+                for (index, config) in workerResults {
+                    results[index] = config
+                }
+            }
+            return results
+        }
+        try Task.checkCancellation()
+
+        let configs = ordered.compactMap { $0 }
+        return FundConfigListing(configs: configs, unavailableIDs: ids.subtracting(configs.map(\.id)))
+    }
+
     private nonisolated func readAllFundConfigs(in dir: URL) throws -> FundConfigListing {
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        let decoder = JSONDecoder()
         var configs: [FundData] = []
         var ids = Set<String>()
         for file in files {
             guard let url = Self.fundFileURL(for: file) else { continue }
             ids.insert(url.deletingPathExtension().lastPathComponent)
-            if file.pathExtension == "json", let config = readFundConfig(jsonURL: file) {
+            if file.pathExtension == "json", let config = readFundConfig(jsonURL: file, decoder: decoder) {
                 configs.append(config)
             }
         }
@@ -2223,8 +2298,8 @@ actor FundStore {
     }
 
     /// Shared JSON config reader — used by both readAllFundConfigs and readFund
-    private nonisolated func readFundConfig(jsonURL: URL) -> FundData? {
-        guard var config = decodeJSONFile(jsonURL, as: FundConfig.self),
+    nonisolated func readFundConfig(jsonURL: URL, decoder: JSONDecoder = JSONDecoder()) -> FundData? {
+        guard var config = decodeJSONFile(jsonURL, as: FundConfig.self, decoder: decoder),
               let platform = config.platform, let ticker = config.ticker else { return nil }
         let filenameID = jsonURL.deletingPathExtension().lastPathComponent
         guard Self.isSafeFundID(filenameID) else { return nil }
@@ -3054,10 +3129,8 @@ actor FundStore {
         await resolveStorageLocation()
         while true {
             let dir = fundsDirectory
-            let count = await Task.detached(priority: .utility) {
-                guard let listing = try? self.readAllFundConfigs(in: dir) else { return 0 }
-                return listing.configs.filter { isTestPlatform($0.platform) }.count
-            }.value
+            let listing = try? await readAllFundConfigsAsync(in: dir, priority: .utility)
+            let count = listing?.configs.filter { isTestPlatform($0.platform) }.count ?? 0
             if let hook = statsScanSuspendHookLock.withLock({ $0 }) {
                 await hook()
             }
@@ -3613,15 +3686,7 @@ actor FundStore {
         let dir = fence.fundsDirectory
         let listing: FundConfigListing
         do {
-            let listTask = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                return try self.readAllFundConfigs(in: dir)
-            }
-            listing = try await withTaskCancellationHandler {
-                try await listTask.value
-            } onCancel: {
-                listTask.cancel()
-            }
+            listing = try await readAllFundConfigsAsync(in: dir)
         } catch {
             try Task.checkCancellation()
             if !isScanFenceValid(fence) {

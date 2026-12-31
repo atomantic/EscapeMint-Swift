@@ -254,6 +254,7 @@ struct DashboardView: View, SizeClassAware {
     @State private var didLoadCollapsedState = false
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
+    @State private var groupingsRevision = 0
     @State private var activeSummaries: [FundSummary] = []
     @State private var closedSummaries: [FundSummary] = []
     @State private var activeSummariesByPlatform: [String: [FundSummary]] = [:]
@@ -321,6 +322,7 @@ struct DashboardView: View, SizeClassAware {
         activeSummaries = active
         mix = PortfolioMix(active: active)
         closedSummaries = closed
+        groupingsRevision += 1
         activeSummariesByPlatform = Dictionary(grouping: active, by: { $0.fund.platform })
         closedSummariesByPlatform = Dictionary(grouping: closed, by: { $0.fund.platform })
         let allFiltered = active + closed
@@ -1107,116 +1109,14 @@ struct DashboardView: View, SizeClassAware {
     @ViewBuilder
     private func fundTable(summaries: [FundSummary]) -> some View {
         if !summaries.isEmpty {
-            let cols = tableColumns
-            let scale = tableColumnScaleMetric / 100
-            let scaledWidths = cols.map { ($0.minWidth * scale).rounded() }
-            let totalMinWidth = max(
-                (Self.fundTableMinWidth * scale).rounded(),
-                scaledWidths.reduce(CGFloat(0), +)
-                    + CGFloat(max(cols.count - 1, 0)) * 8
-                    + 24
+            DashboardFundTableView(
+                revision: groupingsRevision,
+                platformFilter: dashboardScope.platform,
+                summaries: summaries,
+                columnScale: tableColumnScaleMetric / 100,
+                onSelectFund: navigateToFund
             )
-            ScrollView(.horizontal, showsIndicators: true) {
-                LazyVStack(spacing: 0) {
-                    // Header
-                    Grid(horizontalSpacing: 8) {
-                        GridRow {
-                            ForEach(Array(cols.enumerated()), id: \.offset) { index, col in
-                                Text(col.label)
-                                    .lineLimit(1)
-                                    .frame(minWidth: scaledWidths[index], maxWidth: .infinity, alignment: col.alignment)
-                            }
-                        }
-                    }
-                    .font(.caption2).fontWeight(.semibold)
-                    .foregroundStyle(.textMuted)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.bgInput.opacity(0.5))
-                    .accessibilityHidden(true)
-
-                    ForEach(summaries, id: \.fund.id) { s in
-                        let rowMetrics = Self.fundTableRowMetrics(for: s)
-                        Button {
-                            navigateToFund(s.fund.id)
-                        } label: {
-                            Grid(horizontalSpacing: 8) {
-                                GridRow {
-                                    HStack(spacing: 4) {
-                                        Text(s.fund.ticker.uppercased()).fontWeight(.medium)
-                                            .lineLimit(1)
-                                        if s.fund.config.status == .closed {
-                                            Text("Closed").font(.caption2).foregroundStyle(.textMuted)
-                                                .padding(.horizontal, 4).padding(.vertical, 1)
-                                                .background(Color.bgInput, in: .rect(cornerRadius: 3))
-                                        }
-                                    }
-                                    .frame(minWidth: scaledWidths[0], maxWidth: .infinity, alignment: .leading)
-                                    Text(s.fund.platform)
-                                        .foregroundStyle(.textSecondary)
-                                        .lineLimit(1)
-                                        .frame(minWidth: scaledWidths[1], maxWidth: .infinity, alignment: .leading)
-                                    Text(s.features.label)
-                                        .foregroundStyle(.textMuted)
-                                        .lineLimit(1)
-                                        .frame(minWidth: scaledWidths[2], maxWidth: .infinity, alignment: .leading)
-                                    Text(formatCurrency(s.metrics.fundSize))
-                                        .lineLimit(1)
-                                        .monospacedDigit()
-                                        .frame(minWidth: scaledWidths[3], maxWidth: .infinity, alignment: .trailing)
-                                    Text(formatCurrency(s.currentValue))
-                                        .lineLimit(1)
-                                        .monospacedDigit()
-                                        .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
-                                    TrendTableCell(
-                                        value: formatCurrencySigned(rowMetrics.realized),
-                                        color: Color.gain(rowMetrics.realized, includingZero: false),
-                                        trend: MetricTrend.forValue(rowMetrics.realized),
-                                        minWidth: scaledWidths[5]
-                                    )
-                                    TrendTableCell(
-                                        value: formatPercentSigned(rowMetrics.realizedAPY),
-                                        color: Color.gain(rowMetrics.realizedAPY, includingZero: false),
-                                        trend: MetricTrend.forValue(rowMetrics.realizedAPY),
-                                        minWidth: scaledWidths[6]
-                                    )
-                                    TrendTableCell(
-                                        value: formatCurrencySigned(rowMetrics.liquidGain),
-                                        color: Color.gain(rowMetrics.liquidGain),
-                                        trend: MetricTrend.forValue(rowMetrics.liquidGain),
-                                        minWidth: scaledWidths[7]
-                                    )
-                                    TrendTableCell(
-                                        value: formatPercentSigned(rowMetrics.liquidAPY),
-                                        color: Color.gain(rowMetrics.liquidAPY, includingZero: false),
-                                        trend: MetricTrend.forValue(rowMetrics.liquidAPY),
-                                        minWidth: scaledWidths[8]
-                                    )
-                                    Text("\(s.fund.entries.count)")
-                                        .foregroundStyle(.textMuted)
-                                        .lineLimit(1)
-                                        .monospacedDigit()
-                                        .frame(minWidth: scaledWidths[9], maxWidth: .infinity, alignment: .trailing)
-                                }
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.textPrimary)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.bgCard)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
-                        .accessibleTableRow(columns: Self.fundTableRowColumns(s), isButton: true)
-
-                        Divider().background(Color.bgInput)
-                    }
-                }
-                .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
-                    max(length, totalMinWidth)
-                }
-            }
-            .scrollIndicators(.visible)
-            .clipShape(.rect(cornerRadius: 8))
+            .equatable()
         }
     }
 
@@ -1258,18 +1158,14 @@ struct DashboardView: View, SizeClassAware {
         return columns
     }
 
-    private static let fundTableMinWidth: CGFloat = 1000
+    nonisolated static let fundTableMinWidth: CGFloat = 1000
 
-    static let fundTableColumnSpecs: [(label: String, alignment: Alignment, minWidth: CGFloat)] = [
+    nonisolated static let fundTableColumnSpecs: [(label: String, alignment: Alignment, minWidth: CGFloat)] = [
         ("Fund", .leading, 90), ("Platform", .leading, 100), ("Type", .leading, 85),
         ("Size", .trailing, 85), ("Value", .trailing, 85), ("Realized", .trailing, 100),
         ("Realized APY", .trailing, 95), ("Liquid", .trailing, 100), ("Liquid APY", .trailing, 95),
         ("Entries", .trailing, 55)
     ]
-
-    private var tableColumns: [(label: String, alignment: Alignment, minWidth: CGFloat)] {
-        Self.fundTableColumnSpecs
-    }
 
     private var emptyState: some View {
         PortfolioEmptyStateView(
@@ -1359,6 +1255,192 @@ struct DashboardView: View, SizeClassAware {
         #if os(macOS)
         NotificationCenter.default.postSelectFund(id: id)
         #endif
+    }
+}
+
+struct DashboardFundTableView: View, Equatable {
+    let revision: Int
+    let platformFilter: String?
+    let summaries: [FundSummary]
+    let columnScale: CGFloat
+    let onSelectFund: (String) -> Void
+
+    nonisolated static var maxViewportHeight: CGFloat {
+        #if os(macOS)
+        520
+        #else
+        440
+        #endif
+    }
+
+    nonisolated static func viewportHeight(
+        rowCount: Int,
+        scale: CGFloat = 1,
+        maxHeight: CGFloat = maxViewportHeight
+    ) -> CGFloat {
+        let effectiveScale = scale.isFinite ? max(1, scale) : 1
+        let headerHeight = (32 * effectiveScale).rounded()
+        let rowHeight = (32 * effectiveScale).rounded()
+        let estimatedContentHeight = headerHeight + CGFloat(max(rowCount, 1)) * rowHeight
+        return min(estimatedContentHeight, maxHeight)
+    }
+
+    nonisolated static func == (lhs: DashboardFundTableView, rhs: DashboardFundTableView) -> Bool {
+        lhs.revision == rhs.revision
+            && lhs.platformFilter == rhs.platformFilter
+            && lhs.summaries.count == rhs.summaries.count
+            && lhs.columnScale == rhs.columnScale
+    }
+
+    var body: some View {
+        let cols = DashboardView.fundTableColumnSpecs
+        let scale = columnScale
+        let scaledWidths = cols.map { ($0.minWidth * scale).rounded() }
+        let totalMinWidth = max(
+            (DashboardView.fundTableMinWidth * scale).rounded(),
+            scaledWidths.reduce(CGFloat(0), +)
+                + CGFloat(max(cols.count - 1, 0)) * 8
+                + 24
+        )
+        let viewportHeight = Self.viewportHeight(rowCount: summaries.count, scale: scale)
+
+        ScrollView([.horizontal, .vertical], showsIndicators: true) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(summaries, id: \.fund.id) { summary in
+                        DashboardFundRowView(
+                            summary: summary,
+                            scaledWidths: scaledWidths,
+                            onSelectFund: onSelectFund
+                        )
+                        .equatable()
+
+                        Divider().background(Color.bgInput)
+                    }
+                } header: {
+                    Grid(horizontalSpacing: 8) {
+                        GridRow {
+                            ForEach(Array(cols.enumerated()), id: \.offset) { index, col in
+                                Text(col.label)
+                                    .lineLimit(1)
+                                    .frame(minWidth: scaledWidths[index], maxWidth: .infinity, alignment: col.alignment)
+                            }
+                        }
+                    }
+                    .font(.caption2).fontWeight(.semibold)
+                    .foregroundStyle(.textMuted)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.bgInput.opacity(0.5))
+                    .background(Color.bgCard)
+                    .accessibilityHidden(true)
+                }
+            }
+            .containerRelativeFrame(.horizontal, alignment: .leading) { length, _ in
+                max(length, totalMinWidth)
+            }
+        }
+        .frame(height: viewportHeight)
+        .scrollIndicators(.visible)
+        .clipShape(.rect(cornerRadius: 8))
+    }
+}
+
+struct DashboardFundRowView: View, Equatable {
+    let summary: FundSummary
+    let scaledWidths: [CGFloat]
+    let onSelectFund: (String) -> Void
+
+    nonisolated static func == (lhs: DashboardFundRowView, rhs: DashboardFundRowView) -> Bool {
+        lhs.summary.fund.id == rhs.summary.fund.id
+            && lhs.summary.fund.ticker == rhs.summary.fund.ticker
+            && lhs.summary.fund.platform == rhs.summary.fund.platform
+            && lhs.summary.fund.config.status == rhs.summary.fund.config.status
+            && lhs.summary.features.label == rhs.summary.features.label
+            && lhs.summary.metrics.fundSize == rhs.summary.metrics.fundSize
+            && lhs.summary.currentValue == rhs.summary.currentValue
+            && lhs.summary.effectiveRealized == rhs.summary.effectiveRealized
+            && lhs.summary.effectiveRealizedAPY == rhs.summary.effectiveRealizedAPY
+            && lhs.summary.effectiveLiquidGain == rhs.summary.effectiveLiquidGain
+            && lhs.summary.effectiveLiquidAPY == rhs.summary.effectiveLiquidAPY
+            && lhs.summary.fund.entries.count == rhs.summary.fund.entries.count
+            && lhs.scaledWidths == rhs.scaledWidths
+    }
+
+    var body: some View {
+        let rowMetrics = DashboardView.fundTableRowMetrics(for: summary)
+        Button {
+            onSelectFund(summary.fund.id)
+        } label: {
+            Grid(horizontalSpacing: 8) {
+                GridRow {
+                    HStack(spacing: 4) {
+                        Text(summary.fund.ticker.uppercased()).fontWeight(.medium)
+                            .lineLimit(1)
+                        if summary.fund.config.status == .closed {
+                            Text("Closed").font(.caption2).foregroundStyle(.textMuted)
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Color.bgInput, in: .rect(cornerRadius: 3))
+                        }
+                    }
+                    .frame(minWidth: scaledWidths[0], maxWidth: .infinity, alignment: .leading)
+                    Text(summary.fund.platform)
+                        .foregroundStyle(.textSecondary)
+                        .lineLimit(1)
+                        .frame(minWidth: scaledWidths[1], maxWidth: .infinity, alignment: .leading)
+                    Text(summary.features.label)
+                        .foregroundStyle(.textMuted)
+                        .lineLimit(1)
+                        .frame(minWidth: scaledWidths[2], maxWidth: .infinity, alignment: .leading)
+                    Text(formatCurrency(summary.metrics.fundSize))
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .frame(minWidth: scaledWidths[3], maxWidth: .infinity, alignment: .trailing)
+                    Text(formatCurrency(summary.currentValue))
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
+                    TrendTableCell(
+                        value: formatCurrencySigned(rowMetrics.realized),
+                        color: Color.gain(rowMetrics.realized, includingZero: false),
+                        trend: MetricTrend.forValue(rowMetrics.realized),
+                        minWidth: scaledWidths[5]
+                    )
+                    TrendTableCell(
+                        value: formatPercentSigned(rowMetrics.realizedAPY),
+                        color: Color.gain(rowMetrics.realizedAPY, includingZero: false),
+                        trend: MetricTrend.forValue(rowMetrics.realizedAPY),
+                        minWidth: scaledWidths[6]
+                    )
+                    TrendTableCell(
+                        value: formatCurrencySigned(rowMetrics.liquidGain),
+                        color: Color.gain(rowMetrics.liquidGain),
+                        trend: MetricTrend.forValue(rowMetrics.liquidGain),
+                        minWidth: scaledWidths[7]
+                    )
+                    TrendTableCell(
+                        value: formatPercentSigned(rowMetrics.liquidAPY),
+                        color: Color.gain(rowMetrics.liquidAPY, includingZero: false),
+                        trend: MetricTrend.forValue(rowMetrics.liquidAPY),
+                        minWidth: scaledWidths[8]
+                    )
+                    Text("\(summary.fund.entries.count)")
+                        .foregroundStyle(.textMuted)
+                        .lineLimit(1)
+                        .monospacedDigit()
+                        .frame(minWidth: scaledWidths[9], maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.textPrimary)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.bgCard)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 4))
+        .accessibleTableRow(isButton: true) {
+            DashboardView.fundTableRowColumns(summary)
+        }
     }
 }
 

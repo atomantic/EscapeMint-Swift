@@ -21,7 +21,10 @@ struct SettingsView: View {
     private var store: FundDataStore { .shared }
     @State private var statsRefresher = SettingsStatsRefresher()
     @State private var importCoordinator = PortfolioImportCoordinator()
-    @State private var exportCoordinator = BackupExportCoordinator()
+    @State private var exportCoordinator = FileExportCoordinator(
+        savePanelTitle: "Save Backup",
+        allowedContentTypes: [.json]
+    )
     @State private var activity = DataActivityTracker.shared
     @State private var activeBanner: BannerMessage?
     @State private var showClearConfirm = false
@@ -666,17 +669,6 @@ struct SettingsView: View {
         !isDataBusy && max(0, totalFundCount - testFundCount) > 0
     }
 
-    /// Returns `true` when an error represents explicit user cancellation of a file picker.
-    nonisolated static func isUserCancellation(_ error: Error) -> Bool {
-        FileExportCoordinator.isUserCancellation(error)
-    }
-
-    /// Replaces `destinationURL` atomically with the contents of `sourceURL` so an existing
-    /// backup file remains intact if reading or writing fails.
-    nonisolated static func writeBackupAtomically(from sourceURL: URL, to destinationURL: URL) throws {
-        try FileExportCoordinator.writeFileAtomically(from: sourceURL, to: destinationURL)
-    }
-
     private static func openNotificationSettings() {
         #if os(iOS)
         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -859,30 +851,6 @@ struct SettingsView: View {
         await statsRefresher.refresh(from: store, isDataTabVisible: shouldRefreshDataStats)
     }
 
-    enum WelcomeDismissOutcome: Equatable, Sendable {
-        case createFund
-        case importBackup
-        case confirmLoadTestData
-        case openStrategyGuide
-        case ignored
-    }
-
-    nonisolated static func welcomeDismissOutcome(
-        for action: WelcomeAction,
-        isDataBusy: Bool
-    ) -> WelcomeDismissOutcome {
-        switch action {
-        case .createFund:
-            return .createFund
-        case .importBackup:
-            return isDataBusy ? .ignored : .importBackup
-        case .exploreSampleData:
-            return isDataBusy ? .ignored : .confirmLoadTestData
-        case .openStrategyGuide:
-            return .openStrategyGuide
-        }
-    }
-
     @MainActor
     static func navigateToDashboard(
         showMainWindow: @MainActor () -> Void = defaultShowMainWindow,
@@ -892,28 +860,21 @@ struct SettingsView: View {
         postSelectDashboard()
     }
 
-    @MainActor
-    private static func defaultShowMainWindow() {
-        #if os(macOS)
-        AppDelegate.showOrCreateMainWindow()
-        #endif
-    }
-
     private func handleWelcomeDismiss() {
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
-        switch Self.welcomeDismissOutcome(for: action, isDataBusy: isDataBusy) {
-        case .createFund:
-            showCreateFund = true
-        case .importBackup:
-            importCoordinator.pickImport(mode: .backupOrFolder)
-        case .confirmLoadTestData:
-            showLoadTestConfirm = true
-        case .openStrategyGuide:
-            showStrategyGuide = true
-        case .ignored:
-            break
-        }
+        let outcome = WelcomeFlowView.welcomeDismissOutcome(
+            for: action,
+            requiresSampleDataConfirmation: true,
+            isDataBusy: isDataBusy
+        )
+        WelcomeFlowView.dispatchWelcomeDismiss(
+            outcome,
+            onCreateFund: { showCreateFund = true },
+            onImportBackup: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onConfirmLoadSampleData: { showLoadTestConfirm = true },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     private var isDataBusy: Bool {
@@ -933,7 +894,7 @@ struct SettingsView: View {
         }
     }
 
-    private var backupShareItemBinding: Binding<BackupShareItem?> {
+    private var backupShareItemBinding: Binding<ExportShareItem?> {
         Binding(
             get: { exportCoordinator.activeShareItem },
             set: { newValue in
@@ -944,7 +905,7 @@ struct SettingsView: View {
         )
     }
 
-    private func handleShareExportCompletion(for item: BackupShareItem, completed: Bool, error: Error?) {
+    private func handleShareExportCompletion(for item: ExportShareItem, completed: Bool, error: Error?) {
         switch exportCoordinator.completeShare(for: item, completed: completed, error: error) {
         case .saved:
             presentBanner("Backup saved", severity: .success)
@@ -967,15 +928,19 @@ struct SettingsView: View {
         runDataOperation(.exportBackup) {
             do {
                 #if os(macOS)
-                let outcome = try await exportCoordinator.exportBackup()
+                let outcome = try await exportCoordinator.exportFile {
+                    try await FundDataStore.shared.exportToBackupJSON()
+                }
                 if case .saved = outcome, !isAppLocked {
                     presentBanner("Backup saved", severity: .success)
                 }
                 #else
-                _ = try await exportCoordinator.prepareShareBackup()
+                _ = try await exportCoordinator.prepareShare {
+                    try await FundDataStore.shared.exportToBackupJSON()
+                }
                 #endif
             } catch {
-                guard !isAppLocked, !SettingsView.isUserCancellation(error) else { return }
+                guard !isAppLocked, !FileExportCoordinator.isUserCancellation(error) else { return }
                 let message = "Export failed. \(error.localizedDescription)"
                 presentBanner(
                     message,
@@ -1141,121 +1106,6 @@ private struct SettingsAppIcon: View {
         return files?.last ?? "AppIcon"
     }
     #endif
-}
-
-typealias BackupShareItem = ExportShareItem
-
-/// Lock-aware coordinator for macOS save-panel and iOS share-sheet backup exports.
-/// Delegates state, lock gating, generation invalidation, save-panel presentation,
-/// identity-scoped share completion, and deterministic temporary file cleanup to
-/// `FileExportCoordinator`.
-@MainActor
-@Observable
-final class BackupExportCoordinator {
-    struct Operations: Sendable {
-        var exportToBackupJSON: @Sendable () async throws -> URL
-        var writeBackupAtomically: @Sendable (URL, URL) async throws -> Void
-        var removeTemporaryFile: @Sendable (URL) -> Void
-
-        static func makeLive(
-            exportToBackupJSON: @escaping @Sendable () async throws -> URL = {
-                try await FundDataStore.shared.exportToBackupJSON()
-            },
-            writeFile: @escaping @Sendable (URL, URL) throws -> Void = { sourceURL, destinationURL in
-                try SettingsView.writeBackupAtomically(from: sourceURL, to: destinationURL)
-            },
-            removeFile: @escaping @Sendable (URL) -> Void = { url in
-                try? FileManager.default.removeItem(at: url)
-            }
-        ) -> Operations {
-            Operations(
-                exportToBackupJSON: exportToBackupJSON,
-                writeBackupAtomically: { sourceURL, destinationURL in
-                    try Task.checkCancellation()
-                    let writeTask = Task.detached(priority: .userInitiated) {
-                        try Task.checkCancellation()
-                        try writeFile(sourceURL, destinationURL)
-                    }
-                    try await withTaskCancellationHandler {
-                        try await writeTask.value
-                    } onCancel: {
-                        writeTask.cancel()
-                    }
-                },
-                removeTemporaryFile: { url in
-                    Task.detached(priority: .utility) {
-                        removeFile(url)
-                    }
-                }
-            )
-        }
-
-        static let live = makeLive()
-    }
-
-    typealias ExportOutcome = FileExportOutcome
-    typealias ShareCompletionOutcome = FileExportCoordinator.ShareCompletionOutcome
-    typealias SavePanelPresenter = FileExportCoordinator.SavePanelPresenter
-
-    var isPresentationSuppressed: Bool { coordinator.isPresentationSuppressed }
-    var exportGeneration: Int { coordinator.exportGeneration }
-    var activeShareItem: BackupShareItem? { coordinator.activeShareItem }
-
-    private let operations: Operations
-    private let coordinator: FileExportCoordinator
-
-    init(
-        operations: Operations = .live,
-        isUnlocked: @escaping @MainActor () -> Bool = { !AuthManager.shared.isEnabled || AuthManager.shared.isUnlocked },
-        presentSavePanel: SavePanelPresenter? = nil
-    ) {
-        self.operations = operations
-        self.coordinator = FileExportCoordinator(
-            savePanelTitle: "Save Backup",
-            allowedContentTypes: [.json],
-            writeFileAtomically: operations.writeBackupAtomically,
-            removeTemporaryFile: operations.removeTemporaryFile,
-            isUnlocked: isUnlocked,
-            presentSavePanel: presentSavePanel
-        )
-    }
-
-    func setPresentationSuppressed(_ suppressed: Bool) {
-        coordinator.setPresentationSuppressed(suppressed)
-    }
-
-    func invalidateActiveExport() {
-        coordinator.invalidateActiveExport()
-    }
-
-    func dismissActiveSharePresentation() {
-        coordinator.dismissActiveSharePresentation()
-    }
-
-    func shouldAcceptExport(generation: Int) -> Bool {
-        coordinator.shouldAcceptExport(generation: generation)
-    }
-
-    @discardableResult
-    func prepareShareBackup() async throws -> BackupShareItem? {
-        try await coordinator.prepareShare { [operations] in
-            try await operations.exportToBackupJSON()
-        }
-    }
-
-    func completeShare(
-        for item: BackupShareItem,
-        completed: Bool,
-        error: Error?
-    ) -> ShareCompletionOutcome {
-        coordinator.completeShare(for: item, completed: completed, error: error)
-    }
-
-    func exportBackup() async throws -> ExportOutcome {
-        try await coordinator.exportFile { [operations] in
-            try await operations.exportToBackupJSON()
-        }
-    }
 }
 
 #if os(iOS)

@@ -26,8 +26,9 @@ final class EngineConsistencyTests: XCTestCase {
         let lastDate = try XCTUnwrap(fund.entries.last?.date)
         let metrics = computeFundMetricsForFund(fund, asOfDate: lastDate).metrics
         let row = try XCTUnwrap(computeEntryRows(entries: fund.entries, config: fund.config).last)
-        let pl = try XCTUnwrap(computePLPoints(entries: fund.entries, config: fund.config).last)
-        let value = try XCTUnwrap(computeValuePoints(entries: fund.entries, config: fund.config).last)
+        let bundle = computeTestSpotChartBundle(entries: fund.entries, config: fund.config)
+        let pl = try XCTUnwrap(bundle.pl.last)
+        let value = try XCTUnwrap(bundle.value.last)
         let series = try XCTUnwrap(computePortfolioTimeSeries([fund]).last)
         let liquid = metrics.realizedGains + metrics.unrealizedGains
 
@@ -50,7 +51,7 @@ final class EngineConsistencyTests: XCTestCase {
             FundEntry(date: "2025-06-01", value: 500, action: .SELL, amount: 500, shares: 10),
         ])
         try assertSurfacesAgree(fund)
-        XCTAssertEqual(computePLPoints(entries: fund.entries, config: fund.config).last?.realized ?? 0, -500, accuracy: 0.01)
+        XCTAssertEqual(computeTestSpotChartBundle(entries: fund.entries, config: fund.config).pl.last?.realized ?? 0, -500, accuracy: 0.01)
     }
 
     func testAccumulateSaleLargerThanCostKeepsThePositionOpen() throws {
@@ -125,7 +126,7 @@ final class EngineConsistencyTests: XCTestCase {
         closed.entries.append(FundEntry(date: "2025-09-01", value: 1200, action: .SELL, amount: 1200, shares: 5))
         try assertSurfacesAgree(closed)
         XCTAssertEqual(computeFundMetricsForFund(closed, asOfDate: "2025-09-01").metrics.realizedGains, 1200, accuracy: 0.01)
-        XCTAssertEqual(computeProfitPoints(entries: closed.entries, config: closed.config).last?.cumExtracted ?? 0, 1200, accuracy: 0.01)
+        XCTAssertEqual(computeTestSpotChartBundle(entries: closed.entries, config: closed.config).profit.last?.cumExtracted ?? 0, 1200, accuracy: 0.01)
     }
 
     // MARK: - One cash balance rule

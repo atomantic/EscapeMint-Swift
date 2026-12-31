@@ -2,9 +2,9 @@ import Observation
 import XCTest
 @testable import EscapeMint
 
-/// Tests for ChartCache — verifies cache key stability, type-safe chart caching,
-/// per-fund invalidation, and memory-pressure clearing. ChartCache is a
-/// `@MainActor` singleton, so each cache-touching test is isolated individually.
+/// Tests for ChartCache — verifies row, derivatives, and spot chart bundle caching,
+/// per-fund invalidation, memory-pressure clearing, and observation isolation.
+/// ChartCache is a `@MainActor` singleton, so each cache-touching test is isolated individually.
 final class ChartCacheTests: XCTestCase {
 
     override func setUp() async throws {
@@ -76,24 +76,6 @@ final class ChartCacheTests: XCTestCase {
                  ])
     }
 
-    // MARK: - Cache Keys
-
-    @MainActor
-    func testFundCacheKeyIncorporatesEntryCount() {
-        let cache = ChartCache.shared
-        let k1 = cache.fundCacheKey("coinbase-btc", version: 10)
-        let k2 = cache.fundCacheKey("coinbase-btc", version: 11)
-        XCTAssertNotEqual(k1, k2, "Different entry counts must produce different keys")
-    }
-
-    @MainActor
-    func testFundCacheKeyIsStable() {
-        let cache = ChartCache.shared
-        let k1 = cache.fundCacheKey("coinbase-btc", version: 10)
-        let k2 = cache.fundCacheKey("coinbase-btc", version: 10)
-        XCTAssertEqual(k1, k2)
-    }
-
     // MARK: - Row Cache
 
     @MainActor
@@ -122,69 +104,32 @@ final class ChartCacheTests: XCTestCase {
         XCTAssertNil(cache.cachedRows(fundId: "coinbase-btc", version: 6))
     }
 
-    // MARK: - Chart Points Cache (type-safe)
-
-    @MainActor
-    func testChartPointsRoundTripPerType() {
-        let cache = ChartCache.shared
-        let valuePoints = [makeValuePoint(date: "2025-01-01", value: 1000)]
-        let plPoints = [makePLPoint(date: "2025-01-01", liquid: 100)]
-
-        cache.cacheChartPoints(valuePoints,
-                               fundId: "coinbase-btc", version: 3)
-        cache.cacheChartPoints(plPoints,
-                               fundId: "coinbase-btc", version: 3)
-
-        let v = cache.cachedChartPoints(type: ValuePoint.self,
-                                        fundId: "coinbase-btc", version: 3)
-        let p = cache.cachedChartPoints(type: PLPoint.self,
-                                        fundId: "coinbase-btc", version: 3)
-
-        XCTAssertEqual(v?.count, 1)
-        XCTAssertEqual(p?.count, 1)
-        XCTAssertEqual(v?[0].value, 1000)
-        XCTAssertEqual(p?[0].liquid, 100)
-    }
-
-    /// Different chart types under the same fund/version must NOT collide.
-    /// Without this guarantee the typed storage would be a footgun.
-    @MainActor
-    func testChartPointsTypeNamespaceIsolation() {
-        let cache = ChartCache.shared
-        let value = [makeValuePoint(date: "2025-01-01", value: 1)]
-        cache.cacheChartPoints(value,
-                               fundId: "coinbase-btc", version: 7)
-        // Reading as a different type returns nil, never a misinterpreted blob.
-        let cross = cache.cachedChartPoints(type: PLPoint.self,
-                                            fundId: "coinbase-btc", version: 7)
-        XCTAssertNil(cross)
-    }
-
     // MARK: - Per-Fund Invalidation
 
     @MainActor
     func testInvalidateFundCacheClearsAllArtifactsForFund() {
         let cache = ChartCache.shared
-        // Prime three caches for fund A
+        // Prime all three per-fund caches for fund A
         cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
-        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               fundId: "fund-a", version: 3)
-        cache.cacheChartPoints([makePLPoint(date: "2025-01-01", liquid: 1)],
-                               fundId: "fund-a", version: 3)
-        // And one for fund B
+        cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-a", version: 3)
+        cache.cacheSpotChartBundle(makeSpotBundle(date: "2025-01-01", value: 100),
+                                   fundId: "fund-a", version: 3)
+        // And rows + spot chart bundle for fund B
         cache.cacheRows([makeRow()], fundId: "fund-b", version: 4)
+        cache.cacheSpotChartBundle(makeSpotBundle(date: "2025-01-02", value: 200),
+                                   fundId: "fund-b", version: 4)
 
         cache.invalidateFundCache(fundId: "fund-a")
 
         // Fund A is gone in all three caches
         XCTAssertNil(cache.cachedRows(fundId: "fund-a", version: 3))
-        XCTAssertNil(cache.cachedChartPoints(type: ValuePoint.self,
-                                             fundId: "fund-a", version: 3))
-        XCTAssertNil(cache.cachedChartPoints(type: PLPoint.self,
-                                             fundId: "fund-a", version: 3))
+        XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 3))
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 3))
         // Fund B is untouched
         XCTAssertNotNil(cache.cachedRows(fundId: "fund-b", version: 4),
                         "Invalidating one fund must not clear other funds' caches")
+        XCTAssertNotNil(cache.cachedSpotChartBundle(fundId: "fund-b", version: 4),
+                        "Invalidating one fund must not clear other funds' spot chart bundles")
     }
 
     // MARK: - Memory Pressure Clearing
@@ -193,15 +138,14 @@ final class ChartCacheTests: XCTestCase {
     func testClearNonEssentialCachesEmptiesEverything() {
         let cache = ChartCache.shared
         cache.cacheRows([makeRow()], fundId: "fund-a", version: 3)
-        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)],
-                               fundId: "fund-a", version: 3)
+        cache.cacheSpotChartBundle(makeSpotBundle(date: "2025-01-01", value: 100),
+                                   fundId: "fund-a", version: 3)
         cache.cacheDerivPoints([], fundId: "fund-a", version: 3)
 
         cache.clearNonEssentialCaches()
 
         XCTAssertNil(cache.cachedRows(fundId: "fund-a", version: 3))
-        XCTAssertNil(cache.cachedChartPoints(type: ValuePoint.self,
-                                             fundId: "fund-a", version: 3))
+        XCTAssertNil(cache.cachedSpotChartBundle(fundId: "fund-a", version: 3))
         XCTAssertNil(cache.cachedDerivPoints(fundId: "fund-a", version: 3))
     }
 
@@ -253,25 +197,15 @@ final class ChartCacheTests: XCTestCase {
             _ = cache.cachedDerivPoints(fundId: "fund-a", version: 1)
         }
 
-        // Writing rows, derivatives points, chart points, and invalidating a sibling fund
+        // Writing rows, derivatives points, spot chart bundle, and invalidating a sibling fund
         // must trigger zero notifications for fund-a.
         cache.cacheRows([makeRow()], fundId: "fund-b", version: 1)
         cache.cacheDerivPoints([makeDerivPoint()], fundId: "fund-b", version: 1)
-        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)], fundId: "fund-b", version: 1)
+        cache.cacheSpotChartBundle(makeSpotBundle(date: "2025-01-01", value: 100), fundId: "fund-b", version: 1)
         cache.invalidateFundCache(fundId: "fund-b")
 
         XCTAssertEqual(rowsCounter.count, 0, "Sibling fund mutations must not invalidate active fund rows observer")
         XCTAssertEqual(derivCounter.count, 0, "Sibling fund mutations must not invalidate active fund derivatives observer")
-    }
-
-    @MainActor
-    func testChartPointsCacheIsObservationIgnored() {
-        let cache = ChartCache()
-        let counter = observeOnce {
-            _ = cache.cachedChartPoints(type: ValuePoint.self, fundId: "fund-a", version: 1)
-        }
-        cache.cacheChartPoints([makeValuePoint(date: "2025-01-01", value: 100)], fundId: "fund-a", version: 1)
-        XCTAssertEqual(counter.count, 0, "chartPointsCache must be @ObservationIgnored")
     }
 
     @MainActor
