@@ -738,7 +738,11 @@ struct FundDetailView: View {
             .equatable()
         APYChartView(points: bundle?.apy, fundId: fund.id, bounds: cb?["apy"], isCash: isCash, dataVersion: ver)
             .equatable()
-        if summary.hasCapturedProfitEntries {
+        if FundSummary.hasCapturedProfitEntries(
+            for: fund,
+            summary: summary,
+            hasSyncedSummaries: store.hasSyncedSummaries
+        ) {
             CapturedProfitChartView(points: bundle?.profit, dollarDecimals: d, dataVersion: ver)
                 .equatable()
         }
@@ -817,7 +821,11 @@ struct FundDetailView: View {
                     let ver = spot?.dataVersion
                     ValueChartView(points: bundle?.value, dollarDecimals: dd, showTarget: !summary.isCash, dataVersion: ver)
                         .equatable()
-                    if summary.hasCapturedProfitEntries {
+                    if FundSummary.hasCapturedProfitEntries(
+                        for: fund,
+                        summary: summary,
+                        hasSyncedSummaries: store.hasSyncedSummaries
+                    ) {
                         CapturedProfitChartView(points: bundle?.profit, dollarDecimals: dd, dataVersion: ver)
                             .equatable()
                     }
@@ -951,7 +959,14 @@ struct FundDetailView: View {
                     .font(.headline).foregroundStyle(.textPrimary)
                     .sectionHeading()
                 Spacer()
-                if summary.features.supportsShares && summary.hasNonzeroShares {
+                let supportsShares = store.hasSyncedSummaries
+                    ? summary.features.supportsShares
+                    : getFeatures(fund.config.fund_type).supportsShares
+                if supportsShares && FundSummary.hasNonzeroShares(
+                    for: fund,
+                    summary: summary,
+                    hasSyncedSummaries: store.hasSyncedSummaries
+                ) {
                     recalcPricesButton(fund)
                 }
                 if advancedToolsEnabled {

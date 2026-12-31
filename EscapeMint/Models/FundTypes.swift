@@ -351,17 +351,52 @@ struct FundSummary {
         tradingFundDueStatus(fund, today: today) != nil
     }
 
+    static func entryHasCapturedProfit(_ entry: FundEntry) -> Bool {
+        (entry.dividend ?? 0) > 0
+            || (entry.cash_interest ?? 0) > 0
+            || (entry.action == .SELL && (entry.amount ?? 0) > 0)
+    }
+
+    static func entryHasNonzeroShares(_ entry: FundEntry) -> Bool {
+        (entry.shares ?? 0) != 0
+    }
+
+    /// Returns the cached captured-profit flag when summaries are synced with the latest
+    /// committed `funds` generation, or falls back to a live scan of `fund.entries` while
+    /// persistence/recompute is in flight.
+    static func hasCapturedProfitEntries(
+        for fund: FundData,
+        summary: FundSummary,
+        hasSyncedSummaries: Bool
+    ) -> Bool {
+        if hasSyncedSummaries {
+            return summary.hasCapturedProfitEntries
+        }
+        return fund.entries.contains(where: entryHasCapturedProfit)
+    }
+
+    /// Returns the cached nonzero-shares flag when summaries are synced with the latest
+    /// committed `funds` generation, or falls back to a live scan of `fund.entries` while
+    /// persistence/recompute is in flight.
+    static func hasNonzeroShares(
+        for fund: FundData,
+        summary: FundSummary,
+        hasSyncedSummaries: Bool
+    ) -> Bool {
+        if hasSyncedSummaries {
+            return summary.hasNonzeroShares
+        }
+        return fund.entries.contains(where: entryHasNonzeroShares)
+    }
+
     private static func computeEntryFlags(entries: [FundEntry]) -> (hasCapturedProfit: Bool, hasNonzeroShares: Bool) {
         var hasCapturedProfit = false
         var hasNonzeroShares = false
         for entry in entries {
-            if !hasCapturedProfit,
-               (entry.dividend ?? 0) > 0
-                || (entry.cash_interest ?? 0) > 0
-                || (entry.action == .SELL && (entry.amount ?? 0) > 0) {
+            if !hasCapturedProfit, entryHasCapturedProfit(entry) {
                 hasCapturedProfit = true
             }
-            if !hasNonzeroShares, (entry.shares ?? 0) != 0 {
+            if !hasNonzeroShares, entryHasNonzeroShares(entry) {
                 hasNonzeroShares = true
             }
             if hasCapturedProfit && hasNonzeroShares {

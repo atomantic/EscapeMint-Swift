@@ -1072,4 +1072,39 @@ final class FundDetailPresentationTests: XCTestCase {
         XCTAssertFalse(reusedFalse.hasCapturedProfitEntries)
         XCTAssertFalse(reusedFalse.hasNonzeroShares)
     }
+
+    func testFundSummaryEntryFlagsFallbackToLiveEntriesWhenUnsynced() {
+        var config = FundConfig()
+        config.fund_type = .stock
+
+        let staleEmptyFund = FundData(platform: "p", ticker: "sync-test", config: config, entries: [])
+        let staleEmptySummary = FundSummary(staleEmptyFund, asOfDate: "2026-01-15")
+        XCTAssertFalse(staleEmptySummary.hasCapturedProfitEntries)
+        XCTAssertFalse(staleEmptySummary.hasNonzeroShares)
+
+        let updatedFund = FundData(
+            platform: "p",
+            ticker: "sync-test",
+            config: config,
+            entries: [
+                FundEntry(date: "2026-01-01", value: 1_000, action: .BUY, amount: 1_000, shares: 4),
+                FundEntry(date: "2026-01-10", value: 1_100, dividend: 15),
+            ]
+        )
+
+        // When summaries are synced, O(1) cached summary flags are returned without scanning fund.entries.
+        XCTAssertFalse(FundSummary.hasCapturedProfitEntries(for: updatedFund, summary: staleEmptySummary, hasSyncedSummaries: true))
+        XCTAssertFalse(FundSummary.hasNonzeroShares(for: updatedFund, summary: staleEmptySummary, hasSyncedSummaries: true))
+
+        // While summaries are unsynced (persistence/recompute in flight), live fund.entries are evaluated.
+        XCTAssertTrue(FundSummary.hasCapturedProfitEntries(for: updatedFund, summary: staleEmptySummary, hasSyncedSummaries: false))
+        XCTAssertTrue(FundSummary.hasNonzeroShares(for: updatedFund, summary: staleEmptySummary, hasSyncedSummaries: false))
+
+        // Conversely, removing profit/share entries reflects immediately while unsynced.
+        let stalePopulatedSummary = FundSummary(updatedFund, asOfDate: "2026-01-15")
+        XCTAssertTrue(FundSummary.hasCapturedProfitEntries(for: staleEmptyFund, summary: stalePopulatedSummary, hasSyncedSummaries: true))
+        XCTAssertTrue(FundSummary.hasNonzeroShares(for: staleEmptyFund, summary: stalePopulatedSummary, hasSyncedSummaries: true))
+        XCTAssertFalse(FundSummary.hasCapturedProfitEntries(for: staleEmptyFund, summary: stalePopulatedSummary, hasSyncedSummaries: false))
+        XCTAssertFalse(FundSummary.hasNonzeroShares(for: staleEmptyFund, summary: stalePopulatedSummary, hasSyncedSummaries: false))
+    }
 }
