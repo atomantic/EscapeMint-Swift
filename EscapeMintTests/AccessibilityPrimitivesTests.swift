@@ -810,8 +810,69 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         let modifier = AccessibleLoadingPlaceholder(label: " Loading backtest transactions ")
         XCTAssertEqual(modifier.label, "Loading backtest transactions")
 
+        let metricsModifier = AccessibleLoadingPlaceholder(label: "  Loading backtest metrics  ")
+        XCTAssertEqual(metricsModifier.label, "Loading backtest metrics")
+
+        let chartsModifier = AccessibleLoadingPlaceholder(label: "  Loading backtest charts  ")
+        XCTAssertEqual(chartsModifier.label, "Loading backtest charts")
+
         let fallback = AccessibleLoadingPlaceholder(label: "   ")
         XCTAssertEqual(fallback.label, "Loading")
+    }
+
+    func testLoadingPlaceholderNormalizesBacktestMetricsAndChartsLabels() {
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("Loading backtest metrics"),
+            "Loading backtest metrics"
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("  Loading backtest metrics\n"),
+            "Loading backtest metrics"
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("Loading backtest charts"),
+            "Loading backtest charts"
+        )
+        XCTAssertEqual(
+            AccessibleLoadingPlaceholder.normalizedLabel("\tLoading backtest charts  "),
+            "Loading backtest charts"
+        )
+    }
+
+    // MARK: - Backtest Error Announcements
+
+    func testBacktestErrorAnnouncementFormatsAllErrorCases() {
+        XCTAssertEqual(
+            BacktestView.errorAnnouncement(for: .noAllocation, isRunning: false, hasResult: false),
+            "No Assets Allocated. All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation."
+        )
+        XCTAssertEqual(
+            BacktestView.errorAnnouncement(for: .invalidDateRange, isRunning: false, hasResult: false),
+            "Invalid Date Range. The start date must be on or before the end date. Reset to the full available historical range to run the simulation."
+        )
+        XCTAssertEqual(
+            BacktestView.errorAnnouncement(for: .insufficientDateOverlap, isRunning: false, hasResult: false),
+            "Not Enough Overlapping History. Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap."
+        )
+        XCTAssertEqual(
+            BacktestView.errorAnnouncement(for: .missingHistoricalData, isRunning: false, hasResult: false),
+            "Historical Data Unavailable. Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue."
+        )
+    }
+
+    func testBacktestErrorAnnouncementReturnsNilWhenRunningHasResultOrNoError() {
+        XCTAssertNil(
+            BacktestView.errorAnnouncement(for: nil, isRunning: false, hasResult: false)
+        )
+        XCTAssertNil(
+            BacktestView.errorAnnouncement(for: .noAllocation, isRunning: true, hasResult: false)
+        )
+        XCTAssertNil(
+            BacktestView.errorAnnouncement(for: .invalidDateRange, isRunning: false, hasResult: true)
+        )
+        XCTAssertNil(
+            BacktestView.errorAnnouncement(for: .missingHistoricalData, isRunning: true, hasResult: true)
+        )
     }
 
     // MARK: - CardGridLayout Dynamic Type Reflow

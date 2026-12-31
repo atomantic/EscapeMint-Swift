@@ -145,6 +145,7 @@ struct BacktestView: View, SizeClassAware {
         .navigationTitle("Backtest")
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        .debouncedErrorAnnouncement(errorAnnouncement)
         .task {
             cache.updateBacktestConfig(config)
             if cache.isHistoricalDataLoaded {
@@ -652,6 +653,7 @@ struct BacktestView: View, SizeClassAware {
             }
         }
         .background(metricsGridWidthReader)
+        .accessibleLoadingPlaceholder("Loading backtest metrics")
     }
 
     private var metricsGridWidthReader: some View {
@@ -745,6 +747,49 @@ struct BacktestView: View, SizeClassAware {
         .accessibilityIdentifier("backtest-empty-state-card")
     }
 
+    private var errorAnnouncement: String? {
+        Self.errorAnnouncement(
+            for: backtestError,
+            isRunning: isRunning,
+            hasResult: result != nil
+        )
+    }
+
+    nonisolated static func emptyStateCopy(for error: BacktestError) -> (title: String, message: String) {
+        switch error {
+        case .noAllocation:
+            return (
+                title: "No Assets Allocated",
+                message: "All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation."
+            )
+        case .invalidDateRange:
+            return (
+                title: "Invalid Date Range",
+                message: "The start date must be on or before the end date. Reset to the full available historical range to run the simulation."
+            )
+        case .insufficientDateOverlap:
+            return (
+                title: "Not Enough Overlapping History",
+                message: "Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap."
+            )
+        case .missingHistoricalData:
+            return (
+                title: "Historical Data Unavailable",
+                message: "Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue."
+            )
+        }
+    }
+
+    nonisolated static func errorAnnouncement(
+        for error: BacktestError?,
+        isRunning: Bool,
+        hasResult: Bool
+    ) -> String? {
+        guard !isRunning, !hasResult, let error else { return nil }
+        let copy = emptyStateCopy(for: error)
+        return "\(copy.title). \(copy.message)"
+    }
+
     private func emptyStatePresentation(for error: BacktestError) -> (
         icon: String,
         tint: Color,
@@ -753,13 +798,14 @@ struct BacktestView: View, SizeClassAware {
         showResetToBlend: Bool,
         showUseFullDateRange: Bool
     ) {
+        let copy = Self.emptyStateCopy(for: error)
         switch error {
         case .noAllocation:
             return (
                 icon: "slider.horizontal.3",
                 tint: .destructiveText,
-                title: "No Assets Allocated",
-                message: "All asset weights are currently at 0%. Increase at least one slider or restore the default Blend preset to run a simulation.",
+                title: copy.title,
+                message: copy.message,
                 showResetToBlend: true,
                 showUseFullDateRange: false
             )
@@ -767,8 +813,8 @@ struct BacktestView: View, SizeClassAware {
             return (
                 icon: "calendar.badge.exclamationmark",
                 tint: .warningText,
-                title: "Invalid Date Range",
-                message: "The start date must be on or before the end date. Reset to the full available historical range to run the simulation.",
+                title: copy.title,
+                message: copy.message,
                 showResetToBlend: false,
                 showUseFullDateRange: true
             )
@@ -776,8 +822,8 @@ struct BacktestView: View, SizeClassAware {
             return (
                 icon: "calendar.badge.minus",
                 tint: .warningText,
-                title: "Not Enough Overlapping History",
-                message: "Fewer than two weekly data points exist for the selected assets and date window. Widen the date range or reset to the full available overlap.",
+                title: copy.title,
+                message: copy.message,
                 showResetToBlend: availableRange == nil || dateRange == availableRange,
                 showUseFullDateRange: availableRange != nil && dateRange != availableRange
             )
@@ -785,8 +831,8 @@ struct BacktestView: View, SizeClassAware {
             return (
                 icon: "exclamationmark.triangle.fill",
                 tint: .destructiveText,
-                title: "Historical Data Unavailable",
-                message: "Historical price data could not be loaded for one or more selected assets. Restore the default Blend preset to continue.",
+                title: copy.title,
+                message: copy.message,
                 showResetToBlend: true,
                 showUseFullDateRange: false
             )
