@@ -131,7 +131,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-04-01", value: 1010, cash: 1010, action: .HOLD, expense: 2),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.map(\.realized), [0, 0, 7, 5])
         XCTAssertEqual(points.map(\.liquid), [0, 0, 7, 5])
@@ -145,7 +145,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-02-01", value: 1006, cash: 1006, action: .HOLD, cash_interest: 2),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.map(\.date), ["2026-01-01", "2026-02-01"])
         XCTAssertEqual(points.map(\.realized), [4, 6])
@@ -160,7 +160,7 @@ final class FundMetricsTests: XCTestCase {
             FundEntry(date: "2026-03-01", value: 1200, action: .SELL, amount: 1200, shares: 10),
         ]
 
-        let points = computePLPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).pl
 
         XCTAssertEqual(points.count, 3)
         XCTAssertEqual(points[1].realized, 25, accuracy: 0.01)

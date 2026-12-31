@@ -59,7 +59,6 @@ final class ChartCache {
 
     /// Clear chart and row caches on memory pressure (historical data is kept by `BacktestCache`)
     func clearNonEssentialCaches() {
-        chartPointsCache.removeAll()
         for slot in fundSlots.values {
             slot.rowsByVersion.removeAll()
             slot.derivPointsByVersion.removeAll()
@@ -111,14 +110,6 @@ final class ChartCache {
         return created
     }
 
-    /// Separator between fund id and content version. Fund ids contain "-", so a
-    /// distinct separator keeps prefix invalidation from matching sibling funds.
-    private static let keySeparator = "#"
-
-    func fundCacheKey(_ fundId: String, version: Int) -> String {
-        "\(fundId)\(Self.keySeparator)\(version)"
-    }
-
     func cachedRows(fundId: String, version: Int) -> [ComputedEntryRow]? {
         slot(for: fundId).rowsByVersion[version]
     }
@@ -151,53 +142,6 @@ final class ChartCache {
         }
     }
 
-    /// Typed storage for the per-fund line-chart series. Replaces the old `Any`-erased
-    /// wrapper: each case holds the concrete point array for one of the four fund-detail
-    /// charts, so a read can never misinterpret a blob and no `@unchecked Sendable`
-    /// escape hatch is needed. The generic `cacheChartPoints` / `cachedChartPoints`
-    /// accessors below bridge the generic `FundCharts` call site to these cases.
-    private enum CachedChartPoints {
-        case value([ValuePoint])
-        case pl([PLPoint])
-        case apy([APYPoint])
-        case profit([ProfitPoint])
-
-        /// Map a concrete point array to its case, or nil for an unsupported type.
-        static func wrap<T>(_ points: [T]) -> CachedChartPoints? {
-            switch points {
-            case let p as [ValuePoint]: return .value(p)
-            case let p as [PLPoint]: return .pl(p)
-            case let p as [APYPoint]: return .apy(p)
-            case let p as [ProfitPoint]: return .profit(p)
-            default: return nil
-            }
-        }
-
-        /// Extract the stored array as `[T]`, or nil if the requested type differs.
-        func unwrap<T>(as _: T.Type) -> [T]? {
-            switch self {
-            case .value(let p): return p as? [T]
-            case .pl(let p): return p as? [T]
-            case .apy(let p): return p as? [T]
-            case .profit(let p): return p as? [T]
-            }
-        }
-    }
-
-    /// Chart points cache keyed by "\(TypeName)-\(fundId)#\(version)".
-    /// Ignored by observation because `FundCharts` reads it only inside `.task(id:)`.
-    @ObservationIgnored
-    private var chartPointsCache: [String: CachedChartPoints] = [:]
-
-    func cachedChartPoints<T>(type: T.Type, fundId: String, version: Int) -> [T]? {
-        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"]?.unwrap(as: T.self)
-    }
-
-    func cacheChartPoints<T>(_ points: [T], fundId: String, version: Int) {
-        guard let entry = CachedChartPoints.wrap(points) else { return }
-        chartPointsCache["\(T.self)-\(fundCacheKey(fundId, version: version))"] = entry
-    }
-
     func invalidateFundCache(fundId: String) {
         if let slot = fundSlots[fundId] {
             if !slot.rowsByVersion.isEmpty {
@@ -210,9 +154,6 @@ final class ChartCache {
                 slot.spotChartBundleByVersion.removeAll()
             }
         }
-        // Chart keys are "\(TypeName)-\(fundId)#\(version)"; type names never contain "-".
-        let chartNeedle = "-\(fundId)\(Self.keySeparator)"
-        for key in chartPointsCache.keys where key.contains(chartNeedle) { chartPointsCache.removeValue(forKey: key) }
     }
 
     // MARK: - Background Pre-computation

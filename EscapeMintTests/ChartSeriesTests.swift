@@ -1,9 +1,17 @@
 import XCTest
 @testable import EscapeMint
 
+/// Shared test helper mirroring the production spot chart pipeline:
+/// sort entries chronologically once, compute entry rows, then build the `SpotChartBundle`.
+func computeTestSpotChartBundle(entries: [FundEntry], config: FundConfig) -> SpotChartBundle {
+    let ordered = sortedChronologically(entries)
+    let rows = computeEntryRows(entries: ordered, config: config)
+    return computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
+}
+
 /// Tests for chart point computations (#36):
 /// - `computeDerivativesChartData` state machine across all action branches
-/// - `computeAPYPoints` / cash-APY for a single-buy fixed-gain fund
+/// - `computeSpotChartBundle` spot chart series (value, P&L, APY, profit)
 ///
 /// Values are hand-computed from the fixed input sequences below; substitute a broken
 /// branch (e.g. drop the FUNDING credit) and the corresponding assertion fails.
@@ -378,7 +386,7 @@ final class ChartSeriesTests: XCTestCase {
             FundEntry(date: "2024-01-01", value: 1000, action: .BUY, amount: 1000, shares: 10),
             FundEntry(date: "2024-12-31", value: 1100, action: .HOLD),
         ]
-        let points = computeAPYPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).apy
         XCTAssertEqual(points.count, 2)
 
         // No sells → realized APY stays 0 across the series.
@@ -409,20 +417,22 @@ final class ChartSeriesTests: XCTestCase {
             FundEntry(date: "2024-12-31", value: 5600, action: .HOLD),
         ]
 
-        let valuePoints = computeValuePoints(entries: entries, config: config)
+        let bundle = computeTestSpotChartBundle(entries: entries, config: config)
+
+        let valuePoints = bundle.value
         XCTAssertEqual(valuePoints.map(\.date), ["2024-01-01", "2024-06-01", "2024-12-31"],
                        "Same-date entries must collapse to one point per date")
         let midDay = try XCTUnwrap(valuePoints.first { $0.date == "2024-06-01" })
         XCTAssertLessThan(midDay.invested, 11000,
                           "The intra-day invested spike must not survive the end-of-day collapse")
 
-        let apyPoints = computeAPYPoints(entries: entries, config: config)
+        let apyPoints = bundle.apy
         XCTAssertEqual(apyPoints.map(\.date), ["2024-01-01", "2024-06-01", "2024-12-31"])
 
-        let plPoints = computePLPoints(entries: entries, config: config)
+        let plPoints = bundle.pl
         XCTAssertEqual(plPoints.map(\.date), ["2024-01-01", "2024-06-01", "2024-12-31"])
 
-        let profitPoints = computeProfitPoints(entries: entries, config: config)
+        let profitPoints = bundle.profit
         XCTAssertEqual(profitPoints.map(\.date), ["2024-01-01", "2024-06-01", "2024-12-31"])
     }
 
@@ -435,7 +445,7 @@ final class ChartSeriesTests: XCTestCase {
             FundEntry(date: "2024-01-01", value: 10000, cash: 10000, action: .DEPOSIT, amount: 10000),
             FundEntry(date: "2024-12-31", value: 10500, cash: 10500, action: .INTEREST, cash_interest: 500),
         ]
-        let points = computeAPYPoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).apy
         XCTAssertEqual(points.count, 2)
         // First entry: no interest yet → APY 0.
         XCTAssertEqual(points[0].realizedAPY, 0, accuracy: 0.0001)
@@ -449,7 +459,7 @@ final class ChartSeriesTests: XCTestCase {
 
     // MARK: - Value points expected target equivalence
 
-    /// Verifies that every sampled `ValuePoint.target` produced by `computeValuePoints`
+    /// Verifies that every sampled `ValuePoint.target` produced by `computeSpotChartBundle`
     /// matches `computeExpectedTarget` evaluated on the matching chronological prefix.
     private func assertValuePointTargetsMatchReference(
         entries: [FundEntry],
@@ -459,7 +469,7 @@ final class ChartSeriesTests: XCTestCase {
         line: UInt = #line
     ) {
         let ordered = sortedChronologically(entries)
-        let points = computeValuePoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).value
 
         for point in points {
             let prefixTrades = entriesToTrades(ordered.filter { $0.date <= point.date })
@@ -515,7 +525,7 @@ final class ChartSeriesTests: XCTestCase {
 
         assertValuePointTargetsMatchReference(entries: entries, config: config)
 
-        let points = computeValuePoints(entries: entries, config: config)
+        let points = computeTestSpotChartBundle(entries: entries, config: config).value
         let afterClose = try XCTUnwrap(points.first { $0.date == "2024-04-01" })
         XCTAssertEqual(afterClose.target, 0, accuracy: 1e-9, "Full liquidation must reset expected target to 0")
         let reentry = try XCTUnwrap(points.first { $0.date == "2024-06-01" })
@@ -554,14 +564,14 @@ final class ChartSeriesTests: XCTestCase {
     func testValuePointsTargetForEmptyAndTradeFreeHistories() {
         let config = FundConfig(fund_type: .stock, status: .active, target_apy: 0.10)
 
-        XCTAssertTrue(computeValuePoints(entries: [], config: config).isEmpty)
+        XCTAssertTrue(computeTestSpotChartBundle(entries: [], config: config).value.isEmpty)
 
         let tradeFreeEntries = [
             FundEntry(date: "2024-01-01", value: 1000, action: .DEPOSIT, amount: 1000),
             FundEntry(date: "2024-06-01", value: 1050, action: .HOLD),
             FundEntry(date: "2024-12-31", value: 1100, action: .WITHDRAW, amount: 100),
         ]
-        let points = computeValuePoints(entries: tradeFreeEntries, config: config)
+        let points = computeTestSpotChartBundle(entries: tradeFreeEntries, config: config).value
         XCTAssertEqual(points.count, 3)
         for point in points {
             XCTAssertEqual(point.target, 0, accuracy: 1e-9)
@@ -609,7 +619,7 @@ final class ChartSeriesTests: XCTestCase {
         assertValuePointTargetsMatchReference(entries: entries, config: config)
 
         measure {
-            let points = computeValuePoints(entries: entries, config: config)
+            let points = computeTestSpotChartBundle(entries: entries, config: config).value
             XCTAssertFalse(points.isEmpty)
         }
     }
@@ -661,9 +671,10 @@ final class ChartSeriesTests: XCTestCase {
         }
         let expectedSampledPairs = sampleArray(dailyPairs, maxPoints: 60)
 
-        let plPoints = computePLPoints(entries: stockEntries, config: stockConfig)
-        let apyPoints = computeAPYPoints(entries: stockEntries, config: stockConfig)
-        let profitPoints = computeProfitPoints(entries: stockEntries, config: stockConfig)
+        let bundle = computeTestSpotChartBundle(entries: stockEntries, config: stockConfig)
+        let plPoints = bundle.pl
+        let apyPoints = bundle.apy
+        let profitPoints = bundle.profit
 
         XCTAssertEqual(plPoints.count, expectedSampledPairs.count)
         XCTAssertEqual(apyPoints.count, expectedSampledPairs.count)
@@ -714,9 +725,11 @@ final class ChartSeriesTests: XCTestCase {
 
         // Malformed dates still fall back to .distantPast
         let malformedEntries = [FundEntry(date: "not-a-date", value: 1000, action: .BUY, amount: 1000, shares: 10)]
-        XCTAssertEqual(computePLPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
-        XCTAssertEqual(computeAPYPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
-        XCTAssertEqual(computeProfitPoints(entries: malformedEntries, config: stockConfig).first?.parsedDate, .distantPast)
+        let malformedBundle = computeTestSpotChartBundle(entries: malformedEntries, config: stockConfig)
+        XCTAssertEqual(malformedBundle.value.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.pl.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.apy.first?.parsedDate, .distantPast)
+        XCTAssertEqual(malformedBundle.profit.first?.parsedDate, .distantPast)
         XCTAssertEqual(computeDerivativesChartData(entries: malformedEntries, config: derivativesConfig()).first?.parsedDate, .distantPast)
     }
 
@@ -785,7 +798,7 @@ final class ChartSeriesTests: XCTestCase {
         return (entries, config)
     }
 
-    private func assertSpotBundleMatchesStandalone(
+    private func assertSpotBundleInvariants(
         entries: [FundEntry],
         config: FundConfig,
         file: StaticString = #filePath,
@@ -795,27 +808,80 @@ final class ChartSeriesTests: XCTestCase {
         let rows = computeEntryRows(entries: ordered, config: config)
         let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
 
-        let expectedValue = computeValuePoints(entries: entries, config: config)
-        let expectedPL = computePLPoints(entries: entries, config: config)
-        let expectedAPY = computeAPYPoints(entries: entries, config: config)
-        let expectedProfit = computeProfitPoints(entries: entries, config: config)
+        var captured = 0.0
+        var daily: [(entry: FundEntry, row: ComputedEntryRow, captured: Double)] = []
+        for (entry, row) in zip(ordered, rows) {
+            captured += max(0, row.extracted)
+            let snapshot = (entry: entry, row: row, captured: captured)
+            if let last = daily.last, last.entry.date == entry.date {
+                daily[daily.count - 1] = snapshot
+            } else {
+                daily.append(snapshot)
+            }
+        }
+        let expected = sampleArray(daily, maxPoints: 60)
 
-        XCTAssertEqual(bundle.value, expectedValue, "SpotChartBundle.value must match computeValuePoints", file: file, line: line)
-        XCTAssertEqual(bundle.pl, expectedPL, "SpotChartBundle.pl must match computePLPoints", file: file, line: line)
-        XCTAssertEqual(bundle.apy, expectedAPY, "SpotChartBundle.apy must match computeAPYPoints", file: file, line: line)
-        XCTAssertEqual(bundle.profit, expectedProfit, "SpotChartBundle.profit must match computeProfitPoints", file: file, line: line)
+        XCTAssertEqual(bundle.value.count, expected.count, file: file, line: line)
+        XCTAssertEqual(bundle.pl.count, expected.count, file: file, line: line)
+        XCTAssertEqual(bundle.apy.count, expected.count, file: file, line: line)
+        XCTAssertEqual(bundle.profit.count, expected.count, file: file, line: line)
+
+        for (idx, item) in expected.enumerated() {
+            let date = item.entry.date
+            let parsedDate = parseISODate(date, fallback: .distantPast)
+            let prefixTrades = entriesToTrades(ordered.filter { $0.date <= date })
+            let expectedTarget = computeExpectedTarget(config: config, trades: prefixTrades, asOfDate: date)
+
+            XCTAssertEqual(bundle.value[idx].id, date, file: file, line: line)
+            XCTAssertEqual(bundle.value[idx].date, date, file: file, line: line)
+            XCTAssertEqual(bundle.value[idx].parsedDate, parsedDate, file: file, line: line)
+            XCTAssertEqual(bundle.value[idx].value, item.entry.value, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.value[idx].invested, item.row.invested, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.value[idx].target, expectedTarget, accuracy: 1e-6, file: file, line: line)
+
+            XCTAssertEqual(bundle.pl[idx].id, date, file: file, line: line)
+            XCTAssertEqual(bundle.pl[idx].date, date, file: file, line: line)
+            XCTAssertEqual(bundle.pl[idx].parsedDate, parsedDate, file: file, line: line)
+            XCTAssertEqual(bundle.pl[idx].realized, item.row.realized, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.pl[idx].liquid, item.row.liquidPnl, accuracy: 1e-9, file: file, line: line)
+
+            XCTAssertEqual(bundle.apy[idx].id, date, file: file, line: line)
+            XCTAssertEqual(bundle.apy[idx].date, date, file: file, line: line)
+            XCTAssertEqual(bundle.apy[idx].parsedDate, parsedDate, file: file, line: line)
+            XCTAssertEqual(bundle.apy[idx].realizedAPY, item.row.realizedApy, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.apy[idx].liquidAPY, item.row.liquidApy, accuracy: 1e-9, file: file, line: line)
+
+            XCTAssertEqual(bundle.profit[idx].id, date, file: file, line: line)
+            XCTAssertEqual(bundle.profit[idx].date, date, file: file, line: line)
+            XCTAssertEqual(bundle.profit[idx].parsedDate, parsedDate, file: file, line: line)
+            XCTAssertEqual(bundle.profit[idx].cumDividend, item.row.sumDividends, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.profit[idx].cumInterest, item.row.sumCashInterest, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(bundle.profit[idx].cumExtracted, item.captured, accuracy: 1e-9, file: file, line: line)
+        }
     }
 
-    func testSpotChartBundleMatchesStandaloneSeriesForMultiEntryAndSameDateLedger() {
+    func testSpotChartBundleForMultiEntrySameDateAndOrderInvariance() {
         let (entries, config) = makeSyntheticSpotLedger(count: 240)
-        assertSpotBundleMatchesStandalone(entries: entries, config: config)
+        assertSpotBundleInvariants(entries: entries, config: config)
 
-        // Also test unsorted input when ordered once up front.
-        let reversed = Array(entries.reversed())
-        assertSpotBundleMatchesStandalone(entries: reversed, config: config)
+        let baseline = computeTestSpotChartBundle(entries: entries, config: config)
+
+        // Reverse date groups while preserving intra-day entry order so stable chronological sorting
+        // reproduces the exact same sequence and bundle.
+        var dateGroups: [[FundEntry]] = []
+        for entry in entries {
+            if let lastGroup = dateGroups.last, lastGroup.first?.date == entry.date {
+                dateGroups[dateGroups.count - 1].append(entry)
+            } else {
+                dateGroups.append([entry])
+            }
+        }
+        let reordered = dateGroups.reversed().flatMap { $0 }
+        let reorderedBundle = computeTestSpotChartBundle(entries: reordered, config: config)
+        XCTAssertEqual(reorderedBundle, baseline, "Sorting out-of-order dates must produce an identical SpotChartBundle")
     }
 
-    func testSpotChartBundleMatchesStandaloneSeriesForCashFundEmptyAndMalformedDates() {
+    func testSpotChartBundleForCashFundEmptyAndMalformedDates() throws {
         let cashConfig = FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05)
         let cashEntries = [
             FundEntry(date: "2024-01-01", value: 10000, cash: 10000, action: .DEPOSIT, amount: 10000),
@@ -823,65 +889,50 @@ final class ChartSeriesTests: XCTestCase {
             FundEntry(date: "2024-06-01", value: 12200, cash: 12200, action: .DEPOSIT, amount: 2000),
             FundEntry(date: "2024-12-31", value: 12550, cash: 12550, action: .INTEREST, cash_interest: 350),
         ]
-        assertSpotBundleMatchesStandalone(entries: cashEntries, config: cashConfig)
+        assertSpotBundleInvariants(entries: cashEntries, config: cashConfig)
+        let cashBundle = computeTestSpotChartBundle(entries: cashEntries, config: cashConfig)
+        XCTAssertEqual(cashBundle.value.map(\.date), ["2024-01-01", "2024-06-01", "2024-12-31"])
+        XCTAssertEqual(cashBundle.value[1].value, 12200, accuracy: 0.01)
+        XCTAssertEqual(cashBundle.pl.last?.realized ?? 0, 550, accuracy: 0.01)
+        XCTAssertEqual(cashBundle.pl.last?.liquid ?? 0, 550, accuracy: 0.01)
+        XCTAssertEqual(cashBundle.profit.last?.cumInterest ?? 0, 550, accuracy: 0.01)
+        let finalCashAPY = try XCTUnwrap(cashBundle.apy.last)
+        XCTAssertGreaterThan(finalCashAPY.realizedAPY, 0.03)
+        XCTAssertEqual(finalCashAPY.realizedAPY, finalCashAPY.liquidAPY, accuracy: 1e-6)
 
         let stockConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.12)
-        assertSpotBundleMatchesStandalone(entries: [], config: stockConfig)
+        let emptyBundle = computeTestSpotChartBundle(entries: [], config: stockConfig)
+        XCTAssertTrue(emptyBundle.value.isEmpty)
+        XCTAssertTrue(emptyBundle.pl.isEmpty)
+        XCTAssertTrue(emptyBundle.apy.isEmpty)
+        XCTAssertTrue(emptyBundle.profit.isEmpty)
 
         let malformedEntries = [FundEntry(date: "not-a-date", value: 1000, action: .BUY, amount: 1000, shares: 10)]
-        assertSpotBundleMatchesStandalone(entries: malformedEntries, config: stockConfig)
-        let orderedMalformed = sortedChronologically(malformedEntries)
-        let malformedRows = computeEntryRows(entries: orderedMalformed, config: stockConfig)
-        let malformedBundle = computeSpotChartBundle(orderedEntries: orderedMalformed, rows: malformedRows, config: stockConfig)
+        let malformedBundle = computeTestSpotChartBundle(entries: malformedEntries, config: stockConfig)
+        XCTAssertEqual(malformedBundle.value.count, 1)
+        XCTAssertEqual(malformedBundle.pl.count, 1)
+        XCTAssertEqual(malformedBundle.apy.count, 1)
+        XCTAssertEqual(malformedBundle.profit.count, 1)
         XCTAssertEqual(malformedBundle.value.first?.parsedDate, .distantPast)
         XCTAssertEqual(malformedBundle.pl.first?.parsedDate, .distantPast)
         XCTAssertEqual(malformedBundle.apy.first?.parsedDate, .distantPast)
         XCTAssertEqual(malformedBundle.profit.first?.parsedDate, .distantPast)
     }
 
-    func testSpotChartBundlePerformanceVsStandalonePasses1000Entries() {
+    func testSpotChartBundlePerformance1000Entries() {
         let (entries, config) = makeSyntheticSpotLedger(count: 1000)
 
-        // Verify byte-for-byte equivalence before benchmarking.
-        assertSpotBundleMatchesStandalone(entries: entries, config: config)
-
-        let iterations = 5
-        let clock = ContinuousClock()
-
-        var legacyPointCount = 0
-        let legacyElapsed = clock.measure {
-            for _ in 0..<iterations {
-                let rows = computeEntryRows(entries: sortedChronologically(entries), config: config)
-                let value = computeValuePoints(entries: entries, config: config)
-                let pl = computePLPoints(entries: entries, config: config)
-                let apy = computeAPYPoints(entries: entries, config: config)
-                let profit = computeProfitPoints(entries: entries, config: config)
-                legacyPointCount += rows.count + value.count + pl.count + apy.count + profit.count
-            }
-        }
-
-        var unifiedPointCount = 0
-        let unifiedElapsed = clock.measure {
-            for _ in 0..<iterations {
-                let ordered = sortedChronologically(entries)
-                let rows = computeEntryRows(entries: ordered, config: config)
-                let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
-                unifiedPointCount += rows.count + bundle.value.count + bundle.pl.count + bundle.apy.count + bundle.profit.count
-            }
-        }
-
-        XCTAssertEqual(unifiedPointCount, legacyPointCount)
-        XCTAssertLessThan(
-            unifiedElapsed,
-            legacyElapsed,
-            "Unified single-pass (\(unifiedElapsed)) must be faster than 5 standalone passes (\(legacyElapsed)) on 1,000 entries"
-        )
+        // Verify invariants once before benchmarking.
+        assertSpotBundleInvariants(entries: entries, config: config)
 
         measure {
             let ordered = sortedChronologically(entries)
             let rows = computeEntryRows(entries: ordered, config: config)
             let bundle = computeSpotChartBundle(orderedEntries: ordered, rows: rows, config: config)
             XCTAssertFalse(bundle.value.isEmpty)
+            XCTAssertEqual(bundle.value.count, bundle.pl.count)
+            XCTAssertEqual(bundle.value.count, bundle.apy.count)
+            XCTAssertEqual(bundle.value.count, bundle.profit.count)
         }
     }
 }
