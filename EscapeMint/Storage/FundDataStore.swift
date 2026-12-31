@@ -690,44 +690,7 @@ final class FundDataStore {
     /// allocating `AuditEntry` values or sorting, matching `AuditTrailView.defaultFromDate`
     /// semantics for canonical and non-canonical ISO date strings.
     nonisolated static func computeEarliestEntryDate(from funds: [FundData]) -> Date? {
-        var earliestCanonical: String?
-        var earliestNonCanonical: Date?
-
-        for fund in funds {
-            for entry in fund.entries {
-                if parseISODateComponents(entry.date) != nil {
-                    if let current = earliestCanonical {
-                        if entry.date < current {
-                            earliestCanonical = entry.date
-                        }
-                    } else {
-                        earliestCanonical = entry.date
-                    }
-                } else {
-                    let parsed = parseISODate(entry.date, fallback: .distantFuture)
-                    if parsed != .distantFuture {
-                        if let current = earliestNonCanonical {
-                            if parsed < current {
-                                earliestNonCanonical = parsed
-                            }
-                        } else {
-                            earliestNonCanonical = parsed
-                        }
-                    }
-                }
-            }
-        }
-
-        if let earliestCanonical {
-            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
-            if canonicalDate != .distantFuture {
-                if let earliestNonCanonical {
-                    return min(canonicalDate, earliestNonCanonical)
-                }
-                return canonicalDate
-            }
-        }
-        return earliestNonCanonical
+        earliestISODate(in: funds.lazy.flatMap(\.entries).map(\.date))
     }
 
     private static let logger = Logger(subsystem: "net.shadowpuppet.EscapeMint", category: "FundDataStore")
