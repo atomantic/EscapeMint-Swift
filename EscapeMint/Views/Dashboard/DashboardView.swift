@@ -252,9 +252,39 @@ struct DashboardView: View, SizeClassAware {
     @State private var collapsedDashPlatforms: Set<String> = []
     @State private var pendingCollapseOverrides: [String: Bool] = [:]
     @State private var didLoadCollapsedState = false
+    /// Pairs published `activeSummaries` with the scope and monotonic generation they were
+    /// computed for, keeping allocation chart `Equatable` version tokens coherent with the
+    /// rendered summaries even during a transient frame where `dashboardScope` changes before
+    /// `.onChange` refreshes groupings.
+    struct PublishedActiveSummaries {
+        var summaries: [FundSummary] = []
+        var scope: DashboardScope?
+        var generation = 0
+
+        var dataVersion: String? {
+            DashboardView.allocationDataVersion(for: scope, generation: generation)
+        }
+
+        mutating func update(summaries: [FundSummary], for scope: DashboardScope) {
+            self.summaries = summaries
+            self.scope = scope
+            self.generation += 1
+        }
+    }
+
+    nonisolated static func allocationDataVersion(
+        for publishedScope: DashboardScope?,
+        generation: Int
+    ) -> String? {
+        guard let publishedScope else { return nil }
+        return "\(publishedScope.versionToken):summaries:\(generation)"
+    }
+
     // Cached groupings, refreshed only on revision/platformFilter changes so
     // unrelated view invalidations (e.g. scrolling, nav) don't re-filter/re-group.
-    @State private var activeSummaries: [FundSummary] = []
+    @State private var publishedActiveSummaries = PublishedActiveSummaries()
+    private var activeSummaries: [FundSummary] { publishedActiveSummaries.summaries }
+    private var allocationDataVersion: String? { publishedActiveSummaries.dataVersion }
     @State private var closedSummaries: [FundSummary] = []
     @State private var activeSummariesByPlatform: [String: [FundSummary]] = [:]
     @State private var closedSummariesByPlatform: [String: [FundSummary]] = [:]
@@ -318,7 +348,7 @@ struct DashboardView: View, SizeClassAware {
         for s in allSummaries where scope.includes(s.fund) {
             if s.fund.config.status == .closed { closed.append(s) } else { active.append(s) }
         }
-        activeSummaries = active
+        publishedActiveSummaries.update(summaries: active, for: scope)
         mix = PortfolioMix(active: active)
         closedSummaries = closed
         activeSummariesByPlatform = Dictionary(grouping: active, by: { $0.fund.platform })
@@ -519,7 +549,12 @@ struct DashboardView: View, SizeClassAware {
                     if let chartScope {
                         if let points = cache.dashboardTimeSeries[chartScope] {
                             let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                            dashboardCharts(points: points, marginPoints: marginPoints, dataVersion: chartScope.versionToken)
+                            dashboardCharts(
+                                points: points,
+                                marginPoints: marginPoints,
+                                dataVersion: chartScope.versionToken,
+                                allocationDataVersion: allocationDataVersion
+                            )
                         } else {
                             chartLoadingIndicator
                         }
@@ -584,7 +619,12 @@ struct DashboardView: View, SizeClassAware {
                         if let chartScope {
                             if let points = cache.dashboardTimeSeries[chartScope] {
                                 let marginPoints = cache.dashboardMarginSeries[chartScope] ?? []
-                                iosDashboardCharts(points: points, marginPoints: marginPoints, dataVersion: chartScope.versionToken)
+                                iosDashboardCharts(
+                                    points: points,
+                                    marginPoints: marginPoints,
+                                    dataVersion: chartScope.versionToken,
+                                    allocationDataVersion: allocationDataVersion
+                                )
                             } else {
                                 chartLoadingIndicator
                             }
@@ -744,7 +784,8 @@ struct DashboardView: View, SizeClassAware {
     private func iosDashboardCharts(
         points: [PortfolioTimeSeriesPoint],
         marginPoints: [PortfolioTimeSeriesPoint],
-        dataVersion: String
+        dataVersion: String,
+        allocationDataVersion: String?
     ) -> some View {
         let hasActive = !activeSummaries.isEmpty
         VStack(spacing: 12) {
@@ -752,9 +793,9 @@ struct DashboardView: View, SizeClassAware {
                 // iPad: pie charts in a row (only when there are active funds)
                 if hasActive {
                     HStack(alignment: .top, spacing: 8) {
-                        FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                        PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                        PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                        FundAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                        PortfolioAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                        PlatformAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
                     }
                 }
                 // iPad: time series in 2-column grid
@@ -764,9 +805,9 @@ struct DashboardView: View, SizeClassAware {
             } else {
                 // iPhone: single column
                 if hasActive {
-                    FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                    PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                    PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                    FundAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                    PortfolioAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                    PlatformAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
                 }
                 timeSeriesCharts(points: points, marginPoints: marginPoints, dataVersion: dataVersion)
             }
@@ -907,7 +948,8 @@ struct DashboardView: View, SizeClassAware {
     private func dashboardCharts(
         points: [PortfolioTimeSeriesPoint],
         marginPoints: [PortfolioTimeSeriesPoint],
-        dataVersion: String
+        dataVersion: String,
+        allocationDataVersion: String?
     ) -> some View {
         Text("Portfolio charts")
             .font(.headline).foregroundStyle(.textPrimary)
@@ -915,9 +957,9 @@ struct DashboardView: View, SizeClassAware {
             .sectionHeading()
         if !activeSummaries.isEmpty {
             CardGrid(minimumWidth: 260, spacing: 10) {
-                FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
-                PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                FundAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                PortfolioAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
+                PlatformAllocationChart(summaries: activeSummaries, dataVersion: allocationDataVersion)
             }
         }
 

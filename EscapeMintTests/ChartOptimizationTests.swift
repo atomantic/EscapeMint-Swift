@@ -1234,6 +1234,207 @@ final class ChartOptimizationTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testWarmTwoPlatformSwitchSameCountInvalidatesAllAllocationCharts() throws {
+        let platforms = ["coinbase", "robinhood"]
+        let scopeA = DashboardScope(revision: 1, platform: "coinbase", availablePlatforms: platforms)
+        let scopeB = DashboardScope(revision: 1, platform: "robinhood", availablePlatforms: platforms)
+
+        let summariesA = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 6_000, category: .sov, marginAvailable: 1_000, marginBorrowed: 200),
+            makeAllocationSummary(platform: "coinbase", ticker: "ETH", value: 4_000, category: .volatility),
+        ]
+        let summariesB = [
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 7_500, category: .yield, marginAvailable: 3_000, marginBorrowed: 500),
+            makeAllocationSummary(platform: "robinhood", ticker: "QQQ", value: 2_500, category: .liquidity),
+        ]
+        XCTAssertEqual(summariesA.count, summariesB.count, "Regression requires equal active summary counts")
+
+        // Before initial onChange refresh, published dataVersion is nil (value-equality fallback).
+        var published = DashboardView.PublishedActiveSummaries()
+        XCTAssertNil(published.dataVersion)
+
+        // Phase 1: Settled on platform A.
+        published.update(summaries: summariesA, for: scopeA)
+        let tokenA1 = try XCTUnwrap(published.dataVersion)
+        let fundA = FundAllocationChart(summaries: published.summaries, dataVersion: tokenA1)
+        let platformA = PlatformAllocationChart(summaries: published.summaries, dataVersion: tokenA1)
+        let portfolioA = PortfolioAllocationChart(summaries: published.summaries, dataVersion: tokenA1)
+
+        // Phase 2a: Filter scope changes immediately to cached platform B in the same revision,
+        // before .onChange refreshes publishedActiveSummaries. The published token stays bound to A
+        // instead of stamping B's scope token onto A's still-published summaries.
+        XCTAssertNotEqual(scopeA.versionToken, scopeB.versionToken)
+        let transientFund = FundAllocationChart(summaries: published.summaries, dataVersion: published.dataVersion)
+        let transientPlatform = PlatformAllocationChart(summaries: published.summaries, dataVersion: published.dataVersion)
+        let transientPortfolio = PortfolioAllocationChart(summaries: published.summaries, dataVersion: published.dataVersion)
+        XCTAssertEqual(fundA, transientFund)
+        XCTAssertEqual(platformA, transientPlatform)
+        XCTAssertEqual(portfolioA, transientPortfolio)
+
+        // Phase 2b: .onChange refreshes publishedActiveSummaries to platform B (same count, different values).
+        published.update(summaries: summariesB, for: scopeB)
+        let tokenB = try XCTUnwrap(published.dataVersion)
+        XCTAssertNotEqual(tokenA1, tokenB)
+
+        let fundB = FundAllocationChart(summaries: published.summaries, dataVersion: tokenB)
+        let platformB = PlatformAllocationChart(summaries: published.summaries, dataVersion: tokenB)
+        let portfolioB = PortfolioAllocationChart(summaries: published.summaries, dataVersion: tokenB)
+
+        XCTAssertNotEqual(transientFund, fundB, "Equal-count switch to cached platform B must invalidate FundAllocationChart")
+        XCTAssertNotEqual(transientPlatform, platformB, "Equal-count switch to cached platform B must invalidate PlatformAllocationChart")
+        XCTAssertNotEqual(transientPortfolio, portfolioB, "Equal-count switch to cached platform B must invalidate PortfolioAllocationChart")
+        XCTAssertEqual(FundAllocationChart.makeSlices(from: fundB.summaries).map(\.label), ["VOO", "QQQ"])
+        XCTAssertEqual(PlatformAllocationChart.makeSlices(from: platformB.summaries).map(\.label), ["Robinhood"])
+        XCTAssertEqual(
+            PortfolioAllocationChart.makeMarginStats(from: portfolioB.summaries),
+            PortfolioAllocationChart.MarginStats(available: 3_000, borrowed: 500)
+        )
+
+        // Phase 3: Warm revisit back to platform A in the same revision (same count, different values).
+        published.update(summaries: summariesA, for: scopeA)
+        let tokenA2 = try XCTUnwrap(published.dataVersion)
+        XCTAssertNotEqual(tokenB, tokenA2)
+        XCTAssertNotEqual(tokenA1, tokenA2, "Monotonic generation must distinguish revisits to the same scope")
+
+        let fundARevisit = FundAllocationChart(summaries: published.summaries, dataVersion: tokenA2)
+        let platformARevisit = PlatformAllocationChart(summaries: published.summaries, dataVersion: tokenA2)
+        let portfolioARevisit = PortfolioAllocationChart(summaries: published.summaries, dataVersion: tokenA2)
+
+        XCTAssertNotEqual(fundB, fundARevisit, "Warm revisit to platform A must invalidate FundAllocationChart")
+        XCTAssertNotEqual(platformB, platformARevisit, "Warm revisit to platform A must invalidate PlatformAllocationChart")
+        XCTAssertNotEqual(portfolioB, portfolioARevisit, "Warm revisit to platform A must invalidate PortfolioAllocationChart")
+        XCTAssertEqual(FundAllocationChart.makeSlices(from: fundARevisit.summaries).map(\.label), ["BTC", "ETH"])
+        XCTAssertEqual(PlatformAllocationChart.makeSlices(from: platformARevisit.summaries).map(\.label), ["Coinbase"])
+        XCTAssertEqual(
+            PortfolioAllocationChart.makeMarginStats(from: portfolioARevisit.summaries),
+            PortfolioAllocationChart.MarginStats(available: 1_000, borrowed: 200)
+        )
+    }
+
+    @MainActor
+    func testWarmTwoPlatformSwitchThroughCardGridRendersUpdatedSlicesAndMargin() {
+        let summariesA = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 6_000, category: .sov, marginAvailable: 1_000, marginBorrowed: 200),
+            makeAllocationSummary(platform: "coinbase", ticker: "ETH", value: 4_000, category: .volatility),
+        ]
+        let summariesB = [
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 7_500, category: .yield, marginAvailable: 3_000, marginBorrowed: 500),
+            makeAllocationSummary(platform: "robinhood", ticker: "QQQ", value: 2_500, category: .liquidity),
+        ]
+        let model = WarmPlatformSwitchHarnessModel(
+            summariesByPlatform: [
+                "coinbase": summariesA,
+                "robinhood": summariesB,
+            ],
+            selectedPlatform: "coinbase"
+        )
+        let recorder = WarmSwitchRenderRecorder()
+        let rootView = WarmPlatformSwitchHarnessView(model: model, recorder: recorder)
+
+        #if os(iOS)
+        guard let windowScene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else {
+            XCTFail("Expected an active UIWindowScene in iOS Simulator")
+            return
+        }
+        let host = UIHostingController(rootView: rootView)
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let pumpLayout = {
+            host.view.layoutIfNeeded()
+            for _ in 0..<4 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.view.layoutIfNeeded()
+            }
+        }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        #elseif os(macOS)
+        let host = NSHostingView(rootView: rootView)
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+        let window = NSWindow(
+            contentRect: host.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        let pumpLayout = {
+            host.layoutSubtreeIfNeeded()
+            for _ in 0..<4 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        #endif
+
+        // Initial render on platform A.
+        pumpLayout()
+        XCTAssertEqual(recorder.lastFundLabels, ["BTC", "ETH"])
+        XCTAssertEqual(recorder.lastPlatformLabels, ["Coinbase"])
+        XCTAssertEqual(recorder.lastMarginStats, PortfolioAllocationChart.MarginStats(available: 1_000, borrowed: 200))
+
+        // Switch to cached platform B in the same revision (equal fund count = 2, different values).
+        model.selectedPlatform = "robinhood"
+        pumpLayout()
+        XCTAssertEqual(
+            recorder.lastFundLabels,
+            ["VOO", "QQQ"],
+            "Switching to cached platform B with same fund count must render B's fund allocation slices"
+        )
+        XCTAssertEqual(
+            recorder.lastPlatformLabels,
+            ["Robinhood"],
+            "Switching to cached platform B with same fund count must render B's platform allocation slices"
+        )
+        XCTAssertEqual(
+            recorder.lastMarginStats,
+            PortfolioAllocationChart.MarginStats(available: 3_000, borrowed: 500),
+            "Switching to cached platform B with same fund count must render B's margin stats"
+        )
+
+        // Unrelated state toggle while settled on B must skip allocation chart body evaluation.
+        let bodyCountOnB = recorder.chartBodyCount
+        for _ in 0..<3 {
+            model.unrelatedToggle.toggle()
+            pumpLayout()
+        }
+        XCTAssertEqual(
+            recorder.chartBodyCount,
+            bodyCountOnB,
+            "Unrelated toggles after platform switch must still trigger zero allocation chart redraws"
+        )
+
+        // Warm revisit back to platform A in the same revision (equal fund count = 2).
+        model.selectedPlatform = "coinbase"
+        pumpLayout()
+        XCTAssertEqual(
+            recorder.lastFundLabels,
+            ["BTC", "ETH"],
+            "Revisiting cached platform A with same fund count must render A's fund allocation slices"
+        )
+        XCTAssertEqual(
+            recorder.lastPlatformLabels,
+            ["Coinbase"],
+            "Revisiting cached platform A with same fund count must render A's platform allocation slices"
+        )
+        XCTAssertEqual(
+            recorder.lastMarginStats,
+            PortfolioAllocationChart.MarginStats(available: 1_000, borrowed: 200),
+            "Revisiting cached platform A with same fund count must render A's margin stats"
+        )
+    }
+
     func testAlignedFundValuesResolutionFallbackAndDescriptorParity() throws {
         let tickers = ["VOO", "TQQQ", "CASH"]
         let perFund1: [String: Double] = ["VOO": 5_000, "CASH": 1_200]
@@ -1907,6 +2108,88 @@ private struct CardGridRenderHarnessView: View {
                     counter: counter
                 )
             }
+        }
+    }
+}
+
+@MainActor @Observable
+private final class WarmPlatformSwitchHarnessModel {
+    let revision = 1
+    let availablePlatforms = ["coinbase", "robinhood"]
+    let summariesByPlatform: [String: [FundSummary]]
+    var selectedPlatform: String
+    var unrelatedToggle = false
+
+    init(summariesByPlatform: [String: [FundSummary]], selectedPlatform: String) {
+        self.summariesByPlatform = summariesByPlatform
+        self.selectedPlatform = selectedPlatform
+    }
+}
+
+@MainActor
+private final class WarmSwitchRenderRecorder {
+    var chartBodyCount = 0
+    var lastFundLabels: [String] = []
+    var lastPlatformLabels: [String] = []
+    var lastMarginStats = PortfolioAllocationChart.MarginStats(available: 0, borrowed: 0)
+}
+
+private struct WarmSwitchAllocationProbe: View, Equatable {
+    let summaries: [FundSummary]
+    let dataVersion: String?
+    let recorder: WarmSwitchRenderRecorder
+
+    nonisolated static func == (lhs: WarmSwitchAllocationProbe, rhs: WarmSwitchAllocationProbe) -> Bool {
+        guard lhs.dataVersion == rhs.dataVersion else { return false }
+        if lhs.dataVersion != nil {
+            return lhs.summaries.count == rhs.summaries.count
+        }
+        return FundAllocationChart.makeSlices(from: lhs.summaries) == FundAllocationChart.makeSlices(from: rhs.summaries)
+            && PlatformAllocationChart.makeSlices(from: lhs.summaries) == PlatformAllocationChart.makeSlices(from: rhs.summaries)
+            && PortfolioAllocationChart.makeMarginStats(from: lhs.summaries) == PortfolioAllocationChart.makeMarginStats(from: rhs.summaries)
+    }
+
+    var body: some View {
+        recorder.chartBodyCount += 1
+        let fundSlices = FundAllocationChart.makeSlices(from: summaries)
+        let platformSlices = PlatformAllocationChart.makeSlices(from: summaries)
+        let marginStats = PortfolioAllocationChart.makeMarginStats(from: summaries)
+        recorder.lastFundLabels = fundSlices.map(\.label)
+        recorder.lastPlatformLabels = platformSlices.map(\.label)
+        recorder.lastMarginStats = marginStats
+        return Text("\(fundSlices.map(\.label).joined(separator: ","))")
+    }
+}
+
+private struct WarmPlatformSwitchHarnessView: View {
+    let model: WarmPlatformSwitchHarnessModel
+    let recorder: WarmSwitchRenderRecorder
+    @State private var publishedActiveSummaries = DashboardView.PublishedActiveSummaries()
+
+    private var dashboardScope: DashboardScope {
+        DashboardScope(
+            revision: model.revision,
+            platform: model.selectedPlatform,
+            availablePlatforms: model.availablePlatforms
+        )
+    }
+
+    var body: some View {
+        VStack {
+            Text("\(dashboardScope.versionToken):\(model.unrelatedToggle ? "On" : "Off")")
+            if !publishedActiveSummaries.summaries.isEmpty {
+                CardGrid(minimumWidth: 260, spacing: 10) {
+                    WarmSwitchAllocationProbe(
+                        summaries: publishedActiveSummaries.summaries,
+                        dataVersion: publishedActiveSummaries.dataVersion,
+                        recorder: recorder
+                    )
+                }
+            }
+        }
+        .onChange(of: dashboardScope, initial: true) { _, scope in
+            let nextSummaries = scope.platform.flatMap { model.summariesByPlatform[$0] } ?? []
+            publishedActiveSummaries.update(summaries: nextSummaries, for: scope)
         }
     }
 }
