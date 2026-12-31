@@ -16,6 +16,7 @@ struct AuditEntry: Identifiable, Sendable {
     let expense: Double?
     let fee: Double?
     let notes: String?
+    let fundType: FundType?
 
     init(
         id: String,
@@ -30,7 +31,8 @@ struct AuditEntry: Identifiable, Sendable {
         expense: Double?,
         notes: String?,
         cashInterest: Double? = nil,
-        fee: Double? = nil
+        fee: Double? = nil,
+        fundType: FundType? = nil
     ) {
         self.id = id
         self.date = date
@@ -45,6 +47,52 @@ struct AuditEntry: Identifiable, Sendable {
         self.expense = expense
         self.fee = fee
         self.notes = notes
+        self.fundType = fundType
+    }
+
+    /// Resolved interest matching the financial engine (`DerivativesAccumulator` for
+    /// `.derivatives` funds; `FundAccumulator` for `.cash`, `.stock`, and `.crypto` funds)
+    /// and `AuditTrailView.Report`.
+    /// - `.derivatives`: only standalone `.INTEREST` `amount` contributes (nil `amount` and
+    ///   inline `cashInterest` on any action return `nil`).
+    /// - `.cash`, `.stock`, `.crypto`: inline `cashInterest` contributes across all actions.
+    /// - `nil` (untyped legacy fixtures): `.INTEREST` uses `amount ?? cashInterest`; other
+    ///   actions use `cashInterest`.
+    /// Preserves negative values (e.g., margin interest charges) and returns `nil` when absent.
+    var effectiveInterest: Double? {
+        switch fundType {
+        case .derivatives:
+            return action == .INTEREST ? amount : nil
+        case .cash, .stock, .crypto:
+            return cashInterest
+        case nil:
+            return action == .INTEREST ? (amount ?? cashInterest) : cashInterest
+        }
+    }
+
+    /// Resolved fee matching the financial engine (`DerivativesAccumulator` for `.derivatives`
+    /// funds; `FundAccumulator` for `.cash`, `.stock`, and `.crypto` funds) and
+    /// `AuditTrailView.Report`, normalized with `abs`.
+    /// - `.derivatives`: `.FEE` uses `abs(amount)` (ignoring inline `fee`), `.BUY`/`.SELL` use
+    ///   `abs(fee)`, and all other actions (such as `.HOLD` or `.DEPOSIT`) return `nil`.
+    /// - `.cash`, `.stock`, `.crypto`: returns `nil` (`FundAccumulator` tracks `expense`).
+    /// - `nil` (untyped legacy fixtures): `.FEE` uses `abs(amount)`; other actions use `abs(fee)`.
+    var effectiveFee: Double? {
+        switch fundType {
+        case .derivatives:
+            switch action {
+            case .FEE:
+                return amount.map(abs)
+            case .BUY, .SELL:
+                return fee.map(abs)
+            default:
+                return nil
+            }
+        case .cash, .stock, .crypto:
+            return nil
+        case nil:
+            return action == .FEE ? amount.map(abs) : fee.map(abs)
+        }
     }
 }
 
@@ -330,19 +378,28 @@ struct AuditTrailView: View {
                     } else {
                         fundingOutflows += -amt
                     }
-                case .INTEREST:
-                    interest += amt
                 case .REBATE:
                     rebates += amt
-                case .FEE:
-                    fees += abs(amt)
-                case .HOLD, .MARGIN, nil:
+                case .HOLD, .MARGIN, .INTEREST, .FEE, nil:
                     break
                 }
+                switch entry.fundType {
+                case .derivatives:
+                    if entry.action == .INTEREST {
+                        interest += entry.effectiveInterest ?? 0
+                    }
+                case .cash, .stock, .crypto:
+                    cashInterest += entry.effectiveInterest ?? 0
+                case nil:
+                    if entry.action == .INTEREST, entry.amount != nil {
+                        interest += entry.effectiveInterest ?? 0
+                    } else {
+                        cashInterest += entry.effectiveInterest ?? 0
+                    }
+                }
                 dividends += entry.dividend ?? 0
-                cashInterest += entry.cashInterest ?? 0
                 expenses += entry.expense ?? 0
-                fees += abs(entry.fee ?? 0)
+                fees += entry.effectiveFee ?? 0
             }
             Self.sortEntries(&entries, by: sortColumn, direction: sortDirection)
         }
@@ -486,7 +543,7 @@ struct AuditTrailView: View {
                     return ordered
                 }
             case .interest:
-                if let ordered = compareOptionalDouble(lhs.cashInterest, rhs.cashInterest, ascending: ascending) {
+                if let ordered = compareOptionalDouble(lhs.effectiveInterest, rhs.effectiveInterest, ascending: ascending) {
                     return ordered
                 }
             case .expense:
@@ -494,7 +551,7 @@ struct AuditTrailView: View {
                     return ordered
                 }
             case .fee:
-                if let ordered = compareOptionalDouble(lhs.fee, rhs.fee, ascending: ascending) {
+                if let ordered = compareOptionalDouble(lhs.effectiveFee, rhs.effectiveFee, ascending: ascending) {
                     return ordered
                 }
             }
@@ -799,6 +856,9 @@ struct AuditTrailView: View {
     /// Serializes the displayed (filtered and sorted) audit entries as RFC 4180 CSV
     /// with CRLF line endings, POSIX decimal formatting, and spreadsheet formula-injection
     /// neutralization on text cells.
+    /// Raw `Amount`, `Interest` (`cashInterest`), and `Fee` (`fee`) columns are preserved
+    /// verbatim alongside `Action` so existing CSV consumers aggregating `Action`/`Amount`
+    /// with `Interest`/`Fee` do not double-count standalone `.INTEREST`/`.FEE` rows.
     nonisolated static func serializeCSV(_ entries: [AuditEntry]) -> String {
         var lines: [String] = []
         lines.reserveCapacity(entries.count + 1)
@@ -1445,9 +1505,9 @@ struct AuditTrailView: View {
             AccessibleTableColumn("Action", value: (entry.action ?? .HOLD).rawValue),
             AccessibleTableColumn("Amount", value: entry.amount.map { formatCurrency($0) }),
             AccessibleTableColumn("Dividend", value: entry.dividend.map { formatCurrency($0) }),
-            AccessibleTableColumn("Interest", value: entry.cashInterest.map { formatCurrency($0) }),
+            AccessibleTableColumn("Interest", value: entry.effectiveInterest.map { formatCurrency($0) }),
             AccessibleTableColumn("Expense", value: entry.expense.map { formatCurrency($0) }),
-            AccessibleTableColumn("Fee", value: entry.fee.map { formatCurrency($0) }),
+            AccessibleTableColumn("Fee", value: entry.effectiveFee.map { formatCurrency($0) }),
         ]
         if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             columns.append(AccessibleTableColumn("Notes", value: notes))
@@ -1696,6 +1756,8 @@ struct AuditTrailEntriesTableView: View, Equatable {
                         Button {
                             onSelectFund(entry.fundId)
                         } label: {
+                            let effectiveInterest = entry.effectiveInterest
+                            let effectiveFee = entry.effectiveFee
                             HStack(spacing: 0) {
                                 textCell(entry.date, width: dateW, color: .textSecondary)
                                 tickerCell(entry.ticker, width: fundW)
@@ -1704,9 +1766,9 @@ struct AuditTrailEntriesTableView: View, Equatable {
                                 actionCell(entry.action, width: actionW)
                                 textCell(entry.amount.map { formatCurrency($0) } ?? "-", width: amountW, alignment: .trailing)
                                 textCell(entry.dividend.map { formatCurrency($0) } ?? "-", width: dividendW, alignment: .trailing, color: entry.dividend != nil ? .mint : .textMuted)
-                                textCell(entry.cashInterest.map { formatCurrency($0) } ?? "-", width: interestW, alignment: .trailing, color: entry.cashInterest.map { $0 < 0 ? .destructiveText : .mint } ?? .textMuted)
+                                textCell(effectiveInterest.map { formatCurrency($0) } ?? "-", width: interestW, alignment: .trailing, color: effectiveInterest.map { $0 < 0 ? .destructiveText : .mint } ?? .textMuted)
                                 textCell(entry.expense.map { formatCurrency($0) } ?? "-", width: expenseW, alignment: .trailing, color: entry.expense != nil ? .destructiveText : .textMuted)
-                                textCell(entry.fee.map { formatCurrency($0) } ?? "-", width: feeW, alignment: .trailing, color: entry.fee != nil ? .destructiveText : .textMuted)
+                                textCell(effectiveFee.map { formatCurrency($0) } ?? "-", width: feeW, alignment: .trailing, color: effectiveFee != nil ? .destructiveText : .textMuted)
                                 textCell(entry.notes ?? "", width: nil, minWidth: notesMinW, color: .textMuted)
                             }
                             .padding(.vertical, 6)
@@ -1832,6 +1894,14 @@ struct AuditTrailEntriesListView: View, Equatable {
             ForEach(entries) { entry in
                 NavigationLink(value: FundDestination(fundId: entry.fundId)) {
                     let resolvedAction = entry.action ?? .HOLD
+                    let positiveDividend = entry.dividend.flatMap { $0 > 0 ? $0 : nil }
+                    let effectiveInterest = entry.effectiveInterest
+                    let effectiveFee = entry.effectiveFee
+                    let hasOptionalMonetaryFields = entry.amount != nil
+                        || positiveDividend != nil
+                        || effectiveInterest != nil
+                        || entry.expense != nil
+                        || effectiveFee != nil
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(entry.ticker.uppercased())
@@ -1842,33 +1912,38 @@ struct AuditTrailEntriesListView: View, Equatable {
                             Text(entry.date)
                                 .font(.caption).foregroundStyle(.textMuted)
                         }
-                        HStack {
+                        HStack(spacing: 8) {
                             Text(resolvedAction.rawValue)
                                 .font(.caption).fontWeight(.medium)
                                 .foregroundStyle(Color.forAction(resolvedAction))
+                            Spacer(minLength: 8)
                             Text("Value \(formatCurrency(entry.value))")
                                 .font(.caption).foregroundStyle(.textPrimary)
-                            Spacer()
-                            if let amt = entry.amount {
-                                Text("Amount \(formatCurrency(amt))")
-                                    .font(.caption).foregroundStyle(.textSecondary)
+                        }
+                        if hasOptionalMonetaryFields {
+                            FlowLayout(spacing: 10, lineSpacing: 4, alignment: .leading) {
+                                if let amt = entry.amount {
+                                    Text("Amount \(formatCurrency(amt))")
+                                        .font(.caption).foregroundStyle(.textSecondary)
+                                }
+                                if let div = positiveDividend {
+                                    Text("+\(formatCurrency(div))")
+                                        .font(.caption).foregroundStyle(.mint)
+                                }
+                                if let interest = effectiveInterest {
+                                    Text("Int \(formatCurrency(interest))")
+                                        .font(.caption).foregroundStyle(interest < 0 ? .destructiveText : .mint)
+                                }
+                                if let exp = entry.expense {
+                                    Text("Exp \(formatCurrency(exp))")
+                                        .font(.caption).foregroundStyle(.destructiveText)
+                                }
+                                if let fee = effectiveFee {
+                                    Text("Fee \(formatCurrency(fee))")
+                                        .font(.caption).foregroundStyle(.destructiveText)
+                                }
                             }
-                            if let div = entry.dividend, div > 0 {
-                                Text("+\(formatCurrency(div))")
-                                    .font(.caption).foregroundStyle(.mint)
-                            }
-                            if let ci = entry.cashInterest {
-                                Text("Int \(formatCurrency(ci))")
-                                    .font(.caption).foregroundStyle(ci < 0 ? .destructiveText : .mint)
-                            }
-                            if let exp = entry.expense {
-                                Text("Exp \(formatCurrency(exp))")
-                                    .font(.caption).foregroundStyle(.destructiveText)
-                            }
-                            if let fee = entry.fee {
-                                Text("Fee \(formatCurrency(fee))")
-                                    .font(.caption).foregroundStyle(.destructiveText)
-                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         if let notes = entry.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
                             Text(notes)
