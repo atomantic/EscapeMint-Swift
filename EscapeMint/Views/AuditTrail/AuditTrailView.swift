@@ -644,50 +644,8 @@ struct AuditTrailView: View {
         referenceDate: Date = Date(),
         calendar: Calendar = .current
     ) -> Date {
-        var earliestCanonical: String?
-        var earliestNonCanonical: Date?
-
-        for entry in entries {
-            if parseISODateComponents(entry.date) != nil {
-                if let current = earliestCanonical {
-                    if entry.date < current {
-                        earliestCanonical = entry.date
-                    }
-                } else {
-                    earliestCanonical = entry.date
-                }
-            } else {
-                let parsed = parseISODate(entry.date, fallback: .distantFuture)
-                if parsed != .distantFuture {
-                    if let current = earliestNonCanonical {
-                        if parsed < current {
-                            earliestNonCanonical = parsed
-                        }
-                    } else {
-                        earliestNonCanonical = parsed
-                    }
-                }
-            }
-        }
-
-        let earliest: Date?
-        if let earliestCanonical {
-            let canonicalDate = parseISODate(earliestCanonical, fallback: .distantFuture)
-            if canonicalDate != .distantFuture {
-                if let earliestNonCanonical {
-                    earliest = min(canonicalDate, earliestNonCanonical)
-                } else {
-                    earliest = canonicalDate
-                }
-            } else {
-                earliest = earliestNonCanonical
-            }
-        } else {
-            earliest = earliestNonCanonical
-        }
-
-        return defaultFromDate(
-            earliestEntryDate: earliest,
+        defaultFromDate(
+            earliestEntryDate: earliestISODate(in: entries.lazy.map(\.date)),
             dateTo: dateTo,
             referenceDate: referenceDate,
             calendar: calendar
