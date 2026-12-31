@@ -127,8 +127,12 @@ struct IntroGuideView: View {
     private var progressButtons: some View {
         HStack(spacing: 4) {
             ForEach(1...totalSteps, id: \.self) { step in
-                let state = IntroStepState.state(for: step, currentStep: currentStep)
-                Button {
+                StepProgressButton(
+                    step: step,
+                    totalSteps: totalSteps,
+                    currentStep: currentStep,
+                    fixedTargetSize: 44
+                ) {
                     if reduceMotion {
                         currentStep = step
                     } else {
@@ -136,19 +140,8 @@ struct IntroGuideView: View {
                             currentStep = step
                         }
                     }
-                } label: {
-                    StepProgressIndicator(state: state)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.accessiblePlain(enforceMinTarget: false))
-                .accessibilityLabel("Step \(step) of \(totalSteps)")
-                .accessibilityValue(state.accessibilityValue)
-                .accessibilityAddTraits(state == .current ? .isSelected : [])
                 .id(step)
-                #if os(macOS)
-                .focusable()
-                #endif
             }
         }
     }
@@ -297,6 +290,7 @@ struct IntroGuideView: View {
                         .minAccessibleTarget()
                 }
                 .buttonStyle(.accessiblePlain(enforceMinTarget: false))
+                .keyboardShortcut(.cancelAction)
                 .padding(.trailing, 12)
 
                 // Next / Launch

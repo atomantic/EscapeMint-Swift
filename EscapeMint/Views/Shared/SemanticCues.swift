@@ -357,3 +357,37 @@ struct StepProgressIndicator: View {
         }
     }
 }
+
+/// Shared interactive step button wrapping `StepProgressIndicator` in a native
+/// `Button` styled with `.accessiblePlain(...)`. Relies on native button focus,
+/// Space/Return activation, and the 2pt `AccessiblePlainButtonStyle` focus ring
+/// without bare `.focusable()` (WCAG 2.2 SC 2.1.1 G202, SC 2.4.3 G59/F44,
+/// SC 2.4.7 G149/G195).
+struct StepProgressButton: View {
+    let step: Int
+    let totalSteps: Int
+    let currentStep: Int
+    var currentWidth: CGFloat = 20
+    var fixedTargetSize: CGFloat? = nil
+    let action: () -> Void
+
+    var state: IntroStepState {
+        IntroStepState.state(for: step, currentStep: currentStep)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            if let fixedTargetSize {
+                StepProgressIndicator(state: state, currentWidth: currentWidth)
+                    .frame(width: fixedTargetSize, height: fixedTargetSize)
+                    .contentShape(Rectangle())
+            } else {
+                StepProgressIndicator(state: state, currentWidth: currentWidth)
+            }
+        }
+        .buttonStyle(.accessiblePlain(enforceMinTarget: fixedTargetSize == nil))
+        .accessibilityLabel("Step \(step) of \(totalSteps)")
+        .accessibilityValue(state.accessibilityValue)
+        .accessibilityAddTraits(state == .current ? .isSelected : [])
+    }
+}

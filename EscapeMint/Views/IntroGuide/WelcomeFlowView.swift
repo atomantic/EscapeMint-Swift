@@ -125,20 +125,15 @@ struct WelcomeFlowView: View {
     private var stepIndicator: some View {
         HStack(spacing: 8) {
             ForEach(WelcomeStep.allCases) { step in
-                let state = IntroStepState.state(for: step.rawValue, currentStep: currentStep.rawValue)
-                Button {
+                StepProgressButton(
+                    step: step.rawValue,
+                    totalSteps: totalSteps,
+                    currentStep: currentStep.rawValue,
+                    currentWidth: 28
+                ) {
                     setStep(step)
-                } label: {
-                    StepProgressIndicator(state: state, currentWidth: 28)
                 }
-                .buttonStyle(.accessiblePlain)
                 .disabled(isLoadingSampleData)
-                .accessibilityLabel("Step \(step.rawValue) of \(totalSteps)")
-                .accessibilityValue(state.accessibilityValue)
-                .accessibilityAddTraits(state == .current ? .isSelected : [])
-                #if os(macOS)
-                .focusable()
-                #endif
             }
         }
         .frame(maxWidth: .infinity)
@@ -428,6 +423,7 @@ struct WelcomeFlowView: View {
                             .foregroundStyle(.textMuted)
                     }
                     .buttonStyle(.accessiblePlain)
+                    .keyboardShortcut(.cancelAction)
                     .disabled(isLoadingSampleData)
                     .padding(.trailing, 12)
 
@@ -447,6 +443,7 @@ struct WelcomeFlowView: View {
                             .font(.callout).fontWeight(.medium)
                     }
                     .prominentMintButton()
+                    .keyboardShortcut(.cancelAction)
                     .disabled(isLoadingSampleData)
                 }
             }
