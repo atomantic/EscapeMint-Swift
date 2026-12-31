@@ -1,6 +1,11 @@
 import XCTest
 import SwiftUI
 import Accessibility
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 @testable import EscapeMint
 
 /// Unit and regression tests for chart hover isolation, local BacktestConfigPanel drafts,
@@ -983,6 +988,252 @@ final class ChartOptimizationTests: XCTestCase {
         XCTAssertEqual(DashboardPerformanceMetric.gain.liquidValue(p1[0]), p1[0].liquid, accuracy: 1e-12)
     }
 
+    // MARK: - Generic CardGrid & Equatable Dashboard Charts
+
+    @MainActor
+    func testCardGridIsGenericWithNoAnyViewOrStoredClosures() {
+        let contentGrid = CardGrid(minimumWidth: 290, spacing: 10, maxColumns: 4) {
+            Text("First")
+            Text("Second")
+        }
+        assertNoStoredClosuresOrAnyView(in: contentGrid, viewName: "CardGrid<Content>")
+
+        let emptyGrid = CardGrid(minimumWidth: 290, spacing: 10, maxColumns: 4)
+        assertNoStoredClosuresOrAnyView(in: emptyGrid, viewName: "CardGrid<EmptyView>")
+        XCTAssertEqual(emptyGrid.columnCapacity(width: 1238), 4)
+        XCTAssertEqual(emptyGrid.rowCounts(for: 7, width: 1238), [4, 3])
+        XCTAssertEqual(CardGrid.balancedColumns(count: 4, capacity: 3), 2)
+    }
+
+    @MainActor
+    func testAllDashboardTimeSeriesChartsAreEquatableWithNoStoredClosures() {
+        let p1 = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 1_000, marginBorrowed: 200),
+            makePortfolioPoint(date: "2025-01-02", marginAccess: 1_200, marginBorrowed: 250),
+        ]
+        let p1ModifiedSameCount = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 1_500, marginBorrowed: 300),
+            makePortfolioPoint(date: "2025-01-03", marginAccess: 1_800, marginBorrowed: 350),
+        ]
+        let pShorter = [
+            makePortfolioPoint(date: "2025-01-01", marginAccess: 1_000, marginBorrowed: 200),
+        ]
+
+        func verifyTimeSeriesChart<ChartView: View & Equatable>(
+            name: String,
+            make: @MainActor ([PortfolioTimeSeriesPoint], String?) -> ChartView
+        ) {
+            let v1a = make(p1, "dash:1:all")
+            let v1b = make(p1ModifiedSameCount, "dash:1:all")
+            let v2 = make(p1, "dash:2:all")
+            let v1Shorter = make(pShorter, "dash:1:all")
+            let unversionedA = make(p1, nil)
+            let unversionedACopy = make(p1, nil)
+            let unversionedB = make(p1ModifiedSameCount, nil)
+
+            assertNoStoredClosuresOrAnyView(in: v1a, viewName: name)
+
+            // Version-keyed O(1) comparison: equal when version and count match.
+            XCTAssertEqual(v1a, v1b, "\(name): same dataVersion and point count should compare equal")
+            XCTAssertNotEqual(v1a, v2, "\(name): different dataVersion should compare not equal")
+            XCTAssertNotEqual(v1a, v1Shorter, "\(name): different point count should compare not equal")
+            XCTAssertNotEqual(v1a, unversionedA, "\(name): versioned vs unversioned should compare not equal")
+
+            // Unversioned fallback compares underlying points.
+            XCTAssertEqual(unversionedA, unversionedACopy, "\(name): identical unversioned points should compare equal")
+            XCTAssertNotEqual(unversionedA, unversionedB, "\(name): differing unversioned points should compare not equal")
+        }
+
+        verifyTimeSeriesChart(name: "DashboardAPYChart") { DashboardAPYChart(points: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardGainChart") { DashboardGainChart(points: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardValueChart") { DashboardValueChart(points: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardFundSizeChart") { DashboardFundSizeChart(points: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardLiquidValueChart") { DashboardLiquidValueChart(points: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardMarginChart") { DashboardMarginChart(marginData: $0, dataVersion: $1) }
+        verifyTimeSeriesChart(name: "DashboardCashVsAssetChart") { DashboardCashVsAssetChart(points: $0, dataVersion: $1) }
+    }
+
+    @MainActor
+    func testAllDashboardAllocationChartsAreEquatableWithNoStoredClosures() {
+        let baseSummaries = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 6_000, category: .sov, marginAvailable: 1_000, marginBorrowed: 200),
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 4_000, category: .volatility),
+        ]
+        let modifiedValueSummaries = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 7_500, category: .sov, marginAvailable: 1_000, marginBorrowed: 200),
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 4_000, category: .volatility),
+        ]
+        let modifiedMarginSummaries = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 6_000, category: .sov, marginAvailable: 2_000, marginBorrowed: 500),
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 4_000, category: .volatility),
+        ]
+        let singleSummary = [baseSummaries[0]]
+
+        // FundAllocationChart
+        let fundV1a = FundAllocationChart(summaries: baseSummaries, dataVersion: "dash:1:all")
+        let fundV1b = FundAllocationChart(summaries: modifiedValueSummaries, dataVersion: "dash:1:all")
+        let fundV2 = FundAllocationChart(summaries: baseSummaries, dataVersion: "dash:2:all")
+        let fundV1Short = FundAllocationChart(summaries: singleSummary, dataVersion: "dash:1:all")
+        let fundUnvA = FundAllocationChart(summaries: baseSummaries)
+        let fundUnvACopy = FundAllocationChart(summaries: baseSummaries)
+        let fundUnvB = FundAllocationChart(summaries: modifiedValueSummaries)
+
+        assertNoStoredClosuresOrAnyView(in: fundV1a, viewName: "FundAllocationChart")
+        XCTAssertEqual(fundV1a, fundV1b)
+        XCTAssertNotEqual(fundV1a, fundV2)
+        XCTAssertNotEqual(fundV1a, fundV1Short)
+        XCTAssertNotEqual(fundV1a, fundUnvA)
+        XCTAssertEqual(fundUnvA, fundUnvACopy)
+        XCTAssertNotEqual(fundUnvA, fundUnvB)
+
+        // PlatformAllocationChart
+        let platV1a = PlatformAllocationChart(summaries: baseSummaries, dataVersion: "dash:1:all")
+        let platV1b = PlatformAllocationChart(summaries: modifiedValueSummaries, dataVersion: "dash:1:all")
+        let platV2 = PlatformAllocationChart(summaries: baseSummaries, dataVersion: "dash:2:all")
+        let platV1Short = PlatformAllocationChart(summaries: singleSummary, dataVersion: "dash:1:all")
+        let platUnvA = PlatformAllocationChart(summaries: baseSummaries)
+        let platUnvACopy = PlatformAllocationChart(summaries: baseSummaries)
+        let platUnvB = PlatformAllocationChart(summaries: modifiedValueSummaries)
+
+        assertNoStoredClosuresOrAnyView(in: platV1a, viewName: "PlatformAllocationChart")
+        XCTAssertEqual(platV1a, platV1b)
+        XCTAssertNotEqual(platV1a, platV2)
+        XCTAssertNotEqual(platV1a, platV1Short)
+        XCTAssertNotEqual(platV1a, platUnvA)
+        XCTAssertEqual(platUnvA, platUnvACopy)
+        XCTAssertNotEqual(platUnvA, platUnvB)
+
+        // Deterministic tie-breaking for equal-value platforms in unversioned fallback.
+        let tiedA = [
+            makeAllocationSummary(platform: "alpha", ticker: "AAA", value: 5_000, category: .sov),
+            makeAllocationSummary(platform: "beta", ticker: "BBB", value: 5_000, category: .sov),
+        ]
+        let tiedReversed = [tiedA[1], tiedA[0]]
+        XCTAssertEqual(
+            PlatformAllocationChart(summaries: tiedA),
+            PlatformAllocationChart(summaries: tiedReversed),
+            "PlatformAllocationChart fallback equality must be deterministic for equal-value platforms"
+        )
+
+        // PortfolioAllocationChart
+        let portV1a = PortfolioAllocationChart(summaries: baseSummaries, dataVersion: "dash:1:all")
+        let portV1b = PortfolioAllocationChart(summaries: modifiedValueSummaries, dataVersion: "dash:1:all")
+        let portV2 = PortfolioAllocationChart(summaries: baseSummaries, dataVersion: "dash:2:all")
+        let portV1Short = PortfolioAllocationChart(summaries: singleSummary, dataVersion: "dash:1:all")
+        let portUnvA = PortfolioAllocationChart(summaries: baseSummaries)
+        let portUnvACopy = PortfolioAllocationChart(summaries: baseSummaries)
+        let portUnvB = PortfolioAllocationChart(summaries: modifiedValueSummaries)
+        let portUnvMargin = PortfolioAllocationChart(summaries: modifiedMarginSummaries)
+
+        assertNoStoredClosuresOrAnyView(in: portV1a, viewName: "PortfolioAllocationChart")
+        XCTAssertEqual(portV1a, portV1b)
+        XCTAssertNotEqual(portV1a, portV2)
+        XCTAssertNotEqual(portV1a, portV1Short)
+        XCTAssertNotEqual(portV1a, portUnvA)
+        XCTAssertEqual(portUnvA, portUnvACopy)
+        XCTAssertNotEqual(portUnvA, portUnvB)
+        XCTAssertNotEqual(
+            portUnvA,
+            portUnvMargin,
+            "PortfolioAllocationChart fallback equality must detect margin capacity changes"
+        )
+    }
+
+    @MainActor
+    func testCardGridSkipsEquatableChartBodyAndSliceComputationOnUnrelatedStateToggle() {
+        let model = CardGridRenderHarnessModel()
+        model.summaries = [
+            makeAllocationSummary(platform: "coinbase", ticker: "BTC", value: 6_000, category: .sov),
+            makeAllocationSummary(platform: "robinhood", ticker: "VOO", value: 4_000, category: .volatility),
+        ]
+        let counter = RenderProbeCounter()
+        let rootView = CardGridRenderHarnessView(model: model, counter: counter)
+
+        #if os(iOS)
+        guard let windowScene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else {
+            XCTFail("Expected an active UIWindowScene in iOS Simulator")
+            return
+        }
+        let host = UIHostingController(rootView: rootView)
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        let pumpLayout = {
+            host.view.layoutIfNeeded()
+            for _ in 0..<3 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.view.layoutIfNeeded()
+            }
+        }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        #elseif os(macOS)
+        let host = NSHostingView(rootView: rootView)
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 320)
+        let window = NSWindow(
+            contentRect: host.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        let pumpLayout = {
+            host.layoutSubtreeIfNeeded()
+            for _ in 0..<3 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.layoutSubtreeIfNeeded()
+            }
+        }
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        #endif
+
+        pumpLayout()
+        let baselineParentCount = counter.parentBodyCount
+        let baselineBodyCount = counter.chartBodyCount
+        let baselineSliceCount = counter.sliceComputationCount
+        XCTAssertGreaterThan(baselineParentCount, 0, "Expected initial render to evaluate parent body")
+        XCTAssertGreaterThan(baselineBodyCount, 0, "Expected initial render to evaluate child chart body")
+        XCTAssertGreaterThan(baselineSliceCount, 0, "Expected initial render to compute allocation slices")
+
+        // Toggling unrelated parent state while dataVersion is unchanged must not re-evaluate child chart body.
+        for _ in 0..<3 {
+            model.unrelatedToggle.toggle()
+            pumpLayout()
+        }
+        XCTAssertGreaterThan(
+            counter.parentBodyCount,
+            baselineParentCount,
+            "Unrelated parent toggles must re-evaluate the parent view body"
+        )
+        XCTAssertEqual(
+            counter.chartBodyCount,
+            baselineBodyCount,
+            "Unrelated parent toggles must trigger zero Equatable chart body evaluations through CardGrid"
+        )
+        XCTAssertEqual(
+            counter.sliceComputationCount,
+            baselineSliceCount,
+            "Unrelated parent toggles must trigger zero allocation makeSlices calls when dataVersion is unchanged"
+        )
+
+        // Changing dataVersion must invalidate the chart and re-evaluate its body.
+        model.dataVersion = "dash:2:all"
+        pumpLayout()
+        XCTAssertGreaterThan(
+            counter.chartBodyCount,
+            baselineBodyCount,
+            "Changing dataVersion must trigger child chart body evaluation"
+        )
+    }
+
     func testAlignedFundValuesResolutionFallbackAndDescriptorParity() throws {
         let tickers = ["VOO", "TQQQ", "CASH"]
         let perFund1: [String: Double] = ["VOO": 5_000, "CASH": 1_200]
@@ -1477,6 +1728,54 @@ final class ChartOptimizationTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private func assertNoStoredClosuresOrAnyView(
+        in value: Any,
+        viewName: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        for child in Mirror(reflecting: value).children {
+            let typeName = String(describing: type(of: child.value))
+            XCTAssertFalse(
+                typeName.contains("->"),
+                "\(viewName) must not store closure properties; found \(child.label ?? "unknown"): \(typeName)",
+                file: file,
+                line: line
+            )
+            XCTAssertFalse(
+                typeName.contains("AnyView"),
+                "\(viewName) must not store AnyView properties; found \(child.label ?? "unknown"): \(typeName)",
+                file: file,
+                line: line
+            )
+        }
+    }
+
+    private func makeAllocationSummary(
+        platform: String,
+        ticker: String,
+        value: Double,
+        category: FundCategory,
+        marginAvailable: Double? = nil,
+        marginBorrowed: Double? = nil
+    ) -> FundSummary {
+        let entry = FundEntry(
+            date: "2026-01-01",
+            value: value,
+            action: .HOLD,
+            fund_size: value,
+            margin_available: marginAvailable,
+            margin_borrowed: marginBorrowed
+        )
+        let fund = FundData(
+            platform: platform,
+            ticker: ticker,
+            config: FundConfig(fund_type: .stock, status: .active, category: category),
+            entries: [entry]
+        )
+        return FundSummary(fund, asOfDate: "2026-01-15")
+    }
+
     private func assertNoHoverState(in view: Any, viewName: String, file: StaticString = #filePath, line: UInt = #line) {
         let hoverChildren = Mirror(reflecting: view).children
             .compactMap(\.label)
@@ -1555,5 +1854,59 @@ final class ChartOptimizationTests: XCTestCase {
             cumulativeFundTops: cumulativeFundTops,
             cumulativeFundTopsTickers: cumulativeFundTopsTickers
         )
+    }
+}
+
+@MainActor @Observable
+private final class CardGridRenderHarnessModel {
+    var unrelatedToggle = false
+    var dataVersion = "dash:1:all"
+    var summaries: [FundSummary] = []
+}
+
+@MainActor
+private final class RenderProbeCounter {
+    var parentBodyCount = 0
+    var chartBodyCount = 0
+    var sliceComputationCount = 0
+}
+
+private struct TrackedAllocationChartProbe: View, Equatable {
+    let summaries: [FundSummary]
+    let dataVersion: String?
+    let counter: RenderProbeCounter
+
+    nonisolated static func == (lhs: TrackedAllocationChartProbe, rhs: TrackedAllocationChartProbe) -> Bool {
+        guard lhs.dataVersion == rhs.dataVersion else { return false }
+        if lhs.dataVersion != nil {
+            return lhs.summaries.count == rhs.summaries.count
+        }
+        return FundAllocationChart.makeSlices(from: lhs.summaries) == FundAllocationChart.makeSlices(from: rhs.summaries)
+    }
+
+    var body: some View {
+        counter.chartBodyCount += 1
+        counter.sliceComputationCount += 1
+        let slices = FundAllocationChart.makeSlices(from: summaries)
+        return Text("Slices: \(slices.count)")
+    }
+}
+
+private struct CardGridRenderHarnessView: View {
+    let model: CardGridRenderHarnessModel
+    let counter: RenderProbeCounter
+
+    var body: some View {
+        counter.parentBodyCount += 1
+        return VStack {
+            Text(model.unrelatedToggle ? "On" : "Off")
+            CardGrid(minimumWidth: 260, spacing: 10) {
+                TrackedAllocationChartProbe(
+                    summaries: model.summaries,
+                    dataVersion: model.dataVersion,
+                    counter: counter
+                )
+            }
+        }
     }
 }

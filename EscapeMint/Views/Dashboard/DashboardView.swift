@@ -752,9 +752,9 @@ struct DashboardView: View, SizeClassAware {
                 // iPad: pie charts in a row (only when there are active funds)
                 if hasActive {
                     HStack(alignment: .top, spacing: 8) {
-                        FundAllocationChart(summaries: activeSummaries)
-                        PortfolioAllocationChart(summaries: activeSummaries)
-                        PlatformAllocationChart(summaries: activeSummaries)
+                        FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                        PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                        PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
                     }
                 }
                 // iPad: time series in 2-column grid
@@ -764,9 +764,9 @@ struct DashboardView: View, SizeClassAware {
             } else {
                 // iPhone: single column
                 if hasActive {
-                    FundAllocationChart(summaries: activeSummaries)
-                    PortfolioAllocationChart(summaries: activeSummaries)
-                    PlatformAllocationChart(summaries: activeSummaries)
+                    FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                    PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                    PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
                 }
                 timeSeriesCharts(points: points, marginPoints: marginPoints, dataVersion: dataVersion)
             }
@@ -915,9 +915,9 @@ struct DashboardView: View, SizeClassAware {
             .sectionHeading()
         if !activeSummaries.isEmpty {
             CardGrid(minimumWidth: 260, spacing: 10) {
-                FundAllocationChart(summaries: activeSummaries)
-                PortfolioAllocationChart(summaries: activeSummaries)
-                PlatformAllocationChart(summaries: activeSummaries)
+                FundAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                PortfolioAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
+                PlatformAllocationChart(summaries: activeSummaries, dataVersion: dataVersion)
             }
         }
 
