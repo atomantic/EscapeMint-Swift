@@ -140,6 +140,83 @@ final class ReversedFundEntriesTests: XCTestCase {
         XCTAssertEqual(decoded.id, base.id)
     }
 
+    func testFundEntryIdPreservesSignedZeroDistinctFromPositiveZeroAndNil() {
+        let posValue = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negValue = FundEntry(date: "2025-05-01", value: -0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negCash = FundEntry(date: "2025-05-01", value: 0.0, cash: -0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negAmount = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: -0.0, shares: 0.0)
+        let negShares = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: -0.0)
+        let nilOptionals = FundEntry(date: "2025-05-01", value: 0.0, cash: nil, action: .HOLD, amount: nil, shares: nil)
+
+        // nil optional numerics coalesce to +0.0, matching explicit +0.0 but staying distinct from -0.0.
+        XCTAssertEqual(nilOptionals.id, posValue.id)
+        for negEntry in [negValue, negCash, negAmount, negShares] {
+            XCTAssertNotEqual(posValue.id, negEntry.id)
+            XCTAssertNotEqual(nilOptionals.id, negEntry.id)
+        }
+
+        let distinctRows = [posValue, negValue, negCash, negAmount, negShares]
+        let reversedIds = ReversedFundEntries(distinctRows).map(\.id)
+        XCTAssertEqual(Set(reversedIds).count, distinctRows.count)
+        XCTAssertEqual(posValue.id.description, "2025-05-01|0.0|HOLD|0.0|0.0|0.0")
+        XCTAssertEqual(negValue.id.description, "2025-05-01|-0.0|HOLD|0.0|0.0|0.0")
+        XCTAssertEqual(negAmount.id.description, "2025-05-01|0.0|HOLD|-0.0|0.0|0.0")
+        XCTAssertEqual(negShares.id.description, "2025-05-01|0.0|HOLD|0.0|-0.0|0.0")
+        XCTAssertEqual(negCash.id.description, "2025-05-01|0.0|HOLD|0.0|0.0|-0.0")
+    }
+
+    func testFundEntryIdNormalizesNaNForReflexiveEqualityAndHashing() {
+        let nanEntries: [FundEntry] = [
+            FundEntry(date: "2025-05-02", value: .nan, cash: 100, action: .BUY, amount: 50, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: .nan, action: .BUY, amount: 50, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: 100, action: .BUY, amount: .nan, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: 100, action: .BUY, amount: 50, shares: .nan)
+        ]
+
+        for entry in nanEntries {
+            XCTAssertEqual(entry.id, entry.id)
+            XCTAssertEqual(entry.id.hashValue, entry.id.hashValue)
+            XCTAssertEqual(Set([entry.id, entry.id]).count, 1)
+            XCTAssertTrue(Set([entry.id]).contains(entry.id))
+        }
+        XCTAssertEqual(Set(nanEntries.map(\.id)).count, nanEntries.count)
+
+        // Different NaN bit patterns (quiet, negative, signaling, payload) normalize to one canonical ID.
+        let quietNaN = FundEntry(date: "2025-05-03", value: 100, cash: .nan, action: .HOLD, amount: .nan, shares: .nan)
+        let negativeNaN = FundEntry(date: "2025-05-03", value: 100, cash: -.nan, action: .HOLD, amount: -.nan, shares: -.nan)
+        let signalingNaN = FundEntry(
+            date: "2025-05-03",
+            value: 100,
+            cash: .signalingNaN,
+            action: .HOLD,
+            amount: .signalingNaN,
+            shares: .signalingNaN
+        )
+        let payloadNaN = FundEntry(
+            date: "2025-05-03",
+            value: 100,
+            cash: Double(nan: 42, signaling: false),
+            action: .HOLD,
+            amount: Double(nan: 7, signaling: false),
+            shares: Double(nan: 99, signaling: false)
+        )
+
+        let variants = [quietNaN, negativeNaN, signalingNaN, payloadNaN]
+        for variant in variants {
+            XCTAssertEqual(variant.id, quietNaN.id)
+            XCTAssertEqual(variant.id.hashValue, quietNaN.id.hashValue)
+            XCTAssertEqual(variant.id.description, "2025-05-03|100.0|HOLD|nan|nan|nan")
+        }
+        XCTAssertEqual(Set(variants.map(\.id)).count, 1)
+
+        // Positive and negative infinity remain distinct and reflexive.
+        let posInf = FundEntry(date: "2025-05-04", value: .infinity)
+        let negInf = FundEntry(date: "2025-05-04", value: -.infinity)
+        XCTAssertEqual(posInf.id, posInf.id)
+        XCTAssertEqual(negInf.id, negInf.id)
+        XCTAssertNotEqual(posInf.id, negInf.id)
+    }
+
     func testBuildAuditEntriesAssignsUniqueIndexIdsForIdenticalSameDayDeposits() {
         let deposit = FundEntry(
             date: "2025-04-10",

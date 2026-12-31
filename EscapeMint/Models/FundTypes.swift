@@ -170,16 +170,45 @@ struct ChartBounds: Codable, Equatable {
 struct FundEntry: Identifiable, Codable, Equatable {
     /// Zero-allocation value-type identity derived from the entry's content so ForEach
     /// can diff stable rows across reloads without formatting Doubles into heap Strings.
+    ///
+    /// Numeric fields are stored as canonical IEEE 754 bit patterns so identity preserves
+    /// signed zero (`+0.0` vs `-0.0`, matching persisted TSV serialization and prior string IDs)
+    /// and normalizes all `NaN` bit patterns to a single canonical `NaN` so `Equatable` and
+    /// `Hashable` remain reflexive (`id == id`) even when optional numerics hold imported `NaN`.
     struct ID: Hashable, Sendable, CustomStringConvertible { // swiftlint:disable:this type_name
-        let date: String
-        let value: Double
-        let action: FundAction?
-        let amount: Double
-        let shares: Double
-        let cash: Double
+        private let date: String
+        private let valueBits: UInt64
+        private let action: FundAction?
+        private let amountBits: UInt64
+        private let sharesBits: UInt64
+        private let cashBits: UInt64
+
+        init(
+            date: String,
+            value: Double,
+            action: FundAction?,
+            amount: Double,
+            shares: Double,
+            cash: Double
+        ) {
+            self.date = date
+            self.valueBits = Self.canonicalBits(value)
+            self.action = action
+            self.amountBits = Self.canonicalBits(amount)
+            self.sharesBits = Self.canonicalBits(shares)
+            self.cashBits = Self.canonicalBits(cash)
+        }
+
+        private static func canonicalBits(_ value: Double) -> UInt64 {
+            value.isNaN ? Double.nan.bitPattern : value.bitPattern
+        }
 
         var description: String {
             let a = action?.rawValue ?? ""
+            let value = Double(bitPattern: valueBits)
+            let amount = Double(bitPattern: amountBits)
+            let shares = Double(bitPattern: sharesBits)
+            let cash = Double(bitPattern: cashBits)
             return "\(date)|\(value)|\(a)|\(amount)|\(shares)|\(cash)"
         }
     }
