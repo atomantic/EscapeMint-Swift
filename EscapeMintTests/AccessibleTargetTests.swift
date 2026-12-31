@@ -309,6 +309,61 @@ final class AccessibleTargetTests: XCTestCase {
         )
     }
 
+    func testNoBareFocusableModifierOnButtonsInAppViews() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let bareLines = Self.bareFocusableButtonLines(in: file.source)
+            if !bareLines.isEmpty {
+                let lineList = bareLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): found bare .focusable() on Button control without paired " +
+                    ".focused(...) and .onKeyPress(...) handlers at lines [\(lineList)]."
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Bare .focusable() on Button controls hides AccessiblePlainButtonStyle focus rings and creates duplicate tab stops:\n" +
+            violations.joined(separator: "\n")
+        )
+    }
+
+    func testOnboardingAndGuideSheetsDeclareCancelActionShortcut() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let sheetExpectations: [(path: String, minCancelShortcuts: Int)] = [
+            ("EscapeMint/Views/IntroGuide/WelcomeFlowView.swift", 2), // Skip and Done
+            ("EscapeMint/Views/IntroGuide/IntroGuideView.swift", 1),  // Close
+        ]
+
+        for expectation in sheetExpectations {
+            let fileURL = repoRoot.appending(path: expectation.path, directoryHint: .notDirectory)
+            let source = try String(contentsOf: fileURL, encoding: .utf8)
+            let codeLines = source.components(separatedBy: .newlines).map(Self.stripLineComment)
+            let cancelShortcutCount = codeLines.filter { $0.contains(".keyboardShortcut(.cancelAction)") }.count
+
+            XCTAssertGreaterThanOrEqual(
+                cancelShortcutCount,
+                expectation.minCancelShortcuts,
+                "\(expectation.path) must declare at least \(expectation.minCancelShortcuts) .keyboardShortcut(.cancelAction) dismiss binding(s)"
+            )
+            XCTAssertTrue(
+                codeLines.contains { $0.contains("StepProgressButton(") },
+                "\(expectation.path) must reuse StepProgressButton for step indicators"
+            )
+            XCTAssertFalse(
+                codeLines.contains { $0.contains(".focusable(") },
+                "\(expectation.path) must not attach .focusable(...) to step buttons"
+            )
+        }
+    }
+
     func testPlainButtonAuditFlagsUnguardedPlainButton() {
         let snippet = """
         Button { first() } label: {
@@ -467,6 +522,82 @@ final class AccessibleTargetTests: XCTestCase {
         """
 
         XCTAssertEqual(Self.nestedSectionHeadingLines(in: snippet), [7, 24])
+    }
+
+    func testBareFocusableButtonAuditFlagsBareAndPartialButtonFocusable() {
+        let snippet = """
+        Button {
+            select(step)
+        } label: {
+            StepProgressIndicator(state: state)
+        }
+        .buttonStyle(.accessiblePlain)
+        #if os(macOS)
+        .focusable()
+        #endif
+
+        Button("Jump") { jump() }.focusable()
+
+        Button {
+            open()
+        } label: {
+            Text("Open")
+        }
+        .buttonStyle(.accessiblePlain)
+        .focusable()
+        .focused($isFocused)
+
+        Button {
+            trigger()
+        } label: {
+            Text("Trigger")
+        }
+        .focusable()
+        .onKeyPress(.space) { .handled }
+        """
+
+        XCTAssertEqual(Self.bareFocusableButtonLines(in: snippet), [8, 11, 19, 27])
+    }
+
+    func testBareFocusableButtonAuditPermitsPairedSurfacesAndFocusableFalse() {
+        let snippet = """
+        Button {
+            clear()
+        } label: {
+            Text("Clear")
+        }
+        .buttonStyle(.accessiblePlain)
+        .focusable(false)
+
+        Button(action: activate, label: label)
+            .buttonStyle(.accessiblePlain(enforceMinTarget: false, isExternallyFocused: focus == name))
+            .focusable()
+            .focused(focus, equals: name)
+            .onKeyPress(keys: [.space, .return], phases: [.down, .repeat, .up]) { _ in
+                .handled
+            }
+
+        interactivePlot(content)
+            .focusable()
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isFocused ? Color.mint : Color.clear, lineWidth: 2)
+            }
+            .onKeyPress(phases: [.down, .repeat]) { press in
+                handleKeyPress(press)
+            }
+
+        GeometryReader { _ in
+            EmptyView()
+        }
+        .focusable()
+        .focused($isFocused)
+        .onKeyPress(keys: [.leftArrow, .rightArrow]) { _ in .handled }
+        """
+
+        XCTAssertTrue(Self.bareFocusableButtonLines(in: snippet).isEmpty)
     }
 
     func testDynamicTypeReflowGuardedViewsAvoidFixedLineLimitsAndNarrowGrids() throws {
@@ -834,6 +965,184 @@ final class AccessibleTargetTests: XCTestCase {
         }
 
         return directViolations.sorted()
+    }
+
+    /// Heuristic line-based source scan (not a Swift syntax parser) returning
+    /// 1-based line numbers of `.focusable(...)` modifiers (excluding
+    /// `.focusable(false)`) attached to `Button` controls whose contiguous
+    /// modifier chain lacks paired `.focused(...)` and `.onKeyPress(...)`
+    /// handlers.
+    static func bareFocusableButtonLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var violations: [Int] = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripLineComment(line)
+            guard code.contains(".focusable("), !code.contains(".focusable(false)") else { continue }
+
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+            var isButtonControl = isButtonRoot(trimmed) || code.contains(".buttonStyle(")
+            var hasFocused = code.contains(".focused(")
+            var hasOnKeyPress = code.contains(".onKeyPress(")
+
+            // Scan forward across the control's contiguous modifier chain.
+            var forwardCursor = index + 1
+            var forwardDepth = 0
+            while forwardCursor < lines.count {
+                let candidateCode = stripLineComment(lines[forwardCursor])
+                let candidateTrimmed = candidateCode.trimmingCharacters(in: .whitespaces)
+                if candidateTrimmed.isEmpty {
+                    if forwardDepth == 0 {
+                        break
+                    }
+                    forwardCursor += 1
+                    continue
+                }
+
+                if forwardDepth == 0 {
+                    if candidateTrimmed.hasPrefix(".") {
+                        if candidateTrimmed.contains(".buttonStyle(") {
+                            isButtonControl = true
+                        }
+                        if candidateTrimmed.contains(".focused(") {
+                            hasFocused = true
+                        }
+                        if candidateTrimmed.contains(".onKeyPress(") {
+                            hasOnKeyPress = true
+                        }
+                    } else if isConditionalDirective(candidateTrimmed) {
+                        forwardCursor += 1
+                        continue
+                    } else {
+                        break
+                    }
+                }
+
+                let stripped = stripStringLiterals(candidateCode)
+                for char in stripped {
+                    if char == "(" || char == "{" {
+                        forwardDepth += 1
+                    } else if char == ")" || char == "}" {
+                        forwardDepth = max(0, forwardDepth - 1)
+                    }
+                }
+                forwardCursor += 1
+            }
+
+            // Scan backward across the target control's contiguous modifier chain
+            // up to its control, declaration, or enclosing brace boundary.
+            if trimmed.hasPrefix(".") {
+                let preceding = inspectPrecedingFocusableChain(before: index, in: lines)
+                isButtonControl = isButtonControl || preceding.isButtonControl
+                hasFocused = hasFocused || preceding.hasFocused
+                hasOnKeyPress = hasOnKeyPress || preceding.hasOnKeyPress
+            }
+
+            if isButtonControl && !(hasFocused && hasOnKeyPress) {
+                violations.append(index + 1)
+            }
+        }
+
+        return violations
+    }
+
+    /// Walks backward from a leading-dot `.focusable(...)` line to its target
+    /// control root, staying bounded by the control, declaration, or enclosing
+    /// brace boundary so preceding sibling controls cannot leak into this chain.
+    private static func inspectPrecedingFocusableChain(
+        before index: Int,
+        in lines: [String]
+    ) -> (isButtonControl: Bool, hasFocused: Bool, hasOnKeyPress: Bool) {
+        var cursor = index - 1
+        var nestingDepth = 0
+        var isButtonControl = false
+        var hasFocused = false
+        var hasOnKeyPress = false
+
+        while cursor >= 0 {
+            let code = stripLineComment(lines[cursor])
+            let trimmed = code.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.isEmpty {
+                if nestingDepth == 0 {
+                    break
+                }
+                cursor -= 1
+                continue
+            }
+
+            if nestingDepth == 0 && isConditionalDirective(trimmed) {
+                cursor -= 1
+                continue
+            }
+
+            let stripped = stripStringLiterals(code)
+            var hitEnclosingBoundary = false
+            for char in stripped.reversed() {
+                switch char {
+                case "}", ")":
+                    nestingDepth += 1
+                case "{", "(":
+                    if nestingDepth == 0 {
+                        hitEnclosingBoundary = true
+                    } else {
+                        nestingDepth -= 1
+                    }
+                default:
+                    break
+                }
+                if hitEnclosingBoundary {
+                    break
+                }
+            }
+
+            if hitEnclosingBoundary {
+                break
+            }
+
+            if nestingDepth > 0 {
+                cursor -= 1
+                continue
+            }
+
+            if trimmed.hasPrefix(".") {
+                if trimmed.contains(".buttonStyle(") {
+                    isButtonControl = true
+                }
+                if trimmed.contains(".focused(") {
+                    hasFocused = true
+                }
+                if trimmed.contains(".onKeyPress(") {
+                    hasOnKeyPress = true
+                }
+                cursor -= 1
+                continue
+            }
+
+            // Reached the target view/control root expression; inspect it and stop.
+            if isButtonRoot(trimmed) || trimmed.contains(".buttonStyle(") {
+                isButtonControl = true
+            }
+            if trimmed.contains(".focused(") {
+                hasFocused = true
+            }
+            if trimmed.contains(".onKeyPress(") {
+                hasOnKeyPress = true
+            }
+            break
+        }
+
+        return (
+            isButtonControl: isButtonControl,
+            hasFocused: hasFocused,
+            hasOnKeyPress: hasOnKeyPress
+        )
+    }
+
+    private static func isButtonRoot(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("Button(")
+            || trimmed.hasPrefix("Button ")
+            || trimmed.hasPrefix("Button{")
     }
 
     /// Heuristic line-based source scan returning 1-based line numbers of literal
