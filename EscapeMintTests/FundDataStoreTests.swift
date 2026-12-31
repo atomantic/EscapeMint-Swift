@@ -859,6 +859,381 @@ final class FundDataStoreTests: XCTestCase {
         assertPortfolioParity(store.portfolio, expectedPortfolio)
     }
 
+    func testCachedLatestEntryParityAcrossPortfolioAggregateAndActionableFunds() {
+        let asOfDate = "2025-03-14" // Friday (valid stock trading day)
+        let sharedTradingConfig = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.15,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 200,
+            input_max_usd: 400,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: false,
+            accumulate: true
+        )
+        var marginTradingConfig = sharedTradingConfig
+        marginTradingConfig.margin_enabled = true
+
+        // Unsorted entries on a cash fund with a same-date tie (withdrawal to $0 followed by deposit to $4,200).
+        let cashWithTie = FundData(
+            platform: "p-tie",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05),
+            entries: [
+                FundEntry(date: "2025-03-10", value: 1000, cash: 1000),
+                FundEntry(date: "2025-01-05", value: 500, cash: 500),
+                FundEntry(date: "2025-03-14", value: 0, cash: 0, action: .WITHDRAW, amount: 1000),
+                FundEntry(date: "2025-03-14", value: 4200, cash: 4200, action: .DEPOSIT, amount: 4200),
+                FundEntry(date: "2025-02-01", value: 800, cash: 800),
+            ]
+        )
+        let tradingOnTie = FundData(
+            platform: "p-tie",
+            ticker: "vti",
+            config: sharedTradingConfig,
+            entries: [
+                FundEntry(date: "2025-02-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+                FundEntry(date: "2025-02-15", value: 1100, cash: 0, action: .HOLD, shares: 10),
+            ]
+        )
+
+        // Zero-balance cash fund paired with a margin-enabled due fund (margin suppresses alert).
+        let cashZeroMargin = FundData(
+            platform: "p-margin",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05),
+            entries: [
+                FundEntry(date: "2025-02-01", value: 0, cash: 0),
+            ]
+        )
+        let tradingMargin = FundData(
+            platform: "p-margin",
+            ticker: "qqq",
+            config: marginTradingConfig,
+            entries: [
+                FundEntry(date: "2025-02-20", value: 1500, cash: 0, action: .HOLD, shares: 10, margin_available: 0),
+                FundEntry(date: "2025-02-20", value: 1500, cash: 0, action: .HOLD, shares: 10, margin_available: 750),
+                FundEntry(date: "2025-01-10", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+            ]
+        )
+
+        // Zero-balance cash fund paired with a non-margin due fund (alert must fire).
+        let cashZeroAlert = FundData(
+            platform: "p-alert",
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05),
+            entries: [
+                FundEntry(date: "2025-02-01", value: 0, cash: 0),
+            ]
+        )
+        let tradingAlert = FundData(
+            platform: "p-alert",
+            ticker: "spy",
+            config: sharedTradingConfig,
+            entries: [
+                FundEntry(date: "2025-02-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+            ]
+        )
+        let emptyFund = FundData(
+            platform: "p-alert",
+            ticker: "empty",
+            config: FundConfig(fund_type: .stock, status: .active, interval_days: 7, manage_cash: true),
+            entries: []
+        )
+
+        let fixture = [cashWithTie, tradingOnTie, cashZeroMargin, tradingMargin, cashZeroAlert, tradingAlert, emptyFund]
+
+        var dateBounds: [(earliest: String?, latest: String?)] = []
+        var latestEntryByFundId: [String: FundEntry] = [:]
+        for fund in fixture {
+            let metadata = computeFundEntryMetadata(fund)
+            let expectedBounds = computeFundDateBounds(fund)
+            XCTAssertEqual(metadata.earliestDate, expectedBounds.earliest)
+            XCTAssertEqual(metadata.latestDate, expectedBounds.latest)
+            XCTAssertEqual(metadata.latestEntry, fund.entries.latestByDate)
+            dateBounds.append((metadata.earliestDate, metadata.latestDate))
+            if let latest = metadata.latestEntry {
+                latestEntryByFundId[fund.id] = latest
+            }
+        }
+
+        let perFund = fixture.map { computeFundMetricsForFund($0, asOfDate: asOfDate) }
+        let uncachedPortfolio = computePortfolioMetrics(fixture, asOfDate: asOfDate)
+        let memoizedPortfolio = computePortfolioAggregate(fixture, perFundMetrics: perFund, perFundDateBounds: dateBounds)
+        let cachedPortfolio = computePortfolioAggregate(
+            fixture,
+            perFundMetrics: perFund,
+            perFundDateBounds: dateBounds,
+            latestEntryByFundId: latestEntryByFundId
+        )
+
+        assertPortfolioParity(memoizedPortfolio, uncachedPortfolio)
+        assertPortfolioParity(cachedPortfolio, uncachedPortfolio)
+        for i in fixture.indices {
+            XCTAssertEqual(
+                cachedPortfolio.states[i].cashAvailableUsd,
+                uncachedPortfolio.states[i].cashAvailableUsd,
+                accuracy: 0.01
+            )
+            XCTAssertEqual(
+                memoizedPortfolio.states[i].cashAvailableUsd,
+                uncachedPortfolio.states[i].cashAvailableUsd,
+                accuracy: 0.01
+            )
+        }
+        // Same-date tie on cashWithTie resolves to $4,200 (last-appended entry wins).
+        XCTAssertEqual(cachedPortfolio.states[1].cashAvailableUsd, 4200, accuracy: 0.01)
+
+        let uncachedActionable = computeActionableFunds(fixture, asOfDate: asOfDate)
+        let cachedActionable = computeActionableFunds(
+            fixture,
+            asOfDate: asOfDate,
+            latestEntryByFundId: latestEntryByFundId
+        )
+        XCTAssertEqual(cachedActionable.map(\.id), uncachedActionable.map(\.id))
+        XCTAssertEqual(cachedActionable.map(\.daysOverdue), uncachedActionable.map(\.daysOverdue))
+        XCTAssertEqual(cachedActionable.map(\.intervalDays), uncachedActionable.map(\.intervalDays))
+        XCTAssertEqual(cachedActionable.map(\.needsCashDeposit), uncachedActionable.map(\.needsCashDeposit))
+        XCTAssertEqual(
+            cachedActionable.filter(\.needsCashDeposit).map(\.id),
+            [cashZeroAlert.id],
+            "only the zero-cash non-margin platform should raise a cash-deposit alert"
+        )
+    }
+
+    func testAppendEntriesSeedsMetricsCacheAndOrdersCashBeforeTrading() async throws {
+        let tradingConfig = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.20,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 250,
+            input_max_usd: 500,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: false,
+            accumulate: true
+        )
+        let cash = makeCashFund(value: 100)
+        let vti = FundData(
+            platform: platform,
+            ticker: "seed-vti",
+            config: tradingConfig,
+            entries: [
+                FundEntry(date: "2024-06-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+            ]
+        )
+        let voo = FundData(
+            platform: platform,
+            ticker: "seed-voo",
+            config: tradingConfig,
+            entries: [
+                FundEntry(date: "2024-06-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+            ]
+        )
+        for f in [cash, vti, voo] { track(f) }
+        await store.addFunds([cash, vti, voo])
+        XCTAssertEqual(store.lastRecomputeStaleFundCount, 3)
+
+        // Single-fund append should seed `fundMetricsCache`, leaving zero stale funds for `recomputeWith`.
+        await store.appendEntry(
+            fundId: vti.id,
+            entry: FundEntry(date: "2025-01-15", value: 900, cash: 0, action: .HOLD, shares: 10)
+        )
+        XCTAssertEqual(
+            store.lastRecomputeStaleFundCount,
+            0,
+            "appendEntry should seed fundMetricsCache so recomputeWith computes zero stale funds off-main"
+        )
+        XCTAssertEqual(try XCTUnwrap(store.summary(byId: vti.id)).state.cashAvailableUsd, 100, accuracy: 0.01)
+
+        // Batched append with trading fund listed BEFORE cash fund: cash must be computed and seeded first.
+        let tradeEntry = FundEntry(date: "2025-01-20", value: 850, cash: 0, action: .BUY, amount: 200, shares: 2, price: 100)
+        let cashEntry = FundEntry(date: "2025-01-20", value: 2500, cash: 2500, action: .DEPOSIT, amount: 2400)
+        await store.appendEntries(writes: [(vti.id, tradeEntry), (cash.id, cashEntry)])
+        XCTAssertEqual(
+            store.lastRecomputeStaleFundCount,
+            0,
+            "batched appendEntries should seed both cash and trading funds with zero off-main stale recomputes"
+        )
+
+        let today = todayString()
+        let expectedPortfolio = computePortfolioMetrics(store.funds, asOfDate: today)
+        let expectedSummaries = Dictionary(
+            uniqueKeysWithValues: computeSummariesFromPortfolio(
+                funds: store.funds,
+                portfolio: expectedPortfolio,
+                asOfDate: today
+            ).map { ($0.fund.id, $0) }
+        )
+        assertPortfolioParity(store.portfolio, expectedPortfolio)
+        assertSummaryParity(try XCTUnwrap(store.summary(byId: vti.id)), try XCTUnwrap(expectedSummaries[vti.id]))
+        assertSummaryParity(try XCTUnwrap(store.summary(byId: voo.id)), try XCTUnwrap(expectedSummaries[voo.id]))
+        XCTAssertEqual(try XCTUnwrap(store.summary(byId: vti.id)).state.cashAvailableUsd, 2500, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(store.summary(byId: voo.id)).state.cashAvailableUsd, 2500, accuracy: 0.01)
+    }
+
+    func testSharedCashLatestEntryCacheSpeedupAndParityBenchmark() async throws {
+        // Build a 2,000-entry shared platform cash fund and 30 non-cash-managed trading funds.
+        let baseDate = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2019, month: 1, day: 1))!
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        fmt.dateFormat = "yyyy-MM-dd"
+
+        var cashEntries: [FundEntry] = []
+        cashEntries.reserveCapacity(2000)
+        for i in 0..<1999 {
+            let date = fmt.string(from: Calendar(identifier: .gregorian).date(byAdding: .day, value: i, to: baseDate)!)
+            let balance = 10_000.0 + Double(i % 200) * 10.0
+            cashEntries.append(FundEntry(date: date, value: balance, cash: balance, action: .DEPOSIT, amount: 10))
+        }
+        // Final same-date tie entry to verify >= tie-breaking parity on large histories.
+        let finalCashDate = cashEntries.last!.date
+        cashEntries.append(FundEntry(date: finalCashDate, value: 12_345.67, cash: 12_345.67, action: .DEPOSIT, amount: 100))
+
+        let cashFund = FundData(
+            platform: platform,
+            ticker: "cash",
+            config: FundConfig(fund_type: .cash, status: .active, cash_apy: 0.05),
+            entries: cashEntries
+        )
+        let tradingConfig = FundConfig(
+            fund_type: .stock,
+            status: .active,
+            target_apy: 0.12,
+            interval_days: 7,
+            input_min_usd: 100,
+            input_mid_usd: 150,
+            input_max_usd: 200,
+            max_at_pct: -0.25,
+            min_profit_usd: 50,
+            cash_apy: 0.05,
+            manage_cash: false,
+            accumulate: true
+        )
+        var funds: [FundData] = [cashFund]
+        funds.reserveCapacity(31)
+        for i in 0..<30 {
+            funds.append(
+                FundData(
+                    platform: platform,
+                    ticker: "shared-\(i)",
+                    config: tradingConfig,
+                    entries: [
+                        FundEntry(date: "2024-01-01", value: 1000, cash: 0, action: .BUY, amount: 1000, shares: 10, price: 100),
+                        FundEntry(date: "2025-01-15", value: 1100 + Double(i) * 5, cash: 0, action: .HOLD, shares: 10),
+                    ]
+                )
+            )
+        }
+        for f in funds { track(f) }
+        await store.addFunds(funds)
+
+        let today = todayString()
+        let snapshot = store.funds
+        let cachedMetrics = snapshot.map { computeFundMetricsForFund($0, asOfDate: today) }
+        let cachedMetadata = snapshot.map { computeFundEntryMetadata($0) }
+        let cachedBounds = cachedMetadata.map { ($0.earliestDate, $0.latestDate) }
+        var cachedLatestMap: [String: FundEntry] = [:]
+        cachedLatestMap.reserveCapacity(snapshot.count)
+        for (fund, metadata) in zip(snapshot, cachedMetadata) {
+            if let latest = metadata.latestEntry {
+                cachedLatestMap[fund.id] = latest
+            }
+        }
+        let basePortfolio = computePortfolioAggregate(
+            snapshot,
+            perFundMetrics: cachedMetrics,
+            perFundDateBounds: cachedBounds,
+            latestEntryByFundId: cachedLatestMap
+        )
+        let baseSummaries: [FundSummary?] = computeSummariesFromPortfolio(
+            funds: snapshot,
+            portfolio: basePortfolio,
+            asOfDate: today
+        )
+
+        let staleIdx = try XCTUnwrap(snapshot.firstIndex(where: { $0.ticker == "shared-0" }))
+        var partialSummaries = baseSummaries
+        partialSummaries[staleIdx] = nil
+
+        let iterations = 5
+        var uncachedPortfolio: PortfolioMetrics!
+        var uncachedActionable: [ActionableFund] = []
+        let uncachedStart = ContinuousClock.now
+        for _ in 0..<iterations {
+            uncachedPortfolio = computePortfolioMetrics(snapshot, asOfDate: today)
+            _ = computeSummariesFromPortfolio(funds: snapshot, portfolio: uncachedPortfolio, asOfDate: today)
+            uncachedActionable = computeActionableFunds(snapshot, asOfDate: today)
+        }
+        let uncachedDuration = ContinuousClock.now - uncachedStart
+
+        var cachedPortfolio: PortfolioMetrics!
+        var cachedActionable: [ActionableFund] = []
+        let cachedStart = ContinuousClock.now
+        for _ in 0..<iterations {
+            var perFund = cachedMetrics
+            var bounds = cachedBounds
+            var latestMap = cachedLatestMap
+            let staleFund = snapshot[staleIdx]
+            perFund[staleIdx] = computeFundMetricsForFund(staleFund, asOfDate: today)
+            let metadata = computeFundEntryMetadata(staleFund)
+            bounds[staleIdx] = (metadata.earliestDate, metadata.latestDate)
+            if let latest = metadata.latestEntry {
+                latestMap[staleFund.id] = latest
+            }
+            cachedPortfolio = computePortfolioAggregate(
+                snapshot,
+                perFundMetrics: perFund,
+                perFundDateBounds: bounds,
+                latestEntryByFundId: latestMap
+            )
+            _ = computeSummariesFromPortfolio(
+                funds: snapshot,
+                portfolio: cachedPortfolio,
+                asOfDate: today,
+                cachedSummaries: partialSummaries
+            )
+            cachedActionable = computeActionableFunds(
+                snapshot,
+                asOfDate: today,
+                latestEntryByFundId: latestMap
+            )
+        }
+        let cachedDuration = ContinuousClock.now - cachedStart
+
+        assertPortfolioParity(cachedPortfolio, uncachedPortfolio)
+        XCTAssertEqual(cachedActionable.map(\.id), uncachedActionable.map(\.id))
+        XCTAssertEqual(cachedActionable.map(\.needsCashDeposit), uncachedActionable.map(\.needsCashDeposit))
+        XCTAssertLessThan(
+            cachedDuration,
+            uncachedDuration,
+            "cached latestEntry recompute (\(cachedDuration)) should beat uncached recompute (\(uncachedDuration)) on 30 shared-cash funds + 2,000 cash entries"
+        )
+
+        // End-to-end appendEntry on a shared-cash trading fund hits cache with zero off-main stale recomputes
+        // and matches uncached portfolio, actionableFunds, and filteredPortfolio.
+        let targetId = snapshot[staleIdx].id
+        await store.appendEntry(
+            fundId: targetId,
+            entry: FundEntry(date: "2025-02-01", value: 1250, cash: 0, action: .HOLD, shares: 10)
+        )
+        XCTAssertEqual(store.lastRecomputeStaleFundCount, 0)
+        let expectedAfter = computePortfolioMetrics(store.funds, asOfDate: today)
+        assertPortfolioParity(store.portfolio, expectedAfter)
+        assertPortfolioParity(store.filteredPortfolio(platform: platform), expectedAfter)
+        let expectedActionableAfter = computeActionableFunds(store.funds, asOfDate: today)
+        XCTAssertEqual(store.actionableFunds.map(\.id), expectedActionableAfter.map(\.id))
+        XCTAssertEqual(store.actionableFunds.map(\.needsCashDeposit), expectedActionableAfter.map(\.needsCashDeposit))
+    }
+
     // MARK: - auditEntries lazy cache invalidation
 
     func testAuditEntriesInvalidatedAfterMutation() async {
