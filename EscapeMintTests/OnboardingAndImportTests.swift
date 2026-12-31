@@ -1451,16 +1451,15 @@ final class OnboardingAndImportTests: XCTestCase {
         let panelFinished = ImportGate()
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, registerCancel in
                 registerCancel {
@@ -1474,7 +1473,7 @@ final class OnboardingAndImportTests: XCTestCase {
         )
 
         let exportTask = Task {
-            try await coordinator.exportBackup()
+            try await coordinator.exportFile { tempBackupURL }
         }
 
         await panelOpened.wait()
@@ -1501,16 +1500,15 @@ final class OnboardingAndImportTests: XCTestCase {
         let panelResultReady = ImportGate()
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, registerCancel in
                 registerCancel {
@@ -1523,7 +1521,7 @@ final class OnboardingAndImportTests: XCTestCase {
         )
 
         let exportTask = Task {
-            try await coordinator.exportBackup()
+            try await coordinator.exportFile { tempBackupURL }
         }
 
         await panelOpened.wait()
@@ -1557,20 +1555,15 @@ final class OnboardingAndImportTests: XCTestCase {
         let ioRelease = ImportGate()
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: {
-                    await ioStarted.open()
-                    await ioRelease.wait()
-                    return tempBackupURL
-                },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, _ in
                 state.panelPresented = true
@@ -1579,7 +1572,11 @@ final class OnboardingAndImportTests: XCTestCase {
         )
 
         let exportTask = Task {
-            try await coordinator.exportBackup()
+            try await coordinator.exportFile {
+                await ioStarted.open()
+                await ioRelease.wait()
+                return tempBackupURL
+            }
         }
 
         await ioStarted.wait()
@@ -1605,16 +1602,15 @@ final class OnboardingAndImportTests: XCTestCase {
         let destinationURL = tempDir.appending(path: "locked-destination.json", directoryHint: .notDirectory)
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, _ in
                 state.isUnlocked = false
@@ -1622,7 +1618,7 @@ final class OnboardingAndImportTests: XCTestCase {
             }
         )
 
-        let outcome = try await coordinator.exportBackup()
+        let outcome = try await coordinator.exportFile { tempBackupURL }
         XCTAssertEqual(outcome, .blockedByLock)
         XCTAssertFalse(FileManager.default.fileExists(atPath: destinationURL.path(percentEncoded: false)))
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
@@ -1639,16 +1635,15 @@ final class OnboardingAndImportTests: XCTestCase {
         try payload.write(to: tempBackupURL1)
         let destinationURL = tempDir.appending(path: "final-backup.json", directoryHint: .notDirectory)
 
-        let successCoordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL1 },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let successCoordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { suggestedName, _ in
                 XCTAssertEqual(suggestedName, tempBackupURL1.lastPathComponent)
@@ -1656,28 +1651,27 @@ final class OnboardingAndImportTests: XCTestCase {
             }
         )
 
-        let savedOutcome = try await successCoordinator.exportBackup()
+        let savedOutcome = try await successCoordinator.exportFile { tempBackupURL1 }
         XCTAssertEqual(savedOutcome, .saved(destinationURL))
         XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL1.path(percentEncoded: false)))
 
         let tempBackupURL2 = tempDir.appending(path: "escapemint-backup-cancel.json", directoryHint: .notDirectory)
         try payload.write(to: tempBackupURL2)
-        let cancelCoordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL2 },
-                writeBackupAtomically: { source, dest in
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let cancelCoordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in nil }
         )
 
-        let cancelOutcome = try await cancelCoordinator.exportBackup()
+        let cancelOutcome = try await cancelCoordinator.exportFile { tempBackupURL2 }
         XCTAssertEqual(cancelOutcome, .cancelled)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL2.path(percentEncoded: false)))
     }
@@ -1694,18 +1688,17 @@ final class OnboardingAndImportTests: XCTestCase {
         try Data("{\"funds\":[\"keep\"]}".utf8).write(to: unrelatedBackupURL)
 
         let state = ExportTestState()
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { ownedBackupURL },
-                writeBackupAtomically: { _, _ in },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked }
         )
 
-        let prepared = try await coordinator.prepareShareBackup()
+        let prepared = try await coordinator.prepareShare { ownedBackupURL }
         let item = try XCTUnwrap(prepared)
         XCTAssertEqual(coordinator.activeShareItem, item)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ownedBackupURL.path(percentEncoded: false)))
@@ -1752,18 +1745,17 @@ final class OnboardingAndImportTests: XCTestCase {
         // replaces the tabs subtree with LockScreenView without firing onChange(of: isAppLocked).
         let disappearBackupURL = tempDir.appending(path: "escapemint-backup-disappear.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: disappearBackupURL)
-        let disappearCoordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { disappearBackupURL },
-                writeBackupAtomically: { _, _ in },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let disappearCoordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true }
         )
 
-        let preparedDisappear = try await disappearCoordinator.prepareShareBackup()
+        let preparedDisappear = try await disappearCoordinator.prepareShare { disappearBackupURL }
         let disappearItem = try XCTUnwrap(preparedDisappear)
         XCTAssertEqual(disappearCoordinator.activeShareItem, disappearItem)
 
@@ -1780,17 +1772,16 @@ final class OnboardingAndImportTests: XCTestCase {
         // even if neither setPresentationSuppressed(true) nor invalidateActiveExport() ran.
         let deinitBackupURL = tempDir.appending(path: "escapemint-backup-deinit.json", directoryHint: .notDirectory)
         try Data("{\"funds\":[]}".utf8).write(to: deinitBackupURL)
-        var ownedCoordinator: BackupExportCoordinator? = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { deinitBackupURL },
-                writeBackupAtomically: { _, _ in },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        var ownedCoordinator: FileExportCoordinator? = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true }
         )
-        let preparedDeinit = try await ownedCoordinator?.prepareShareBackup()
+        let preparedDeinit = try await ownedCoordinator?.prepareShare { deinitBackupURL }
         XCTAssertNotNil(preparedDeinit)
         XCTAssertTrue(FileManager.default.fileExists(atPath: deinitBackupURL.path(percentEncoded: false)))
 
@@ -1813,18 +1804,17 @@ final class OnboardingAndImportTests: XCTestCase {
         try Data("{\"funds\":[\"keep\"]}".utf8).write(to: unrelatedURL)
 
         let nextURLs = ExportURLQueue(urls: [firstURL, secondURL])
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { await nextURLs.next() },
-                writeBackupAtomically: { _, _ in },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true }
         )
 
-        let preparedFirst = try await coordinator.prepareShareBackup()
+        let preparedFirst = try await coordinator.prepareShare { await nextURLs.next() }
         let firstItem = try XCTUnwrap(preparedFirst)
         // SwiftUI clears the sheet binding before UIKit's completion handler runs on MainActor.
         coordinator.dismissActiveSharePresentation()
@@ -1838,7 +1828,7 @@ final class OnboardingAndImportTests: XCTestCase {
 
         // Starting a new share export ignores stale completion from the previous item
         // without removing the newer export's file.
-        let preparedSecond = try await coordinator.prepareShareBackup()
+        let preparedSecond = try await coordinator.prepareShare { await nextURLs.next() }
         let secondItem = try XCTUnwrap(preparedSecond)
         XCTAssertEqual(coordinator.completeShare(for: firstItem, completed: true, error: nil), .ignored)
         XCTAssertEqual(coordinator.activeShareItem, secondItem)
@@ -1879,23 +1869,22 @@ final class OnboardingAndImportTests: XCTestCase {
         let ioRelease = ImportGate()
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: {
-                    await ioStarted.open()
-                    await ioRelease.wait()
-                    return tempBackupURL
-                },
-                writeBackupAtomically: { _, _ in },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked }
         )
 
         let exportTask = Task {
-            try await coordinator.prepareShareBackup()
+            try await coordinator.prepareShare {
+                await ioStarted.open()
+                await ioRelease.wait()
+                return tempBackupURL
+            }
         }
 
         await ioStarted.wait()
@@ -1928,30 +1917,29 @@ final class OnboardingAndImportTests: XCTestCase {
         let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let removeCompleted = ImportGate()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .makeLive(
-                exportToBackupJSON: { tempBackupURL },
-                writeFile: { source, dest in
-                    let isOffMain = !Thread.isMainThread
-                    writeOffMain.withLock { $0 = isOffMain }
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeFile: { url in
-                    let isOffMain = !Thread.isMainThread
-                    removeOffMain.withLock { $0 = isOffMain }
-                    try? FileManager.default.removeItem(at: url)
-                    Task { await removeCompleted.open() }
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: FileExportCoordinator.makeDetachedFileWriter { source, dest in
+                let isOffMain = !Thread.isMainThread
+                writeOffMain.withLock { $0 = isOffMain }
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: FileExportCoordinator.makeDetachedTemporaryFileRemover { url in
+                let isOffMain = !Thread.isMainThread
+                removeOffMain.withLock { $0 = isOffMain }
+                try? FileManager.default.removeItem(at: url)
+                Task { await removeCompleted.open() }
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
-        let outcome = try await coordinator.exportBackup()
+        let outcome = try await coordinator.exportFile { tempBackupURL }
         await removeCompleted.wait()
 
         XCTAssertEqual(outcome, .saved(destinationURL))
-        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeBackupAtomically must run off the main thread")
+        XCTAssertEqual(writeOffMain.withLock { $0 }, true, "live writeFileAtomically must run off the main thread")
         XCTAssertEqual(removeOffMain.withLock { $0 }, true, "live removeTemporaryFile must run off the main thread")
         XCTAssertEqual(try Data(contentsOf: destinationURL), payload)
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempBackupURL.path(percentEncoded: false)))
@@ -1971,24 +1959,23 @@ final class OnboardingAndImportTests: XCTestCase {
         let writeRelease = ImportGate()
         let state = ExportTestState()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { source, dest in
-                    await writeStarted.open()
-                    await writeRelease.wait()
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                await writeStarted.open()
+                await writeRelease.wait()
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { state.isUnlocked },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         let exportTask = Task {
-            try await coordinator.exportBackup()
+            try await coordinator.exportFile { tempBackupURL }
         }
 
         await writeStarted.wait()
@@ -2021,24 +2008,23 @@ final class OnboardingAndImportTests: XCTestCase {
         let writeStarted = ImportGate()
         let writeRelease = ImportGate()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { source, dest in
-                    await writeStarted.open()
-                    await writeRelease.wait()
-                    try SettingsView.writeBackupAtomically(from: source, to: dest)
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { source, dest in
+                await writeStarted.open()
+                await writeRelease.wait()
+                try FileExportCoordinator.writeFileAtomically(from: source, to: dest)
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         let exportTask = Task {
-            try await coordinator.exportBackup()
+            try await coordinator.exportFile { tempBackupURL }
         }
 
         await writeStarted.wait()
@@ -2064,22 +2050,21 @@ final class OnboardingAndImportTests: XCTestCase {
         try Data("{\"funds\":[\"real\"]}".utf8).write(to: tempBackupURL)
         let destinationURL = tempDir.appending(path: "missing-stage-dest.json", directoryHint: .notDirectory)
 
-        let coordinator = BackupExportCoordinator(
-            operations: .init(
-                exportToBackupJSON: { tempBackupURL },
-                writeBackupAtomically: { _, _ in
-                    // Intentionally produce no staged file to verify commit fails loudly.
-                },
-                removeTemporaryFile: { url in
-                    try? FileManager.default.removeItem(at: url)
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            writeFileAtomically: { _, _ in
+                // Intentionally produce no staged file to verify commit fails loudly.
+            },
+            removeTemporaryFile: { url in
+                try? FileManager.default.removeItem(at: url)
+            },
             isUnlocked: { true },
             presentSavePanel: { _, _ in destinationURL }
         )
 
         do {
-            let outcome = try await coordinator.exportBackup()
+            let outcome = try await coordinator.exportFile { tempBackupURL }
             XCTFail("Expected missing staged file to throw failure, got \(outcome)")
         } catch let error as CocoaError {
             XCTAssertEqual(error.code, .fileReadNoSuchFile)
@@ -2106,20 +2091,19 @@ final class OnboardingAndImportTests: XCTestCase {
         let removeOffMain = OSAllocatedUnfairLock<Bool?>(initialState: nil)
         let removeCompleted = ImportGate()
 
-        let coordinator = BackupExportCoordinator(
-            operations: .makeLive(
-                exportToBackupJSON: { ownedBackupURL },
-                removeFile: { url in
-                    let isOffMain = !Thread.isMainThread
-                    removeOffMain.withLock { $0 = isOffMain }
-                    try? FileManager.default.removeItem(at: url)
-                    Task { await removeCompleted.open() }
-                }
-            ),
+        let coordinator = FileExportCoordinator(
+            savePanelTitle: "Save Backup",
+            allowedContentTypes: [.json],
+            removeTemporaryFile: FileExportCoordinator.makeDetachedTemporaryFileRemover { url in
+                let isOffMain = !Thread.isMainThread
+                removeOffMain.withLock { $0 = isOffMain }
+                try? FileManager.default.removeItem(at: url)
+                Task { await removeCompleted.open() }
+            },
             isUnlocked: { true }
         )
 
-        let prepared = try await coordinator.prepareShareBackup()
+        let prepared = try await coordinator.prepareShare { ownedBackupURL }
         XCTAssertNotNil(prepared)
         coordinator.invalidateActiveExport()
         await removeCompleted.wait()
