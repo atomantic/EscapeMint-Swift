@@ -1750,6 +1750,99 @@ final class AccessibleChartDescriptorTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(yAxis.range.upperBound, 6_825)
     }
 
+    func testDeferredSummaryEvaluatesOnceWhenDataVersionIsNil() throws {
+        struct SamplePoint: Sendable {
+            let date: Date
+            let label: String
+            let value: Double
+        }
+
+        let baseDate = parseISODate("2025-01-01")
+        let points = [
+            SamplePoint(date: baseDate, label: "Jan 1", value: 100),
+            SamplePoint(date: baseDate.addingTimeInterval(86_400), label: "Jan 2", value: 150),
+        ]
+        let specs: [AccessibleSeriesSpec<SamplePoint>] = [
+            AccessibleSeriesSpec(name: "Value", value: \.value),
+        ]
+
+        let timeSeriesSummaryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let timeSeriesA = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Portfolio Value",
+                summary: {
+                    timeSeriesSummaryCalls.withLock { $0 += 1 }
+                    return "Resolved time-series summary."
+                },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+        )
+        let timeSeriesDifferentSummary = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.timeSeries(
+                title: "Portfolio Value",
+                summary: { "Different time-series summary." },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Value",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+        )
+
+        XCTAssertEqual(timeSeriesSummaryCalls.withLock { $0 }, 1, "Deferred timeSeries summary should evaluate once when dataVersion is nil")
+        XCTAssertEqual(timeSeriesA.key.summary, "Resolved time-series summary.")
+        XCTAssertNotEqual(timeSeriesA, timeSeriesDifferentSummary)
+        XCTAssertEqual(timeSeriesA.accessibilityLabel, "Portfolio Value. Resolved time-series summary.")
+        XCTAssertEqual(timeSeriesA.makeChartDescriptor().summary, "Resolved time-series summary.")
+        XCTAssertEqual(timeSeriesSummaryCalls.withLock { $0 }, 1, "Stored nil-dataVersion summary must be reused without re-invoking closure")
+
+        let stackedSummaryCalls = OSAllocatedUnfairLock(initialState: 0)
+        let stackedA = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: {
+                    stackedSummaryCalls.withLock { $0 += 1 }
+                    return "Resolved stacked summary."
+                },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+        )
+        let stackedDifferentSummary = try XCTUnwrap(
+            LazyAccessibleChartDescriptor.stackedArea(
+                title: "Total Fund Size",
+                summary: { "Different stacked summary." },
+                points: points,
+                date: \.date,
+                dateLabel: { $0.label },
+                yAxisTitle: "Fund Size",
+                yFormat: .currency(decimals: 2),
+                dataVersion: nil,
+                series: specs
+            )
+        )
+
+        XCTAssertEqual(stackedSummaryCalls.withLock { $0 }, 1, "Deferred stackedArea summary should evaluate once when dataVersion is nil")
+        XCTAssertEqual(stackedA.key.summary, "Resolved stacked summary.")
+        XCTAssertNotEqual(stackedA, stackedDifferentSummary)
+        XCTAssertEqual(stackedA.accessibilityLabel, "Total Fund Size. Resolved stacked summary.")
+        XCTAssertEqual(stackedA.makeChartDescriptor().summary, "Resolved stacked summary.")
+        XCTAssertEqual(stackedSummaryCalls.withLock { $0 }, 1, "Stored nil-dataVersion summary must be reused without re-invoking closure")
+    }
+
     func testVersionedDescriptorOutperformsContentFingerprintingForMultiFundSeries() throws {
         struct MultiFundRow: Sendable {
             let date: Date
