@@ -1391,10 +1391,17 @@ final class FundDataStore {
 
     /// Import funds from a TSV+JSON directory, returning both imported count and skipped/failed funds.
     func importFromDirectoryWithResult(_ url: URL) async throws -> PortfolioImportResult {
-        let result = try await store.importFromDirectoryWithResult(url)
-        if result.importedCount > 0 {
+        let result: PortfolioImportResult
+        do {
+            result = try await store.importFromDirectoryWithResult(url)
+        } catch {
             ICloudSyncMonitor.shared.markLocalWrite()
             await reload()
+            throw error
+        }
+        if result.importedCount > 0 {
+            ICloudSyncMonitor.shared.markLocalWrite()
+            await hydrateAfterMerge(result)
         }
         return result
     }
@@ -1411,6 +1418,7 @@ final class FundDataStore {
     }
 
     private func commitBackupImport(
+        replacingExisting: Bool,
         _ operation: () async throws -> PortfolioImportResult
     ) async throws -> PortfolioImportResult {
         let result: PortfolioImportResult
@@ -1424,11 +1432,94 @@ final class FundDataStore {
             throw error
         }
         ICloudSyncMonitor.shared.markLocalWrite()
-        await reload()
+        if replacingExisting {
+            await hydrateAfterReplaceAll(result)
+        } else {
+            await hydrateAfterMerge(result)
+        }
         return result
     }
 
-    /// Commit a previously staged import payload (backup JSON or folder), reloading in-memory state after disk writes.
+    /// Hydrate in-memory state directly after a successful Replace All commit without
+    /// rescanning the funds directory from disk. Falls back to `reload()` when the
+    /// storage backend did not supply hydrated `FundData` payloads.
+    private func hydrateAfterReplaceAll(_ result: PortfolioImportResult) async {
+        guard let committedFunds = result.committedFunds else {
+            await reload()
+            return
+        }
+        await startupTask?.value
+        await waitForPendingPersistence()
+        let generation = beginMutation()
+        readError = nil
+        isICloud = store.isICloud
+        let changedIds = isLoaded
+            ? Self.changedFundIds(current: funds, loaded: committedFunds)
+            : Set(funds.map(\.id)).union(committedFunds.map(\.id))
+        pendingFunds = [:]
+        unavailableConfigIDs = []
+        downloadedPendingIDs = []
+        funds = committedFunds
+        if !changedIds.isEmpty {
+            invalidateAuditEntries()
+        }
+        loadedFundCount = committedFunds.count
+        for id in changedIds {
+            fundMetricsCache.removeValue(forKey: id)
+            bumpFundVersion(id)
+        }
+        isConfigLoaded = true
+        isLoaded = true
+        loadingPhase = .ready
+        await recomputeWith(committedFunds, generation: generation)
+    }
+
+    /// Merge committed `FundData` directly into memory when the store is cleanly loaded
+    /// with no read error, active reload, or pending persistence; otherwise perform a
+    /// targeted `reload(fundIds:)` (or full `reload()` if no committed IDs were reported).
+    private func hydrateAfterMerge(_ result: PortfolioImportResult) async {
+        guard result.importedCount > 0 else { return }
+        if let committedFunds = result.committedFunds,
+           !committedFunds.isEmpty,
+           isLoaded,
+           readError == nil,
+           activeReloadGeneration == nil,
+           pendingPersistenceCount == 0 {
+            let generation = beginMutation()
+            isICloud = store.isICloud
+            var nextFunds = funds
+            for importedFund in committedFunds {
+                let id = importedFund.id
+                pendingFunds.removeValue(forKey: id)
+                unavailableConfigIDs.remove(id)
+                downloadedPendingIDs.remove(id)
+                if let idx = nextFunds.firstIndex(where: { $0.id == id }) {
+                    nextFunds[idx] = importedFund
+                } else {
+                    nextFunds.append(importedFund)
+                }
+            }
+            let changedIds = Self.changedFundIds(current: funds, loaded: nextFunds)
+            funds = nextFunds
+            if !changedIds.isEmpty {
+                invalidateAuditEntries()
+            }
+            loadedFundCount = nextFunds.count
+            for id in changedIds {
+                fundMetricsCache.removeValue(forKey: id)
+                bumpFundVersion(id)
+            }
+            await recomputeWith(nextFunds, generation: generation)
+            return
+        }
+        if !result.committedFundIDs.isEmpty {
+            await reload(fundIds: Set(result.committedFundIDs))
+        } else {
+            await reload()
+        }
+    }
+
+    /// Commit a previously staged import payload (backup JSON or folder), hydrating in-memory state after disk writes.
     func importPreparedBackup(_ prepared: PreparedBackupImport, replacingExisting: Bool) async throws -> Int {
         try await importPreparedBackupWithResult(prepared, replacingExisting: replacingExisting).importedCount
     }
@@ -1438,7 +1529,7 @@ final class FundDataStore {
         _ prepared: PreparedBackupImport,
         replacingExisting: Bool
     ) async throws -> PortfolioImportResult {
-        try await commitBackupImport {
+        try await commitBackupImport(replacingExisting: replacingExisting) {
             if replacingExisting {
                 try await store.replaceAllFundsWithResult(from: prepared)
             } else {
@@ -1460,7 +1551,7 @@ final class FundDataStore {
         _ url: URL,
         replacingExisting: Bool
     ) async throws -> PortfolioImportResult {
-        try await commitBackupImport {
+        try await commitBackupImport(replacingExisting: replacingExisting) {
             if replacingExisting {
                 try await store.replaceAllFundsFromBackupJSONWithResult(url)
             } else {
