@@ -1728,6 +1728,442 @@ final class FundStoreConcurrencyTests: XCTestCase {
         XCTAssertEqual(stats.livePairCommits, 0)
         XCTAssertEqual(stats.liveFileWrites, 0)
     }
+
+    // MARK: - Nonisolated Backup and Clear Concurrency & Benchmark
+
+    /// Verifies `FundStore.backupAndClearFunds()` does not hold the `FundStore` actor lock
+    /// during either its off-actor directory scan phase or its detached JSON encode/write
+    /// phase, allowing concurrent actor calls such as `existingFundIDs()` to complete
+    /// immediately while a clear is in flight.
+    func testBackupAndClearFundsRunsOffActorWithoutBlockingDuringScanAndWritePhases() async throws {
+        actor ScanGate {
+            private var entered = false
+            private var released = false
+            private var enteredWaiter: CheckedContinuation<Void, Never>?
+            private var releaseWaiter: CheckedContinuation<Void, Never>?
+
+            func pause() async {
+                entered = true
+                enteredWaiter?.resume()
+                enteredWaiter = nil
+                guard !released else { return }
+                await withCheckedContinuation { releaseWaiter = $0 }
+            }
+
+            func waitUntilEntered() async {
+                guard !entered else { return }
+                await withCheckedContinuation { enteredWaiter = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseWaiter?.resume()
+                releaseWaiter = nil
+            }
+        }
+
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-offactor-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolatedStore = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let fundCount = 8
+        var fundIds: [String] = []
+        fundIds.reserveCapacity(fundCount)
+        for i in 0..<fundCount {
+            let fund = FundData(
+                platform: "clearoffactor\(i)",
+                ticker: "vti",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [Self.makeEntry(i)]
+            )
+            try await isolatedStore.writeFund(fund)
+            fundIds.append(fund.id)
+        }
+
+        let scanGate = ScanGate()
+        let writeEntered = DispatchSemaphore(value: 0)
+        let releaseWrite = DispatchSemaphore(value: 0)
+        await isolatedStore.setOnBackupExportScan {
+            await scanGate.pause()
+        }
+        await isolatedStore.setOnBackupExportWrite {
+            writeEntered.signal()
+            _ = releaseWrite.wait(timeout: .now() + 5)
+        }
+        defer {
+            releaseWrite.signal()
+            Task {
+                await scanGate.release()
+                await isolatedStore.setOnBackupExportScan(nil)
+                await isolatedStore.setOnBackupExportWrite(nil)
+            }
+        }
+
+        let clearTask = Task {
+            try await isolatedStore.backupAndClearFunds()
+        }
+
+        // 1. Paused in off-actor scan phase: actor call must complete without blocking.
+        await scanGate.waitUntilEntered()
+        let idsDuringScan = try await isolatedStore.existingFundIDs()
+        XCTAssertEqual(
+            idsDuringScan,
+            Set(fundIds),
+            "existingFundIDs() must complete while backupAndClearFunds is paused in its off-actor scan phase"
+        )
+        await scanGate.release()
+
+        // 2. Paused in detached JSON write phase: actor call must complete without blocking.
+        let enteredWrite = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enteredWrite, .success, "backupAndClearFunds should enter detached JSON write phase")
+
+        let idsDuringWrite = try await isolatedStore.existingFundIDs()
+        XCTAssertEqual(
+            idsDuringWrite,
+            Set(fundIds),
+            "existingFundIDs() must complete while backupAndClearFunds is paused in its detached write phase"
+        )
+        releaseWrite.signal()
+
+        let result = try await clearTask.value
+        await isolatedStore.setOnBackupExportScan(nil)
+        await isolatedStore.setOnBackupExportWrite(nil)
+
+        XCTAssertEqual(result.count, fundCount)
+        let backupURL = try XCTUnwrap(result.backupURL)
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(Set(decoded.funds.map(\.id)), Set(fundIds))
+        let remaining = try await isolatedStore.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after backupAndClearFunds completes")
+    }
+
+    /// Mutates a fund while `backupAndClearFunds()` is paused in its detached JSON write
+    /// phase, proving commit-time fence validation detects the mutation, deletes the stale
+    /// backup JSON file, retries cleanly, and backs up the post-mutation state before clearing.
+    func testBackupAndClearFundsRetriesOnConcurrentMutationDeletesStaleBackupAndClearsPostMutationState() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-retry-mut-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolatedStore = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let fund = FundData(
+            platform: "clearmut",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active, target_apy: 0.15),
+            entries: [Self.makeEntry(1)]
+        )
+        try await isolatedStore.writeFund(fund)
+        let fundId = fund.id
+
+        let writeAttempts = OSAllocatedUnfairLock(initialState: 0)
+        let writeEntered = DispatchSemaphore(value: 0)
+        let releaseWrite = DispatchSemaphore(value: 0)
+        await isolatedStore.setOnBackupExportWrite {
+            let attempt = writeAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            writeEntered.signal()
+            _ = releaseWrite.wait(timeout: .now() + 5)
+        }
+        defer {
+            releaseWrite.signal()
+            Task { await isolatedStore.setOnBackupExportWrite(nil) }
+        }
+
+        let clearTask = Task {
+            try await isolatedStore.backupAndClearFunds()
+        }
+
+        let enteredWrite = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: writeEntered.wait(timeout: .now() + 5))
+            }
+        }
+        XCTAssertEqual(enteredWrite, .success, "backupAndClearFunds should enter detached write phase on attempt 1")
+
+        let updatedConfig = FundConfig(fund_type: .stock, status: .active, target_apy: 0.45)
+        _ = try await isolatedStore.updateConfig(fundId: fundId, config: updatedConfig)
+        try await isolatedStore.appendEntry(fundId: fundId, entry: Self.makeEntry(2))
+        releaseWrite.signal()
+
+        let result = try await clearTask.value
+        await isolatedStore.setOnBackupExportWrite(nil)
+
+        XCTAssertEqual(
+            writeAttempts.withLock { $0 },
+            2,
+            "backupAndClearFunds must retry when a concurrent mutation invalidates the fence during write"
+        )
+        XCTAssertEqual(result.count, 1)
+        let backupURL = try XCTUnwrap(result.backupURL)
+
+        let backupFiles = try FileManager.default
+            .contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        XCTAssertEqual(
+            backupFiles.map(\.lastPathComponent),
+            [backupURL.lastPathComponent],
+            "Stale backup JSON from invalidated attempt must be deleted so no orphan backups accumulate"
+        )
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        let exported = try XCTUnwrap(decoded.funds.first { $0.id == fundId })
+        XCTAssertEqual(exported.config.target_apy, 0.45, "Committed backup must capture post-mutation config")
+        XCTAssertEqual(exported.entries.count, 2, "Committed backup must capture post-mutation entries")
+        let remaining = try await isolatedStore.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after retried backupAndClearFunds")
+    }
+
+    /// Switches `fundsDirectory` from local fallback to iCloud while `backupAndClearFunds()`
+    /// is paused in its off-actor scan, proving the fence retries cleanly against the new
+    /// iCloud root, leaves no orphan backup JSONs, and backs up and clears the iCloud portfolio.
+    func testBackupAndClearFundsRetriesOnICloudRootSwitchWithoutOrphanBackups() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-icloud-switch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let localDocuments = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
+        let localFundsDir = localDocuments.appending(path: "funds", directoryHint: .isDirectory)
+        let iCloudRoot = root.appending(path: "iCloudContainer", directoryHint: .isDirectory)
+        let iCloudFundsDir = iCloudRoot.appending(path: "Documents/funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: localFundsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: iCloudFundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localSeedStore = FundStore(fundsDirectory: localFundsDir, backupsDirectory: backupsDir)
+        try await localSeedStore.writeFund(FundData(
+            platform: "localonly",
+            ticker: "btc",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(1)]
+        ))
+
+        let cloudSeedStore = FundStore(fundsDirectory: iCloudFundsDir, backupsDirectory: backupsDir)
+        try await cloudSeedStore.writeFunds([
+            FundData(
+                platform: "cloudone",
+                ticker: "btc",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [Self.makeEntry(2)]
+            ),
+            FundData(
+                platform: "cloudtwo",
+                ticker: "eth",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: [Self.makeEntry(3)]
+            ),
+        ])
+
+        let cloudURLBox = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        let switchingStore = FundStore(
+            fileManager: BackupScanICloudFileManager(localDocuments: localDocuments),
+            skipICloud: false,
+            ubiquityURLProvider: { cloudURLBox.withLock { $0 } },
+            backupsDirectory: backupsDir
+        )
+        await switchingStore.resolveStorageLocation()
+        XCTAssertFalse(switchingStore.isICloud)
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await switchingStore.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            guard attempt == 1 else { return }
+            cloudURLBox.withLock { $0 = iCloudRoot }
+            _ = await switchingStore.retryICloudIfNeeded(maxAttempts: 1, delay: .zero)
+        }
+        defer {
+            Task { await switchingStore.setOnBackupExportScan(nil) }
+        }
+
+        let result = try await switchingStore.backupAndClearFunds()
+        await switchingStore.setOnBackupExportScan(nil)
+
+        XCTAssertTrue(switchingStore.isICloud)
+        XCTAssertGreaterThanOrEqual(scanAttempts.withLock { $0 }, 2)
+        XCTAssertEqual(result.count, 2)
+        let backupURL = try XCTUnwrap(result.backupURL)
+
+        let backupFiles = try FileManager.default
+            .contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        XCTAssertEqual(backupFiles.map(\.lastPathComponent), [backupURL.lastPathComponent])
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(Set(decoded.funds.map(\.id)), Set(["cloudone-btc", "cloudtwo-eth"]))
+        let remaining = try await switchingStore.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "iCloud funds must be cleared after root-switch retry")
+    }
+
+    /// Triggers a concurrent mutation on every off-actor scan attempt so all optimistic
+    /// retries are exhausted, proving `backupAndClearFunds()` falls back to its actor-serialized
+    /// synchronous pass and still backs up the final state before clearing.
+    func testBackupAndClearFundsFallsBackSynchronouslyAfterSustainedContention() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-fallback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolatedStore = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let fund = FundData(
+            platform: "clearfallback",
+            ticker: "eth",
+            config: FundConfig(fund_type: .stock, status: .active),
+            entries: [Self.makeEntry(0)]
+        )
+        try await isolatedStore.writeFund(fund)
+        let fundId = fund.id
+
+        let scanAttempts = OSAllocatedUnfairLock(initialState: 0)
+        await isolatedStore.setOnBackupExportScan {
+            let attempt = scanAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            try? await isolatedStore.appendEntry(fundId: fundId, entry: Self.makeEntry(attempt))
+        }
+        defer {
+            Task { await isolatedStore.setOnBackupExportScan(nil) }
+        }
+
+        let result = try await isolatedStore.backupAndClearFunds()
+        await isolatedStore.setOnBackupExportScan(nil)
+
+        let totalScanAttempts = scanAttempts.withLock { $0 }
+        XCTAssertEqual(totalScanAttempts, 4, "Should exhaust all 4 off-actor attempts before synchronous fallback")
+        XCTAssertEqual(result.count, 1)
+        let backupURL = try XCTUnwrap(result.backupURL)
+
+        let backupFiles = try FileManager.default
+            .contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        XCTAssertEqual(backupFiles.map(\.lastPathComponent), [backupURL.lastPathComponent])
+
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        let exported = try XCTUnwrap(decoded.funds.first { $0.id == fundId })
+        XCTAssertEqual(exported.entries.count, 1 + totalScanAttempts, "Fallback backup must include all concurrent writes")
+        let remaining = try await isolatedStore.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "Portfolio must be empty after synchronous fallback completes")
+    }
+
+    /// Multi-fund benchmark comparing baseline serial backup scan + encode against
+    /// off-actor bounded-parallel `FundStore.backupAndClearFunds()`, recording wall-clock
+    /// runtime, parallel scan duration, and concurrent actor-responsiveness latency.
+    func testMultiFundBackupAndClearBenchmarkBaselineVsNonisolated() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "escapemint-clear-bench-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let fundsDir = root.appending(path: "funds", directoryHint: .isDirectory)
+        let backupsDir = root.appending(path: "Backups", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: fundsDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let isolatedStore = FundStore(fundsDirectory: fundsDir, backupsDirectory: backupsDir)
+        let fundCount = 50
+        let entriesPerFund = 30
+        var fundIds: [String] = []
+        fundIds.reserveCapacity(fundCount)
+
+        for f in 0..<fundCount {
+            let entries = (0..<entriesPerFund).map { Self.makeEntry($0) }
+            let fund = FundData(
+                platform: "clearbench\(f)",
+                ticker: "vti",
+                config: FundConfig(fund_type: .stock, status: .active),
+                entries: entries
+            )
+            try await isolatedStore.writeFund(fund)
+            fundIds.append(fund.id)
+        }
+
+        let clock = ContinuousClock()
+
+        // 1. Baseline serial scan + JSON encoding + atomic write (previous actor-blocking work).
+        let baselineURL = root.appending(path: "baseline-clear-bench.json", directoryHint: .notDirectory)
+        var baselineFundCount = 0
+        let baselineDuration = try clock.measure {
+            let listing = try isolatedStore.readAllFundConfigs()
+            let snapshot = FundDirectorySnapshot.scan(listing) { id in
+                isolatedStore.readFundEntries(id: id)
+            }
+            let backupFunds = snapshot.funds.map { fund in
+                BackupFund(
+                    id: fund.id,
+                    platform: fund.platform,
+                    ticker: fund.ticker,
+                    config: fund.config,
+                    entries: fund.entries
+                )
+            }
+            baselineFundCount = backupFunds.count
+            let doc = BackupDocument(
+                funds: backupFunds,
+                backupDate: ISO8601DateFormatter().string(from: Date())
+            )
+            let data = try JSONEncoder.pretty.encode(doc)
+            try data.write(to: baselineURL, options: .atomic)
+        }
+        XCTAssertEqual(baselineFundCount, fundCount)
+
+        // 2. Bounded-parallel scan duration on the same 50-fund portfolio.
+        let parallelListing = try isolatedStore.readAllFundConfigs()
+        var parallelFundCount = 0
+        let parallelScanDuration = await clock.measure {
+            let snapshot = await FundStore.scanDirectory(
+                parallelListing,
+                maxConcurrency: FundStore.maxConcurrentDirectoryReads,
+                readEntries: { isolatedStore.readFundEntries(id: $0) }
+            )
+            parallelFundCount = snapshot.funds.count
+        }
+        XCTAssertEqual(parallelFundCount, fundCount)
+
+        // 3. Off-actor backupAndClearFunds() with concurrent actor-isolated existingFundIDs().
+        var clearResult: (count: Int, backupURL: URL?) = (0, nil)
+        var actorCallDuration: Duration = .zero
+        let nonisolatedClearDuration = try await clock.measure {
+            async let clearOp = isolatedStore.backupAndClearFunds()
+            async let responsiveCall: Duration = {
+                try await clock.measure {
+                    _ = try await isolatedStore.existingFundIDs()
+                }
+            }()
+            clearResult = try await clearOp
+            actorCallDuration = try await responsiveCall
+        }
+
+        XCTAssertEqual(clearResult.count, fundCount)
+        let backupURL = try XCTUnwrap(clearResult.backupURL)
+        let decoded = try JSONDecoder().decode(BackupDocument.self, from: Data(contentsOf: backupURL))
+        XCTAssertEqual(decoded.funds.count, fundCount)
+        XCTAssertEqual(Set(decoded.funds.map(\.id)), Set(fundIds))
+        XCTAssertTrue(decoded.funds.allSatisfy { $0.entries.count == entriesPerFund })
+        let remaining = try await isolatedStore.existingFundIDs()
+        XCTAssertTrue(remaining.isEmpty, "All 50 funds must be cleared after backupAndClearFunds")
+
+        let summary = "50-fund backupAndClearFunds: baselineSerialBackup=\(baselineDuration), "
+            + "parallelScan=\(parallelScanDuration) (<= \(FundStore.maxConcurrentDirectoryReads) concurrent), "
+            + "nonisolatedBackupAndClear=\(nonisolatedClearDuration), "
+            + "concurrentActorCall=\(actorCallDuration)"
+        await MainActor.run {
+            XCTContext.runActivity(named: summary) { _ in }
+        }
+    }
 }
 
 private final class BackupScanICloudFileManager: FileManager {

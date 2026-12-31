@@ -880,9 +880,10 @@ actor FundStore {
     }
 
     /// Test-only async hook invoked during the off-actor snapshot scan of
-    /// `exportToBackupJSON()` (after listing configs, before reading histories) so
-    /// concurrency tests can deterministically hold the scan while verifying
-    /// concurrent actor responsiveness, mutations, renames, or iCloud root switches.
+    /// `exportToBackupJSON()` and `backupAndClearFunds()` (after listing configs,
+    /// before reading histories) so concurrency tests can deterministically hold the
+    /// scan while verifying concurrent actor responsiveness, mutations, renames, or
+    /// iCloud root switches.
     private nonisolated let backupExportScanHookLock = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
     func setOnBackupExportScan(_ hook: (@Sendable () async -> Void)?) {
@@ -890,8 +891,9 @@ actor FundStore {
     }
 
     /// Test-only synchronous hook invoked inside the detached encode/write phase of
-    /// `exportToBackupJSON()` so concurrency tests can prove actor operations remain
-    /// unblocked while backup serialization and disk writes run off-actor.
+    /// `exportToBackupJSON()` and `backupAndClearFunds()` so concurrency tests can
+    /// prove actor operations remain unblocked while backup serialization and disk
+    /// writes run off-actor.
     private nonisolated let backupExportWriteHookLock = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
 
     func setOnBackupExportWrite(_ hook: (@Sendable () -> Void)?) {
@@ -2865,9 +2867,84 @@ actor FundStore {
         return deletedIds.count
     }
 
-    /// Keep validation, backup and deletion in one actor turn. Only delete the
-    /// pairs included in this backup, never an unrelated or newly arrived file.
-    func backupAndClearFunds() throws -> (count: Int, backupURL: URL?) {
+    /// Back up all readable fund pairs off-actor with bounded parallel reads and a
+    /// detached atomic JSON write, then validate the snapshot fence on the actor
+    /// before deleting only the pairs included in the committed backup.
+    nonisolated func backupAndClearFunds() async throws -> (count: Int, backupURL: URL?) {
+        for _ in 0..<Self.maxBackupExportScanAttempts {
+            guard let (snapshot, fence) = try await scanConsistentDirectoryForBackupAttempt() else {
+                continue
+            }
+            let funds = snapshot.funds
+            guard !funds.isEmpty else {
+                if try await validateEmptyBackupClear(fence: fence) {
+                    return (0, nil)
+                }
+                continue
+            }
+
+            let backupsDir = backupsDirectory
+            let writeHook = backupExportWriteHookLock.withLock { $0 }
+            let writeTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                writeHook?()
+                try Task.checkCancellation()
+                return try Self.writeBackupDocument(funds, in: backupsDir)
+            }
+            let backupURL = try await withTaskCancellationHandler {
+                try await writeTask.value
+            } onCancel: {
+                writeTask.cancel()
+            }
+
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: backupURL)
+                throw CancellationError()
+            }
+
+            if try await commitBackupClear(funds: funds, backupURL: backupURL, fence: fence) {
+                return (funds.count, backupURL)
+            }
+        }
+
+        // Sustained concurrent mutations exhausted off-actor retries; fall back to an
+        // actor-serialized pass so Clear All Data always makes forward progress.
+        try Task.checkCancellation()
+        return try await backupAndClearFundsSynchronously()
+    }
+
+    private func validateEmptyBackupClear(fence: ScanFence) throws -> Bool {
+        guard isScanFenceValid(fence) else {
+            return false
+        }
+        // An empty cloud listing cannot authorize deleting local-only data.
+        if isICloud, let local = localFundsDirectory(), fileManager.fileExists(atPath: local.path(percentEncoded: false)),
+           try !fileManager.contentsOfDirectory(atPath: local.path(percentEncoded: false)).isEmpty {
+            throw Self.incompletePortfolio
+        }
+        return true
+    }
+
+    private func commitBackupClear(
+        funds: [FundData],
+        backupURL: URL,
+        fence: ScanFence
+    ) throws -> Bool {
+        if Task.isCancelled {
+            try? fileManager.removeItem(at: backupURL)
+            throw CancellationError()
+        }
+        guard isScanFenceValid(fence) else {
+            try? fileManager.removeItem(at: backupURL)
+            return false
+        }
+        try clearBackedUpFunds(funds, backupURL: backupURL)
+        return true
+    }
+
+    /// Actor-serialized fallback when sustained concurrent mutations exhaust off-actor
+    /// retries. Keeps validation, backup, and deletion in one actor turn.
+    private func backupAndClearFundsSynchronously() throws -> (count: Int, backupURL: URL?) {
         let funds = try fundsForBackup()
         guard !funds.isEmpty else {
             // An empty cloud listing cannot authorize deleting local-only data.
@@ -2878,6 +2955,12 @@ actor FundStore {
             return (0, nil)
         }
         let backupURL = try saveBackup(funds, in: backupsDirectory)
+        try clearBackedUpFunds(funds, backupURL: backupURL)
+        return (funds.count, backupURL)
+    }
+
+    /// Only delete the pairs included in this backup, never an unrelated or newly arrived file.
+    private func clearBackedUpFunds(_ funds: [FundData], backupURL: URL) throws {
         recordPortfolioWideMutation()
 
         // The local fallback may contain changes made while offline. Preserve
@@ -2901,7 +2984,6 @@ actor FundStore {
                 deletedIds.append(fund.id)
             }
         }
-        return (funds.count, backupURL)
     }
 
     private func deleteFundFiles(id: String, in directory: URL) throws {
@@ -3520,58 +3602,64 @@ actor FundStore {
         try readFundDirectoryForBackupSynchronously().funds
     }
 
+    private nonisolated func scanConsistentDirectoryForBackupAttempt() async throws -> (snapshot: FundDirectorySnapshot, fence: ScanFence)? {
+        try Task.checkCancellation()
+        // Acquire the initial snapshot fence through the actor so a scan never starts
+        // partway through a synchronous multi-file actor transaction (such as
+        // backupAndClearFunds or deleteTestFunds) and always pins a freshly resolved root.
+        let fence = await captureStableScanFence()
+        try Task.checkCancellation()
+
+        let dir = fence.fundsDirectory
+        let listing: FundConfigListing
+        do {
+            let listTask = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try self.readAllFundConfigs(in: dir)
+            }
+            listing = try await withTaskCancellationHandler {
+                try await listTask.value
+            } onCancel: {
+                listTask.cancel()
+            }
+        } catch {
+            try Task.checkCancellation()
+            if !isScanFenceValid(fence) {
+                return nil
+            }
+            throw error
+        }
+
+        if let scanHook = backupExportScanHookLock.withLock({ $0 }) {
+            await scanHook()
+        }
+        try Task.checkCancellation()
+
+        let snapshot = await Self.scanDirectory(
+            listing,
+            maxConcurrency: Self.maxConcurrentDirectoryReads,
+            readEntries: { self.readFundEntries(id: $0, in: dir) }
+        )
+        try Task.checkCancellation()
+
+        guard isScanFenceValid(fence) else {
+            // A fund write, rename, delete, import, or iCloud root switch occurred
+            // while this off-actor scan was in flight. Retry against the new root
+            // and generation rather than exporting or clearing a mixed/torn snapshot.
+            return nil
+        }
+
+        guard snapshot.pending.isEmpty, snapshot.unavailableIDs.isEmpty else {
+            throw Self.incompletePortfolio
+        }
+        return (snapshot, fence)
+    }
+
     private nonisolated func readConsistentDirectoryForBackup() async throws -> FundDirectorySnapshot {
         for _ in 0..<Self.maxBackupExportScanAttempts {
-            try Task.checkCancellation()
-            // Acquire the initial snapshot fence through the actor so a scan never starts
-            // partway through a synchronous multi-file actor transaction (such as
-            // backupAndClearFunds or deleteTestFunds) and always pins a freshly resolved root.
-            let fence = await captureStableScanFence()
-            try Task.checkCancellation()
-
-            let dir = fence.fundsDirectory
-            let listing: FundConfigListing
-            do {
-                let listTask = Task.detached(priority: .userInitiated) {
-                    try Task.checkCancellation()
-                    return try self.readAllFundConfigs(in: dir)
-                }
-                listing = try await withTaskCancellationHandler {
-                    try await listTask.value
-                } onCancel: {
-                    listTask.cancel()
-                }
-            } catch {
-                try Task.checkCancellation()
-                if !isScanFenceValid(fence) {
-                    continue
-                }
-                throw error
+            if let result = try await scanConsistentDirectoryForBackupAttempt() {
+                return result.snapshot
             }
-
-            if let scanHook = backupExportScanHookLock.withLock({ $0 }) {
-                await scanHook()
-            }
-            try Task.checkCancellation()
-
-            let snapshot = await Self.scanDirectory(
-                listing,
-                maxConcurrency: Self.maxConcurrentDirectoryReads,
-                readEntries: { self.readFundEntries(id: $0, in: dir) }
-            )
-            try Task.checkCancellation()
-
-            guard isScanFenceValid(fence) else {
-                // A fund write, rename, delete, import, or iCloud root switch occurred
-                // while this off-actor scan was in flight. Retry against the new root
-                // and generation rather than exporting a mixed or torn snapshot.
-                continue
-            }
-
-            guard snapshot.pending.isEmpty, snapshot.unavailableIDs.isEmpty else {
-                throw Self.incompletePortfolio
-            }
-            return snapshot
         }
 
         // Sustained concurrent writes exhausted off-actor retries; fall back to an
