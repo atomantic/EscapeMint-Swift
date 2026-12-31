@@ -378,35 +378,8 @@ struct ContentView: View {
         ) == .present
     }
 
-    enum WelcomeDismissOutcome: Equatable, Sendable {
-        case createFund
-        case importBackup
-        case loadSampleData
-        case confirmLoadSampleData
-        case openStrategyGuide
-        case ignored
-    }
-
     nonisolated static func allowsInlineSampleDataLoad(hasExistingFunds: Bool) -> Bool {
         !hasExistingFunds
-    }
-
-    nonisolated static func welcomeDismissOutcome(
-        for action: WelcomeAction,
-        hasExistingFunds: Bool,
-        isDataBusy: Bool
-    ) -> WelcomeDismissOutcome {
-        switch action {
-        case .createFund:
-            return .createFund
-        case .importBackup:
-            return isDataBusy ? .ignored : .importBackup
-        case .exploreSampleData:
-            guard !isDataBusy else { return .ignored }
-            return hasExistingFunds ? .confirmLoadSampleData : .loadSampleData
-        case .openStrategyGuide:
-            return .openStrategyGuide
-        }
     }
 
     private var existingFundCount: Int {
@@ -710,24 +683,19 @@ struct ContentView: View {
         introCompleted = true
         guard let action = pendingWelcomeAction else { return }
         pendingWelcomeAction = nil
-        switch Self.welcomeDismissOutcome(
+        let outcome = WelcomeFlowView.welcomeDismissOutcome(
             for: action,
-            hasExistingFunds: hasExistingFunds,
+            requiresSampleDataConfirmation: hasExistingFunds,
             isDataBusy: isDataBusy
-        ) {
-        case .createFund:
-            showNewFund = true
-        case .importBackup:
-            importCoordinator.pickImport(mode: .backupOrFolder)
-        case .loadSampleData:
-            Task { await loadSampleDataFromWelcome() }
-        case .confirmLoadSampleData:
-            showLoadTestConfirm = true
-        case .openStrategyGuide:
-            showStrategyGuide = true
-        case .ignored:
-            break
-        }
+        )
+        WelcomeFlowView.dispatchWelcomeDismiss(
+            outcome,
+            onCreateFund: { showNewFund = true },
+            onImportBackup: { importCoordinator.pickImport(mode: .backupOrFolder) },
+            onLoadSampleData: { Task { await loadSampleDataFromWelcome() } },
+            onConfirmLoadSampleData: { showLoadTestConfirm = true },
+            onOpenStrategyGuide: { showStrategyGuide = true }
+        )
     }
 
     enum RootBannerSource: String, Sendable {
@@ -937,12 +905,6 @@ struct ContentView: View {
                 postSelectFund: postSelectFund
             )
         }
-    }
-
-    @MainActor
-    private static func defaultShowMainWindow() {
-        guard !RuntimeEnvironment.isRunningUnitTests else { return }
-        AppDelegate.showOrCreateMainWindow()
     }
     #endif
 

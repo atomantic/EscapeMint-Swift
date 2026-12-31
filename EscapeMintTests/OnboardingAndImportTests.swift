@@ -323,9 +323,9 @@ final class OnboardingAndImportTests: XCTestCase {
         // Empty first-run preserves one-click inline sample data loading.
         XCTAssertTrue(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: false))
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .exploreSampleData,
-                hasExistingFunds: false,
+                requiresSampleDataConfirmation: false,
                 isDataBusy: false
             ),
             .loadSampleData
@@ -334,9 +334,9 @@ final class OnboardingAndImportTests: XCTestCase {
         // Populated launch welcome (e.g. showIntroOnLaunch) must route through replacement confirmation.
         XCTAssertFalse(ContentView.allowsInlineSampleDataLoad(hasExistingFunds: true))
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .exploreSampleData,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: false
             ),
             .confirmLoadSampleData
@@ -344,52 +344,77 @@ final class OnboardingAndImportTests: XCTestCase {
 
         // Busy data operations ignore duplicate sample-data and import triggers.
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .exploreSampleData,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: true
             ),
             .ignored
         )
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .exploreSampleData,
-                hasExistingFunds: false,
+                requiresSampleDataConfirmation: false,
                 isDataBusy: true
             ),
             .ignored
         )
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .importBackup,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: false
             ),
             .importBackup
         )
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .importBackup,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: true
             ),
             .ignored
         )
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .createFund,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: true
             ),
             .createFund
         )
         XCTAssertEqual(
-            ContentView.welcomeDismissOutcome(
+            WelcomeFlowView.welcomeDismissOutcome(
                 for: .openStrategyGuide,
-                hasExistingFunds: true,
+                requiresSampleDataConfirmation: true,
                 isDataBusy: true
             ),
             .openStrategyGuide
+        )
+
+        // Shared dispatch routes each outcome to the matching handler and ignores `.ignored`.
+        var dispatched: [String] = []
+        let outcomes: [WelcomeDismissOutcome] = [
+            .createFund,
+            .importBackup,
+            .loadSampleData,
+            .confirmLoadSampleData,
+            .openStrategyGuide,
+            .ignored,
+        ]
+        for outcome in outcomes {
+            WelcomeFlowView.dispatchWelcomeDismiss(
+                outcome,
+                onCreateFund: { dispatched.append("createFund") },
+                onImportBackup: { dispatched.append("importBackup") },
+                onLoadSampleData: { dispatched.append("loadSampleData") },
+                onConfirmLoadSampleData: { dispatched.append("confirmLoadSampleData") },
+                onOpenStrategyGuide: { dispatched.append("openStrategyGuide") }
+            )
+        }
+        XCTAssertEqual(
+            dispatched,
+            ["createFund", "importBackup", "loadSampleData", "confirmLoadSampleData", "openStrategyGuide"]
         )
 
         // Shared replacement confirmation copy warns when test funds exist.
@@ -411,27 +436,51 @@ final class OnboardingAndImportTests: XCTestCase {
 
     func testSettingsViewWelcomeDismissRoutesSampleDataThroughConfirmationAndDetectsTestFunds() {
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .exploreSampleData, isDataBusy: false),
-            .confirmLoadTestData
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: false
+            ),
+            .confirmLoadSampleData
         )
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .exploreSampleData, isDataBusy: true),
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .exploreSampleData,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: true
+            ),
             .ignored
         )
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .importBackup, isDataBusy: false),
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .importBackup,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: false
+            ),
             .importBackup
         )
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .importBackup, isDataBusy: true),
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .importBackup,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: true
+            ),
             .ignored
         )
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .createFund, isDataBusy: true),
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .createFund,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: true
+            ),
             .createFund
         )
         XCTAssertEqual(
-            SettingsView.welcomeDismissOutcome(for: .openStrategyGuide, isDataBusy: true),
+            WelcomeFlowView.welcomeDismissOutcome(
+                for: .openStrategyGuide,
+                requiresSampleDataConfirmation: true,
+                isDataBusy: true
+            ),
             .openStrategyGuide
         )
 
@@ -495,6 +544,11 @@ final class OnboardingAndImportTests: XCTestCase {
             postSelectDashboard: { dashboardEvents.append("selectDashboard") }
         )
         XCTAssertEqual(dashboardEvents, ["showMainWindow", "selectDashboard"])
+
+        // Default showMainWindow must stay safe under unit tests (no AppKit window calls).
+        SettingsView.navigateToDashboard()
+        IntroGuideView.navigate(to: .backtest)
+        IntroGuideView.navigate(to: .dashboard)
     }
 
     func testModeComparisonPreloaderRecoversWhenHistoricalDataLoadsLater() async {
