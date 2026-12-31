@@ -76,6 +76,231 @@ final class ReversedFundEntriesTests: XCTestCase {
         XCTAssertTrue(idsAfterBackdate.contains(inserted.id))
     }
 
+    func testFundEntryIdNormalizesNilOptionalNumericsToZero() {
+        let withNils = FundEntry(
+            date: "2025-02-01",
+            value: 1500,
+            cash: nil,
+            action: .HOLD,
+            amount: nil,
+            shares: nil
+        )
+        let withZeros = FundEntry(
+            date: "2025-02-01",
+            value: 1500,
+            cash: 0,
+            action: .HOLD,
+            amount: 0,
+            shares: 0
+        )
+
+        XCTAssertEqual(withNils.id, withZeros.id)
+        XCTAssertEqual(withNils.id.hashValue, withZeros.id.hashValue)
+        XCTAssertEqual(Set([withNils.id, withZeros.id]).count, 1)
+        XCTAssertEqual(withNils.id.description, "2025-02-01|1500.0|HOLD|0.0|0.0|0.0")
+        XCTAssertEqual("\(withZeros.id)", "2025-02-01|1500.0|HOLD|0.0|0.0|0.0")
+
+        let nilAction = FundEntry(date: "2025-02-01", value: 1500)
+        XCTAssertNotEqual(nilAction.id, withNils.id)
+        XCTAssertEqual(nilAction.id.description, "2025-02-01|1500.0||0.0|0.0|0.0")
+    }
+
+    func testFundEntryIdDistinguishesIdentityFieldsAndIgnoresMetadata() throws {
+        let base = FundEntry(
+            date: "2025-03-01",
+            value: 2000,
+            cash: 500,
+            action: .BUY,
+            amount: 250,
+            shares: 2.5,
+            dividend: 10,
+            notes: "initial"
+        )
+        var sameIdentity = base
+        sameIdentity.notes = "edited note"
+        sameIdentity.dividend = 99
+        sameIdentity.formulas = ["value": "=1000+1000"]
+        XCTAssertEqual(base.id, sameIdentity.id)
+
+        let variations: [FundEntry] = [
+            FundEntry(date: "2025-03-02", value: 2000, cash: 500, action: .BUY, amount: 250, shares: 2.5),
+            FundEntry(date: "2025-03-01", value: 2001, cash: 500, action: .BUY, amount: 250, shares: 2.5),
+            FundEntry(date: "2025-03-01", value: 2000, cash: 501, action: .BUY, amount: 250, shares: 2.5),
+            FundEntry(date: "2025-03-01", value: 2000, cash: 500, action: .SELL, amount: 250, shares: 2.5),
+            FundEntry(date: "2025-03-01", value: 2000, cash: 500, action: .BUY, amount: 251, shares: 2.5),
+            FundEntry(date: "2025-03-01", value: 2000, cash: 500, action: .BUY, amount: 250, shares: 3.5)
+        ]
+        for variant in variations {
+            XCTAssertNotEqual(base.id, variant.id)
+        }
+
+        // Codable round-trip must preserve FundEntry.ID without extra serialized keys.
+        let encoded = try JSONEncoder().encode(base)
+        let decoded = try JSONDecoder().decode(FundEntry.self, from: encoded)
+        XCTAssertEqual(decoded.id, base.id)
+    }
+
+    func testFundEntryIdPreservesSignedZeroDistinctFromPositiveZeroAndNil() {
+        let posValue = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negValue = FundEntry(date: "2025-05-01", value: -0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negCash = FundEntry(date: "2025-05-01", value: 0.0, cash: -0.0, action: .HOLD, amount: 0.0, shares: 0.0)
+        let negAmount = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: -0.0, shares: 0.0)
+        let negShares = FundEntry(date: "2025-05-01", value: 0.0, cash: 0.0, action: .HOLD, amount: 0.0, shares: -0.0)
+        let nilOptionals = FundEntry(date: "2025-05-01", value: 0.0, cash: nil, action: .HOLD, amount: nil, shares: nil)
+
+        // nil optional numerics coalesce to +0.0, matching explicit +0.0 but staying distinct from -0.0.
+        XCTAssertEqual(nilOptionals.id, posValue.id)
+        for negEntry in [negValue, negCash, negAmount, negShares] {
+            XCTAssertNotEqual(posValue.id, negEntry.id)
+            XCTAssertNotEqual(nilOptionals.id, negEntry.id)
+        }
+
+        let distinctRows = [posValue, negValue, negCash, negAmount, negShares]
+        let reversedIds = ReversedFundEntries(distinctRows).map(\.id)
+        XCTAssertEqual(Set(reversedIds).count, distinctRows.count)
+        XCTAssertEqual(posValue.id.description, "2025-05-01|0.0|HOLD|0.0|0.0|0.0")
+        XCTAssertEqual(negValue.id.description, "2025-05-01|-0.0|HOLD|0.0|0.0|0.0")
+        XCTAssertEqual(negAmount.id.description, "2025-05-01|0.0|HOLD|-0.0|0.0|0.0")
+        XCTAssertEqual(negShares.id.description, "2025-05-01|0.0|HOLD|0.0|-0.0|0.0")
+        XCTAssertEqual(negCash.id.description, "2025-05-01|0.0|HOLD|0.0|0.0|-0.0")
+    }
+
+    func testFundEntryIdNormalizesNaNForReflexiveEqualityAndHashing() {
+        let nanEntries: [FundEntry] = [
+            FundEntry(date: "2025-05-02", value: .nan, cash: 100, action: .BUY, amount: 50, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: .nan, action: .BUY, amount: 50, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: 100, action: .BUY, amount: .nan, shares: 1),
+            FundEntry(date: "2025-05-02", value: 100, cash: 100, action: .BUY, amount: 50, shares: .nan)
+        ]
+
+        for entry in nanEntries {
+            XCTAssertEqual(entry.id, entry.id)
+            XCTAssertEqual(entry.id.hashValue, entry.id.hashValue)
+            XCTAssertEqual(Set([entry.id, entry.id]).count, 1)
+            XCTAssertTrue(Set([entry.id]).contains(entry.id))
+        }
+        XCTAssertEqual(Set(nanEntries.map(\.id)).count, nanEntries.count)
+
+        // Different NaN bit patterns (quiet, negative, signaling, payload) normalize to one canonical ID.
+        let quietNaN = FundEntry(date: "2025-05-03", value: 100, cash: .nan, action: .HOLD, amount: .nan, shares: .nan)
+        let negativeNaN = FundEntry(date: "2025-05-03", value: 100, cash: -.nan, action: .HOLD, amount: -.nan, shares: -.nan)
+        let signalingNaN = FundEntry(
+            date: "2025-05-03",
+            value: 100,
+            cash: .signalingNaN,
+            action: .HOLD,
+            amount: .signalingNaN,
+            shares: .signalingNaN
+        )
+        let payloadNaN = FundEntry(
+            date: "2025-05-03",
+            value: 100,
+            cash: Double(nan: 42, signaling: false),
+            action: .HOLD,
+            amount: Double(nan: 7, signaling: false),
+            shares: Double(nan: 99, signaling: false)
+        )
+
+        let variants = [quietNaN, negativeNaN, signalingNaN, payloadNaN]
+        for variant in variants {
+            XCTAssertEqual(variant.id, quietNaN.id)
+            XCTAssertEqual(variant.id.hashValue, quietNaN.id.hashValue)
+            XCTAssertEqual(variant.id.description, "2025-05-03|100.0|HOLD|nan|nan|nan")
+        }
+        XCTAssertEqual(Set(variants.map(\.id)).count, 1)
+
+        // Positive and negative infinity remain distinct and reflexive.
+        let posInf = FundEntry(date: "2025-05-04", value: .infinity)
+        let negInf = FundEntry(date: "2025-05-04", value: -.infinity)
+        XCTAssertEqual(posInf.id, posInf.id)
+        XCTAssertEqual(negInf.id, negInf.id)
+        XCTAssertNotEqual(posInf.id, negInf.id)
+    }
+
+    func testBuildAuditEntriesAssignsUniqueIndexIdsForIdenticalSameDayDeposits() {
+        let deposit = FundEntry(
+            date: "2025-04-10",
+            value: 5000,
+            cash: 5000,
+            action: .DEPOSIT,
+            amount: 1000
+        )
+        let customIdFund = FundData(
+            platform: "coinbase",
+            ticker: "usdc",
+            config: FundConfig(fund_id: "  cb-cash  ", fund_type: .cash),
+            entries: [deposit, deposit, deposit]
+        )
+        let fallbackIdFund = FundData(
+            platform: "robinhood",
+            ticker: "qqq",
+            config: FundConfig(fund_type: .stock),
+            entries: [deposit, deposit]
+        )
+
+        let auditEntries = FundDataStore.buildAuditEntries(from: [customIdFund, fallbackIdFund])
+        XCTAssertEqual(auditEntries.count, 5)
+        XCTAssertEqual(Set(auditEntries.map(\.id)).count, 5)
+
+        let customIds = Set(auditEntries.filter { $0.fundId == "cb-cash" }.map(\.id))
+        XCTAssertEqual(customIds, ["cb-cash-0", "cb-cash-1", "cb-cash-2"])
+
+        let fallbackIds = Set(auditEntries.filter { $0.fundId == "robinhood-qqq" }.map(\.id))
+        XCTAssertEqual(fallbackIds, ["robinhood-qqq-0", "robinhood-qqq-1"])
+    }
+
+    private static func makeBenchmarkEntries(count: Int) -> [FundEntry] {
+        let actions: [FundAction?] = [.BUY, .SELL, .HOLD, .DEPOSIT, nil]
+        return (0..<count).map { idx in
+            let year = 2010 + (idx / 336)
+            let month = (idx / 28) % 12 + 1
+            let day = (idx % 28) + 1
+            let date = String(format: "%04d-%02d-%02d", year, month, day)
+            let value = 1000.25 + Double(idx) * 1.37
+            let cash: Double? = idx.isMultiple(of: 3) ? nil : 500.50 + Double(idx % 100)
+            let amount: Double? = idx.isMultiple(of: 2) ? 125.75 + Double(idx % 50) : nil
+            let shares: Double? = idx.isMultiple(of: 4) ? 3.14159 + Double(idx % 20) : nil
+            return FundEntry(
+                date: date,
+                value: value,
+                cash: cash,
+                action: actions[idx % actions.count],
+                amount: amount,
+                shares: shares
+            )
+        }
+    }
+
+    func testBenchmarkReversedFundEntriesId5k() {
+        let entries = Self.makeBenchmarkEntries(count: 5_000)
+        let reversed = ReversedFundEntries(entries)
+
+        measure {
+            var hasher = Hasher()
+            for item in reversed {
+                hasher.combine(item.id)
+            }
+            XCTAssertNotEqual(hasher.finalize(), Int.min)
+        }
+    }
+
+    func testBenchmarkBuildAuditEntries10k() {
+        let funds: [FundData] = (0..<20).map { fundIndex in
+            let fundId: String? = fundIndex.isMultiple(of: 2) ? "  custom-fund-\(fundIndex)  " : nil
+            return FundData(
+                platform: "platform\(fundIndex % 5)",
+                ticker: "TICK\(fundIndex)",
+                config: FundConfig(fund_id: fundId, fund_type: .stock),
+                entries: Self.makeBenchmarkEntries(count: 500)
+            )
+        }
+
+        measure {
+            let audit = FundDataStore.buildAuditEntries(from: funds)
+            XCTAssertEqual(audit.count, 10_000)
+        }
+    }
+
     func testRandomAccessIndexing() {
         let entries = sampleEntries()
         let reversed = ReversedFundEntries(entries)

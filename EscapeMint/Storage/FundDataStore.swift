@@ -2967,15 +2967,16 @@ final class FundDataStore {
         var entries: [AuditEntry] = []
         entries.reserveCapacity(funds.reduce(0) { $0 + $1.entries.count })
         for fund in funds {
+            let fundId = fund.id
             let resolvedFundType = fund.config.fund_type ?? .stock
             // Two identical deposits on the same day are still distinct rows.
             for (index, entry) in fund.entries.enumerated() {
                 entries.append(AuditEntry(
-                    id: "\(fund.id)-\(index)-\(entry.id)",
+                    id: "\(fundId)-\(index)",
                     date: entry.date,
                     ticker: fund.ticker,
                     platform: fund.platform,
-                    fundId: fund.id,
+                    fundId: fundId,
                     value: entry.value,
                     action: entry.action,
                     amount: entry.amount,
