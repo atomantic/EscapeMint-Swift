@@ -1165,6 +1165,11 @@ struct FundDetailView: View {
     @ViewBuilder
     private func columnConfigSheet(_ fund: FundData) -> some View {
         let columns = orderedAllColumns(for: fund.config.fund_type)
+        #if os(iOS)
+        let resetPlacement: ToolbarItemPlacement = .topBarLeading
+        #else
+        let resetPlacement: ToolbarItemPlacement = .automatic
+        #endif
         NavigationStack {
             List {
                 ForEach(Array(columns.enumerated()), id: \.element.id) { index, col in
@@ -1179,13 +1184,14 @@ struct FundDetailView: View {
             #endif
             .navigationTitle("Columns")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: resetPlacement) {
                     Button("Reset Defaults") {
                         resetColumns(for: fund.config.fund_type)
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { showColumnConfig = false }
+                        .keyboardShortcut(.cancelAction)
                 }
             }
         }

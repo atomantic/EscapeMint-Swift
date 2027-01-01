@@ -711,6 +711,178 @@ final class AccessibleTargetTests: XCTestCase {
         XCTAssertEqual(Self.unguardedFixedLineLimitLines(in: snippet), [2, 4])
     }
 
+    func testNoBorderlessButtonStyleRemainsInAppViews() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let borderlessLines = Self.borderlessButtonStyleLines(in: file.source)
+            if !borderlessLines.isEmpty {
+                let lineList = borderlessLines.map(String.init).joined(separator: ", ")
+                violations.append("\(file.relativePath): lines [\(lineList)]")
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Use .buttonStyle(.accessiblePlain) instead of .buttonStyle(.borderless) so controls enforce minimum target size and keyboard focus rings:\n" +
+                violations.joined(separator: "\n")
+        )
+    }
+
+    func testBorderlessButtonStyleAuditFlagsBorderlessAndAllowsAccessiblePlain() {
+        let snippet = """
+        Button("Recover") { recover() }
+            .buttonStyle(.borderless)
+        Button("Fix") { fix() }
+            .buttonStyle(.accessiblePlain)
+        // .buttonStyle(.borderless) inside a comment is ignored
+        Text(".buttonStyle(.borderless)")
+        """
+
+        XCTAssertEqual(Self.borderlessButtonStyleLines(in: snippet), [2])
+    }
+
+    func testCancellationActionToolbarItemsDoNotTriggerDestructiveOrResetActions() throws {
+        let files = try Self.auditedSwiftSourceFiles()
+        var violations: [String] = []
+
+        for file in files {
+            let flaggedLines = Self.destructiveCancellationActionLines(in: file.source)
+            if !flaggedLines.isEmpty {
+                let lineList = flaggedLines.map(String.init).joined(separator: ", ")
+                violations.append(
+                    "\(file.relativePath): destructive or reset action inside .cancellationAction at lines [\(lineList)]"
+                )
+            }
+        }
+
+        XCTAssertGreaterThan(files.count, 0, "Expected to audit SwiftUI view files")
+        XCTAssertTrue(
+            violations.isEmpty,
+            "ToolbarItem(placement: .cancellationAction) must only trigger non-destructive dismissal so Escape never resets or deletes user state:\n" +
+                violations.joined(separator: "\n")
+        )
+    }
+
+    func testDestructiveCancellationActionAuditFlagsResetAndDestructiveAndAllowsCancel() {
+        let snippet = """
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Reset Defaults") {
+                resetColumns()
+            }
+        }
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Delete", role: .destructive) {
+                deleteItem()
+            }
+        }
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") {
+                // reset comment is ignored
+                dismiss()
+            }
+        }
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Reset Defaults") {
+                resetColumns()
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.destructiveCancellationActionLines(in: snippet), [1, 6])
+    }
+
+    func testStandardizedControlsUseSharedAccessibilityPrimitives() throws {
+        let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        // CompactSlider must stroke its custom focus ring with guaranteed-contrast Color.mint.
+        let backtestSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/Backtest/BacktestConfigPanel.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let sliderStart = backtestSource.range(of: "private struct CompactSlider: View") else {
+            XCTFail("Could not locate CompactSlider in BacktestConfigPanel.swift")
+            return
+        }
+        let sliderSection = String(backtestSource[sliderStart.lowerBound...])
+        XCTAssertTrue(
+            sliderSection.contains(".stroke(Color.mint, lineWidth: 2)"),
+            "CompactSlider must draw its 2pt focus ring with Color.mint for >= 3:1 contrast regardless of system accent color"
+        )
+        XCTAssertFalse(
+            sliderSection.contains("Color.accentColor"),
+            "CompactSlider must not use system-dependent Color.accentColor for its focus ring"
+        )
+
+        // WelcomeFlowView Strategy Guide CTA must use Color.controlBorder (>= 3:1).
+        let welcomeSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/IntroGuide/WelcomeFlowView.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let ctaStart = welcomeSource.range(of: "Want the deep dive? Read the 14-step Strategy Guide"),
+              let ctaEnd = welcomeSource.range(of: "// MARK: - Card 3: Direct Actions") else {
+            XCTFail("Could not locate Strategy Guide CTA in WelcomeFlowView.swift")
+            return
+        }
+        let ctaSection = String(welcomeSource[ctaStart.lowerBound..<ctaEnd.lowerBound])
+        XCTAssertTrue(
+            ctaSection.contains(".cardStyle(borderColor: Color.controlBorder)"),
+            "WelcomeFlowView Strategy Guide CTA must use Color.controlBorder for >= 3:1 border contrast"
+        )
+        XCTAssertFalse(
+            ctaSection.contains("Color.mint.opacity("),
+            "WelcomeFlowView Strategy Guide CTA must not use low-contrast translucent mint borders"
+        )
+
+        // FormValidationBanner must use AdaptiveStack and .buttonStyle(.accessiblePlain).
+        let formHelpersSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/Shared/EntryFormHelpers.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let bannerStart = formHelpersSource.range(of: "private var bannerRows: some View"),
+              let bannerEnd = formHelpersSource.range(of: "struct LabeledTextFieldRow: View") else {
+            XCTFail("Could not locate FormValidationBanner.bannerRows in EntryFormHelpers.swift")
+            return
+        }
+        let bannerSection = String(formHelpersSource[bannerStart.lowerBound..<bannerEnd.lowerBound])
+        XCTAssertTrue(
+            bannerSection.contains("AdaptiveStack("),
+            "FormValidationBanner.bannerRows must reuse AdaptiveStack for Dynamic Type reflow"
+        )
+        XCTAssertTrue(
+            bannerSection.contains(".buttonStyle(.accessiblePlain"),
+            "FormValidationBanner recovery button must use .buttonStyle(.accessiblePlain)"
+        )
+        XCTAssertFalse(
+            bannerSection.contains(".buttonStyle(.borderless)"),
+            "FormValidationBanner recovery button must not use .buttonStyle(.borderless)"
+        )
+
+        // FundDetailView.columnConfigSheet must bind Done to .cancelAction and keep Reset Defaults out of .cancellationAction.
+        let fundDetailSource = try String(
+            contentsOf: repoRoot.appending(path: "EscapeMint/Views/FundDetail/FundDetailView.swift", directoryHint: .notDirectory),
+            encoding: .utf8
+        )
+        guard let sheetStart = fundDetailSource.range(of: "private func columnConfigSheet(_ fund: FundData) -> some View"),
+              let sheetEnd = fundDetailSource.range(of: "// MARK: - Isolated Entries Table") else {
+            XCTFail("Could not locate columnConfigSheet in FundDetailView.swift")
+            return
+        }
+        let sheetSection = String(fundDetailSource[sheetStart.lowerBound..<sheetEnd.lowerBound])
+        XCTAssertTrue(
+            sheetSection.contains(".keyboardShortcut(.cancelAction)"),
+            "FundDetailView.columnConfigSheet must bind Done to .keyboardShortcut(.cancelAction) so Escape dismisses safely"
+        )
+        XCTAssertTrue(
+            Self.destructiveCancellationActionLines(in: sheetSection).isEmpty,
+            "FundDetailView.columnConfigSheet must not place Reset Defaults inside .cancellationAction"
+        )
+    }
+
     private static func auditedSwiftSourceFiles() throws -> [(relativePath: String, source: String)] {
         let repoRoot = URL(filePath: #filePath, directoryHint: .notDirectory)
             .deletingLastPathComponent()
@@ -1156,6 +1328,78 @@ final class AccessibleTargetTests: XCTestCase {
             if code.range(of: #"\.lineLimit\(\s*[12]\s*\)"#, options: .regularExpression) != nil {
                 violations.append(index + 1)
             }
+        }
+
+        return violations
+    }
+
+    /// Heuristic line-based source scan returning 1-based line numbers of
+    /// `.buttonStyle(.borderless)` occurrences outside comments and string literals.
+    static func borderlessButtonStyleLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        var violations: [Int] = []
+
+        for (index, line) in lines.enumerated() {
+            let code = stripStringLiterals(stripLineComment(line))
+            if code.contains(".buttonStyle(.borderless)") {
+                violations.append(index + 1)
+            }
+        }
+
+        return violations
+    }
+
+    /// Heuristic line-based source scan returning 1-based line numbers of
+    /// `ToolbarItem(placement: .cancellationAction)` blocks whose body contains
+    /// a destructive button role or a reset/delete/remove/clear/erase action.
+    static func destructiveCancellationActionLines(in source: String) -> [Int] {
+        let lines = source.components(separatedBy: .newlines)
+        let destructivePattern = #"(?:role:\s*\.destructive\b|\b(?:reset|delete|remove|clear|erase|destroy)[A-Za-z0-9_]*\b)"#
+        var violations: [Int] = []
+        var index = 0
+
+        while index < lines.count {
+            let code = stripStringLiterals(stripLineComment(lines[index]))
+            guard code.contains(".cancellationAction") else {
+                index += 1
+                continue
+            }
+
+            let startLine = index + 1
+            var braceDepth = 0
+            var sawOpeningBrace = false
+            var isDestructive = false
+            var cursor = index
+
+            while cursor < lines.count {
+                let rawCode = stripLineComment(lines[cursor])
+                if rawCode.range(
+                    of: destructivePattern,
+                    options: [.regularExpression, .caseInsensitive]
+                ) != nil {
+                    isDestructive = true
+                }
+
+                let braceScan = stripStringLiterals(rawCode)
+                for char in braceScan {
+                    if char == "{" {
+                        braceDepth += 1
+                        sawOpeningBrace = true
+                    } else if char == "}" {
+                        braceDepth -= 1
+                    }
+                }
+
+                if sawOpeningBrace && braceDepth <= 0 {
+                    break
+                }
+                cursor += 1
+            }
+
+            if isDestructive {
+                violations.append(startLine)
+            }
+            index = max(index + 1, cursor + 1)
         }
 
         return violations
