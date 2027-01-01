@@ -300,7 +300,7 @@ struct WelcomeFlowView: View {
                         .accessibilityHidden(true)
                 }
                 .padding(12)
-                .cardStyle(borderColor: Color.mint.opacity(0.3))
+                .cardStyle(borderColor: Color.controlBorder)
             }
             .buttonStyle(.accessiblePlain(enforceMinTarget: false, focusRingCornerRadius: 12))
         }
