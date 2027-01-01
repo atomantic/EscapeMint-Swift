@@ -13,12 +13,48 @@ enum ToastSeverity: Equatable, Sendable {
     case error
 }
 
+/// Deduplicates identical VoiceOver announcements posted within a short time window
+/// so multiple mounted views observing the same shared storage or sync error do not
+/// speak duplicate announcements (WCAG 2.2 SC 4.1.3).
+struct AccessibilityAnnouncementDeduplicator: Sendable {
+    let window: TimeInterval
+    private var lastAnnouncedAt: [String: TimeInterval] = [:]
+
+    init(window: TimeInterval = 1.0) {
+        self.window = max(0, window)
+    }
+
+    mutating func shouldAnnounce(_ message: String, at timestamp: TimeInterval) -> Bool {
+        let key = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        if let previous = lastAnnouncedAt[key], timestamp - previous < window {
+            return false
+        }
+        // Prune stale entries so the table stays bounded across long sessions.
+        if lastAnnouncedAt.count >= 32 {
+            lastAnnouncedAt = lastAnnouncedAt.filter { timestamp - $0.value < window }
+        }
+        lastAnnouncedAt[key] = timestamp
+        return true
+    }
+
+    mutating func reset() {
+        lastAnnouncedAt.removeAll()
+    }
+}
+
+@MainActor
+private var recentAnnouncementDeduplicator = AccessibilityAnnouncementDeduplicator()
+
 /// Posts a VoiceOver announcement without moving keyboard or VoiceOver focus (WCAG 2.2 SC 4.1.3).
-/// Uses high announcement priority for `.error` messages.
+/// Uses high announcement priority for `.error` messages and suppresses duplicate announcements
+/// posted within a short window by multiple mounted observers.
 @MainActor
 func postAccessibilityAnnouncement(_ message: String, priority: ToastSeverity = .info) {
     let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard recentAnnouncementDeduplicator.shouldAnnounce(trimmed, at: now) else { return }
     var attributed = AttributedString(trimmed)
     if priority == .error {
         attributed.accessibilitySpeechAnnouncementPriority = .high
@@ -397,6 +433,7 @@ final class BannerCoordinator {
 struct InlineFeedbackView: View {
     let message: String
     let severity: BannerSeverity
+    var font: Font = .footnote
 
     var accessibilityText: String {
         "\(severity.accessibilityPrefix): \(message)"
@@ -410,7 +447,7 @@ struct InlineFeedbackView: View {
             Image(systemName: severity.iconName)
                 .accessibilityHidden(true)
         }
-        .font(.footnote)
+        .font(font)
         .foregroundStyle(severity.inlineForegroundColor)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)

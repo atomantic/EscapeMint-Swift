@@ -383,3 +383,279 @@ extension View {
         ))
     }
 }
+
+// MARK: - Storage Recovery Primitives (WCAG 2.2 SC 1.4.4, 1.4.10, 2.4.6, 2.5.8, 4.1.2, 4.1.3)
+
+/// Standard conflict backup actions rendered in Settings sync conflict rows.
+enum StorageRecoveryConflictAction: Equatable, Sendable {
+    case revealInFinder
+    case copyFolderPath
+    case clear
+
+    var buttonTitle: String {
+        switch self {
+        case .revealInFinder: return "Reveal in Finder"
+        case .copyFolderPath: return "Copy Folder Path"
+        case .clear: return "Clear"
+        }
+    }
+}
+
+/// Pure formatting helpers for storage recovery announcements and accessible button labels.
+enum StorageRecoveryAnnouncementFormatter {
+    /// Formats a recovery message with its semantic severity prefix (e.g. `Error:` or `Warning:`).
+    static func severityMessage(_ message: String?, severity: BannerSeverity) -> String? {
+        guard let message else { return nil }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return "\(severity.accessibilityPrefix): \(trimmed)"
+    }
+
+    /// Formats the user-visible summary for unreadable funds.
+    static func unreadableFundsMessage(labels: [String]) -> String? {
+        let cleaned = labels
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return nil }
+        let word = cleaned.count == 1 ? "fund" : "funds"
+        return "Couldn’t read \(cleaned.count) \(word): \(cleaned.joined(separator: ", "))."
+    }
+
+    /// Formats the severity-prefixed VoiceOver announcement for unreadable funds.
+    static func unreadableFundsAnnouncement(labels: [String]) -> String? {
+        severityMessage(unreadableFundsMessage(labels: labels), severity: .error)
+    }
+
+    /// Formats the clipboard confirmation status announcement when details are copied.
+    static func copiedToClipboardAnnouncement(didCopy: Bool) -> String? {
+        didCopy ? "Copied to clipboard" : nil
+    }
+
+    /// Returns the accessible label for a copy-details button in its normal or copied state.
+    static func copyButtonAccessibilityLabel(
+        didCopy: Bool,
+        defaultLabel: String = "Copy Details"
+    ) -> String {
+        didCopy ? "Copied to clipboard" : defaultLabel
+    }
+
+    /// Formats slow-startup or recovery-action status updates for `LoadingStatusPanel`.
+    static func loadingStatusAnnouncement(detail: String?, hasRecoveryAction: Bool) -> String? {
+        let trimmedDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch (trimmedDetail.isEmpty, hasRecoveryAction) {
+        case (true, false):
+            return nil
+        case (true, true):
+            return "Retry iCloud downloads available."
+        case (false, false):
+            return trimmedDetail
+        case (false, true):
+            let separator = trimmedDetail.hasSuffix(".") ? " " : ". "
+            return "\(trimmedDetail)\(separator)Retry iCloud downloads available."
+        }
+    }
+
+    /// Formats a status announcement when the number of saved sync conflict backups changes.
+    static func syncConflictsAnnouncement(count: Int) -> String? {
+        guard count >= 0 else { return nil }
+        if count == 0 {
+            return "All sync conflict backups cleared."
+        }
+        let word = count == 1 ? "backup" : "backups"
+        return "Warning: \(count) sync conflict \(word) saved."
+    }
+
+    /// Produces a unique, descriptive accessible name for repeated conflict backup buttons
+    /// combining the action name with `displayLabel` (WCAG 2.2 SC 2.4.6, SC 4.1.2).
+    static func conflictButtonLabel(
+        action: StorageRecoveryConflictAction,
+        displayLabel: String
+    ) -> String {
+        let normalized = displayLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else {
+            switch action {
+            case .revealInFinder: return "Reveal conflict backup in Finder"
+            case .copyFolderPath: return "Copy conflict backup folder path"
+            case .clear: return "Clear conflict backup"
+            }
+        }
+        switch action {
+        case .revealInFinder:
+            return "Reveal in Finder for \(normalized) conflict backup"
+        case .copyFolderPath:
+            return "Copy Folder Path for \(normalized) conflict backup"
+        case .clear:
+            return "Clear \(normalized) conflict backup"
+        }
+    }
+}
+
+/// Visual presentation style for `StorageRecoveryActionBar` buttons.
+enum StorageRecoveryActionStyle {
+    case bordered
+    case footnote
+}
+
+/// Single action item rendered inside `StorageRecoveryActionBar`.
+struct StorageRecoveryAction: Identifiable {
+    let id: String
+    let title: String
+    let accessibilityLabel: String?
+    let isDisabled: Bool
+    let action: @MainActor () -> Void
+
+    init(
+        id: String,
+        title: String,
+        accessibilityLabel: String? = nil,
+        isDisabled: Bool = false,
+        action: @escaping @MainActor () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.accessibilityLabel = accessibilityLabel
+        self.isDisabled = isDisabled
+        self.action = action
+    }
+}
+
+/// Wrapping action bar for storage and iCloud recovery controls.
+/// Uses `FlowLayout` so buttons wrap cleanly at AX1–AX5 Dynamic Type sizes without clipping
+/// and applies `.minAccessibleTarget(alignment: .leading)` to footnote buttons.
+struct StorageRecoveryActionBar: View {
+    let actions: [StorageRecoveryAction]
+    var style: StorageRecoveryActionStyle = .bordered
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 6
+
+    var body: some View {
+        FlowLayout(spacing: spacing, lineSpacing: lineSpacing) {
+            ForEach(actions) { item in
+                actionButton(for: item)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(for item: StorageRecoveryAction) -> some View {
+        let baseButton = Button(action: item.action) {
+            Text(item.title)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(item.isDisabled)
+
+        switch style {
+        case .bordered:
+            if let label = item.accessibilityLabel {
+                baseButton
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel(label)
+            } else {
+                baseButton
+                    .buttonStyle(.bordered)
+            }
+        case .footnote:
+            if let label = item.accessibilityLabel {
+                baseButton
+                    .font(.footnote)
+                    .minAccessibleTarget(alignment: .leading)
+                    .accessibilityLabel(label)
+            } else {
+                baseButton
+                    .font(.footnote)
+                    .minAccessibleTarget(alignment: .leading)
+            }
+        }
+    }
+}
+
+/// Surface chrome for `StorageRecoveryCard`, preserving card chrome in banners/retry cards
+/// and plain inline rows in Settings and the macOS sidebar.
+enum StorageRecoverySurfaceStyle {
+    case card
+    case inline
+}
+
+/// Content arrangement for `StorageRecoveryCard`.
+enum StorageRecoveryLayout {
+    case stacked
+    case inlineAdaptive
+}
+
+/// Shared storage and iCloud recovery card composing `InlineFeedbackView`, `AdaptiveStack`,
+/// `StorageRecoveryActionBar`, and `.debouncedErrorAnnouncement`.
+struct StorageRecoveryCard: View {
+    let message: String
+    var severity: BannerSeverity = .error
+    var font: Font? = nil
+    var surfaceStyle: StorageRecoverySurfaceStyle = .card
+    var layout: StorageRecoveryLayout = .stacked
+    var actionStyle: StorageRecoveryActionStyle = .bordered
+    var actionSpacing: CGFloat = 8
+    var announceError: Bool = true
+    var announceInitial: Bool = true
+    let actions: [StorageRecoveryAction]
+
+    private var resolvedFont: Font {
+        if let font { return font }
+        return surfaceStyle == .card ? .callout : .footnote
+    }
+
+    private var announcementText: String? {
+        guard announceError else { return nil }
+        return StorageRecoveryAnnouncementFormatter.severityMessage(message, severity: severity)
+    }
+
+    var body: some View {
+        styledSurface
+            .debouncedErrorAnnouncement(announcementText, announceInitial: announceInitial)
+    }
+
+    @ViewBuilder
+    private var contentLayout: some View {
+        switch layout {
+        case .stacked:
+            VStack(alignment: .leading, spacing: surfaceStyle == .card ? 8 : 6) {
+                InlineFeedbackView(message: message, severity: severity, font: resolvedFont)
+                if !actions.isEmpty {
+                    StorageRecoveryActionBar(
+                        actions: actions,
+                        style: actionStyle,
+                        spacing: actionSpacing
+                    )
+                }
+            }
+        case .inlineAdaptive:
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: 12,
+                verticalSpacing: 8
+            ) {
+                InlineFeedbackView(message: message, severity: severity, font: resolvedFont)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !actions.isEmpty {
+                    StorageRecoveryActionBar(
+                        actions: actions,
+                        style: actionStyle,
+                        spacing: actionSpacing
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var styledSurface: some View {
+        switch surfaceStyle {
+        case .card:
+            contentLayout
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .cardStyle()
+        case .inline:
+            contentLayout
+        }
+    }
+}
