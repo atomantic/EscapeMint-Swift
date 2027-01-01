@@ -4,7 +4,7 @@ import Charts
 // MARK: - State Cards
 
 struct StateCardContainer<Content: View>: View {
-    nonisolated static let headingTitle = "Current State"
+    nonisolated static var headingTitle: String { "Current State" }
 
     @ViewBuilder let content: Content
 
