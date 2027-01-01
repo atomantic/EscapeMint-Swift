@@ -678,7 +678,7 @@ struct SettingsView: View {
                 title: StorageRecoveryConflictAction.revealInFinder.buttonTitle,
                 accessibilityLabel: StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
                     action: .revealInFinder,
-                    displayLabel: conflict.displayLabel
+                    for: conflict
                 ),
                 action: {
                     StorageRecoveryGuidance.revealInFinder([conflict.backupFolderURL])
@@ -692,7 +692,7 @@ struct SettingsView: View {
                 title: StorageRecoveryConflictAction.copyFolderPath.buttonTitle,
                 accessibilityLabel: StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
                     action: .copyFolderPath,
-                    displayLabel: conflict.displayLabel
+                    for: conflict
                 ),
                 action: {
                     BannerClipboard.copy(conflict.backupFolderURL.path(percentEncoded: false))
@@ -707,7 +707,7 @@ struct SettingsView: View {
                 title: StorageRecoveryConflictAction.clear.buttonTitle,
                 accessibilityLabel: StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
                     action: .clear,
-                    displayLabel: conflict.displayLabel
+                    for: conflict
                 ),
                 action: {
                     store.clearSyncConflict(id: conflict.id)

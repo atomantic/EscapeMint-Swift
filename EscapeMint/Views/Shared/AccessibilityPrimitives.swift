@@ -466,27 +466,71 @@ enum StorageRecoveryAnnouncementFormatter {
     }
 
     /// Produces a unique, descriptive accessible name for repeated conflict backup buttons
-    /// combining the action name with `displayLabel` (WCAG 2.2 SC 2.4.6, SC 4.1.2).
+    /// combining the action name with `displayLabel`, a concise timestamp, and backup folder
+    /// identifier so multiple backups for the same fund are unambiguous in the VoiceOver rotor
+    /// (WCAG 2.2 SC 2.4.6, SC 4.1.2).
     static func conflictButtonLabel(
         action: StorageRecoveryConflictAction,
-        displayLabel: String
+        displayLabel: String,
+        timestampText: String? = nil,
+        backupFolderName: String? = nil
     ) -> String {
-        let normalized = displayLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else {
+        let normalizedLabel = displayLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedTimestamp = timestampText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawFolder = backupFolderName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalizedFolder = rawFolder == "/" ? "" : rawFolder
+
+        var qualifiers: [String] = []
+        if !normalizedTimestamp.isEmpty {
+            qualifiers.append("from \(normalizedTimestamp)")
+        }
+        if !normalizedFolder.isEmpty {
+            qualifiers.append("folder \(normalizedFolder)")
+        }
+
+        if normalizedLabel.isEmpty && qualifiers.isEmpty {
             switch action {
             case .revealInFinder: return "Reveal conflict backup in Finder"
             case .copyFolderPath: return "Copy conflict backup folder path"
             case .clear: return "Clear conflict backup"
             }
         }
+
+        let baseSubject = normalizedLabel.isEmpty ? "conflict backup" : "\(normalizedLabel) conflict backup"
+        let qualifiedSubject: String
+        if qualifiers.isEmpty {
+            qualifiedSubject = baseSubject
+        } else if !normalizedTimestamp.isEmpty {
+            qualifiedSubject = "\(baseSubject) \(qualifiers.joined(separator: ", "))"
+        } else {
+            qualifiedSubject = "\(baseSubject), \(qualifiers.joined(separator: ", "))"
+        }
+
         switch action {
         case .revealInFinder:
-            return "Reveal in Finder for \(normalized) conflict backup"
+            return "Reveal in Finder for \(qualifiedSubject)"
         case .copyFolderPath:
-            return "Copy Folder Path for \(normalized) conflict backup"
+            return "Copy Folder Path for \(qualifiedSubject)"
         case .clear:
-            return "Clear \(normalized) conflict backup"
+            return "Clear \(qualifiedSubject)"
         }
+    }
+
+    /// Formats a conflict backup button's accessible name directly from a `SyncConflictRecord`,
+    /// matching the concise timestamp and backup folder shown in the Settings conflict row.
+    static func conflictButtonLabel(
+        action: StorageRecoveryConflictAction,
+        for conflict: SyncConflictRecord
+    ) -> String {
+        let timestampText = conflict.timestamp.formatted(
+            .dateTime.month(.abbreviated).day().hour().minute()
+        )
+        return conflictButtonLabel(
+            action: action,
+            displayLabel: conflict.displayLabel,
+            timestampText: timestampText,
+            backupFolderName: conflict.backupFolderURL.lastPathComponent
+        )
     }
 }
 

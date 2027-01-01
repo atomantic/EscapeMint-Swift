@@ -1858,6 +1858,75 @@ final class AccessibilityPrimitivesTests: XCTestCase {
             ),
             "Clear conflict backup"
         )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .revealInFinder,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: "Apr 12, 2:30 PM",
+                backupFolderName: "conflict-2026-04-12-143022-A1B2C3D4"
+            ),
+            "Reveal in Finder for AAPL (Robinhood) conflict backup from Apr 12, 2:30 PM, folder conflict-2026-04-12-143022-A1B2C3D4"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .copyFolderPath,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: "Apr 12, 2:30 PM",
+                backupFolderName: nil
+            ),
+            "Copy Folder Path for AAPL (Robinhood) conflict backup from Apr 12, 2:30 PM"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .clear,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: nil,
+                backupFolderName: "conflict-2026-04-12-143022-A1B2C3D4"
+            ),
+            "Clear AAPL (Robinhood) conflict backup, folder conflict-2026-04-12-143022-A1B2C3D4"
+        )
+    }
+
+    func testStorageRecoveryConflictButtonLabelsDisambiguateRepeatedFundBackups() {
+        let sharedTimestamp = Date(timeIntervalSince1970: 1_775_999_400)
+        let expectedTimestamp = sharedTimestamp.formatted(
+            .dateTime.month(.abbreviated).day().hour().minute()
+        )
+        let firstConflict = SyncConflictRecord(
+            fundId: "robinhood-aapl",
+            displayLabel: "AAPL (Robinhood)",
+            backupFolderURL: URL(filePath: "/tmp/backups/conflict-2026-04-12-143001-AAAAAAAA"),
+            timestamp: sharedTimestamp
+        )
+        let secondConflict = SyncConflictRecord(
+            fundId: "robinhood-aapl",
+            displayLabel: "AAPL (Robinhood)",
+            backupFolderURL: URL(filePath: "/tmp/backups/conflict-2026-04-12-143045-BBBBBBBB"),
+            timestamp: sharedTimestamp
+        )
+
+        for action in [
+            StorageRecoveryConflictAction.revealInFinder,
+            .copyFolderPath,
+            .clear
+        ] {
+            let firstLabel = StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: action,
+                for: firstConflict
+            )
+            let secondLabel = StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: action,
+                for: secondConflict
+            )
+
+            XCTAssertNotEqual(firstLabel, secondLabel)
+            XCTAssertTrue(firstLabel.contains("AAPL (Robinhood)"))
+            XCTAssertTrue(firstLabel.contains(expectedTimestamp))
+            XCTAssertTrue(firstLabel.contains("conflict-2026-04-12-143001-AAAAAAAA"))
+            XCTAssertTrue(secondLabel.contains("AAPL (Robinhood)"))
+            XCTAssertTrue(secondLabel.contains(expectedTimestamp))
+            XCTAssertTrue(secondLabel.contains("conflict-2026-04-12-143045-BBBBBBBB"))
+        }
     }
 
     func testAccessibilityAnnouncementDeduplicatorSuppressesRapidDuplicates() {

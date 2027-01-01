@@ -247,6 +247,7 @@ struct PortfolioStatusBanner: View {
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
+            didCopyDetails = false
         }
     }
 
