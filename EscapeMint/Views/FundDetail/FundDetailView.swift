@@ -307,53 +307,69 @@ struct FundDetailView: View {
             readError: store.readError,
             summaryLoadTimedOut: summaryLoadTimedOut
         )
-        VStack(alignment: .leading, spacing: 12) {
-            switch state {
-            case .loading:
-                EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
-            case .waitingForICloud:
-                EscapeMintLoadingBanner(message: "Waiting for fund in iCloud Drive\u{2026}")
-                HStack {
-                    Spacer()
-                    Button("Retry") {
-                        retryFundLoad(fullSync: false)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isRetryingLoad)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                switch state {
+                case .loading:
+                    EscapeMintLoadingBanner(message: "Loading fund\u{2026}")
+                case .waitingForICloud:
+                    EscapeMintLoadingBanner(message: "Waiting for fund in iCloud Drive\u{2026}")
+                    StorageRecoveryActionBar(
+                        actions: [
+                            StorageRecoveryAction(
+                                id: "retry-icloud-fund",
+                                title: "Retry",
+                                isDisabled: isRetryingLoad,
+                                action: { retryFundLoad(fullSync: false) }
+                            )
+                        ],
+                        style: .bordered
+                    )
+                case .summaryUnavailable:
+                    retryCard(
+                        message: "Couldn’t prepare this fund’s summary. Try reloading the fund.",
+                        fullSync: false
+                    )
+                case .unreadablePending:
+                    retryCard(
+                        message: "Couldn’t read this fund’s files. Check storage or iCloud Drive and try again.",
+                        fullSync: false
+                    )
+                case .readError(let message):
+                    retryCard(message: message, fullSync: true)
                 }
-            case .summaryUnavailable:
-                retryCard(
-                    message: "Couldn’t prepare this fund’s summary. Try reloading the fund.",
-                    fullSync: false
-                )
-            case .unreadablePending:
-                retryCard(
-                    message: "Couldn’t read this fund’s files. Check storage or iCloud Drive and try again.",
-                    fullSync: false
-                )
-            case .readError(let message):
-                retryCard(message: message, fullSync: true)
             }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color.bg, ignoresSafeAreaEdges: .all)
+        .statusAnnouncement(of: state) {
+            if case .waitingForICloud = state {
+                return "Waiting for fund in iCloud Drive."
+            }
+            return nil
+        }
     }
 
     private func retryCard(message: String, fullSync: Bool) -> some View {
-        HStack(spacing: 12) {
-            Label(message, systemImage: "exclamationmark.triangle")
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button("Retry") {
-                retryFundLoad(fullSync: fullSync)
-            }
-            .buttonStyle(.bordered)
-            .disabled(isRetryingLoad || (fullSync && ICloudSyncMonitor.shared.isSyncing))
-        }
-        .padding(12)
-        .cardStyle()
+        StorageRecoveryCard(
+            message: message,
+            severity: .error,
+            surfaceStyle: .card,
+            layout: .inlineAdaptive,
+            actionStyle: .bordered,
+            announceError: true,
+            announceInitial: true,
+            actions: [
+                StorageRecoveryAction(
+                    id: "retry-fund-load",
+                    title: "Retry",
+                    isDisabled: isRetryingLoad || (fullSync && ICloudSyncMonitor.shared.isSyncing),
+                    action: { retryFundLoad(fullSync: fullSync) }
+                )
+            ]
+        )
     }
 
     private func retryFundLoad(fullSync: Bool) {

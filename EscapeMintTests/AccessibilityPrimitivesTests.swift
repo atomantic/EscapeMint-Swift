@@ -1719,6 +1719,235 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(BacktestTransactions.maxViewportHeight, 500)
     }
 
+    // MARK: - Storage Recovery Announcement & Conflict Label Helpers
+
+    func testStorageRecoverySeverityMessageFormatting() {
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.severityMessage(
+                "Couldn’t read your iCloud portfolio.",
+                severity: .error
+            ),
+            "Error: Couldn’t read your iCloud portfolio."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.severityMessage(
+                "  iCloud automatic sync couldn’t start.  ",
+                severity: .warning
+            ),
+            "Warning: iCloud automatic sync couldn’t start."
+        )
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.severityMessage(nil, severity: .error))
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.severityMessage("   ", severity: .warning))
+    }
+
+    func testStorageRecoveryUnreadableFundsFormatting() {
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.unreadableFundsMessage(labels: []))
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.unreadableFundsAnnouncement(labels: ["  "]))
+
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.unreadableFundsMessage(labels: ["AAPL (Robinhood)"]),
+            "Couldn’t read 1 fund: AAPL (Robinhood)."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.unreadableFundsAnnouncement(labels: ["AAPL", "BTC"]),
+            "Error: Couldn’t read 2 funds: AAPL, BTC."
+        )
+    }
+
+    func testStorageRecoveryClipboardAndLoadingAnnouncements() {
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.copiedToClipboardAnnouncement(didCopy: false))
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.copiedToClipboardAnnouncement(didCopy: true),
+            "Copied to clipboard"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.copyButtonAccessibilityLabel(didCopy: false),
+            "Copy Details"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.copyButtonAccessibilityLabel(didCopy: true),
+            "Copied to clipboard"
+        )
+
+        XCTAssertNil(
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(detail: nil, hasRecoveryAction: false)
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(
+                detail: "Preparing your portfolio files from iCloud",
+                hasRecoveryAction: false
+            ),
+            "Preparing your portfolio files from iCloud"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(
+                detail: "This is taking longer than usual.",
+                hasRecoveryAction: true
+            ),
+            "This is taking longer than usual. Retry iCloud downloads available."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(
+                detail: "This is taking longer than usual",
+                hasRecoveryAction: true
+            ),
+            "This is taking longer than usual. Retry iCloud downloads available."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(detail: nil, hasRecoveryAction: true),
+            "Retry iCloud downloads available."
+        )
+    }
+
+    func testStorageRecoverySyncConflictsAnnouncementFormatting() {
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.syncConflictsAnnouncement(count: 0),
+            "All sync conflict backups cleared."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.syncConflictsAnnouncement(count: 1),
+            "Warning: 1 sync conflict backup saved."
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.syncConflictsAnnouncement(count: 3),
+            "Warning: 3 sync conflict backups saved."
+        )
+        XCTAssertNil(StorageRecoveryAnnouncementFormatter.syncConflictsAnnouncement(count: -1))
+    }
+
+    func testStorageRecoveryConflictButtonAccessibilityLabels() {
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .revealInFinder,
+                displayLabel: "AAPL"
+            ),
+            "Reveal in Finder for AAPL conflict backup"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .copyFolderPath,
+                displayLabel: "AAPL (Robinhood)"
+            ),
+            "Copy Folder Path for AAPL (Robinhood) conflict backup"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .clear,
+                displayLabel: " AAPL "
+            ),
+            "Clear AAPL conflict backup"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .revealInFinder,
+                displayLabel: "   "
+            ),
+            "Reveal conflict backup in Finder"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .copyFolderPath,
+                displayLabel: ""
+            ),
+            "Copy conflict backup folder path"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .clear,
+                displayLabel: ""
+            ),
+            "Clear conflict backup"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .revealInFinder,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: "Apr 12, 2:30 PM",
+                backupFolderName: "conflict-2026-04-12-143022-A1B2C3D4"
+            ),
+            "Reveal in Finder for AAPL (Robinhood) conflict backup from Apr 12, 2:30 PM, folder conflict-2026-04-12-143022-A1B2C3D4"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .copyFolderPath,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: "Apr 12, 2:30 PM",
+                backupFolderName: nil
+            ),
+            "Copy Folder Path for AAPL (Robinhood) conflict backup from Apr 12, 2:30 PM"
+        )
+        XCTAssertEqual(
+            StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: .clear,
+                displayLabel: "AAPL (Robinhood)",
+                timestampText: nil,
+                backupFolderName: "conflict-2026-04-12-143022-A1B2C3D4"
+            ),
+            "Clear AAPL (Robinhood) conflict backup, folder conflict-2026-04-12-143022-A1B2C3D4"
+        )
+    }
+
+    func testStorageRecoveryConflictButtonLabelsDisambiguateRepeatedFundBackups() {
+        let sharedTimestamp = Date(timeIntervalSince1970: 1_775_999_400)
+        let expectedTimestamp = sharedTimestamp.formatted(
+            .dateTime.month(.abbreviated).day().hour().minute()
+        )
+        let firstConflict = SyncConflictRecord(
+            fundId: "robinhood-aapl",
+            displayLabel: "AAPL (Robinhood)",
+            backupFolderURL: URL(filePath: "/tmp/backups/conflict-2026-04-12-143001-AAAAAAAA"),
+            timestamp: sharedTimestamp
+        )
+        let secondConflict = SyncConflictRecord(
+            fundId: "robinhood-aapl",
+            displayLabel: "AAPL (Robinhood)",
+            backupFolderURL: URL(filePath: "/tmp/backups/conflict-2026-04-12-143045-BBBBBBBB"),
+            timestamp: sharedTimestamp
+        )
+
+        for action in [
+            StorageRecoveryConflictAction.revealInFinder,
+            .copyFolderPath,
+            .clear
+        ] {
+            let firstLabel = StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: action,
+                for: firstConflict
+            )
+            let secondLabel = StorageRecoveryAnnouncementFormatter.conflictButtonLabel(
+                action: action,
+                for: secondConflict
+            )
+
+            XCTAssertNotEqual(firstLabel, secondLabel)
+            XCTAssertTrue(firstLabel.contains("AAPL (Robinhood)"))
+            XCTAssertTrue(firstLabel.contains(expectedTimestamp))
+            XCTAssertTrue(firstLabel.contains("conflict-2026-04-12-143001-AAAAAAAA"))
+            XCTAssertTrue(secondLabel.contains("AAPL (Robinhood)"))
+            XCTAssertTrue(secondLabel.contains(expectedTimestamp))
+            XCTAssertTrue(secondLabel.contains("conflict-2026-04-12-143045-BBBBBBBB"))
+        }
+    }
+
+    func testAccessibilityAnnouncementDeduplicatorSuppressesRapidDuplicates() {
+        var deduplicator = AccessibilityAnnouncementDeduplicator(window: 1.0)
+
+        XCTAssertFalse(deduplicator.shouldAnnounce("   ", at: 10.0))
+        XCTAssertTrue(deduplicator.shouldAnnounce("Error: Disk read failed", at: 10.0))
+        XCTAssertFalse(deduplicator.shouldAnnounce("Error: Disk read failed", at: 10.4))
+        XCTAssertFalse(deduplicator.shouldAnnounce("  Error: Disk read failed  ", at: 10.99))
+
+        // Different message announces immediately.
+        XCTAssertTrue(deduplicator.shouldAnnounce("Warning: Live sync failed", at: 10.5))
+
+        // Same message announces again once the dedup window elapses.
+        XCTAssertTrue(deduplicator.shouldAnnounce("Error: Disk read failed", at: 11.0))
+
+        // Reset clears prior history.
+        deduplicator.reset()
+        XCTAssertTrue(deduplicator.shouldAnnounce("Error: Disk read failed", at: 11.1))
+    }
+
     // MARK: - StateCardContainer, Fund State Cards, Table Wrapping & macOS Grids
 
     @MainActor

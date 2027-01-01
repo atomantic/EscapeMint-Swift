@@ -1728,10 +1728,11 @@ struct MacContentView: View {
 
             if store.isICloud, let monitoringError = ICloudSyncMonitor.shared.monitoringError {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label(monitoringError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.warningText)
-                        .fixedSize(horizontal: false, vertical: true)
+                    InlineFeedbackView(
+                        message: monitoringError,
+                        severity: .warning,
+                        font: .caption2
+                    )
                     Button("Retry Live Sync") {
                         ICloudSyncMonitor.shared.retryMonitoring()
                     }
@@ -1742,6 +1743,13 @@ struct MacContentView: View {
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
+                .debouncedErrorAnnouncement(
+                    StorageRecoveryAnnouncementFormatter.severityMessage(
+                        monitoringError,
+                        severity: .warning
+                    ),
+                    announceInitial: true
+                )
             }
 
             // Navigation

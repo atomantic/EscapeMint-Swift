@@ -190,91 +190,94 @@ struct PortfolioStatusBanner: View {
     }
 
     var body: some View {
-        if let error = store.readError {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Button("Retry") {
-                        triggerReload()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(isReloadBusy)
-
-                    Button(didCopyDetails ? "Copied" : "Copy Details") {
-                        copyDetails(error)
-                    }
-                    .buttonStyle(.bordered)
-
-                    #if os(macOS)
-                    Button("Reveal Data Folder") {
-                        StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
-                    }
-                    .buttonStyle(.bordered)
-                    #endif
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .cardStyle()
-        } else if !store.isLoaded {
-            EscapeMintLoadingBanner(
-                message: store.loadingPhase.message,
-                progress: store.funds.isEmpty ? nil : store.loadProgress,
-                loadedCount: store.loadedFundCount,
-                totalCount: store.funds.count
-            )
-        } else if store.pendingFundCount > 0 {
-            let unreadableIds = store.effectiveUnreadableFundIds
-            let unreadableLabels = store.unreadableFundLabels
-            let waiting = max(0, store.pendingFundCount - unreadableIds.count)
-            if waiting > 0 {
-                EscapeMintLoadingBanner(
-                    message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
-                    progress: nil,
-                    loadedCount: store.funds.count,
-                    totalCount: store.funds.count + store.pendingFundCount
+        Group {
+            if let error = store.readError {
+                StorageRecoveryCard(
+                    message: error,
+                    severity: .error,
+                    surfaceStyle: .card,
+                    actionStyle: .bordered,
+                    announceError: true,
+                    announceInitial: true,
+                    actions: recoveryActions { error }
                 )
-            }
-            if !unreadableIds.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label(
-                        "Couldn’t read \(unreadableLabels.count) \(unreadableLabels.count == 1 ? "fund" : "funds"): \(unreadableLabels.joined(separator: ", ")).",
-                        systemImage: "exclamationmark.triangle"
+            } else if !store.isLoaded {
+                EscapeMintLoadingBanner(
+                    message: store.loadingPhase.message,
+                    progress: store.funds.isEmpty ? nil : store.loadProgress,
+                    loadedCount: store.loadedFundCount,
+                    totalCount: store.funds.count
+                )
+            } else if store.pendingFundCount > 0 {
+                let unreadableIds = store.effectiveUnreadableFundIds
+                let unreadableLabels = store.unreadableFundLabels
+                let waiting = max(0, store.pendingFundCount - unreadableIds.count)
+                if waiting > 0 {
+                    EscapeMintLoadingBanner(
+                        message: "Waiting for \(waiting) \(waiting == 1 ? "fund" : "funds") in iCloud Drive",
+                        progress: nil,
+                        loadedCount: store.funds.count,
+                        totalCount: store.funds.count + store.pendingFundCount
                     )
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                    HStack(spacing: 8) {
-                        Button("Retry") {
-                            triggerReload()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isReloadBusy)
-
-                        Button(didCopyDetails ? "Copied" : "Copy Details") {
-                            let details = StorageRecoveryGuidance.unreadableFundsDetails(
+                }
+                if !unreadableIds.isEmpty {
+                    let unreadableMessage = StorageRecoveryAnnouncementFormatter.unreadableFundsMessage(
+                        labels: unreadableLabels
+                    ) ?? "Couldn’t read \(unreadableIds.count) \(unreadableIds.count == 1 ? "fund" : "funds")."
+                    StorageRecoveryCard(
+                        message: unreadableMessage,
+                        severity: .error,
+                        surfaceStyle: .card,
+                        actionStyle: .bordered,
+                        announceError: true,
+                        announceInitial: true,
+                        actions: recoveryActions {
+                            StorageRecoveryGuidance.unreadableFundsDetails(
                                 fundIds: unreadableIds,
                                 labelForId: { store.readableFundLabel(for: $0) }
                             )
-                            copyDetails(details)
                         }
-                        .buttonStyle(.bordered)
-
-                        #if os(macOS)
-                        Button("Reveal Data Folder") {
-                            StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory])
-                        }
-                        .buttonStyle(.bordered)
-                        #endif
-                    }
+                    )
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .cardStyle()
             }
         }
+        .statusAnnouncement(of: didCopyDetails) {
+            StorageRecoveryAnnouncementFormatter.copiedToClipboardAnnouncement(didCopy: didCopyDetails)
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+            didCopyDetails = false
+        }
+    }
+
+    private func recoveryActions(copyPayload: @escaping @MainActor () -> String) -> [StorageRecoveryAction] {
+        var actions: [StorageRecoveryAction] = [
+            StorageRecoveryAction(
+                id: "retry",
+                title: "Retry",
+                isDisabled: isReloadBusy,
+                action: { triggerReload() }
+            ),
+            StorageRecoveryAction(
+                id: "copy-details",
+                title: didCopyDetails ? "Copied" : "Copy Details",
+                accessibilityLabel: StorageRecoveryAnnouncementFormatter.copyButtonAccessibilityLabel(
+                    didCopy: didCopyDetails
+                ),
+                action: { copyDetails(copyPayload()) }
+            )
+        ]
+        #if os(macOS)
+        actions.append(
+            StorageRecoveryAction(
+                id: "reveal-data-folder",
+                title: "Reveal Data Folder",
+                action: { StorageRecoveryGuidance.revealInFinder([FundStore.shared.fundsDirectory]) }
+            )
+        )
+        #endif
+        return actions
     }
 
     private func triggerReload() {
@@ -300,6 +303,11 @@ struct PortfolioStatusBanner: View {
 }
 
 private struct LoadingStatusPanel: View {
+    private struct AnnouncementKey: Equatable {
+        let detail: String?
+        let hasRecoveryAction: Bool
+    }
+
     let message: String
     let detail: String?
     let progress: Double?
@@ -308,6 +316,10 @@ private struct LoadingStatusPanel: View {
     let recoveryAction: (() -> Void)?
     let time: TimeInterval
 
+    private var announcementKey: AnnouncementKey {
+        AnnouncementKey(detail: detail, hasRecoveryAction: recoveryAction != nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -315,19 +327,23 @@ private struct LoadingStatusPanel: View {
                     Text(message)
                         .font(.headline)
                         .foregroundStyle(.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let detail {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else if totalCount > 0 {
                         Text("\(loadedCount) of \(totalCount) funds indexed")
                             .font(.caption)
                             .foregroundStyle(.textSecondary)
                             .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text("Preparing secure local cache")
                             .font(.caption)
                             .foregroundStyle(.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer()
@@ -339,8 +355,16 @@ private struct LoadingStatusPanel: View {
             loadingProgress
 
             if let recoveryAction {
-                Button("Retry iCloud downloads", action: recoveryAction)
-                    .buttonStyle(.bordered)
+                StorageRecoveryActionBar(
+                    actions: [
+                        StorageRecoveryAction(
+                            id: "retry-icloud-downloads",
+                            title: "Retry iCloud downloads",
+                            action: { recoveryAction() }
+                        )
+                    ],
+                    style: .bordered
+                )
             }
         }
         .padding(18)
@@ -349,6 +373,12 @@ private struct LoadingStatusPanel: View {
         .overlay {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.cardBorder, lineWidth: 1)
+        }
+        .statusAnnouncement(of: announcementKey) {
+            StorageRecoveryAnnouncementFormatter.loadingStatusAnnouncement(
+                detail: detail,
+                hasRecoveryAction: recoveryAction != nil
+            )
         }
     }
 
