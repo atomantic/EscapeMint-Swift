@@ -941,7 +941,10 @@ struct AuditTrailView: View {
 
                 // Stats Cards
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 3 : 6),
+                    columns: Array(
+                        repeating: GridItem(.flexible(), spacing: 8),
+                        count: Self.macOSStatsColumnCount(for: typeSize)
+                    ),
                     spacing: 8
                 ) {
                     statsCards(displayedReport)
@@ -1086,6 +1089,10 @@ struct AuditTrailView: View {
     }
 
     // MARK: - Inline Updating Badge
+
+    nonisolated static func macOSStatsColumnCount(for dynamicTypeSize: DynamicTypeSize) -> Int {
+        dynamicTypeSize.isAccessibilitySize ? 1 : 6
+    }
 
     nonisolated static func reportChangeAnnouncement(
         previousKey: FilterKey,

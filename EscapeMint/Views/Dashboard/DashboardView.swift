@@ -1301,6 +1301,8 @@ struct DashboardView: View, SizeClassAware {
 }
 
 struct DashboardFundTableView: View, Equatable {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let revision: Int
     let platformFilter: String?
     let summaries: [FundSummary]
@@ -1318,11 +1320,13 @@ struct DashboardFundTableView: View, Equatable {
     nonisolated static func viewportHeight(
         rowCount: Int,
         scale: CGFloat = 1,
+        isAccessibilitySize: Bool = false,
         maxHeight: CGFloat = maxViewportHeight
     ) -> CGFloat {
         let effectiveScale = scale.isFinite ? max(1, scale) : 1
-        let headerHeight = (32 * effectiveScale).rounded()
-        let rowHeight = (32 * effectiveScale).rounded()
+        let lineMultiplier: CGFloat = isAccessibilitySize ? 1.5 : 1
+        let headerHeight = (32 * effectiveScale * lineMultiplier).rounded()
+        let rowHeight = (32 * effectiveScale * lineMultiplier).rounded()
         let estimatedContentHeight = headerHeight + CGFloat(max(rowCount, 1)) * rowHeight
         return min(estimatedContentHeight, maxHeight)
     }
@@ -1344,7 +1348,11 @@ struct DashboardFundTableView: View, Equatable {
                 + CGFloat(max(cols.count - 1, 0)) * 8
                 + 24
         )
-        let viewportHeight = Self.viewportHeight(rowCount: summaries.count, scale: scale)
+        let viewportHeight = Self.viewportHeight(
+            rowCount: summaries.count,
+            scale: scale,
+            isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
+        )
 
         ScrollView([.horizontal, .vertical], showsIndicators: true) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -1364,7 +1372,7 @@ struct DashboardFundTableView: View, Equatable {
                         GridRow {
                             ForEach(Array(cols.enumerated()), id: \.offset) { index, col in
                                 Text(col.label)
-                                    .lineLimit(1)
+                                    .dynamicTypeLineLimit(standardLimit: 1)
                                     .frame(minWidth: scaledWidths[index], maxWidth: .infinity, alignment: col.alignment)
                             }
                         }
@@ -1417,7 +1425,7 @@ struct DashboardFundRowView: View, Equatable {
                 GridRow {
                     HStack(spacing: 4) {
                         Text(summary.fund.ticker.uppercased()).fontWeight(.medium)
-                            .lineLimit(1)
+                            .dynamicTypeLineLimit(standardLimit: 1)
                         if summary.fund.config.status == .closed {
                             Text("Closed").font(.caption2).foregroundStyle(.textMuted)
                                 .padding(.horizontal, 4).padding(.vertical, 1)
@@ -1427,18 +1435,18 @@ struct DashboardFundRowView: View, Equatable {
                     .frame(minWidth: scaledWidths[0], maxWidth: .infinity, alignment: .leading)
                     Text(summary.fund.platform)
                         .foregroundStyle(.textSecondary)
-                        .lineLimit(1)
+                        .dynamicTypeLineLimit(standardLimit: 1)
                         .frame(minWidth: scaledWidths[1], maxWidth: .infinity, alignment: .leading)
                     Text(summary.features.label)
                         .foregroundStyle(.textMuted)
-                        .lineLimit(1)
+                        .dynamicTypeLineLimit(standardLimit: 1)
                         .frame(minWidth: scaledWidths[2], maxWidth: .infinity, alignment: .leading)
                     Text(formatCurrency(summary.metrics.fundSize))
-                        .lineLimit(1)
+                        .dynamicTypeLineLimit(standardLimit: 1)
                         .monospacedDigit()
                         .frame(minWidth: scaledWidths[3], maxWidth: .infinity, alignment: .trailing)
                     Text(formatCurrency(summary.currentValue))
-                        .lineLimit(1)
+                        .dynamicTypeLineLimit(standardLimit: 1)
                         .monospacedDigit()
                         .frame(minWidth: scaledWidths[4], maxWidth: .infinity, alignment: .trailing)
                     TrendTableCell(
@@ -1467,7 +1475,7 @@ struct DashboardFundRowView: View, Equatable {
                     )
                     Text("\(summary.fund.entries.count)")
                         .foregroundStyle(.textMuted)
-                        .lineLimit(1)
+                        .dynamicTypeLineLimit(standardLimit: 1)
                         .monospacedDigit()
                         .frame(minWidth: scaledWidths[9], maxWidth: .infinity, alignment: .trailing)
                 }

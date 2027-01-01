@@ -259,6 +259,7 @@ struct SmallWidgetView: View {
 
 struct MediumWidgetView: View {
     let entry: PortfolioEntry
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Group {
@@ -286,7 +287,8 @@ struct MediumWidgetView: View {
                     Divider()
 
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(entry.topFunds.prefix(3).enumerated()), id: \.offset) { _, fund in
+                        let rowLimit = WidgetLayoutBudget.mediumRowLimit(for: dynamicTypeSize)
+                        ForEach(Array(entry.topFunds.prefix(rowLimit).enumerated()), id: \.offset) { _, fund in
                             widgetFundRowLink(for: fund, isPlaceholder: entry.state == .placeholder) {
                                 HStack(spacing: 4) {
                                     if fund.isDueForAction {
@@ -408,13 +410,20 @@ struct LargeWidgetView: View {
                     } else {
                         Spacer(minLength: 0)
                     }
-                    HStack {
-                        Text(entry.fundCountLabel)
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(formatWidgetFreshness(entry.date))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text(entry.fundCountLabel)
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Text(formatWidgetFreshness(entry.date))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.fundCountLabel)
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(formatWidgetFreshness(entry.date))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .redacted(reason: entry.state == .placeholder ? .placeholder : [])
