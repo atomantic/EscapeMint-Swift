@@ -1718,4 +1718,219 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         XCTAssertEqual(thousandRows, BacktestTransactions.maxViewportHeight)
         XCTAssertEqual(BacktestTransactions.maxViewportHeight, 500)
     }
+
+    // MARK: - StateCardContainer, Fund State Cards, Table Wrapping & macOS Grids
+
+    @MainActor
+    func testStateCardContainerHeadingAndFundStateCardsCollapseAtAccessibilitySizes() {
+        XCTAssertEqual(StateCardContainer<EmptyView>.headingTitle, "Current State")
+
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(2, for: size), 2)
+        }
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertEqual(CardGridLayout.effectiveMaxColumns(2, for: size), 1)
+        }
+
+        let cardWidth: CGFloat = 340
+        let proposal = CGSize(width: cardWidth, height: 2_000)
+
+        let closedMetrics = ClosedFundMetrics(
+            totalInvestedUsd: 10_000,
+            totalReturnedUsd: 12_500,
+            totalDividendsUsd: 320,
+            totalCashInterestUsd: 180,
+            totalExpensesUsd: 45,
+            netGainUsd: 2_500,
+            returnPct: 0.25,
+            apy: 0.18,
+            startDate: "2025-01-01",
+            endDate: "2026-01-01",
+            durationDays: 365
+        )
+        let activeSummary = Self.makeSampleFundSummary(platform: "coinbase", ticker: "btc", value: 12_500)
+        let cashFund = FundData(
+            platform: "fidelity",
+            ticker: "spaxx",
+            config: FundConfig(fund_type: .cash, status: .active, category: .liquidity),
+            entries: [
+                FundEntry(date: "2026-01-01", value: 10_000, cash: 10_000, action: .DEPOSIT, amount: 10_000),
+                FundEntry(date: "2026-03-01", value: 10_080, cash: 10_080, action: .HOLD, amount: nil, cash_interest: 80)
+            ]
+        )
+        let cashSummary = FundSummary(cashFund, asOfDate: "2026-03-10")
+
+        let closedStandard = ClosedFundStateCard(closedMetrics: closedMetrics)
+            .environment(\.dynamicTypeSize, .large)
+        let closedAX = ClosedFundStateCard(closedMetrics: closedMetrics)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        let activeStandard = ActiveFundStateCard(state: activeSummary.state, summary: activeSummary)
+            .environment(\.dynamicTypeSize, .large)
+        let activeAX = ActiveFundStateCard(state: activeSummary.state, summary: activeSummary)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        let cashStandard = CashFundStateCard(summary: cashSummary)
+            .environment(\.dynamicTypeSize, .large)
+        let cashAX = CashFundStateCard(summary: cashSummary)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let closedStandardSize = NSHostingController(rootView: closedStandard).sizeThatFits(in: proposal)
+        let closedAXSize = NSHostingController(rootView: closedAX).sizeThatFits(in: proposal)
+        let activeStandardSize = NSHostingController(rootView: activeStandard).sizeThatFits(in: proposal)
+        let activeAXSize = NSHostingController(rootView: activeAX).sizeThatFits(in: proposal)
+        let cashStandardSize = NSHostingController(rootView: cashStandard).sizeThatFits(in: proposal)
+        let cashAXSize = NSHostingController(rootView: cashAX).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let closedStandardSize = UIHostingController(rootView: closedStandard).sizeThatFits(in: proposal)
+        let closedAXSize = UIHostingController(rootView: closedAX).sizeThatFits(in: proposal)
+        let activeStandardSize = UIHostingController(rootView: activeStandard).sizeThatFits(in: proposal)
+        let activeAXSize = UIHostingController(rootView: activeAX).sizeThatFits(in: proposal)
+        let cashStandardSize = UIHostingController(rootView: cashStandard).sizeThatFits(in: proposal)
+        let cashAXSize = UIHostingController(rootView: cashAX).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(closedAXSize.width, cardWidth + 0.5)
+        XCTAssertGreaterThan(closedAXSize.height, closedStandardSize.height)
+        XCTAssertLessThanOrEqual(activeAXSize.width, cardWidth + 0.5)
+        XCTAssertGreaterThan(activeAXSize.height, activeStandardSize.height)
+        XCTAssertLessThanOrEqual(cashAXSize.width, cardWidth + 0.5)
+        XCTAssertGreaterThan(cashAXSize.height, cashStandardSize.height)
+    }
+
+    @MainActor
+    func testDashboardFundTableViewportHeightAndRowWrappingAtAccessibilitySizes() {
+        let standardThreeRows = DashboardFundTableView.viewportHeight(
+            rowCount: 3,
+            scale: 1.5,
+            isAccessibilitySize: false
+        )
+        let axThreeRows = DashboardFundTableView.viewportHeight(
+            rowCount: 3,
+            scale: 1.5,
+            isAccessibilitySize: true
+        )
+        XCTAssertGreaterThan(
+            axThreeRows,
+            standardThreeRows,
+            "DashboardFundTableView viewport height should expand for multi-line accessibility rows"
+        )
+        XCTAssertEqual(
+            DashboardFundTableView.viewportHeight(rowCount: 1_000, scale: 2.0, isAccessibilitySize: true),
+            DashboardFundTableView.maxViewportHeight
+        )
+
+        let shortSummary = Self.makeSampleFundSummary(platform: "ibkr", ticker: "btc", value: 100)
+        let longSummary = Self.makeSampleFundSummary(
+            platform: "interactive brokers institutional wealth management",
+            ticker: "btc",
+            value: 1_234_567
+        )
+        let widths: [CGFloat] = [90, 100, 85, 85, 85, 100, 95, 100, 95, 55]
+        let proposal = CGSize(width: 1_000, height: 600)
+
+        let shortRow = DashboardFundRowView(summary: shortSummary, scaledWidths: widths, onSelectFund: { _ in })
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let longRow = DashboardFundRowView(summary: longSummary, scaledWidths: widths, onSelectFund: { _ in })
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let shortSize = NSHostingController(rootView: shortRow).sizeThatFits(in: proposal)
+        let longSize = NSHostingController(rootView: longRow).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let shortSize = UIHostingController(rootView: shortRow).sizeThatFits(in: proposal)
+        let longSize = UIHostingController(rootView: longRow).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertGreaterThan(
+            longSize.height,
+            shortSize.height,
+            "DashboardFundRowView should wrap long platform labels onto multiple lines at .accessibility5"
+        )
+    }
+
+    @MainActor
+    func testBacktestTransactionRowWrapsLongValuesAtAccessibilitySizes() {
+        let smallEntry = BacktestResult.BacktestEntry(
+            date: "2025-01-01",
+            equity: 10,
+            cash: 5,
+            fundSize: 15,
+            invested: 10,
+            totalInvested: 10,
+            totalExtracted: 0,
+            expectedTarget: 10,
+            action: nil,
+            amount: 0,
+            cashInterest: 0,
+            sumCashInterest: 0,
+            dividend: 0,
+            sumDividends: 0
+        )
+        let largeEntry = BacktestResult.BacktestEntry(
+            date: "2025-01-01",
+            equity: 12_345_678,
+            cash: 2_345_678,
+            fundSize: 14_691_356,
+            invested: 10_000_000,
+            totalInvested: 10_000_000,
+            totalExtracted: 500_000,
+            expectedTarget: 11_500_000,
+            action: .BUY,
+            amount: 1_250_000,
+            cashInterest: 12_345,
+            sumCashInterest: 234_567,
+            dividend: 54_321,
+            sumDividends: 987_654
+        )
+        let proposal = CGSize(width: 1_200, height: 600)
+
+        let smallRow = BacktestTransactionRowView(entry: smallEntry, columnScale: 1.0, isAccessibilitySize: true)
+            .environment(\.dynamicTypeSize, .accessibility5)
+        let largeRow = BacktestTransactionRowView(entry: largeEntry, columnScale: 1.0, isAccessibilitySize: true)
+            .environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let smallSize = NSHostingController(rootView: smallRow).sizeThatFits(in: proposal)
+        let largeSize = NSHostingController(rootView: largeRow).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let smallSize = UIHostingController(rootView: smallRow).sizeThatFits(in: proposal)
+        let largeSize = UIHostingController(rootView: largeRow).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertGreaterThan(
+            largeSize.height,
+            smallSize.height,
+            "BacktestTransactionRowView should wrap large monetary values instead of truncating at .accessibility5"
+        )
+    }
+
+    func testMacOSBacktestAndAuditTrailColumnCountsCollapseAtAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 950, dynamicTypeSize: size), 8)
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 700, dynamicTypeSize: size), 4)
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 500, dynamicTypeSize: size), 2)
+            XCTAssertEqual(AuditTrailView.macOSStatsColumnCount(for: size), 6)
+        }
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 950, dynamicTypeSize: size), 1)
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 700, dynamicTypeSize: size), 1)
+            XCTAssertEqual(BacktestView.macOSMetricsColumnCount(width: 500, dynamicTypeSize: size), 1)
+            XCTAssertEqual(AuditTrailView.macOSStatsColumnCount(for: size), 1)
+        }
+    }
 }

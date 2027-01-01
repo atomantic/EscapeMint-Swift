@@ -6,6 +6,8 @@ struct IntroGuideView: View {
     @AccessibilityFocusState private var isStepTitleFocused: Bool
     @AppStorage(AppStorageKeys.introCompleted) private var introCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .callout) private var warningBadgeSize: CGFloat = 20
     private var modePreloader: ModeComparisonPreloader { .shared }
 
     private let totalSteps = introSteps.count
@@ -201,7 +203,7 @@ struct IntroGuideView: View {
             HStack(alignment: .top, spacing: 8) {
                 Text("!")
                     .font(.callout).fontWeight(.bold).foregroundStyle(.warningText)
-                    .frame(width: 20, height: 20)
+                    .frame(width: warningBadgeSize, height: warningBadgeSize)
                     .background(Color.warningText.opacity(0.15))
                     .clipShape(.rect(cornerRadius: 4))
                     .accessibilityHidden(true)
@@ -259,7 +261,12 @@ struct IntroGuideView: View {
     @ViewBuilder
     private var footer: some View {
         VStack(spacing: 0) {
-            HStack {
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: nil,
+                verticalSpacing: 8
+            ) {
                 // Previous
                 if currentStep > 1 {
                     Button {
@@ -278,7 +285,9 @@ struct IntroGuideView: View {
                     .buttonStyle(.accessiblePlain(enforceMinTarget: false))
                 }
 
-                Spacer()
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Spacer()
+                }
 
                 // Skip
                 Button {
@@ -291,7 +300,7 @@ struct IntroGuideView: View {
                 }
                 .buttonStyle(.accessiblePlain(enforceMinTarget: false))
                 .keyboardShortcut(.cancelAction)
-                .padding(.trailing, 12)
+                .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 0 : 12)
 
                 // Next / Launch
                 if currentStep < totalSteps {
@@ -319,7 +328,7 @@ struct IntroGuideView: View {
                     }
                     .buttonStyle(.bordered)
                     .tint(.mint)
-                    .padding(.trailing, 4)
+                    .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? 0 : 4)
 
                     Button {
                         introCompleted = true
@@ -332,6 +341,7 @@ struct IntroGuideView: View {
                     .prominentMintButton()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.vertical, 10)
 
             // Footer disclaimer

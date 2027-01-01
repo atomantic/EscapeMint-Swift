@@ -327,7 +327,27 @@ final class WidgetAccessibilityTests: XCTestCase {
         XCTAssertTrue(closedOnly.hasSameContent(as: decoded))
     }
 
-    // MARK: - Large Widget Dynamic Type Row Budget
+    // MARK: - Medium & Large Widget Dynamic Type Row Budgets
+
+    func testMediumWidgetRowBudgetPreservesDefaultAtStandardSizesAndReducesAtAccessibilitySizes() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: size), 3)
+        }
+
+        XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: .accessibility1), 2)
+        XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: .accessibility2), 2)
+        XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: .accessibility3), 1)
+        XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: .accessibility4), 1)
+        XCTAssertEqual(WidgetLayoutBudget.mediumRowLimit(for: .accessibility5), 1)
+
+        for size in [DynamicTypeSize.accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5] {
+            XCTAssertLessThan(WidgetLayoutBudget.mediumRowLimit(for: size), WidgetLayoutBudget.defaultMediumRowCount)
+            XCTAssertGreaterThanOrEqual(WidgetLayoutBudget.mediumRowLimit(for: size), 1)
+        }
+    }
 
     func testLargeWidgetRowBudgetPreservesDefaultAtStandardSizesAndReducesAtAccessibilitySizes() {
         let standardSizes: [DynamicTypeSize] = [

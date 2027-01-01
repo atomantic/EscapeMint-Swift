@@ -100,9 +100,19 @@ struct BacktestView: View, SizeClassAware {
         }
     }
 
+    nonisolated static func macOSMetricsColumnCount(
+        width: CGFloat,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Int {
+        if dynamicTypeSize.isAccessibilitySize {
+            return 1
+        }
+        return width >= 900 ? 8 : (width >= 600 ? 4 : 2)
+    }
+
     private var metricsColumnCount: Int {
         #if os(macOS)
-        metricsGridWidth >= 900 ? 8 : (metricsGridWidth >= 600 ? 4 : 2)
+        Self.macOSMetricsColumnCount(width: metricsGridWidth, dynamicTypeSize: typeSize)
         #else
         typeSize.isAccessibilitySize ? 1 : (isWide ? 4 : 2)
         #endif
@@ -219,7 +229,12 @@ struct BacktestView: View, SizeClassAware {
     @ViewBuilder
     private var header: some View {
         #if os(macOS)
-        HStack {
+        AdaptiveStack(
+            horizontalAlignment: .leading,
+            verticalAlignment: .center,
+            horizontalSpacing: nil,
+            verticalSpacing: 8
+        ) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Backtest")
                     .font(.largeTitle).fontWeight(.bold).foregroundStyle(.textPrimary)
@@ -227,17 +242,27 @@ struct BacktestView: View, SizeClassAware {
                 Text("Bet long on the future to build a money tree")
                     .font(.subheadline).foregroundStyle(.textSecondary)
             }
-            Spacer()
-            dateRangePicker
-            createFundHeaderAction(compact: false)
-            Button {
-                showIntroGuide = true
-            } label: {
-                Label("Guide", systemImage: "book.fill")
-                    .font(.callout)
+            if !typeSize.isAccessibilitySize {
+                Spacer()
             }
-            .buttonStyle(.bordered).tint(.mint)
+            AdaptiveStack(
+                horizontalAlignment: .leading,
+                verticalAlignment: .center,
+                horizontalSpacing: 8,
+                verticalSpacing: 8
+            ) {
+                dateRangePicker
+                createFundHeaderAction(compact: false)
+                Button {
+                    showIntroGuide = true
+                } label: {
+                    Label("Guide", systemImage: "book.fill")
+                        .font(.callout)
+                }
+                .buttonStyle(.bordered).tint(.mint)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         #else
         VStack(alignment: .leading, spacing: 6) {
             AdaptiveStack(

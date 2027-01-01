@@ -188,7 +188,7 @@ struct BacktestTransactions: View, Equatable {
             )
         }
         .font(.caption2.weight(.semibold))
-        .lineLimit(1)
+        .dynamicTypeLineLimit(standardLimit: 1)
         .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
         .foregroundStyle(.textMuted)
         .frame(width: scaledWidth(width), alignment: .leading)
@@ -197,7 +197,7 @@ struct BacktestTransactions: View, Equatable {
     private func columnHeaderText(title: String, width: CGFloat, isAccessibility: Bool) -> some View {
         Text(title)
             .font(.caption2.weight(.semibold))
-            .lineLimit(1)
+            .dynamicTypeLineLimit(standardLimit: 1)
             .minimumScaleFactor(isAccessibility ? 1.0 : 0.7)
             .foregroundStyle(.textMuted)
             .frame(width: scaledWidth(width), alignment: .trailing)
@@ -276,7 +276,7 @@ struct BacktestTransactionRowView: View, Equatable {
 
     private func cell(_ text: String, width: CGFloat, alignment: Alignment = .trailing, color: Color) -> some View {
         Text(text)
-            .lineLimit(1)
+            .dynamicTypeLineLimit(standardLimit: 1)
             .minimumScaleFactor(isAccessibilitySize ? 1.0 : 0.7)
             .frame(width: scaledWidth(width), alignment: alignment)
             .foregroundStyle(color)
@@ -303,7 +303,7 @@ struct BacktestTablePlaceholder: View {
                         ForEach(Array(columns.prefix(9).enumerated()), id: \.offset) { _, col in
                             Text(col.title)
                                 .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
+                                .dynamicTypeLineLimit(standardLimit: 1)
                                 .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.7)
                                 .foregroundStyle(.textMuted)
                                 .frame(width: scaledWidth(col.width), alignment: col.leading ? .leading : .trailing)

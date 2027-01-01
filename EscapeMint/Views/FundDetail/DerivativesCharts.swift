@@ -3,13 +3,16 @@ import Charts
 
 // MARK: - State Cards
 
-private struct StateCardContainer<Content: View>: View {
+struct StateCardContainer<Content: View>: View {
+    nonisolated static let headingTitle = "Current State"
+
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Current State")
+            Text(Self.headingTitle)
                 .font(.headline).foregroundStyle(.textPrimary)
+                .sectionHeading()
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -26,25 +29,23 @@ struct ClosedFundStateCard: View {
         let cm = closedMetrics
         let d = dollarDecimals
         StateCardContainer {
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
-                GridRow {
-                    StatBox(label: "Total Invested", value: formatCurrencyFull(cm.totalInvestedUsd, decimals: d), showCard: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    StatBox(label: "Total Returned", value: formatCurrencyFull(cm.totalReturnedUsd, decimals: d), showCard: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                GridRow {
-                    StatBox(label: "Net Gain/Loss", value: "\(formatCurrencySigned(cm.netGainUsd, decimals: d)) (\(formatPercentSigned(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false, trend: MetricTrend.forValue(cm.netGainUsd))
-                    StatBox(label: "Annualized Return", value: formatPercentSigned(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false, trend: MetricTrend.forValue(cm.apy))
-                }
-                GridRow {
-                    StatBox(label: "Dividends", value: formatCurrencyFull(cm.totalDividendsUsd, decimals: d), showCard: false)
-                    StatBox(label: "Cash Interest", value: formatCurrencyFull(cm.totalCashInterestUsd, decimals: d), showCard: false)
-                }
-                GridRow {
-                    StatBox(label: "Duration", value: "\(cm.durationDays) days", showCard: false)
-                    StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .destructiveText : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
-                }
+            CardGrid(minimumWidth: 110, spacing: 12, maxColumns: 2) {
+                StatBox(label: "Total Invested", value: formatCurrencyFull(cm.totalInvestedUsd, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Total Returned", value: formatCurrencyFull(cm.totalReturnedUsd, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Net Gain/Loss", value: "\(formatCurrencySigned(cm.netGainUsd, decimals: d)) (\(formatPercentSigned(cm.returnPct)))", color: Color.gain(cm.netGainUsd), showCard: false, trend: MetricTrend.forValue(cm.netGainUsd))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Annualized Return", value: formatPercentSigned(cm.apy), color: Color.gain(cm.apy, includingZero: false), showCard: false, trend: MetricTrend.forValue(cm.apy))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Dividends", value: formatCurrencyFull(cm.totalDividendsUsd, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Cash Interest", value: formatCurrencyFull(cm.totalCashInterestUsd, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Duration", value: "\(cm.durationDays) days", showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Expenses", value: formatCurrencyFull(-cm.totalExpensesUsd, decimals: d), color: cm.totalExpensesUsd > 0 ? .destructiveText : .textPrimary, showCard: false, trend: cm.totalExpensesUsd > 0 ? .outflow : .neutral)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -95,27 +96,25 @@ struct ActiveFundStateCard: View {
         let labels = Self.labels(for: summary.fund.config.fund_type)
         let cashAmount = Self.cashAmount(for: summary)
         StateCardContainer {
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
-                GridRow {
-                    StatBox(label: labels.basisLabel, value: formatCurrencyFull(state.startInputUsd, decimals: d), showCard: false)
+            CardGrid(minimumWidth: 110, spacing: 12, maxColumns: 2) {
+                StatBox(label: labels.basisLabel, value: formatCurrencyFull(state.startInputUsd, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: labels.valueLabel, value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false, trend: MetricTrend.forValue(summary.unrealizedGains))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let cashAmount {
+                    StatBox(label: labels.cashLabel, value: formatCurrencyFull(cashAmount, decimals: d), showCard: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    StatBox(label: labels.valueLabel, value: formatCurrencyFull(summary.currentValue, decimals: d), showCard: false)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                GridRow {
-                    StatBox(label: "Unrealized", value: "\(summary.unrealizedGains >= 0 ? "+" : "")\(formatCurrencyFull(summary.unrealizedGains, decimals: d))", color: Color.gain(summary.unrealizedGains), showCard: false, trend: MetricTrend.forValue(summary.unrealizedGains))
-                    if let cashAmount {
-                        StatBox(label: labels.cashLabel, value: formatCurrencyFull(cashAmount, decimals: d), showCard: false)
-                    }
-                }
-                GridRow {
-                    StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: Self.realizedColor(for: state.realizedGainsUsd), showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
-                    StatBox(label: "Realized APY", value: formatPercentSigned(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.realizedAPY))
-                }
-                GridRow {
-                    StatBox(label: "Liquid P&L", value: formatCurrencySigned(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false, trend: MetricTrend.forValue(summary.liquidGain))
-                    StatBox(label: "Liquid APY", value: formatPercentSigned(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.liquidAPY))
-                }
+                StatBox(label: "Realized", value: formatCurrencySigned(state.realizedGainsUsd, decimals: d), color: Self.realizedColor(for: state.realizedGainsUsd), showCard: false, trend: MetricTrend.forValue(state.realizedGainsUsd))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Realized APY", value: formatPercentSigned(summary.realizedAPY), color: Color.gain(summary.realizedAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.realizedAPY))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Liquid P&L", value: formatCurrencySigned(summary.liquidGain, decimals: d), color: Color.gain(summary.liquidGain), showCard: false, trend: MetricTrend.forValue(summary.liquidGain))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                StatBox(label: "Liquid APY", value: formatPercentSigned(summary.liquidAPY), color: Color.gain(summary.liquidAPY, includingZero: false), showCard: false, trend: MetricTrend.forValue(summary.liquidAPY))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -174,40 +173,16 @@ struct CashFundStateCard: View {
     var body: some View {
         let items = Self.stats(for: summary, dollarDecimals: dollarDecimals)
         StateCardContainer {
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 8) {
-                GridRow {
+            CardGrid(minimumWidth: 110, spacing: 12, maxColumns: 2) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     StatBox(
-                        label: items[0].label,
-                        value: items[0].value,
-                        color: items[0].color,
+                        label: item.label,
+                        value: item.value,
+                        color: item.color,
                         showCard: false,
-                        trend: items[0].trend
+                        trend: item.trend
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    StatBox(
-                        label: items[1].label,
-                        value: items[1].value,
-                        color: items[1].color,
-                        showCard: false,
-                        trend: items[1].trend
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                GridRow {
-                    StatBox(
-                        label: items[2].label,
-                        value: items[2].value,
-                        color: items[2].color,
-                        showCard: false,
-                        trend: items[2].trend
-                    )
-                    StatBox(
-                        label: items[3].label,
-                        value: items[3].value,
-                        color: items[3].color,
-                        showCard: false,
-                        trend: items[3].trend
-                    )
                 }
             }
         }
