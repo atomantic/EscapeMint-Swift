@@ -1767,18 +1767,24 @@ final class AccessibilityPrimitivesTests: XCTestCase {
         let cashSummary = FundSummary(cashFund, asOfDate: "2026-03-10")
 
         let closedStandard = ClosedFundStateCard(closedMetrics: closedMetrics)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .large)
         let closedAX = ClosedFundStateCard(closedMetrics: closedMetrics)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .accessibility5)
 
         let activeStandard = ActiveFundStateCard(state: activeSummary.state, summary: activeSummary)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .large)
         let activeAX = ActiveFundStateCard(state: activeSummary.state, summary: activeSummary)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .accessibility5)
 
         let cashStandard = CashFundStateCard(summary: cashSummary)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .large)
         let cashAX = CashFundStateCard(summary: cashSummary)
+            .fixedSize(horizontal: false, vertical: true)
             .environment(\.dynamicTypeSize, .accessibility5)
 
         #if os(macOS)
