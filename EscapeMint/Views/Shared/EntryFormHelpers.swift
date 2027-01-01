@@ -778,7 +778,6 @@ struct FormValidationBanner: View {
     }
 
     private var bannerRows: some View {
-        let isAccessibility = dynamicTypeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 8) {
             ForEach(items) { item in
                 AdaptiveStack(
@@ -796,7 +795,7 @@ struct FormValidationBanner: View {
                     .font(.callout)
                     .foregroundStyle(.destructiveText)
                     if let actionTitle = item.actionTitle, !actionTitle.isEmpty {
-                        if !isAccessibility {
+                        if !dynamicTypeSize.isAccessibilitySize {
                             Spacer(minLength: 8)
                         }
                         Button(actionTitle) {
