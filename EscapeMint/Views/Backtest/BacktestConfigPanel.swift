@@ -986,7 +986,7 @@ private struct CompactSlider: View {
         .contentShape(Rectangle())
         .overlay {
             RoundedRectangle(cornerRadius: 6)
-                .stroke(Color.accentColor, lineWidth: 2)
+                .stroke(Color.mint, lineWidth: 2)
                 .padding(.vertical, 10)
                 .opacity(isFocused ? 1 : 0)
                 .allowsHitTesting(false)

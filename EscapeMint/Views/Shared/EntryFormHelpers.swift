@@ -693,6 +693,8 @@ struct FormValidationBanner: View {
     let announceChanges: Bool
     let onAction: (Int) -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     init(
         items: [FormValidationBannerItem],
         style: Style = .section,
@@ -778,7 +780,11 @@ struct FormValidationBanner: View {
     private var bannerRows: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(items) { item in
-                HStack(alignment: .center, spacing: 8) {
+                AdaptiveStack(
+                    horizontalAlignment: .leading,
+                    verticalAlignment: .center,
+                    spacing: 8
+                ) {
                     Label {
                         Text(item.message)
                             .fixedSize(horizontal: false, vertical: true)
@@ -789,12 +795,14 @@ struct FormValidationBanner: View {
                     .font(.callout)
                     .foregroundStyle(.destructiveText)
                     if let actionTitle = item.actionTitle, !actionTitle.isEmpty {
-                        Spacer(minLength: 8)
+                        if !dynamicTypeSize.isAccessibilitySize {
+                            Spacer(minLength: 8)
+                        }
                         Button(actionTitle) {
                             onAction(item.actionIndex)
                         }
                         .font(.callout.weight(.semibold))
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.accessiblePlain)
                         .foregroundStyle(Color.mint)
                     }
                 }

@@ -47,15 +47,29 @@ enum MetricTrend: Equatable, Sendable {
 /// SF Symbol and spoken direction so gain/loss is never conveyed by color alone
 /// (WCAG 2.2 SC 1.4.1 / SC 1.3.1).
 struct TrendTableCell: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let value: String
     let color: Color
     let trend: MetricTrend
     var alignment: Alignment = .trailing
     var minWidth: CGFloat?
 
+    nonisolated static func minimumScaleFactor(for dynamicTypeSize: DynamicTypeSize) -> CGFloat {
+        dynamicTypeSize.isAccessibilitySize ? 1.0 : 0.75
+    }
+
     var accessibilityText: String {
         let suffix = trend.accessibilityWord.map { ", \($0)" } ?? ""
         return "\(value)\(suffix)"
+    }
+
+    private var multilineAlignment: TextAlignment {
+        switch alignment.horizontal {
+        case .leading: return .leading
+        case .center: return .center
+        default: return .trailing
+        }
     }
 
     var body: some View {
@@ -67,8 +81,9 @@ struct TrendTableCell: View {
             }
             Text(value)
                 .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .dynamicTypeLineLimit(standardLimit: 1)
+                .minimumScaleFactor(Self.minimumScaleFactor(for: dynamicTypeSize))
+                .multilineTextAlignment(multilineAlignment)
         }
         .foregroundStyle(color)
         .frame(minWidth: minWidth, maxWidth: .infinity, alignment: alignment)

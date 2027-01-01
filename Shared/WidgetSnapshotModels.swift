@@ -379,7 +379,19 @@ func formatWidgetFreshness(
 /// Adaptive row budget for fixed-frame widgets so enlarged Dynamic Type text
 /// never clips the footer metadata (WCAG 2.2 SC 1.4.4 / SC 1.4.10).
 enum WidgetLayoutBudget {
+    static let defaultMediumRowCount = 3
     static let defaultLargeRowCount = 7
+
+    static func mediumRowLimit(for dynamicTypeSize: DynamicTypeSize) -> Int {
+        switch dynamicTypeSize {
+        case .accessibility3, .accessibility4, .accessibility5:
+            return 1
+        case .accessibility1, .accessibility2:
+            return 2
+        default:
+            return defaultMediumRowCount
+        }
+    }
 
     static func largeRowLimit(for dynamicTypeSize: DynamicTypeSize) -> Int {
         switch dynamicTypeSize {

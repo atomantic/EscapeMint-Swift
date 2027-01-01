@@ -263,4 +263,59 @@ final class SemanticCuesTests: XCTestCase {
             "Two LegendAreaSwatch items should wrap onto separate FlowLayout rows in a narrow container at .xxxLarge"
         )
     }
+
+    // MARK: - TrendTableCell Dynamic Type Wrapping
+
+    func testTrendTableCellMinimumScaleFactorAdaptsToDynamicTypeSize() {
+        let standardSizes: [DynamicTypeSize] = [
+            .xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge
+        ]
+        for size in standardSizes {
+            XCTAssertEqual(TrendTableCell.minimumScaleFactor(for: size), 0.75, accuracy: 0.001)
+        }
+
+        let accessibilitySizes: [DynamicTypeSize] = [
+            .accessibility1, .accessibility2, .accessibility3, .accessibility4, .accessibility5
+        ]
+        for size in accessibilitySizes {
+            XCTAssertEqual(TrendTableCell.minimumScaleFactor(for: size), 1.0, accuracy: 0.001)
+        }
+    }
+
+    @MainActor
+    func testTrendTableCellWrapsLongValueAtAccessibilitySizesAndPreservesAccessibilityText() {
+        let narrowWidth: CGFloat = 90
+        let proposal = CGSize(width: narrowWidth, height: 400)
+
+        let shortCell = TrendTableCell(value: "+$12", color: .brandMint, trend: .gain)
+        let longCell = TrendTableCell(value: "+$1,234,567.89 (+123.4%)", color: .brandMint, trend: .gain)
+        let lossCell = TrendTableCell(value: "-$42.00", color: .destructiveText, trend: .loss)
+        let neutralCell = TrendTableCell(value: "$0.00", color: .textMuted, trend: .neutral)
+
+        XCTAssertEqual(shortCell.accessibilityText, "+$12, gain")
+        XCTAssertEqual(lossCell.accessibilityText, "-$42.00, loss")
+        XCTAssertEqual(neutralCell.accessibilityText, "$0.00")
+
+        let axShort = shortCell.environment(\.dynamicTypeSize, .accessibility5)
+        let axLong = longCell.environment(\.dynamicTypeSize, .accessibility5)
+
+        #if os(macOS)
+        let axShortSize = NSHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = NSHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #elseif os(iOS)
+        let axShortSize = UIHostingController(rootView: axShort).sizeThatFits(in: proposal)
+        let axLongSize = UIHostingController(rootView: axLong).sizeThatFits(in: proposal)
+        #endif
+
+        XCTAssertLessThanOrEqual(
+            axLongSize.width,
+            narrowWidth + 0.5,
+            "TrendTableCell must stay within column width when wrapping at .accessibility5"
+        )
+        XCTAssertGreaterThan(
+            axLongSize.height,
+            axShortSize.height,
+            "Long TrendTableCell financial value should wrap onto multiple lines at .accessibility5"
+        )
+    }
 }
